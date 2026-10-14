@@ -15,10 +15,10 @@ function model(over: Partial<MachineModel> & Pick<MachineModel, "vendor" | "id">
   return { label: over.id, source: "vendor", ...over };
 }
 
-/** A successful claude harvest: aliases, no floor merged under them. */
+/** A successful claude harvest: aliases, with what the CLI says each one runs. */
 const HARVESTED: MachineModel[] = [
   model({ vendor: "claude", id: "default", label: "Default" }),
-  model({ vendor: "claude", id: "sonnet", label: "Sonnet" }),
+  model({ vendor: "claude", id: "sonnet", label: "Sonnet", resolvedModel: "claude-sonnet-5" }),
   model({ vendor: "claude", id: "claude-opus-5-5[1m]", label: "Opus 5.5 (1M)" }),
   model({ vendor: "claude", id: "claude-opus-5-5", source: "custom" }),
   model({ vendor: "claude", id: "my-proxy-model", label: "My proxy", source: "custom" }),
@@ -44,10 +44,10 @@ describe("modelEntries", () => {
    */
   it("tags a model by which side of the vendor listed it in a refresh", () => {
     const refreshed: MachineModel[] = [
-      model({ vendor: "claude", id: "sonnet", label: "Sonnet", origin: "cli" }),
+      model({ vendor: "claude", id: "sonnet", label: "Sonnet", origin: "cli", resolvedModel: "claude-sonnet-5" }),
       model({ vendor: "claude", id: "claude-fable-5-1", origin: "endpoint" }),
       model({ vendor: "claude", id: "claude-sonnet-5", origin: "endpoint" }),
-      model({ vendor: "claude", id: "opus", label: "Opus", origin: "cli" }),
+      model({ vendor: "claude", id: "opus", label: "Opus", origin: "cli", resolvedModel: "claude-opus-5-5" }),
     ];
     const list = modelEntries("claude", modelRows(refreshed, "claude", OK), {});
     expect(find(list, "claude-fable-5-1")?.tags).toEqual(["upstream"]);
@@ -82,10 +82,13 @@ describe("modelEntries", () => {
       .map((entry) => entry.key)).toContain("default");
   });
 
-  /** An older daemon stamps no origin at all, and its list was only ever the command line's. */
+  /**
+   * An older daemon stamps no origin and no `resolvedModel`: its list was only ever the command
+   * line's, and an alias it sent is filed as the string it is — CADRE has no table to guess with.
+   */
   it("reads an older daemon's vendor list as the CLI's, as before", () => {
     const list = modelEntries("claude", modelRows([model({ vendor: "claude", id: "opus", label: "Opus" })], "claude", OK), {});
-    expect(find(list, "claude-opus-5-5")?.tags).toEqual(["cli"]);
+    expect(find(list, "opus")?.tags).toEqual(["cli"]);
   });
 
   /** Raised by review: once a daemon says which side listed a row, nothing else may relabel it. */
@@ -94,18 +97,16 @@ describe("modelEntries", () => {
     const tags = (models: MachineModel[], harvest: MachineModelHarvest[] = OK) =>
       new Map(modelEntries("claude", modelRows(models, "claude", harvest), {}).map((entry) => [entry.key, entry.tags]));
 
-    // A later refresh failed, so the floor heuristic would call `claude-sonnet-5` built in. The
-    // endpoint listed it, and it stays the endpoint's.
+    // A later refresh failed; the endpoint listed it, and it stays the endpoint's.
     const afterFailure = tags([model({ vendor: "claude", id: "claude-sonnet-5", origin: "endpoint" })], failed);
     expect(afterFailure.get("claude-sonnet-5")).toEqual(["upstream"]);
 
-    // The endpoint answered and the CLI did not: the `default` the endpoint harvest prepends is
-    // CADRE's own row, not something the CLI said.
+    // The endpoint answered and the CLI did not: the `default` row CADRE adds names no source.
     const endpointOnly = tags([
       model({ vendor: "claude", id: "default", label: "Default" }),
       model({ vendor: "claude", id: "claude-fable-5-1", origin: "endpoint" }),
     ]);
-    expect(endpointOnly.get("default")).toEqual(["builtin"]);
+    expect(endpointOnly.get("default")).toEqual([]);
 
     // An origin a newer daemon sends and this build cannot name borrows no tag.
     const future = tags([
@@ -121,8 +122,8 @@ describe("modelEntries", () => {
   });
 
   it("folds an endpoint's complete id onto the row the CLI calls by its alias", () => {
-    // `sonnet` resolves to `claude-sonnet-5`, so the endpoint listing that id corroborates the row
-    // rather than adding a second one beside it.
+    // The CLI says `sonnet` runs `claude-sonnet-5`, so the endpoint listing that id corroborates the
+    // row rather than adding a second one beside it.
     const list = entries(["claude-sonnet-5"]);
     expect(list.filter((entry) => entry.key === "claude-sonnet-5")).toHaveLength(1);
     expect(find(list, "claude-sonnet-5")?.tags).toEqual(["cli", "upstream"]);
@@ -145,12 +146,11 @@ describe("modelEntries", () => {
   });
 
   it("names a row by the best name any source gives it", () => {
-    // The CLI says "Sonnet" (the alias); the built-in table, for the id the endpoint listed, says
-    // "Sonnet 5". The version is the better name.
-    expect(find(entries(["claude-sonnet-5"]), "claude-sonnet-5")?.label).toBe("Sonnet 5");
+    // The CLI's own name; the endpoint lists ids, not names, and CADRE has none of its own to add.
+    expect(find(entries(["claude-sonnet-5"]), "claude-sonnet-5")?.label).toBe("Sonnet");
     // A name a person gave wins over everything a source reported.
     expect(find(entries(), "my-proxy-model")?.label).toBe("My proxy");
-    // An endpoint-only id the table does not know is called by its id.
+    // An endpoint-only id is called by its id.
     expect(find(entries(["claude-fable-6"]), "claude-fable-6")?.label).toBe("claude-fable-6");
   });
 });

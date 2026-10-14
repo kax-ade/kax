@@ -511,7 +511,8 @@ describe("what the picker calls a model", () => {
     ...MACHINE,
     models: [
       { vendor: "claude", id: "default", label: "Default", source: "vendor" },
-      { vendor: "claude", id: "opus", label: "Opus", source: "vendor" },
+      // What the CLI says `opus` runs: the only source CADRE takes that from.
+      { vendor: "claude", id: "opus", label: "Opus", source: "vendor", resolvedModel: "claude-opus-5-5" },
       { vendor: "claude", id: "claude-opus-5-5", label: "Opus 5.5", source: "vendor" },
     ],
   };
@@ -529,8 +530,8 @@ describe("what the picker calls a model", () => {
   });
 
   /**
-   * Rung 4 refused. With no endpoint list, `claude-opus-5-5` is the alias table's guess and this row
-   * must not wear it — that id is precisely the one the endpoint refuses.
+   * With no endpoint list there is nothing to confirm what the CLI said against, so the row wears the
+   * string a spawn sends and nothing more.
    */
   it("never spells an alias out on the table's word alone", async () => {
     const user = userEvent.setup();

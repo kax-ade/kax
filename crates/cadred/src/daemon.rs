@@ -1147,23 +1147,33 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         });
     }
     /*
-      **Each provider endpoint's models: the last list first, then a fresh one.**
+      **Every vendor's models, read when the daemon starts: the CLI's own list and the endpoint's.**
 
-      The persisted list goes in synchronously, before the port answers, so the first client to
-      connect already sees the endpoint's ids even if the endpoint is down. The fetch is detached and
-      replaces it on success; on failure the persisted list stands. Only the endpoint half of a
-      refresh runs — one HTTP request per vendor, never a vendor session.
+      CADRE keeps no model table, so the CLI is asked rather than waiting for the first session to
+      be. It is the same refresh the Models page's button runs: claude answers its `initialize`
+      handshake and codex its `model/list` locally — measured at 0.3s and 0.13s, with no network and
+      no credential — and each provider endpoint is asked for `GET /v1/models`.
+
+      The endpoint's persisted list goes in synchronously first, before the port answers, so the
+      first client to connect already sees those ids even if the endpoint is down; a fresh answer
+      replaces it, and a failed one leaves it standing. The reads are detached and run one vendor at
+      a time, as the button does, so starting the daemon never waits on a vendor.
     */
     crate::models::restore_endpoint_models(&providers, &cadre_adapter::models::model_catalog());
     {
         let providers = Arc::clone(&providers);
+        let registry = Arc::clone(&registry);
         tokio::spawn(async move {
-            crate::models::fetch_endpoint_models_at_start(
-                &providers,
-                crate::discovery::shared_transport(),
-                &cadre_adapter::models::model_catalog(),
-            )
-            .await;
+            for adapter in registry.harvesters(None) {
+                crate::models::harvest_with_endpoint(
+                    &providers,
+                    crate::discovery::shared_transport(),
+                    &cadre_adapter::models::model_catalog(),
+                    adapter.vendor(),
+                    async move { Some(adapter.refresh_models().await) },
+                )
+                .await;
+            }
         });
     }
 
@@ -1474,7 +1484,7 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
 ///
 /// **Three sources, and the order is the contract.** The registry's harvest goes in first, the
 /// user's `config.json` ids second, and the built-in floor
-/// ([`crate::models::merge_builtin_floor`]) last — so the floor has the lowest precedence of the
+/// ([`crate::models::merge_default_rows`]) last — so the floor has the lowest precedence of the
 /// three and can only ever fill a gap. Reordering these lines would let a shipped default shadow a
 /// measurement from the installed binary or an id a user asked for by name, which is the one thing
 /// a floor must not do; the ordering is asserted in `crate::models`'s tests rather than left to this
@@ -1485,7 +1495,7 @@ pub(crate) fn advertisement_with_custom(
 ) -> cadre_daemon::registry::AdapterAdvertisement {
     let mut advertisement = registry.advertisement();
     models.merge_into(&mut advertisement);
-    crate::models::merge_builtin_floor(&mut advertisement);
+    crate::models::merge_default_rows(&mut advertisement);
     // **Last, after the floor**, because the row it rewrites may only exist because of the floor: a
     // machine whose harvest has never run has no vendor `default` entry to describe until the line
     // above puts one there. See `ModelsStore::describe_default`.
@@ -2111,24 +2121,18 @@ mod tests {
         );
     }
 
-    /// **The built-in floor is applied last, and this pins it at the call site.**
+    /// **What a machine advertises is the vendor's list, a person's ids, and `default` — nothing else.**
     ///
-    /// `crate::models` asserts the precedence rule against a hand-composed advertisement, which is
-    /// necessary and not sufficient: the rule lives in the *order of three lines* in
-    /// [`advertisement_with_custom`], and swapping two of them leaves every one of those tests
-    /// green while a shipped default starts shadowing ids the user and the vendor named. This is
-    /// the same class of gap `binding_host` is extracted for.
-    ///
-    /// Both collisions are exercised, because they fail differently: a harvested id losing replaces
-    /// the vendor's own label and description with ours, and a custom id losing changes a row's
-    /// `source` from `custom` to `vendor`, which is what a settings surface renders an id's
-    /// provenance from.
+    /// Pinned at the call site, because the rule lives in the *order of three lines* in
+    /// [`advertisement_with_custom`]: CADRE keeps no model table, so the only row it adds is
+    /// `default`, and it must neither shadow what the vendor or a person named nor bring any other
+    /// row with it.
     #[test]
-    fn the_builtin_floor_never_outranks_a_harvest_or_a_custom_id() {
+    fn the_advertisement_is_the_vendors_list_a_persons_ids_and_default() {
         use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions};
         use cadre_protocol::generated::{MachineModel, ModelSource, Vendor};
 
-        // `claude-sonnet-5` is in the floor and is what the "vendor" reports, with its own label.
+        // What the "vendor" reports, with its own label.
         let harvested: Arc<std::sync::Mutex<Vec<MachineModel>>> =
             Arc::new(std::sync::Mutex::new(vec![MachineModel {
                 vendor: Vendor::Claude,
@@ -2153,7 +2157,7 @@ mod tests {
         let mut registry = cadre_daemon::AdapterRegistry::new();
         registry.register(adapter);
 
-        // `claude-haiku-4-5` is also in the floor, and the user asked for it by name.
+        // And an id the user asked for by name.
         let dir = std::env::temp_dir().join(format!("cadred-floor-order-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
@@ -2178,30 +2182,23 @@ mod tests {
         };
 
         let sonnet = by_id("claude-sonnet-5");
-        assert_eq!(
-            sonnet.len(),
-            1,
-            "the floor duplicated a harvested id: {sonnet:?}"
-        );
+        assert_eq!(sonnet.len(), 1, "a harvested id was duplicated: {sonnet:?}");
         assert_eq!(
             sonnet[0].label, "Sonnet 5 (from the running claude)",
-            "the floor outranked the harvest"
+            "the vendor's own row was replaced"
         );
 
         let haiku = by_id("claude-haiku-4-5");
-        assert_eq!(
-            haiku.len(),
-            1,
-            "the floor duplicated a custom id: {haiku:?}"
-        );
+        assert_eq!(haiku.len(), 1, "a custom id was duplicated: {haiku:?}");
         assert_eq!(
             haiku[0].source,
             ModelSource::Custom,
-            "the floor outranked a user's own id"
+            "a user's own id lost its source"
         );
 
-        // And it still *fills*: an id neither source named comes from the table.
-        assert_eq!(by_id("claude-opus-5-5").len(), 1, "{:?}", advertised.models);
+        // And nothing CADRE made up: `default` leads, and no model the vendor did not name appears.
+        let ids: Vec<&str> = advertised.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["default", "claude-sonnet-5", "claude-haiku-4-5"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

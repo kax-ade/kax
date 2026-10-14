@@ -56,7 +56,7 @@ export function ModelIdLine({
 }) {
   const t = useT();
   if (option.id === DEFAULT_MODEL_ID) return null;
-  const naming = nameModel(vendor, option.id, endpoint.served);
+  const naming = nameModel(vendor, option.id, endpoint.served, option.resolvedModel);
   const where = endpoint.endpoint ?? t("session.transcript.modelIdEndpoint");
   const shown = naming.confirmed ?? naming.id;
   const note =

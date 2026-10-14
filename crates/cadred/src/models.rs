@@ -251,54 +251,36 @@ impl ModelsStore {
     }
 }
 
-/// Add the built-in floor to an advertisement, filling only what nothing else has claimed.
+/// Give every launchable vendor its `default` row, when nothing else has listed one.
 ///
-/// **Called last, after the vendor harvests and after [`ModelsStore::merge_into`]**, and the
-/// ordering is the whole design rather than an implementation detail. It gives the floor the
-/// *lowest* precedence of the three sources, which is what makes it safe:
+/// `default` is not a model — it is "whatever the agent is configured for", the spawn that pins
+/// nothing — so it is offered whether or not the vendor has answered: claude lists it itself, codex
+/// and gemini never do. **It is the only row CADRE supplies**; every model comes from the vendor's
+/// CLI, the provider endpoint, or an id a person added (see `cadre_protocol::builtin_models`).
 ///
-/// - a **harvested** entry wins, because it carries the vendor's own label and describes the binary
-///   actually installed — replacing a measurement with a shipped guess is the one thing a floor must
-///   never do;
-/// - a **custom** entry wins too, because a user who wrote an id into `config.json` asked for it by
-///   name, and silently substituting our row for theirs would take a decision away from them.
-///
-/// So the floor is only ever the answer to "nobody else has anything to say about this id".
-///
-/// **Only launchable vendors contribute**, by the same rule `merge_into` applies and for the same
-/// reason: a picker row for a vendor with no executable produces exactly the spawn failure
-/// `unavailable` exists to pre-empt. A machine with an empty `capabilities` therefore still
-/// advertises no models, which stays consistent — it can launch nothing.
-pub fn merge_builtin_floor(advertisement: &mut AdapterAdvertisement) {
+/// **Only launchable vendors get one**, by the same rule [`ModelsStore::merge_into`] applies: a row
+/// for a vendor with no executable produces exactly the spawn failure `unavailable` exists to
+/// pre-empt.
+pub fn merge_default_rows(advertisement: &mut AdapterAdvertisement) {
     for vendor in advertisement.capabilities.clone() {
-        // **A vendor that has answered gets no floor at all**, not merely no duplicate rows.
-        //
-        // Skipping only exact-id collisions was the first version of this and it was wrong, which an
-        // independent review caught: it leaves every builtin id the vendor *omitted* standing, so an
-        // id the vendor retired keeps its row for as long as CADRE ships the table. Claude's own
-        // list is short aliases (`default`, `sonnet`), so the union was five hardcoded rows glued
-        // permanently beside whatever the vendor really said — a floor that never lifts is not a
-        // floor, it is a second, unaccountable catalogue.
-        //
-        // `Ok` is the only outcome that means "the vendor has spoken and what it said is the list".
-        // A timeout, an error, an empty answer, a vendor this build cannot read, or an outcome
-        // invented by a newer peer all leave the machine with nothing better than the table — which
-        // is the situation the table exists for — so every one of them keeps the floor.
-        if advertisement.harvest.iter().any(|entry| {
-            entry.vendor == vendor
-                && entry.outcome == cadre_protocol::generated::ModelHarvestOutcome::Ok
-        }) {
-            continue;
-        }
         for model in cadre_protocol::builtin_models::builtin_models(vendor) {
-            if advertisement
+            // The vendor's own row when it listed one (it carries the CLI's label and its
+            // description of what `default` currently is), else CADRE's — and first either way, as
+            // claude's own list puts it: the row that pins nothing leads the menu.
+            let row = match advertisement
                 .models
                 .iter()
-                .any(|seen| seen.vendor == model.vendor && seen.id == model.id)
+                .position(|seen| seen.vendor == model.vendor && seen.id == model.id)
             {
-                continue;
-            }
-            advertisement.models.push(model);
+                Some(at) => advertisement.models.remove(at),
+                None => model,
+            };
+            let at = advertisement
+                .models
+                .iter()
+                .position(|seen| seen.vendor == row.vendor)
+                .unwrap_or(advertisement.models.len());
+            advertisement.models.insert(at, row);
         }
     }
 }
@@ -340,14 +322,8 @@ fn bounded_detail(text: String) -> String {
 
 /// What an endpoint's answer becomes in the machine's model list.
 ///
-/// **The `default` sentinel is prepended**, and it is not decoration. A successful harvest makes
-/// [`merge_builtin_floor`] skip the floor for that vendor — correctly, since the floor exists for
-/// machines with nothing better — and the floor is where `default` comes from. Without this line an
-/// endpoint harvest would *remove* the ability to spawn without pinning a model, which is the most
-/// common spawn there is and the one thing `BUILTIN_MODELS` says a table must never take away.
-///
-/// It is also not an invention: claude's own `initialize` reply lists `value: "default"` as its
-/// first entry, so this is the same row from the same position, taken from
+/// **The `default` sentinel is prepended**, so a vendor whose only list is its endpoint's still
+/// offers the spawn that pins nothing. It is the same row [`merge_default_rows`] adds, taken from
 /// `builtin_models` so its label and description are spelled in exactly one place.
 ///
 /// `source` is `Vendor` rather than a variant of its own. [`cadre_protocol::generated::ModelSource`]
@@ -581,31 +557,6 @@ async fn harvest_endpoint_half(
     )
 }
 
-/// **Fetch every vendor's endpoint list at daemon start** — the endpoint half of a refresh, alone.
-///
-/// The CLI half is deliberately not run: it starts a vendor session, which the module header
-/// refuses to do at boot. An endpoint is one HTTP request. On failure nothing changes, so the list
-/// [`restore_endpoint_models`] put back stands until a later refresh succeeds.
-pub async fn fetch_endpoint_models_at_start(
-    providers: &crate::providers::ProvidersStore,
-    transport: &(dyn cadre_archive::HttpTransport + Send + Sync),
-    catalog: &cadre_adapter::models::ModelCatalog,
-) {
-    for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Gemini] {
-        // The log names the vendor and nothing about the endpoint: a base URL too malformed to
-        // redact would otherwise reach it whole, credentials included. The reason is the page's to
-        // show, on the next Refresh.
-        if let Some(EndpointAnswer::Failed { .. }) =
-            harvest_endpoint_half(providers, transport, catalog, vendor).await
-        {
-            eprintln!(
-                "[cadre] {} models: the provider endpoint was not read at start; keeping the last list",
-                vendor_wire_name(vendor)
-            );
-        }
-    }
-}
-
 /// **Harvest one vendor's models from its provider endpoint *and* its CLI, and file one outcome.**
 ///
 /// # Why the endpoint is asked at all
@@ -630,8 +581,7 @@ pub async fn fetch_endpoint_models_at_start(
 /// **either** source produced one, and the losing half is named in the `detail` rather than
 /// swallowed. Left to itself each half would file its own, and the last writer would become the
 /// whole story — an endpoint that answered 39 ids followed by a `claude` that is not installed would
-/// report `vendor-error` over a perfectly good list, and `merge_builtin_floor` would then paste the
-/// floor back on top of it.
+/// report `vendor-error` over a perfectly good list.
 ///
 /// `cli` resolves to what the CLI harvest filed, or `None` when this machine has no adapter to ask.
 /// It is awaited **after** the endpoint request, so a machine with a working endpoint has its list
@@ -1463,6 +1413,18 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
 
 #[cfg(test)]
 mod tests {
+    /// The start-up read as `daemon.rs` runs it, for a machine with no CLI to ask: each vendor's
+    /// endpoint half, through the same `harvest_with_endpoint` the Refresh button uses.
+    async fn fetch_endpoint_models_at_start(
+        providers: &crate::providers::ProvidersStore,
+        transport: &(dyn cadre_archive::HttpTransport + Send + Sync),
+        catalog: &cadre_adapter::models::ModelCatalog,
+    ) {
+        for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Gemini] {
+            harvest_with_endpoint(providers, transport, catalog, vendor, async { None }).await;
+        }
+    }
+
     use super::*;
     use cadre_protocol::generated::{MachineModelHarvest, ModelHarvestOutcome};
 
@@ -2837,53 +2799,82 @@ mod tests {
         assert!(message.contains("could not be saved"), "{message}");
     }
 
+    /// **`default` is the only row CADRE adds**, for every launchable vendor, answered or not.
+    ///
+    /// CADRE keeps no model table: a vendor nothing has heard from yet offers `default` alone, and
+    /// what the CLI reports is everything else. The table this replaced still said Opus 4.8 while the
+    /// installed claude ran Opus 5.5.
     #[test]
-    fn the_builtin_floor_fills_a_vendor_nothing_has_harvested() {
-        // The user-visible defect: a freshly installed CADRE with no relay and no session yet had
-        // an empty picker. The floor is what a machine can always offer.
+    fn only_the_default_row_is_ever_added() {
         let mut ad = advertisement(vec![Vendor::Claude, Vendor::Codex], Vec::new());
-        merge_builtin_floor(&mut ad);
-        assert!(ad
+        merge_default_rows(&mut ad);
+        let ids: Vec<(Vendor, &str)> = ad
             .models
             .iter()
-            .any(|m| m.vendor == Vendor::Claude && m.id == "default"));
-        assert!(ad.models.iter().any(|m| m.vendor == Vendor::Codex));
+            .map(|m| (m.vendor, m.id.as_str()))
+            .collect();
         assert_eq!(
+            ids,
+            vec![(Vendor::Claude, "default"), (Vendor::Codex, "default")]
+        );
+    }
+
+    /// A vendor that has answered keeps exactly what it said, with `default` in front when it did
+    /// not list one itself (codex never does).
+    #[test]
+    fn a_harvested_list_is_kept_whole_with_default_first() {
+        let mut ad = advertisement(
+            vec![Vendor::Claude, Vendor::Codex],
+            vec![
+                vendor_model(Vendor::Claude, "sonnet"),
+                vendor_model(Vendor::Codex, "gpt-6.1-sol"),
+            ],
+        );
+        ad.harvest.push(MachineModelHarvest {
+            vendor: Vendor::Claude,
+            outcome: ModelHarvestOutcome::Ok,
+            detail: None,
+        });
+        merge_default_rows(&mut ad);
+        let of = |vendor| -> Vec<&str> {
             ad.models
                 .iter()
-                .filter(|m| m.vendor == Vendor::Gemini)
-                .count(),
-            0
-        );
+                .filter(|m| m.vendor == vendor)
+                .map(|m| m.id.as_str())
+                .collect()
+        };
+        assert_eq!(of(Vendor::Claude), vec!["default", "sonnet"]);
+        assert_eq!(of(Vendor::Codex), vec!["default", "gpt-6.1-sol"]);
     }
 
+    /// The vendor's own `default` row wins: it carries the CLI's label and its description of what
+    /// `default` currently is, which CADRE's generic one does not know.
     #[test]
-    fn a_harvested_model_is_never_shadowed_by_the_floor() {
-        // The property the whole ordering exists to protect. The vendor's own entry carries its
-        // real label and describes the binary actually installed; a builtin row of the same id
-        // winning would replace a measurement with a guess.
+    fn the_vendors_own_default_row_is_never_shadowed() {
         let mut ad = advertisement(
             vec![Vendor::Claude],
-            vec![vendor_model(Vendor::Claude, "claude-opus-4-8")],
+            vec![
+                vendor_model(Vendor::Claude, "sonnet"),
+                vendor_model(Vendor::Claude, "default"),
+            ],
         );
-        merge_builtin_floor(&mut ad);
-        let rows: Vec<&MachineModel> = ad
-            .models
-            .iter()
-            .filter(|m| m.id == "claude-opus-4-8")
-            .collect();
-        assert_eq!(rows.len(), 1, "the floor duplicated a harvested id");
+        merge_default_rows(&mut ad);
+        let ids: Vec<&str> = ad.models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
-            rows[0].label, "claude-opus-4-8 (vendor)",
-            "the floor shadowed the harvest"
+            ids,
+            vec!["default", "sonnet"],
+            "default leads, and is not duplicated"
+        );
+        assert_eq!(
+            ad.models[0].label, "default (vendor)",
+            "CADRE's row shadowed the vendor's"
         );
     }
 
+    /// A person's own ids stand beside it untouched.
     #[test]
-    fn a_custom_id_is_never_shadowed_by_the_floor_either() {
-        // The floor is applied *after* the custom merge, so a user who wrote an id the table also
-        // names keeps their own row rather than silently losing it to a shipped default.
-        let dir = temp_dir("floor-vs-custom");
+    fn a_custom_id_is_kept_beside_the_default_row() {
+        let dir = temp_dir("default-vs-custom");
         let store = ModelsStore::new(&dir);
         store
             .set(
@@ -2895,95 +2886,27 @@ mod tests {
             .expect("write");
         let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
         store.merge_into(&mut ad);
-        merge_builtin_floor(&mut ad);
-        let rows: Vec<&MachineModel> = ad
+        merge_default_rows(&mut ad);
+        let ids: Vec<(&str, ModelSource)> = ad
             .models
             .iter()
-            .filter(|m| m.id == "claude-haiku-4-5")
-            .collect();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].source,
-            ModelSource::Custom,
-            "the floor shadowed a user's own id"
-        );
-    }
-
-    /// **A successful harvest retires the whole floor for that vendor, not just the ids it repeats.**
-    ///
-    /// Raised by an independent review, and it is the difference between a floor and a permanent
-    /// union. Skipping only exact-id collisions leaves every builtin id the vendor *omitted*
-    /// standing -- so a model the vendor retired keeps its row for as long as CADRE ships the table,
-    /// and the claim that one session replaces the guess with the truth is only true of the ids both
-    /// happen to name. Claude's own list is short aliases (`default`, `sonnet`), so in practice the
-    /// union was five hardcoded rows glued permanently to whatever the vendor really said.
-    #[test]
-    fn a_successful_harvest_retires_the_floor_for_that_vendor() {
-        let mut ad = advertisement(
-            vec![Vendor::Claude, Vendor::Codex],
-            vec![vendor_model(Vendor::Claude, "sonnet")],
-        );
-        ad.harvest.push(MachineModelHarvest {
-            vendor: Vendor::Claude,
-            outcome: ModelHarvestOutcome::Ok,
-            detail: None,
-        });
-        merge_builtin_floor(&mut ad);
-
-        let claude: Vec<&str> = ad
-            .models
-            .iter()
-            .filter(|m| m.vendor == Vendor::Claude)
-            .map(|m| m.id.as_str())
+            .map(|m| (m.id.as_str(), m.source))
             .collect();
         assert_eq!(
-            claude,
-            vec!["sonnet"],
-            "the floor outlived the harvest that superseded it"
+            ids,
+            vec![
+                ("default", ModelSource::Vendor),
+                ("claude-haiku-4-5", ModelSource::Custom)
+            ]
         );
-        // Codex has attempted nothing, so its floor still stands -- the suppression is per vendor.
-        assert!(ad
-            .models
-            .iter()
-            .any(|m| m.vendor == Vendor::Codex && m.id == "gpt-5.6-sol"));
-    }
-
-    /// A harvest that **failed** leaves the floor in place, and that asymmetry is the point.
-    ///
-    /// `Ok` is the only outcome that means "the vendor has spoken, and what it said is the list".
-    /// A timeout, an error, an empty answer or a vendor CADRE cannot read at all leave the machine
-    /// with nothing better than the table -- which is exactly the situation the table is for.
-    #[test]
-    fn a_failed_harvest_leaves_the_floor_standing() {
-        for outcome in [
-            ModelHarvestOutcome::TimedOut,
-            ModelHarvestOutcome::VendorError,
-            ModelHarvestOutcome::Empty,
-            ModelHarvestOutcome::Unsupported,
-            // An outcome from a build newer than this one: unknown is not `Ok`, so the floor stays.
-            // Erring the other way would empty a picker on a word this build cannot read.
-            ModelHarvestOutcome::from("invented-later".to_string()),
-        ] {
-            let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
-            ad.harvest.push(MachineModelHarvest {
-                vendor: Vendor::Claude,
-                outcome: outcome.clone(),
-                detail: None,
-            });
-            merge_builtin_floor(&mut ad);
-            assert!(
-                ad.models.iter().any(|m| m.id == "default"),
-                "{outcome:?} removed the floor"
-            );
-        }
     }
 
     #[test]
-    fn the_floor_offers_nothing_for_a_vendor_this_machine_cannot_launch() {
+    fn no_default_row_for_a_vendor_this_machine_cannot_launch() {
         // Same rule the custom ids get, and for the same reason: a picker row whose every use ends
         // in the spawn failure `unavailable` exists to pre-empt is worse than no row.
         let mut ad = advertisement(Vec::new(), Vec::new());
-        merge_builtin_floor(&mut ad);
+        merge_default_rows(&mut ad);
         assert!(ad.models.is_empty(), "{:?}", ad.models);
     }
 
@@ -3306,7 +3229,7 @@ mod tests {
             ids.contains(&"glm-5.3".to_string()),
             "every family, unfiltered: {ids:?}"
         );
-        // **The sentinel survives.** A successful harvest makes `merge_builtin_floor` skip the
+        // **The sentinel survives.** A successful harvest makes `merge_default_rows` skip the
         // floor, and the floor is where `default` comes from — so without this row an endpoint
         // harvest would take away the ability to spawn without pinning a model.
         assert!(
@@ -3397,7 +3320,7 @@ mod tests {
     /// **A good endpoint list is not reported as a failure because the CLI beside it is missing.**
     ///
     /// The defect the single reconciled outcome exists to prevent: each half filing its own would
-    /// make the last writer the whole story, and `merge_builtin_floor` would then paste the floor
+    /// make the last writer the whole story, and `merge_default_rows` would then paste the floor
     /// back over 39 ids the endpoint had just confirmed.
     #[tokio::test]
     async fn an_endpoint_that_answered_is_ok_even_when_the_cli_could_not_be_started() {
@@ -3513,7 +3436,7 @@ mod tests {
     ///
     /// The two are not the same statement, and an independent review was right that the coupling
     /// was implicit: `record_list` refuses an *empty* list, so a successful `discover` whose entries
-    /// were all filtered away would be reported as a failed harvest — and `merge_builtin_floor`
+    /// were all filtered away would be reported as a failed harvest — and `merge_default_rows`
     /// would then paste the floor back over it.
     ///
     /// It cannot happen, and this is the reason: [`endpoint_models`] prepends the `default`

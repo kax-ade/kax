@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createSessionStore } from "../store/store.js";
-import { effortForMessage, effortLevelsFor, effortToSend, loadEffortByVendor, type EffortState } from "./effort.js";
+import { cliEffortLevels, effortForMessage, effortLevelsFor, effortToSend, loadEffortByVendor, type EffortState } from "./effort.js";
 
 function state(over: Partial<EffortState> = {}): EffortState {
   return {
@@ -19,11 +19,20 @@ function state(over: Partial<EffortState> = {}): EffortState {
 }
 
 describe("reasoning effort", () => {
-  it("offers the model's own levels, the vendor's usual ones when it is silent, and none when it takes none", () => {
+  it("offers only levels the CLI reported", () => {
     expect(effortLevelsFor("claude", { efforts: ["low", "max"] })).toEqual(["low", "max"]);
-    expect(effortLevelsFor("codex", undefined)).toEqual(["low", "medium", "high", "xhigh"]);
-    expect(effortLevelsFor("claude", { efforts: [] })).toEqual([]);
+    // A model the CLI did not list gets the levels it reported for its default model.
+    expect(effortLevelsFor("codex", undefined, ["low", "ultra"])).toEqual(["low", "ultra"]);
+    // Nothing reported: CADRE ships no list, so the picker has nothing to offer.
+    expect(effortLevelsFor("codex", undefined)).toEqual([]);
+    expect(effortLevelsFor("claude", { efforts: [] }, ["low"])).toEqual([]);
     expect(effortLevelsFor(undefined, undefined)).toEqual([]);
+  });
+
+  it("takes the CLI's levels from its default row, else the first row it gave levels for", () => {
+    expect(cliEffortLevels([{ source: "advertised", efforts: ["low"] }, { source: "default", efforts: ["high", "max"] }])).toEqual(["high", "max"]);
+    expect(cliEffortLevels([{ source: "advertised" }, { source: "advertised", efforts: ["low", "ultra"] }])).toEqual(["low", "ultra"]);
+    expect(cliEffortLevels([{ source: "advertised" }])).toBeUndefined();
   });
 
   it("sends nothing until somebody picks a level", () => {

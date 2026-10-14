@@ -201,13 +201,11 @@ function model(over: Partial<MachineModel> & Pick<MachineModel, "vendor" | "id">
  */
 const MODELS: MachineModel[] = [
   model({ vendor: "claude", id: "default", label: "Default" }),
-  model({ vendor: "claude", id: "sonnet", label: "Sonnet", description: "Balanced" }),
+  model({ vendor: "claude", id: "sonnet", label: "Sonnet", description: "Balanced", resolvedModel: "claude-sonnet-5" }),
   model({ vendor: "claude", id: "claude-opus-5[1m]", label: "Opus 5 (1M)" }),
-  // Merged in by the daemon's floor, because claude's last harvest did not succeed.
-  model({ vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5" }),
-  model({ vendor: "claude", id: "claude-opus-5-5", label: "Opus 5.5" }),
   model({ vendor: "claude", id: "claude-next-preview", source: "custom" }),
-  model({ vendor: "gemini", id: "gemini-3.7-flash", label: "Gemini 3.7 Flash" }),
+  // Gemini reports no list: `default` and what a person added are all it has.
+  model({ vendor: "gemini", id: "default", label: "Default" }),
   model({ vendor: "gemini", id: "gemini-3-pro", source: "custom" }),
 ];
 
@@ -885,42 +883,30 @@ describe("MachineSettingsPage - providers", () => {
     expect((config as { mode: string }).mode).toBe("settings-file");
   });
 
-  it("folds the vendor's alias and CADRE's complete id into one row wearing both badges", async () => {
+  it("files the CLI's alias under the model the CLI says it runs, on one row", async () => {
     renderProviders(seed(), withProviders());
-    // `sonnet` is a harvested alias and `claude-sonnet-5` is the built-in id for the same model.
-    // Two rows would be the eleven-rows-for-five-models bug; one row with two badges is the truth.
-    // Named by the best name any source gave it: the floor's "Sonnet 5" over the CLI's alias name.
-    expect(await screen.findByText("Sonnet 5")).toBeTruthy();
+    // The CLI says its `sonnet` runs `claude-sonnet-5`: one row, called by that, named by the CLI.
+    expect(await screen.findByText("Sonnet")).toBeTruthy();
     expect(screen.getByText("claude-sonnet-5")).toBeTruthy();
-    expect(screen.queryByText("Sonnet")).toBeNull();
     // The alias is not a row of its own, and neither is the 1M variant.
     expect(screen.queryByText("sonnet")).toBeNull();
     expect(screen.queryByText("claude-opus-5[1m]")).toBeNull();
     expect(screen.getByText("claude-opus-5")).toBeTruthy();
     // Opus 5 has native 1M context, so an old suffix adds no variant badge.
     expect(screen.queryByText("1M")).toBeNull();
-    // Two harvested models (Sonnet, Opus 5), three the floor supplies (default, opus-4-8, sonnet-5
-    // — the last of which is also harvested, so it wears both).
-    expect(document.querySelectorAll('[data-model-tag="cli"]')).toHaveLength(2);
-    expect(document.querySelectorAll('[data-model-tag="builtin"]')).toHaveLength(3);
     // Nothing here is editable: these are statements rather than settings.
     for (const id of ["sonnet", "claude-sonnet-5"]) {
       expect(screen.queryByLabelText(`remove ${id} from Claude`)).toBeNull();
     }
   });
 
-  it("marks nothing built in once the vendor has spoken", async () => {
-    // `merge_builtin_floor` drops the floor for a vendor whose last harvest was `ok`, so under `ok`
-    // every non-custom row really is the vendor's — and labelling one "built in" would be a guess.
-    renderProviders(
-      seed(),
-      withProviders({
-        readMachineProviders: vi.fn(async () => snapshot({ harvest: [{ vendor: "claude", outcome: "ok" }] })),
-      }),
-    );
-    expect(await screen.findByText("Sonnet 5")).toBeTruthy();
+  /** CADRE keeps no model table, so no row is CADRE's own and there is no "Built-in" source. */
+  it("lists only what a source reported, with no Built-in source at all", async () => {
+    renderProviders(seed(), withProviders());
+    expect(await screen.findByText("Sonnet")).toBeTruthy();
+    expect(screen.queryByText("Built-in")).toBeNull();
+    expect(screen.queryByText("Opus 5.5")).toBeNull();
     expect(document.querySelectorAll('[data-model-tag="builtin"]')).toHaveLength(0);
-    expect(document.querySelectorAll('[data-model-tag="cli"]')).toHaveLength(4);
   });
 
   it("tells a harvest that ran and failed apart from one that never ran", async () => {
@@ -1143,7 +1129,7 @@ describe("MachineSettingsPage - providers", () => {
     // this page displays the row under. Read off the closed trigger, which is where a Radix select
     // renders the chosen row -- and the id is in that text, so this still fails if the control
     // lands on a different spelling.
-    expect(picker.textContent).toBe("Sonnet 5 \u2014 sonnet");
+    expect(picker.textContent).toBe("Sonnet \u2014 sonnet");
 
     await pickOption(userEvent.setup(), picker, /claude-opus-5\[1m]/);
     await waitFor(() =>
@@ -1185,18 +1171,17 @@ describe("MachineSettingsPage - providers", () => {
    * the third matched no option — so the page reported a perfectly serviceable id as "not offered
    * here any more", which is the opposite of true.
    */
-  it("recognises a default stored under any spelling the machine advertised", async () => {
+  it("recognises a default stored under the 1M spelling the machine advertised", async () => {
     const controller = withProviders({
       readMachineProviders: vi.fn(async () =>
-        snapshot({ modelDefaults: [{ vendor: "claude", modelId: "claude-sonnet-5" }] }),
+        snapshot({ modelDefaults: [{ vendor: "claude", modelId: "claude-opus-5[1m]" }] }),
       ),
     });
     renderProviders(seed(), controller);
     const picker = await screen.findByLabelText("the model Claude starts with on this machine");
-    expect(screen.queryByText("claude-sonnet-5 (not offered here any more)")).toBeNull();
-    // The stored spelling *and* the row it belongs to, in one assertion now that the trigger shows
-    // the chosen row's own text: it is the Sonnet row wearing that spelling, not a nameless extra.
-    expect(picker.textContent).toBe("Sonnet 5 — claude-sonnet-5");
+    expect(screen.queryByText("claude-opus-5[1m] (not offered here any more)")).toBeNull();
+    // The stored spelling *and* the row it belongs to: the Opus 5 row wearing that spelling.
+    expect(picker.textContent).toBe("Opus 5 (1M) — claude-opus-5[1m]");
   });
 
   /**
@@ -1340,11 +1325,11 @@ describe("MachineSettingsPage - providers", () => {
   it("says so rather than re-adding an id that is already listed, in any of the three groups", async () => {
     const controller = withProviders();
     renderProviders(seed(), controller);
-    // A *floor* id, which is the group a duplicate check written against the vendor list alone would
-    // miss: the daemon would drop it, so the add would look like a change that silently did nothing.
-    await userEvent.type(await screen.findByLabelText("add a Claude model id"), "claude-sonnet-5");
+    // An id the CLI already reports: the daemon would drop it, so the add would look like a change
+    // that silently did nothing.
+    await userEvent.type(await screen.findByLabelText("add a Claude model id"), "sonnet");
     await userEvent.click(screen.getByLabelText("add the Claude model id"));
-    expect(await screen.findByText("claude-sonnet-5 is already listed for Claude.")).toBeTruthy();
+    expect(await screen.findByText("sonnet is already listed for Claude.")).toBeTruthy();
     expect(controller.writeMachineModels).not.toHaveBeenCalled();
   });
 
@@ -1430,7 +1415,7 @@ describe("MachineSettingsPage - providers", () => {
     // older than the command answers nothing at all.
     expect(screen.getByText(/A daemon older than this feature does not answer/)).toBeTruthy();
     await userEvent.click(screen.getByText("Try again"));
-    expect(await screen.findByText("Sonnet 5")).toBeTruthy();
+    expect(await screen.findByText("Sonnet")).toBeTruthy();
     expect(readMachineProviders).toHaveBeenCalledTimes(2);
   });
 
