@@ -42,6 +42,8 @@ export interface RoundState {
    * See `Round.closingMessageId`. `undefined` when the round has an answer, which is already shown.
    */
   closingMessageId: string | undefined;
+  /** The round's last message so far, so a tool group can tell it is the latest thing in the round. */
+  lastMessageId?: string | undefined;
 }
 
 /** A message rendered outside any round — everything folded away, nothing to fold. */
@@ -184,6 +186,7 @@ export function RoundBlock({
           running,
           tailMessageId: round.tailMessageId,
           closingMessageId: round.closingMessageId,
+          lastMessageId: round.messageIds[round.messageIds.length - 1],
           details,
         }}
       >

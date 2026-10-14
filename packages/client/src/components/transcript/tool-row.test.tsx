@@ -23,6 +23,17 @@ function mount(events: SessionEventMsg[], extensions?: readonly ToolRowExtension
   return render(extensions ? <ToolRowExtensionsProvider extensions={extensions}>{thread}</ToolRowExtensionsProvider> : thread);
 }
 
+/**
+ * Open every finished group of tool calls. A group folds once its calls are done, so a case about the
+ * rows inside one opens it first, as a reader would.
+ */
+function openRuns<T extends { container: HTMLElement }>(mounted: T): T {
+  for (const run of mounted.container.querySelectorAll<HTMLButtonElement>("[data-tool-run] > button[aria-expanded='false']")) {
+    fireEvent.click(run);
+  }
+  return mounted;
+}
+
 function bash(seq: number, id: string, command: string): SessionEventMsg {
   return evt(seq, "tool_call", { toolCallId: id, name: "Bash", input: { command } });
 }
@@ -87,7 +98,7 @@ describe("a tool row", () => {
       { type: "response_item", payload: { type: "custom_tool_call_output", call_id: "cell", output: cellOutput } },
     ].flatMap((line) => normalizeCodexRollout(JSON.stringify(line)));
     const mountRollout = (cellOutput: string) =>
-      mount(rollout(cellOutput).map((record, index) => evt(index, record.kind, record.data)));
+      openRuns(mount(rollout(cellOutput).map((record, index) => evt(index, record.kind, record.data))));
 
     it("keeps the command and its output when the cell is drawn by its tools", () => {
       // The cell says its command exited, so `drawnExecCells` hides it: the command row is all there is.
@@ -108,6 +119,40 @@ describe("a tool row", () => {
       fireEvent.click(rows[0]!.querySelector("button")!);
       expect(rows[0]!.textContent).toContain("all green");
     });
+  });
+
+  /** The user's rule: a group whose calls have finished is folded to its one summary line. */
+  it("collapses a finished group by default and keeps a running one open", () => {
+    const finished = mount([bash(0, "a", "ls"), result(1, "a", "x"), bash(2, "b", "pwd"), result(3, "b", "y")]);
+    const group = finished.container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    expect(group.textContent).toContain("Ran 2 commands");
+    expect(group.getAttribute("aria-expanded")).toBe("false");
+    finished.unmount();
+
+    const running = mount([bash(0, "a", "ls"), result(1, "a", "x"), bash(2, "b", "sleep 9")]);
+    expect(running.container.querySelector("[data-tool-run] > button")!.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  /**
+   * In a running round, the latest group stays open between two calls of one burst — else it would
+   * fold the moment one call finished and reopen as the next streamed in. It folds once something
+   * follows it: the agent's next words, here.
+   */
+  it("keeps a running round's latest group open between calls, and folds it once the agent moves on", () => {
+    const calls = [bash(0, "a", "ls"), result(1, "a", "x"), bash(2, "b", "pwd"), result(3, "b", "y")];
+    const view = (events: SessionEventMsg[]) => (
+      <TranscriptRuntimeProvider events={events} sessionId="s-1" logLevel="trace">
+        <TranscriptThread running={true} />
+      </TranscriptRuntimeProvider>
+    );
+    const between = render(view(calls));
+    const group = (root: HTMLElement) => root.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    expect(group(between.container).getAttribute("aria-expanded")).toBe("true");
+    between.unmount();
+
+    const movedOn = render(view([...calls, evt(4, "assistant_text", { text: "Both commands worked." })]));
+    expect(movedOn.container.textContent).toContain("Both commands worked.");
+    expect(group(movedOn.container).getAttribute("aria-expanded")).toBe("false");
   });
 
   it("groups a lone parallel batch and puts each ordinary Promise result in its own card", () => {
@@ -138,10 +183,10 @@ describe("a tool row", () => {
   });
   it("gives every contained operation its own row without hiding the third operation", () => {
     const script = 'await tools.exec_command({cmd: "pnpm test"}); await tools.exec_command({cmd: "pnpm lint"}); await tools.write_stdin({session_id: 1, chars: ""});';
-    const { container } = mount([
+    const { container } = openRuns(mount([
       evt(0, "tool_call", { toolCallId: "batch", name: "exec", input: { input: script } }),
       result(1, "batch", "finished"),
-    ]);
+    ]));
     const batch = container.querySelector("[data-codex-batch]")!;
     const lines = batch.querySelectorAll("[data-tool-activity-row]");
     expect(lines).toHaveLength(3);
@@ -163,10 +208,10 @@ describe("a tool row", () => {
       type: "custom_tool_call", call_id: "codex-raw", name: "exec", input: script,
     } }));
     expect(events[0]?.data).toMatchObject({ input: { input: script } });
-    const { container } = mount([
+    const { container } = openRuns(mount([
       ...events.map((event, index) => evt(index, event.kind, event.data)),
       result(events.length, "codex-raw", "Patch and tests passed."),
-    ]);
+    ]));
     expect(header(container, "exec").title).toBe("Edited src/a.ts");
     fireEvent.click(header(container, "exec"));
     expect(container.querySelector("[data-tool-card]")?.textContent).toContain(script);
@@ -174,10 +219,10 @@ describe("a tool row", () => {
   });
   it("shows mixed Codex exec activities and preserves the original script and result", () => {
     const script = 'await tools.apply_patch("*** Update File: src/a.ts");\ntext(await tools.exec_command({cmd: "pnpm test"}));';
-    const { container } = mount([
+    const { container } = openRuns(mount([
       evt(0, "tool_call", { toolCallId: "wrapped", name: "exec", input: script }),
       result(1, "wrapped", "patch applied; tests passed"),
-    ]);
+    ]));
     const button = header(container, "exec");
     expect(button.title).toBe("Edited src/a.ts");
     expect(button.textContent).not.toContain("Used exec");

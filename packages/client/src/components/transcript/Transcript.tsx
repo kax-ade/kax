@@ -650,7 +650,7 @@ function AssistantMessage() {
   const tr = useT();
   const id = useAuiState(selectMessageId);
   const content = useAuiState(selectMessageContent);
-  const { expanded, tailMessageId, closingMessageId, details } = useRoundState();
+  const { expanded, tailMessageId, closingMessageId, lastMessageId, details } = useRoundState();
   const { sessionId } = useContext(WindowContext);
 
   /*
@@ -703,9 +703,8 @@ function AssistantMessage() {
               sessionId={sessionId}
               summary={summarizeRun(slot.indices.map((index) => content[index]))}
               {...runLabel(slot.thoughts.map((index) => content[index]))}
-              // Shown *and* open: a closing run drawn collapsed would answer "what was it doing" with
-              // a row that has to be clicked, which is the state this exists to get out of.
-              openByDefault={closing}
+              // The round's latest group: its message is the round's last, and nothing follows it in it.
+              latest={position === lastSlot && id === lastMessageId}
             >
               {/* The calls and the thinking between them, in the order they happened: the header shows
                   the latest thought on one line, and opening the run shows every one in full. */}
