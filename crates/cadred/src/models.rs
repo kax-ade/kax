@@ -106,6 +106,7 @@ impl ModelsStore {
                     origin: None,
                     efforts: None,
                     default_effort: None,
+                    resolved_model: None,
                 });
             }
         }
@@ -374,6 +375,7 @@ fn endpoint_models(vendor: Vendor, found: &crate::discovery::Discovered) -> Vec<
             origin: Some(cadre_protocol::generated::ModelOrigin::Endpoint),
             efforts: None,
             default_effort: None,
+            resolved_model: None,
         });
     }
     out
@@ -1495,6 +1497,7 @@ mod tests {
             origin: None,
             efforts: None,
             default_effort: None,
+            resolved_model: None,
         }
     }
 
@@ -2260,6 +2263,7 @@ mod tests {
             origin: None,
             efforts: None,
             default_effort: None,
+            resolved_model: None,
         };
 
         // Nothing configured: the vendor's own sentence stands rather than being replaced by a guess.
@@ -2286,6 +2290,7 @@ mod tests {
                     origin: None,
                     efforts: None,
                     default_effort: None,
+                    resolved_model: None,
                 },
             ],
         );
@@ -3349,6 +3354,7 @@ mod tests {
                     origin: None,
                     efforts: None,
                     default_effort: None,
+                    resolved_model: None,
                 },
                 MachineModel {
                     vendor: Vendor::Claude,
@@ -3359,6 +3365,7 @@ mod tests {
                     origin: None,
                     efforts: None,
                     default_effort: None,
+                    resolved_model: None,
                 },
             ],
         );
@@ -3445,6 +3452,7 @@ mod tests {
                     origin: None,
                     efforts: None,
                     default_effort: None,
+                    resolved_model: None,
                 }],
             );
             Some(ModelHarvestOutcome::Ok)

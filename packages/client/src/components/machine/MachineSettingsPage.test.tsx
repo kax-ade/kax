@@ -196,7 +196,7 @@ function model(over: Partial<MachineModel> & Pick<MachineModel, "vendor" | "id">
  * grouping rule is that these two lists cannot be de-duplicated against each other.
  *
  * `claude 2.1.218` harvests CLI aliases (`default`, `sonnet`, `claude-opus-5[1m]`); `BUILTIN_MODELS`
- * holds API-form ids (`claude-sonnet-5`, `claude-opus-4-8`). A fixture made of invented ids would
+ * holds API-form ids (`claude-sonnet-5`, `claude-opus-5-5`). A fixture made of invented ids would
  * make a blind union look fine, which is exactly the bug being fenced.
  */
 const MODELS: MachineModel[] = [
@@ -205,7 +205,7 @@ const MODELS: MachineModel[] = [
   model({ vendor: "claude", id: "claude-opus-5[1m]", label: "Opus 5 (1M)" }),
   // Merged in by the daemon's floor, because claude's last harvest did not succeed.
   model({ vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5" }),
-  model({ vendor: "claude", id: "claude-opus-4-8", label: "Opus 4.8" }),
+  model({ vendor: "claude", id: "claude-opus-5-5", label: "Opus 5.5" }),
   model({ vendor: "claude", id: "claude-next-preview", source: "custom" }),
   model({ vendor: "gemini", id: "gemini-3.7-flash", label: "Gemini 3.7 Flash" }),
   model({ vendor: "gemini", id: "gemini-3-pro", source: "custom" }),

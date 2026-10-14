@@ -2139,6 +2139,7 @@ mod tests {
                 origin: None,
                 efforts: None,
                 default_effort: None,
+                resolved_model: None,
             }]));
         let adapter = FakeAdapter::new(FakeAdapterOptions {
             id: "claude".to_string(),
@@ -2200,7 +2201,7 @@ mod tests {
         );
 
         // And it still *fills*: an id neither source named comes from the table.
-        assert_eq!(by_id("claude-opus-4-8").len(), 1, "{:?}", advertised.models);
+        assert_eq!(by_id("claude-opus-5-5").len(), 1, "{:?}", advertised.models);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { MachineModel, Vendor } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
-import { longContextIdFor, modelIdentity, splitModifier } from "./modelIdentity.js";
+import { longContextIdFor, modelIdentityOf, splitModifier } from "./modelIdentity.js";
 import { modelSourceTagOf, stampsOrigins, type ModelSourceTag } from "./modelSources.js";
 
 /** One entry in a model dropdown. */
@@ -42,6 +42,8 @@ export interface ModelOption {
   efforts?: readonly string[];
   /** The level the vendor uses for it when none is chosen, where the machine says. */
   defaultEffort?: string;
+  /** The complete model this id runs today, as the vendor resolved it. See `modelIdentityOf`. */
+  resolvedModel?: string;
 }
 
 export const DEFAULT_MODEL_OPTION: ModelOption = { id: "default", label: "Default", source: "default" };
@@ -110,6 +112,7 @@ export function modelOptionsFor(models: readonly MachineModel[], vendor: Vendor)
         ...(sourceTag === undefined ? {} : { sourceTag }),
         ...(model.efforts === undefined ? {} : { efforts: model.efforts }),
         ...(model.defaultEffort === undefined ? {} : { defaultEffort: model.defaultEffort }),
+        ...(model.resolvedModel === undefined ? {} : { resolvedModel: model.resolvedModel }),
       };
     });
 }
@@ -132,13 +135,25 @@ export function shownModelOptions(
   if (hidden === undefined || hidden.length === 0) return options;
   const off = new Set(hidden);
   // Compared by identity, as the Models page folds them: the endpoint serving `claude-sonnet-5`
-  // corroborates the CLI's `sonnet`.
-  const identity = (id: string) => (vendor === undefined ? id : modelIdentity(vendor, id).identity);
-  const servedIdentities = new Set((served ?? []).map(identity));
+  // corroborates the CLI's `sonnet`, and the CLI's `opus[1m]` (resolved to `claude-opus-5-5`) is the
+  // endpoint's `claude-opus-5-5`.
+  const identity = (option: { id: string; resolvedModel?: string }) =>
+    vendor === undefined ? option.id : modelIdentityOf(vendor, option).identity;
+  const servedIdentities = new Set((served ?? []).map((id) => identity({ id })));
+  /*
+    The Models page's rule, per model rather than per row: a model shows when **any** source that
+    lists it is shown. So the endpoint's row for a model the CLI also offers stays when Upstream is
+    off — it is still a CLI model — and only a model nothing visible lists is hidden.
+  */
+  const visibleIdentities = new Set(
+    options
+      .filter((option) => option.sourceTag !== undefined && !off.has(option.sourceTag))
+      .map(identity),
+  );
+  if (!off.has("upstream")) for (const id of servedIdentities) visibleIdentities.add(id);
   const shown = options.filter((option) => {
     if (option.source === "default" || option.id === keep || option.sourceTag === undefined) return true;
-    if (!off.has(option.sourceTag)) return true;
-    return !off.has("upstream") && servedIdentities.has(identity(option.id));
+    return visibleIdentities.has(identity(option));
   });
   return shown.length === options.length ? options : shown;
 }

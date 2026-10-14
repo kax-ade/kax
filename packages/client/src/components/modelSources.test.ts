@@ -20,6 +20,21 @@ describe("the Models list's Show filter in a model menu", () => {
     expect(ids(shownModelOptions(options, ["upstream"], undefined))).toEqual(["default", "sonnet", "mine"]);
   });
 
+  it("keeps an endpoint model the CLI also offers when Upstream is switched off", () => {
+    // The CLI says its `opus[1m]` runs `claude-opus-7` — a model CADRE's alias table has never heard
+    // of — so the endpoint's `claude-opus-7` is still the CLI's model with Upstream off.
+    const both = modelOptionsFor([
+      ...models,
+      { vendor: "claude", id: "opus[1m]", label: "Opus (1M context)", source: "vendor", origin: "cli", resolvedModel: "claude-opus-7[1m]" },
+      { vendor: "claude", id: "claude-opus-7", label: "claude-opus-7", source: "vendor", origin: "endpoint" },
+    ], "claude");
+    const shown = ids(shownModelOptions(both, ["upstream"], undefined, [], "claude"));
+    expect(shown).toContain("claude-opus-7");
+    expect(shown).toContain("opus[1m]");
+    // An endpoint-only model is still hidden.
+    expect(shown).not.toContain("claude-fable-5-1");
+  });
+
   it("keeps the model already chosen, even from a hidden source", () => {
     expect(ids(shownModelOptions(options, ["upstream"], "claude-fable-5-1"))).toContain("claude-fable-5-1");
   });

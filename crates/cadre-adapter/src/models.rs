@@ -139,6 +139,15 @@ pub fn claude_models_from_initialize(response: &Value) -> Vec<MachineModel> {
                 effort_words(entry.get("supportedEffortLevels"), |level| Some(level))
             },
             default_effort: None,
+            // What the alias runs today, in the CLI's own words — `opus[1m]` is
+            // `claude-opus-5-5[1m]` on one release and something else on the next. `default` is
+            // left without one: its target is the user's setting, and grouping it with that model
+            // would fold the "use whatever I configured" row into a specific model's.
+            resolved_model: entry
+                .get("resolvedModel")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && *s != id && id != "default" && is_wire_safe(s))
+                .map(str::to_string),
         });
         if out.len() == MAX_MODELS_PER_VENDOR {
             break;
@@ -232,6 +241,7 @@ pub fn codex_models_from_list(result: &Value) -> Vec<MachineModel> {
                 option.get("reasoningEffort")
             }),
             default_effort: entry.get("defaultReasoningEffort").and_then(effort_word),
+            resolved_model: None,
         });
         if out.len() == MAX_MODELS_PER_VENDOR {
             break;
@@ -683,6 +693,23 @@ mod tests {
     }
 
     #[test]
+    fn claude_reports_what_each_alias_resolves_to_except_default() {
+        let models = claude_models_from_initialize(&json!({ "models": [
+            { "value": "default", "resolvedModel": "claude-opus-5-5[1m]" },
+            { "value": "opus[1m]", "resolvedModel": "claude-opus-5-5[1m]" },
+            { "value": "claude-fable-5-1", "resolvedModel": "claude-fable-5-1" },
+            { "value": "sonnet" },
+        ] }));
+        let resolved: Vec<Option<&str>> =
+            models.iter().map(|m| m.resolved_model.as_deref()).collect();
+        // `default` is a setting, not a model; an id that resolves to itself says nothing new.
+        assert_eq!(
+            resolved,
+            vec![None, Some("claude-opus-5-5[1m]"), None, None]
+        );
+    }
+
+    #[test]
     fn each_vendors_effort_levels_are_read_and_a_bad_one_is_dropped() {
         let claude = claude_models_from_initialize(&json!({ "models": [
             { "value": "opus", "supportsEffort": true,
@@ -733,6 +760,7 @@ mod tests {
             origin: Some(ModelOrigin::Cli),
             efforts: None,
             default_effort: None,
+            resolved_model: None,
         }
     }
 

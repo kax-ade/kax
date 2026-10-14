@@ -152,6 +152,20 @@ export function modelIdentity(vendor: Vendor, id: string): ModelIdParts & { iden
 }
 
 /**
+ * {@link modelIdentity} for an advertised row, **grouped by what the vendor says it runs** when it
+ * says (`MachineModel.resolvedModel`): claude reports that `opus[1m]` is `claude-opus-5-5[1m]` today,
+ * and that is the model an endpoint lists — where the alias table only knows what `opus` meant when
+ * it was written. A snapshot date (`claude-haiku-4-5-20251001`) is dropped, because endpoints list
+ * the undated id. Everything but the grouping key is still read off the advertised id.
+ */
+export function modelIdentityOf(vendor: Vendor, model: { id: string; resolvedModel?: string }): ModelIdParts & { identity: string } {
+  const own = modelIdentity(vendor, model.id);
+  if (model.resolvedModel === undefined || model.id === DEFAULT_MODEL_ID) return own;
+  const resolved = splitModifier(model.resolvedModel).base.replace(/-\d{8}$/, "");
+  return { ...own, identity: resolved };
+}
+
+/**
  * What a row may truthfully call one advertised model id, given what an endpoint has said.
  *
  * Nothing here is a validity claim in either direction, and it deliberately reads as a report about
