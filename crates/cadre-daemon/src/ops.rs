@@ -88,13 +88,25 @@ fn mark_handover_attempt(
 /// nowhere else to start it. The OS reports that as a bare "No such file or directory (os error
 /// 2)", with nothing to say *which* file, and that is what people read when they typed into such a
 /// conversation. Checked only after the launch failed, so a launch that works never touches disk.
+///
+/// Only a path that is **not there at all** is blamed: a file in its place, or a permission error
+/// reading it, is a different problem with a different fix, so those keep the original error. And
+/// the original error is kept after the diagnosis rather than replaced, because the folder is the
+/// first thing in the way, not necessarily the only one.
 pub(crate) fn launch_failure_message(error: &str, cwd: &str) -> String {
-    if cwd.is_empty() || std::path::Path::new(cwd).is_dir() {
+    if cwd.is_empty() {
+        return error.to_string();
+    }
+    let missing = matches!(
+        std::fs::metadata(cwd),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    );
+    if !missing {
         return error.to_string();
     }
     format!(
         "the folder this conversation runs in, {cwd}, no longer exists, so it cannot be \
-         started; restore that folder to continue it"
+         started; restore that folder to continue it ({error})"
     )
 }
 
@@ -143,7 +155,7 @@ pub(crate) fn refused_cwd(
 
 #[cfg(test)]
 mod refused_cwd_tests {
-    use super::refused_cwd;
+    use super::{launch_failure_message, refused_cwd};
     use std::path::PathBuf;
 
     fn state() -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -190,6 +202,36 @@ mod refused_cwd_tests {
     #[test]
     fn an_empty_list_refuses_nothing() {
         assert!(refused_cwd(&[], &[], "/home/me/.cadre").is_none());
+    }
+
+    /// A launch failure blames the folder only when the folder is truly gone, and keeps the
+    /// original error either way.
+    #[test]
+    fn a_launch_failure_blames_only_a_folder_that_is_not_there() {
+        let base = std::env::temp_dir().join(format!("cadre-launch-msg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        let gone = base.join("gone");
+
+        // There and a directory: untouched.
+        assert_eq!(
+            launch_failure_message("boom", &base.to_string_lossy()),
+            "boom"
+        );
+        // A file where the folder should be is not "deleted": a different fix, so the original error.
+        assert_eq!(
+            launch_failure_message("boom", &file.to_string_lossy()),
+            "boom"
+        );
+        // No cwd at all: nothing to blame.
+        assert_eq!(launch_failure_message("boom", ""), "boom");
+        // Truly gone: named, with the original error kept, since it may be a second problem.
+        let said = launch_failure_message("claude: unknown option", &gone.to_string_lossy());
+        assert!(said.contains("no longer exists"), "{said}");
+        assert!(said.ends_with("(claude: unknown option)"), "{said}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

@@ -1353,8 +1353,10 @@ async fn an_awakening_whose_folder_is_gone_names_the_folder() {
         "the folder is named: {text}"
     );
     assert!(
-        !text.contains("os error 2"),
-        "and the bare OS error is not what is shown: {text}"
+        text.contains(
+            "restore that folder to continue it (No such file or directory (os error 2))"
+        ),
+        "with the original error kept after the diagnosis, not in place of it: {text}"
     );
     assert!(
         text.contains("could not be resumed, so your message was not delivered"),
