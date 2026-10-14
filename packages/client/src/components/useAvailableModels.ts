@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { MachineModel, Vendor } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
-import { modelIdentityOf } from "./modelIdentity.js";
+import { LONG_CONTEXT_SUFFIX, modelIdentityOf, splitModifier } from "./modelIdentity.js";
 import { modelSourceTagOf, stampsOrigins, type ModelSourceTag } from "./modelSources.js";
 
 /** One entry in a model dropdown. */
@@ -46,6 +46,20 @@ export interface ModelOption {
   resolvedModel?: string;
 }
 
+/** A CLI's name for a model without its 1M variant's suffix: "Opus (1M context)" is "Opus". */
+export function modelName(label: string): string {
+  return label.replace(/\s*\(1M context\)\s*$/i, "") || label;
+}
+
+/**
+ * The row an id belongs to: the row itself, or the row whose 1M variant it is. What a session runs
+ * (`sonnet[1m]`) and what a draft stored are both looked up this way.
+ */
+export function modelOptionFor<T extends { id: string; longContextId?: string }>(options: readonly T[], id: string | undefined): T | undefined {
+  if (id === undefined) return undefined;
+  return options.find((option) => option.id === id) ?? options.find((option) => option.longContextId === id);
+}
+
 export const DEFAULT_MODEL_OPTION: ModelOption = { id: "default", label: "Default", source: "default" };
 
 /**
@@ -86,18 +100,29 @@ const NONE: readonly ModelOption[] = Object.freeze([]);
 export function modelOptionsFor(models: readonly MachineModel[], vendor: Vendor): ModelOption[] {
   const forVendor = models.filter((model) => model.vendor === vendor);
   const stamped = stampsOrigins(models, vendor);
+  const advertised = new Set(forVendor.map((model) => model.id));
   /*
-    **Every entry the CLI listed is its own row**, `[1m]` ones included: the CLI offers "Sonnet 5 (1M
-    context)" as a model of its own, so the menu does too. There is no separate 1M switch — it used
-    to fold a `[1m]` sibling onto its plain row and decide by a hard-coded version rule which models
-    were natively 1M, which made the switch come and go from one model to the next.
+    **One row per model; 1M is a switch on it, decided only by what the CLI listed.** No version rule
+    and no table: a model whose CLI lists both `sonnet` and `sonnet[1m]` is one row with a working 1M
+    switch (`longContextId`); one listed only as `opus[1m]` is one row that is always 1M
+    (`longContextOnly`); one with no `[1m]` entry has no switch.
   */
   return forVendor
+    .filter((model) => {
+      const parts = splitModifier(model.id);
+      return !parts.longContext || !advertised.has(parts.base);
+    })
     .map((model) => {
       const sourceTag = modelSourceTagOf(model, stamped);
+      const { base, longContext } = splitModifier(model.id);
+      const sibling = `${model.id}${LONG_CONTEXT_SUFFIX}`;
+      const longContextId = longContext ? model.id : advertised.has(sibling) ? sibling : undefined;
       return {
         id: model.id,
-        label: model.label,
+        // The model's name, not its 1M variant's: the switch says 1M. `base` keeps a custom id whole.
+        label: longContext && model.label === model.id ? base : modelName(model.label),
+        ...(longContextId === undefined ? {} : { longContextId }),
+        ...(longContext ? { longContextOnly: true as const } : {}),
         source:
           model.id === DEFAULT_MODEL_OPTION.id
             ? ("default" as const)

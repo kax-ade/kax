@@ -948,6 +948,102 @@ async fn reports_the_conversation_as_errored_when_the_new_binding_will_not_start
     h.manager.stop_all().await;
 }
 
+/// **A failed rebind does not reset the conversation's numbering.**
+///
+/// The rebind takes the outgoing session out of the map before it knows the new binding will
+/// start. When the start fails, the cleanup finds neither a session nor a mirror, so where the
+/// stream had got to lived only in a local - and the next registration under that id (discovery
+/// adopting the transcript again) began at 0, under seqs a client already holds and drops.
+#[tokio::test]
+async fn a_failed_rebind_keeps_the_ids_numbering_for_the_next_registration() {
+    let h = spawn_default().await;
+    let session = h.adapter.sessions().pop().expect("the spawned session");
+    for line in ["one", "two", "three"] {
+        session.queue().push(NormalizedEvent::new(
+            EventKind::AssistantText,
+            json!({ "text": line }),
+        ));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let reached = h
+        .out
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            cadre_protocol::generated::DaemonEvent::SessionEvent(s) if s.session_id == "s-1" => {
+                Some(s.seq)
+            }
+            _ => None,
+        })
+        .max()
+        .expect("the session streamed");
+    h.adapter.set_start_error(Some("no such model"));
+    h.manager.handle(to_proxy(), &h.ctx).await;
+    assert_eq!(h.manager.list_session_summaries(), Vec::new(), "retired");
+    h.adapter.set_start_error(None);
+    h.out.clear();
+
+    // Discovery adopts the transcript again, and somebody opens it.
+    let adapter = h.adapter.clone();
+    h.manager.register_deferred_mirror(
+        "s-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        Arc::new(move |_offset| {
+            let adapter = adapter.clone();
+            Box::pin(async move {
+                cadre_daemon::AgentAdapter::start(
+                    adapter.as_ref(),
+                    cadre_daemon::SpawnOptions::default(),
+                )
+                .await
+            })
+        }),
+        None,
+        None,
+        None,
+        None,
+        None,
+        cadre_protocol::generated::SessionStatus::Running,
+    );
+    h.manager
+        .handle(
+            ClientCommand::SessionAttach(SessionAttach {
+                r#type: SessionAttach::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                from_seq: 0,
+            }),
+            &h.ctx,
+        )
+        .await;
+    let tailer = h.adapter.sessions().pop().expect("the mirror's tailer");
+    tailer.queue().push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "four" }),
+    ));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let after: Vec<i64> = h
+        .out
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            cadre_protocol::generated::DaemonEvent::SessionEvent(s)
+                if s.session_id == "s-1" && s.seq >= 0 =>
+            {
+                Some(s.seq)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!after.is_empty(), "the re-adopted mirror streamed nothing");
+    assert!(
+        after.iter().all(|seq| *seq > reached),
+        "the re-adopted conversation reused seqs (reached {reached}, then emitted {after:?})"
+    );
+    h.manager.stop_all().await;
+}
+
 // -------------------------------------------------------------------- rebind rules
 
 #[tokio::test]

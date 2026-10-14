@@ -207,7 +207,8 @@ export function resolveRunIn(runIn: string | undefined, worktrees: readonly Work
  * only when the list actually offers it.
  */
 export function resolveModel(model: string | undefined, models: readonly { id: string }[]): string | undefined {
-  if (model !== undefined && models.some((option) => option.id === model)) return model;
+  // A row's 1M variant is that row at 1M, so a draft that stored `sonnet[1m]` keeps it.
+  if (model !== undefined && models.some((option) => option.id === model || (option as { longContextId?: string }).longContextId === model)) return model;
   return models.some((option) => option.id === DEFAULT_MODEL_ID) ? DEFAULT_MODEL_ID : undefined;
 }
 
