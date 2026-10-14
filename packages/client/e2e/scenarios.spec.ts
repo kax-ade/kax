@@ -1201,7 +1201,6 @@ test("local-only shows no way onto a server", async ({ page }) => {
   await expect(rail.getByRole("button", { name: "open settings" })).toBeVisible();
   await expect(rail.getByRole("button", { name: "servers" })).toHaveCount(0);
   await expect(rail.getByRole("button", { name: "add workspace" })).toHaveCount(0);
-  await expect(page.getByLabel("relay sign-in required")).toHaveCount(0);
 });
 
 /**

@@ -152,10 +152,15 @@ export function AppShell() {
     switch was just turned off, or something navigated there - a notification, say. The window goes
     home to this machine rather than staying on a place the rail no longer shows a way back from.
   */
+  const returningHome = useRef(false);
   useEffect(() => {
-    if (remoteFeatures || activeContextKind !== "relay") return;
+    // One at a time: the context stays `relay` until the switch has torn it down, so flicking the
+    // experiment off, on and off again inside that window would otherwise dispatch a second one.
+    if (remoteFeatures || activeContextKind !== "relay" || returningHome.current) return;
+    returningHome.current = true;
     controller.switchContext({ contextId: "local" })
-      .catch((error: unknown) => { reportWorkbenchProblem("Could not return to this machine", error); });
+      .catch((error: unknown) => { reportWorkbenchProblem("Could not return to this machine", error); })
+      .finally(() => { returningHome.current = false; });
   }, [remoteFeatures, activeContextKind, controller]);
   /**
    * A start is in flight, so the window says so rather than reporting a failure (design 2026-09-06

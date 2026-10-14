@@ -10,7 +10,7 @@ import { buildChatListModel, type DiscoveredFolder } from "../session-list.js";
 import { useAutomatedFilter } from "../use-automated-filter.js";
 import { Button } from "../ui/button.js";
 import { cn } from "../../lib/utils.js";
-import { useRemoteFeatures } from "../use-remote-features.js";
+import { useMachineMayBeShared } from "../use-remote-features.js";
 
 /**
  * The two project actions a start page offers when nothing is open (#944): **Create project**, in
@@ -143,12 +143,12 @@ export function ImportStatus({ importer, className }: { importer: LocalImport; c
 export function ImportLocalSessions({ importer, variant = "outline", announce = true }: { importer: LocalImport; variant?: "default" | "outline"; announce?: boolean }) {
   const t = useT();
   const { folders, busy, result, run } = importer;
-  const remote = useRemoteFeatures();
+  const shared = useMachineMayBeShared();
   const done = result !== undefined && result.added.length > 0 ? t("workspace.home.importDone", { count: result.added.length }) : "";
   return (
     <section data-testid="start-import-local" className="flex flex-col items-start gap-2">
       <h3 className="text-sm font-medium">{t("workspace.home.importTitle")}</h3>
-      <p className="max-w-prose text-xs text-muted-foreground">{t("workspace.home.importLead")}{remote ? ` ${t("workspace.home.importShared")}` : ""}</p>
+      <p className="max-w-prose text-xs text-muted-foreground">{t("workspace.home.importLead")}{shared ? ` ${t("workspace.home.importShared")}` : ""}</p>
       {folders.length === 0 && !busy ? (
         <p className="text-xs text-muted-foreground">{t("workspace.home.importNone")}</p>
       ) : (

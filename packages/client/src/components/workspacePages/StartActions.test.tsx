@@ -8,9 +8,10 @@ import { SessionImport } from "../setup/SessionImport.js";
 
 const importer: LocalImport = { folders: [], busy: false, result: undefined, run: async () => {} };
 
-function renderWith(node: React.ReactNode, remote: boolean) {
+function renderWith(node: React.ReactNode, remote: boolean, enrolled = false) {
   const store = createSessionStore();
   store.setState({ remoteFeaturesExperiment: remote });
+  if (enrolled) store.getState().setDaemonBindings([{ relayUrl: "wss://relay.test", machineId: "m-1" }]);
   render(<AppProvider value={{ store, controller: {} as unknown as Controller }}>{node}</AppProvider>);
 }
 
@@ -25,6 +26,15 @@ describe("the import's sharing sentence", () => {
     renderWith(<ImportLocalSessions importer={importer} />, false);
     expect(screen.getByText(/Adds a project for each folder/)).toBeDefined();
     expect(screen.queryByText(/shared with a workspace/)).toBeNull();
+  });
+
+  /**
+   * Switching the experiment off does not undo an enrolment made before it: the engine still holds a
+   * relay binding, a share made then still stands, and the warning has to keep saying so.
+   */
+  it("is still said while remote workspaces are off on a machine already enrolled with a relay", () => {
+    renderWith(<ImportLocalSessions importer={importer} />, false, true);
+    expect(screen.getByText(/shared with a workspace/)).toBeDefined();
   });
 
   it("is said on the home page's import while remote workspaces are on", () => {

@@ -43,6 +43,27 @@ it("returns to this machine when remote workspaces are switched off on a server"
   expect(store.getState().active.contextId).toBe("local");
 });
 
+/**
+ * The context is still `relay` until the switch has torn it down, so flicking the experiment off, on
+ * and off again in that window must not send a second switch after the first.
+ */
+it("sends one return home however often the switch flickers while it is under way", async () => {
+  const { store, controller } = onServer();
+  let finish!: () => void;
+  const switchContext = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+  (controller as unknown as { switchContext: typeof switchContext }).switchContext = switchContext;
+  render(<PlatformProvider value={DESKTOP}><AppProvider value={{ store, controller }}><App /></AppProvider></PlatformProvider>);
+
+  act(() => store.getState().setRemoteFeaturesExperiment(false));
+  await waitFor(() => expect(switchContext).toHaveBeenCalledTimes(1));
+  act(() => store.getState().setRemoteFeaturesExperiment(true));
+  act(() => store.getState().setRemoteFeaturesExperiment(false));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+
+  expect(switchContext).toHaveBeenCalledTimes(1);
+  await act(async () => { store.getState().setActiveScope({ contextId: "local" }); finish(); });
+});
+
 /** The web build has no local daemon to go home to, and remote is all it is: the switch is moot. */
 it("stays on the server on the web whatever the switch says", async () => {
   const { store, switchContext, controller } = onServer();
