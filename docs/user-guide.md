@@ -142,14 +142,15 @@ navigation rail.
 ### Updating Claude or Codex
 
 Open **Settings > This machine > Agents**, choose Claude or Codex, and press **Update Claude** or
-**Update Codex** beside **Executable / CLI**. Before anything changes, a window shows the command
-CADRE will run (`claude update` or `codex update`, using the executable the page shows) and lists
-every Claude or Codex process running on the machine, with its process ID and path. That includes
+**Update Codex** beside the recommended CLI version, above the version warning. Before anything
+changes, a window shows the command CADRE will run (`claude update` or `codex update`, using the
+executable the page shows) and lists every Claude or Codex process running on the machine, one per
+line: its version, the folder it is working in, and its process ID. That includes
 ones CADRE did not start, such as a session in a terminal or an editor. Press **Close and update**
 to go ahead, or **Cancel** to leave everything running.
 
-CADRE then stops its own chats with that agent, closes every listed process, runs the update, and
-shows the update's own output. Unsaved work in those sessions is lost; each chat can be resumed
+CADRE then stops its own chats with that agent, closes every listed process and runs the update.
+The window stays open and shows the update command's output as it runs, then what was closed. Unsaved work in those sessions is lost; each chat can be resumed
 afterwards. Only the machine's owner can update its agents; for a remote machine, use its
 **Providers** settings. Gemini has no update command, so its button opens the install page.
 

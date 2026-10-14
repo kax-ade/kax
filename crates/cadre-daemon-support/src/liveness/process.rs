@@ -294,6 +294,17 @@ pub fn running_executables() -> Vec<(i64, String)> {
         .collect()
 }
 
+/// The working directory `pid` is running in, or `None` when the OS will not say: another user's
+/// process, one that has gone, or Windows, where it lives in the target's own memory (its PEB) and
+/// reading it means opening that process for `PROCESS_VM_READ` -- more than a display line is worth.
+#[must_use]
+pub fn cwd_of(pid: i64) -> Option<String> {
+    if pid <= 0 {
+        return None;
+    }
+    platform::cwd_of(pid)
+}
+
 /// The executable the OS names for `pid` right now, or `None` when it will not say.
 #[must_use]
 pub fn executable_of(pid: i64) -> Option<String> {
@@ -421,6 +432,10 @@ mod platform {
             }
             capacity *= 4;
         }
+    }
+
+    pub(super) fn cwd_of(_pid: i64) -> Option<String> {
+        None
     }
 
     /// An exited process whose object is still referenced -- by a parent or an editor holding its
@@ -661,6 +676,47 @@ mod platform {
         let rest = &stat[stat.rfind(')')? + 1..];
         // `rest` starts at field 3 (state), so `starttime`, field 22, is the 20th of it.
         rest.split_whitespace().nth(19).map(str::to_owned)
+    }
+
+    /// The `/proc/<pid>/cwd` link.
+    #[cfg(target_os = "linux")]
+    pub(super) fn cwd_of(pid: i64) -> Option<String> {
+        let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+        Some(path.to_string_lossy().into_owned())
+    }
+
+    /// `pvi_cdir` from `proc_pidinfo(PROC_PIDVNODEPATHINFO)`.
+    #[cfg(target_os = "macos")]
+    pub(super) fn cwd_of(pid: i64) -> Option<String> {
+        let pid = libc::pid_t::try_from(pid).ok()?;
+        // SAFETY: zeroed is a valid `proc_vnodepathinfo` (integers and byte arrays); the call writes
+        // at most `size` bytes into it and returns how many it wrote.
+        unsafe {
+            let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+            let written = libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                (&raw mut info).cast(),
+                size,
+            );
+            if written != size {
+                return None;
+            }
+            // `vip_path` is a NUL-terminated `[c_char; MAXPATHLEN]`, which libc spells as 32x32.
+            let bytes: &[u8] = std::slice::from_raw_parts(
+                info.pvi_cdir.vip_path.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(&info.pvi_cdir.vip_path),
+            );
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            (end > 0).then(|| String::from_utf8_lossy(&bytes[..end]).into_owned())
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn cwd_of(_pid: i64) -> Option<String> {
+        None
     }
 
     /// `pbi_start_tvsec`.`pbi_start_tvusec` from `proc_pidinfo`.
@@ -925,6 +981,24 @@ mod tests {
             theirs.is_some_and(|t| t != first),
             "a different process, a different token"
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_child_reports_the_directory_it_was_started_in() {
+        let dir = std::env::temp_dir().join(format!("cadre-cwd-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .current_dir(&dir)
+            .spawn()
+            .expect("spawn");
+        let cwd = super::cwd_of(i64::from(child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
+        let want = std::fs::canonicalize(&dir).expect("canonical");
+        let _ = std::fs::remove_dir(&dir);
+        assert_eq!(cwd.map(std::path::PathBuf::from), Some(want));
     }
 
     #[test]

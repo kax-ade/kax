@@ -42,13 +42,15 @@ use std::time::Duration;
 
 use cadre_daemon::SessionManager;
 use cadre_protocol::generated::{
-    DaemonEvent, MachineProviderCliPlan, MachineProviderCliPlanCmd, MachineProviderCliUpdateCmd,
-    MachineProviderCliUpdated, ProviderCliProcess, Vendor,
+    DaemonEvent, MachineProviderCliOutput, MachineProviderCliPlan, MachineProviderCliPlanCmd,
+    MachineProviderCliUpdateCmd, MachineProviderCliUpdated, ProviderCliProcess, Vendor,
 };
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 /// How long the vendor's update command may take. It downloads a release, so this is generous.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long the update command's output is still read after the command itself has exited.
+const OUTPUT_DRAIN: Duration = Duration::from_secs(2);
 /// How long processes asked to exit get before they are killed.
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 /// How long a killed process gets to disappear before it is reported as a survivor.
@@ -113,7 +115,15 @@ impl ProviderCliUpdater {
 
     /// `machine.providerCli.update`: stop, end, update -- bound to the confirmed plan. See the
     /// module header for the order and for what the confirmation binds.
-    pub async fn update(&self, cmd: &MachineProviderCliUpdateCmd, may_write: bool) -> DaemonEvent {
+    ///
+    /// `on_output` receives the update command's output as it is written, as
+    /// `machine.providerCli.output` events for the caller to send ahead of the final answer.
+    pub async fn update(
+        &self,
+        cmd: &MachineProviderCliUpdateCmd,
+        may_write: bool,
+        on_output: &(dyn Fn(DaemonEvent) + Send + Sync),
+    ) -> DaemonEvent {
         let request_id = Some(cmd.request_id.clone());
         let refuse = |why: String| crate::models::refusal(&why, request_id.clone(), &*self.now);
         let target = match self.target(cmd.vendor, may_write) {
@@ -144,7 +154,18 @@ impl ProviderCliUpdater {
             .into_iter()
             .partition(|now| cmd.processes.iter().any(|seen| same_process(seen, now)));
         let (ended, survivors) = end_processes(&confirmed).await;
-        match run_update(&target.executable, &target.args, UPDATE_TIMEOUT).await {
+        let forward = |text: String| {
+            on_output(DaemonEvent::MachineProviderCliOutput(
+                MachineProviderCliOutput {
+                    r#type: MachineProviderCliOutput::TYPE.to_string(),
+                    machine_id: cmd.machine_id.clone(),
+                    request_id: cmd.request_id.clone(),
+                    vendor: cmd.vendor,
+                    text,
+                },
+            ));
+        };
+        match run_update(&target.executable, &target.args, UPDATE_TIMEOUT, &forward).await {
             Ok(output) => DaemonEvent::MachineProviderCliUpdated(MachineProviderCliUpdated {
                 r#type: MachineProviderCliUpdated::TYPE.to_string(),
                 machine_id: cmd.machine_id.clone(),
@@ -210,6 +231,7 @@ impl ProviderCliUpdater {
                 pid,
                 executable,
                 start_token: cadre_daemon_support::liveness::start_token(pid),
+                cwd: cadre_daemon_support::liveness::cwd_of(pid),
             })
             .collect();
         found.sort_by_key(|process| process.pid);
@@ -415,11 +437,49 @@ async fn wait_for_exit(
     }
 }
 
-/// Run the update command and return its combined output, or why it failed.
+/// Read `stream` to its end, sending each non-blank line to `tx` as soon as it is complete.
+///
+/// A line ends at `\n` **or** `\r`: an updater redrawing a progress bar in place writes `\r`
+/// and no `\n` until it finishes, so splitting on `\n` alone would show nothing until then. Bytes
+/// are decoded a whole line at a time, so a character split across two reads stays whole. Each
+/// line is sent newline-terminated; a last line with no terminator is sent at the end.
+async fn pump_lines(
+    mut stream: impl AsyncRead + Unpin,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+) -> std::io::Result<()> {
+    let send = |bytes: &[u8]| {
+        let line = String::from_utf8_lossy(bytes);
+        if !line.trim().is_empty() {
+            // A closed receiver means the run already timed out; the rest is moot.
+            let _ = tx.send(format!("{line}\n"));
+        }
+    };
+    let mut pending = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            send(&pending);
+            return Ok(());
+        }
+        pending.extend_from_slice(&chunk[..read]);
+        while let Some(end) = pending.iter().position(|&b| b == b'\n' || b == b'\r') {
+            send(&pending[..end]);
+            pending.drain(..=end);
+        }
+    }
+}
+
+/// Run the update command, handing each line of its output to `on_output` as it is written, and
+/// return the combined output, or why it failed.
+///
+/// Both streams are read line by line ([`pump_lines`]) and forwarded in arrival order, interleaved
+/// as a terminal would show them.
 async fn run_update(
     executable: &str,
     args: &[String],
     deadline: Duration,
+    on_output: &(dyn Fn(String) + Send + Sync),
 ) -> Result<String, String> {
     let mut command = tokio::process::Command::new(executable);
     command
@@ -431,18 +491,50 @@ async fn run_update(
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
     let mut child = command.spawn().map_err(|err| err.to_string())?;
-    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Err("the update command was started without its output pipes".into());
     };
-    let collect = async {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let (a, b) = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
-        a.and(b)?;
-        let status = child.wait().await?;
-        Ok::<_, std::io::Error>((status, out, err))
+    let (lines_tx, mut lines_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // A `JoinSet` aborts what it still holds when dropped: on a timeout, or when the updater left a
+    // helper behind that inherited the pipes and keeps them open, the readers go with the run.
+    let mut pumps = tokio::task::JoinSet::new();
+    pumps.spawn(pump_lines(stdout, lines_tx.clone()));
+    pumps.spawn(pump_lines(stderr, lines_tx));
+    let run = async {
+        let mut all = String::new();
+        let mut take = |line: String| {
+            on_output(line.clone());
+            all.push_str(&line);
+        };
+        // Until the command exits, everything it writes is shown.
+        let status = loop {
+            tokio::select! {
+                line = lines_rx.recv() => match line {
+                    Some(line) => take(line),
+                    None => break child.wait().await?,
+                },
+                status = child.wait() => break status?,
+            }
+        };
+        // Then what is still in the pipes, but not for ever: the write end can outlive the command,
+        // held by a helper it left running or leaked into an unrelated process spawned at the same
+        // moment, and that holder's exit is not the update's.
+        let drained = tokio::time::timeout(OUTPUT_DRAIN, async {
+            while let Some(line) = lines_rx.recv().await {
+                take(line);
+            }
+        })
+        .await
+        .is_ok();
+        if drained {
+            // A stream that failed rather than ended fails the run, as reading it whole once did.
+            while let Some(pumped) = pumps.join_next().await {
+                pumped.map_err(std::io::Error::other)??;
+            }
+        }
+        Ok::<_, std::io::Error>((status, all))
     };
-    let (status, out, err) = tokio::time::timeout(deadline, collect)
+    let (status, all) = tokio::time::timeout(deadline, run)
         .await
         .map_err(|_| {
             format!(
@@ -451,15 +543,7 @@ async fn run_update(
             )
         })?
         .map_err(|err| err.to_string())?;
-    let mut text = String::from_utf8_lossy(&out).into_owned();
-    let err = String::from_utf8_lossy(&err);
-    if !err.trim().is_empty() {
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&err);
-    }
-    let text = bounded(text.trim());
+    let text = bounded(all.trim());
     if status.success() {
         Ok(text)
     } else if text.is_empty() {
@@ -561,6 +645,56 @@ mod tests {
         assert!(!cli(&claude_tool.display().to_string()));
     }
 
+    /// A progress line ending in `\r` is sent while the updater is still running, not when it
+    /// next writes a `\n` or exits; a `\r\n` is one line break; a character split across two
+    /// reads arrives whole; and a last line with no terminator is not lost.
+    #[tokio::test]
+    async fn pump_sends_each_line_as_it_completes() {
+        use tokio::io::AsyncWriteExt as _;
+        let (mut writer, reader) = tokio::io::duplex(64);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let pump = tokio::spawn(pump_lines(reader, tx));
+        writer.write_all(b"Downloading 10%\r").await.expect("write");
+        let first = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        assert_eq!(
+            first.expect("sent before the stream ends").as_deref(),
+            Some("Downloading 10%\n")
+        );
+        writer.write_all(b"Done\r\n\xc3").await.expect("write");
+        writer
+            .write_all(b"\xa9t\xc3\xa9\n\ntail")
+            .await
+            .expect("write");
+        drop(writer);
+        pump.await.expect("join").expect("read");
+        let mut rest = Vec::new();
+        while let Some(line) = rx.recv().await {
+            rest.push(line);
+        }
+        assert_eq!(rest, ["Done\n", "\u{e9}t\u{e9}\n", "tail\n"]);
+    }
+
+    /// An updater that exits but leaves a helper holding its output open is done when it exits:
+    /// its output is in, and the helper's lifetime is not the update's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_ends_with_its_command_not_with_whoever_holds_its_pipes() {
+        let started = std::time::Instant::now();
+        let output = run_update(
+            "/bin/sh",
+            &["-c".into(), "echo updated; sleep 30 & exit 0".into()],
+            Duration::from_secs(60),
+            &|_| {},
+        )
+        .await;
+        assert_eq!(output.as_deref(), Ok("updated"));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "waited {:?} for the helper",
+            started.elapsed()
+        );
+    }
+
     const SLEEPER: &str = "CADRE_PROVIDER_CLI_TEST_SLEEPER";
 
     /// Taken by every test that plans or updates: the one-update-per-vendor guard is process-wide
@@ -657,6 +791,7 @@ mod tests {
         /// (as a real parent does) -- an unreaped child stays a zombie that `kill -0` still finds.
         async fn spawn(&self) -> (i64, std::thread::JoinHandle<std::process::ExitStatus>) {
             let mut child = std::process::Command::new(&self.cli)
+                .current_dir(self.dir.path())
                 .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
                 .env(SLEEPER, "1")
                 .stdout(Stdio::null())
@@ -714,6 +849,7 @@ mod tests {
                         session_ids: plan.session_ids.clone(),
                     },
                     may_write,
+                    &|_| {},
                 )
                 .await
         }
@@ -758,9 +894,44 @@ mod tests {
             plan.processes[0].start_token.is_some(),
             "a start token to match it by"
         );
+        // The fake CLI was started in the fixture's dir, and that is the directory the row shows.
+        assert_eq!(
+            plan.processes[0]
+                .cwd
+                .as_deref()
+                .map(std::path::PathBuf::from),
+            Some(std::fs::canonicalize(fixture.dir.path()).expect("canonical")),
+        );
         assert!(!exited.is_finished(), "a plan ends nothing");
 
-        let DaemonEvent::MachineProviderCliUpdated(done) = fixture.update(&plan, true).await else {
+        // The command's output arrives as it is written, ahead of the final answer.
+        let streamed = std::sync::Mutex::new(Vec::<String>::new());
+        let answer = fixture
+            .updater
+            .update(
+                &MachineProviderCliUpdateCmd {
+                    r#type: MachineProviderCliUpdateCmd::TYPE.to_string(),
+                    machine_id: "m".into(),
+                    request_id: "r2".into(),
+                    vendor: Vendor::Claude,
+                    command: plan.command.clone(),
+                    processes: plan.processes.clone(),
+                    session_ids: plan.session_ids.clone(),
+                },
+                true,
+                &|event| {
+                    if let DaemonEvent::MachineProviderCliOutput(out) = event {
+                        assert_eq!(out.request_id, "r2");
+                        streamed.lock().unwrap().push(out.text);
+                    }
+                },
+            )
+            .await;
+        assert_eq!(
+            streamed.into_inner().unwrap(),
+            vec!["updated via update\n".to_owned()]
+        );
+        let DaemonEvent::MachineProviderCliUpdated(done) = answer else {
             panic!("an update");
         };
         assert_eq!(
@@ -964,6 +1135,7 @@ mod tests {
             pid,
             executable: executable_of(pid).expect("this process's executable"),
             start_token: start_token(pid),
+            cwd: None,
         };
         assert!(still_the_same(&me));
         assert!(!still_the_same(&ProviderCliProcess {

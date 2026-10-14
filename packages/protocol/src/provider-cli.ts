@@ -29,6 +29,11 @@ export const ProviderCliProcess = z.object({
   /** The executable's full path, as the OS reports it. */
   executable: z.string(),
   /**
+   * The directory the process is working in -- which project a session is in, the thing a person
+   * recognises it by. Absent where the OS will not say (Windows, or another user's process).
+   */
+  cwd: z.string().optional(),
+  /**
    * When the OS says the process started, as an opaque token. A pid alone can be reused between the
    * plan and the update; the daemon signals a process only while its pid, executable and this token
    * all still match. Absent where the OS will not say -- and such a process cannot be verified, so it
@@ -70,6 +75,21 @@ export const MachineProviderCliUpdateCmd = z.object({
   sessionIds: z.array(z.string()),
 });
 export type MachineProviderCliUpdateCmdMsg = z.infer<typeof MachineProviderCliUpdateCmd>;
+
+/**
+ * Output from the update command **while it runs**, in the order it was written: a download can take
+ * minutes, and a person watching a spinner cannot tell progress from a hang. Correlated by
+ * `requestId`; the final `machine.providerCli.updated` (or the refusal) still carries the whole tail.
+ */
+export const MachineProviderCliOutput = z.object({
+  type: z.literal("machine.providerCli.output"),
+  machineId: MachineId,
+  requestId: RequestId,
+  vendor: Vendor,
+  /** One or more whole lines, newline-terminated. */
+  text: z.string(),
+});
+export type MachineProviderCliOutputMsg = z.infer<typeof MachineProviderCliOutput>;
 
 /** The update command finished successfully. A failure is the request's ordinary refusal. */
 export const MachineProviderCliUpdated = z.object({

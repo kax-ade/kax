@@ -16,6 +16,11 @@ describe("describing a CLI process for the update dialog", () => {
     });
   });
 
+  it("carries the directory the process works in when the daemon read one", () => {
+    expect(describeCliProcess({ pid: 3, executable: "/usr/local/bin/claude", cwd: "/Users/ada/src/atlas" }, "claude").cwd).toBe("/Users/ada/src/atlas");
+    expect(describeCliProcess({ pid: 3, executable: "/usr/local/bin/claude" }, "claude")).not.toHaveProperty("cwd");
+  });
+
   it("falls back to the file name, without .exe, and claims no version it cannot read", () => {
     const row = describeCliProcess({ pid: 7, executable: String.raw`C:\Users\ada\AppData\Roaming\npm\codex.exe` }, "codex");
     expect(row).toMatchObject({ name: "codex", folder: String.raw`C:\Users\ada\AppData\Roaming\npm` });

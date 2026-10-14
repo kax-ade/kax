@@ -59,6 +59,24 @@ describe("controller provider CLI update", () => {
     await expect(result).resolves.toMatchObject({ ended: 3, output: "updated" });
   });
 
+  it("hands the update's streamed output to its caller, from the addressed machine only, until it ends", async () => {
+    const { controller, send, emit } = harness();
+    const seen: string[] = [];
+    const result = controller.updateProviderCli("m-2", PLAN, (text) => seen.push(text));
+    const command = send.mock.calls[0]![0];
+    if (command.type !== "machine.providerCli.update") throw new Error(`sent ${command.type}`);
+    const output = (machineId: string, text: string) =>
+      emit({ type: "machine.providerCli.output", machineId, requestId: command.requestId, vendor: "claude", text });
+    output("m-2", "Checking for updates\n");
+    output("m-other", "not this machine's\n");
+    output("m-2", "Updated to 2.1.300\n");
+    emit({ type: "machine.providerCli.updated", machineId: "m-2", requestId: command.requestId, vendor: "claude",
+      sessions: 1, ended: 1, survivors: [], unconfirmed: [], output: "" });
+    await result;
+    output("m-2", "after the answer\n");
+    expect(seen).toEqual(["Checking for updates\n", "Updated to 2.1.300\n"]);
+  });
+
   it("rejects with the daemon's refusal", async () => {
     const { controller, send, emit } = harness();
     const result = controller.updateProviderCli("m-2", PLAN);

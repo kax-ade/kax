@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { MachineProviderCliPlanMsg, Vendor } from "@cadre/protocol";
 import { useController } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog.js";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "../ui/item.js";
+import { Item, ItemActions, ItemGroup } from "../ui/item.js";
+import { FOCUS_RING_FIELD } from "../ui/focus.js";
 import { ProviderIcon } from "../ProviderIcon.js";
 import { VENDOR_LABELS } from "./sections.js";
 import { CLI_COMMANDS, describeCliProcess } from "./cliProcess.js";
@@ -17,7 +18,9 @@ import { CLI_COMMANDS, describeCliProcess } from "./cliProcess.js";
  * Two steps, because the update closes **every** process of that CLI on the machine -- CADRE's own
  * chats and anything else, a terminal session or an editor's agent -- and that is not something a
  * person should find out about afterwards. Pressing the button asks the daemon what would happen;
- * the dialog shows the command and lists each process with its pid and path; only Confirm acts.
+ * the dialog shows the command and lists each process on one line -- what it is, the folder it works
+ * in, its pid; only Confirm acts. The dialog then stays open and shows the command's own output as
+ * the daemon streams it (`machine.providerCli.output`), and the outcome under it.
  */
 export function ProviderCliUpdate({
   machineId,
@@ -39,6 +42,16 @@ export function ProviderCliUpdate({
   const [plan, setPlan] = useState<MachineProviderCliPlanMsg>();
   const [phase, setPhase] = useState<"idle" | "checking" | "updating">("idle");
   const [result, setResult] = useState<{ ok: boolean; message: string }>();
+  /** The command's output, once one ran: the dialog shows it until the reader closes it. */
+  const [log, setLog] = useState<{ command: string; text: string }>();
+  const logView = useRef<HTMLPreElement>(null);
+  /** Whether the log follows new output: until the reader scrolls up to read something earlier. */
+  const following = useRef(true);
+
+  useEffect(() => {
+    const pre = logView.current;
+    if (pre !== null && following.current) pre.scrollTop = pre.scrollHeight;
+  }, [log?.text]);
 
   async function check() {
     if (disabled || phase !== "idle") return;
@@ -57,9 +70,18 @@ export function ProviderCliUpdate({
     if (plan === undefined) return;
     const confirmed = plan;
     setPlan(undefined);
+    setResult(undefined);
+    setLog({ command: confirmed.command.join(" "), text: "" });
+    following.current = true;
     setPhase("updating");
+    let streamed = false;
     try {
-      const done = await controller.updateProviderCli(machineId, confirmed);
+      const done = await controller.updateProviderCli(machineId, confirmed, (text) => {
+        streamed = true;
+        setLog((current) => current && { ...current, text: current.text + text });
+      });
+      // A daemon that predates streaming sends the whole output only in the answer.
+      if (!streamed && done.output) setLog((current) => current && { ...current, text: done.output ?? "" });
       const lines = [t("machine.providers.cliUpdate.updated", { vendor: label, ended: done.ended })];
       if (done.survivors.length > 0) {
         lines.push(t("machine.providers.cliUpdate.survivors", {
@@ -72,7 +94,6 @@ export function ProviderCliUpdate({
           list: done.unconfirmed.map((p) => `${p.pid}`).join(", "),
         }));
       }
-      if (done.output) lines.push(done.output);
       setResult({ ok: done.survivors.length === 0 && done.unconfirmed.length === 0, message: lines.join("\n") });
       onUpdated?.();
     } catch (err) {
@@ -92,7 +113,7 @@ export function ProviderCliUpdate({
             ? t("machine.providers.cliUpdate.updating", { vendor: label })
             : t("machine.providers.executable.update", { vendor: label })}
       </Button>
-      {result ? (
+      {result && log === undefined ? (
         <p
           role={result.ok ? "status" : "alert"}
           className={`max-w-full whitespace-pre-wrap break-words text-xs ${result.ok ? "text-muted-foreground" : "text-destructive"}`}
@@ -128,21 +149,29 @@ export function ProviderCliUpdate({
                     {plan.processes.map((process) => {
                       const row = describeCliProcess(process, CLI_COMMANDS[vendor]);
                       return (
-                        <Item key={row.pid} role="listitem" size="sm" className="flex-nowrap gap-3 rounded-none border-0 border-b border-border/60 px-3 py-2 last:border-b-0" title={row.executable}>
-                          <ProviderIcon vendor={vendor} className="size-4" />
-                          <ItemContent className="gap-0.5">
-                            <ItemTitle className="min-w-0 gap-1.5 text-sm">
-                              <span className="truncate">{row.name}</span>
-                              {row.version === undefined ? null : (
-                                <span className="shrink-0 font-normal text-muted-foreground">{t("machine.providers.cliUpdate.processVersion", { version: row.version })}</span>
-                              )}
-                            </ItemTitle>
-                            <ItemDescription className="line-clamp-none block truncate font-mono [direction:rtl] text-left">
-                              {/* `dir="ltr"`: the outer `rtl` only moves the ellipsis to the left; the path itself
-                                  must keep left-to-right order even when its first letter is Hebrew or Arabic. */}
-                              <bdi dir="ltr">{row.folder}</bdi>
-                            </ItemDescription>
-                          </ItemContent>
+                        <Item
+                          key={row.pid}
+                          role="listitem"
+                          size="sm"
+                          className="flex-nowrap gap-2 rounded-none border-0 border-b border-border/60 px-3 py-1.5 last:border-b-0"
+                          title={[row.cwd, row.executable].filter(Boolean).join("\n")}
+                        >
+                          <ProviderIcon vendor={vendor} className="size-4 shrink-0" />
+                          <span className="min-w-0 max-w-[40%] shrink truncate font-medium">{row.name}</span>
+                          {row.version === undefined ? null : (
+                            <span className="shrink-0 text-muted-foreground">{t("machine.providers.cliUpdate.processVersion", { version: row.version })}</span>
+                          )}
+                          {row.cwd === undefined ? (
+                            <span data-slot="process-cwd" className="min-w-0 flex-1 truncate text-xs italic text-muted-foreground">
+                              {t("machine.providers.cliUpdate.cwdUnknown")}
+                            </span>
+                          ) : (
+                            <span data-slot="process-cwd" className="min-w-0 flex-1 truncate text-left font-mono text-xs text-muted-foreground [direction:rtl]">
+                              {/* `dir="ltr"`: the outer `rtl` only moves the ellipsis to the left, keeping the
+                                  project's own folder in view; the path itself stays left to right. */}
+                              <bdi dir="ltr">{row.cwd}</bdi>
+                            </span>
+                          )}
                           <ItemActions>
                             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted-foreground">
                               {t("machine.providers.cliUpdate.processPid", { pid: row.pid })}
@@ -161,6 +190,49 @@ export function ProviderCliUpdate({
                 </Button>
                 <Button disabled={disabled} onClick={() => void update()}>
                   {t("machine.providers.cliUpdate.confirm")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={log !== undefined} onOpenChange={(open) => { if (!open && phase !== "updating") setLog(undefined); }}>
+        <DialogContent showCloseButton={false} className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {phase === "updating"
+                ? t("machine.providers.cliUpdate.updating", { vendor: label })
+                : t("machine.providers.cliUpdate.title", { vendor: label })}
+            </DialogTitle>
+          </DialogHeader>
+          {log === undefined ? null : (
+            <div className="flex min-w-0 flex-col gap-3 text-sm">
+              <code className="break-all rounded-md bg-accent px-2 py-1 font-mono text-xs">{log.command}</code>
+              <pre
+                ref={logView}
+                role="log"
+                // Focusable, so the output can be scrolled from the keyboard while the update runs.
+                tabIndex={0}
+                onScroll={(event) => {
+                  const pre = event.currentTarget;
+                  following.current = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 8;
+                }}
+                aria-label={t("machine.providers.cliUpdate.output")}
+                className={`max-h-64 min-h-24 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-xs ${FOCUS_RING_FIELD}`}
+              >
+                {log.text === "" && phase === "updating" ? t("machine.providers.cliUpdate.waiting") : log.text}
+              </pre>
+              {result ? (
+                <p
+                  role={result.ok ? "status" : "alert"}
+                  className={`whitespace-pre-wrap break-words text-xs ${result.ok ? "text-muted-foreground" : "text-destructive"}`}
+                >
+                  {result.message}
+                </p>
+              ) : null}
+              <div className="flex justify-end">
+                <Button variant="outline" disabled={phase === "updating"} onClick={() => setLog(undefined)}>
+                  {t("machine.providers.cliUpdate.close")}
                 </Button>
               </div>
             </div>
