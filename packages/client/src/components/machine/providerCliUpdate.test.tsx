@@ -98,9 +98,15 @@ describe("updating a provider's CLI", () => {
     expect(controller.updateProviderCli).not.toHaveBeenCalled();
     expect(within(dialog).getByText("/usr/local/bin/claude update")).toBeTruthy();
     expect(within(dialog).getByText(/2 CADRE chats using Claude will be stopped/)).toBeTruthy();
-    const listed = within(dialog).getByRole("list").textContent ?? "";
-    expect(listed).toContain("PID 2008 · /Users/u/.local/share/claude/versions/2.1.251");
-    expect(listed).toContain("PID 4101 · /usr/local/bin/claude");
+    // One row per process: the program and its release, the folder it runs from, and its PID.
+    const rows = within(within(dialog).getByRole("list")).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("claude");
+    expect(rows[0]!.textContent).toContain("v2.1.251");
+    expect(rows[0]!.textContent).toContain("/Users/u/.local/share/claude/versions");
+    expect(rows[0]!.textContent).toContain("PID 2008");
+    expect(rows[0]!.getAttribute("title")).toBe("/Users/u/.local/share/claude/versions/2.1.251");
+    expect(rows[1]!.textContent).toContain("PID 4101");
 
     await user.click(within(dialog).getByRole("button", { name: "Close and update" }));
     // The confirmed plan travels back: the daemon closes only what was shown.
