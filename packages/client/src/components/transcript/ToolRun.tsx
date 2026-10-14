@@ -32,12 +32,16 @@ import { FOCUS_RING_ROW } from "../ui/focus.js";
  * The call's own header and this one share a left edge and an icon column, so a lone call and a group
  * line up down the transcript — and both now sit on the same edge as the agent's prose (#1094).
  *
- * # Its default follows the round
+ * # Its default follows its own calls
  *
- * Open while the round is running, because then the calls are what the reader is watching; closed
- * once it has finished. The reader's own toggle overrides that and is remembered, keyed on the run's
- * **first call id** (see `toolRunSlot`). `openByDefault` is for the run that is a round's last act —
- * see `Round.closingMessageId` — which is drawn even with the round folded and must not be drawn shut.
+ * Open while any of its calls is still running, because then they are what the reader is watching;
+ * **collapsed once the group has finished**, even while the round goes on to other work — a finished
+ * burst is one line, "Ran 3 commands", not the twelve calls under it. "Finished" means its calls are
+ * done *and* something has come after it, or the round has ended: the round's latest group stays open
+ * between two calls of one burst, so it does not fold and reopen as the next call streams in. That holds for the run
+ * that is a round's last act too: it is still drawn with the round folded, as its one header line.
+ * The reader's own toggle overrides the default and is remembered, keyed on the run's **first call
+ * id** (see `toolRunSlot`).
  *
  * # The label, and where the thinking goes
  *
@@ -51,7 +55,7 @@ export function ToolRun({
   summary,
   label,
   labelTitle,
-  openByDefault = false,
+  latest = false,
   children,
 }: {
   /** The run's first call's id — its identity for the remembered fold. */
@@ -63,8 +67,8 @@ export function ToolRun({
   label?: string;
   /** The label's full text, for hover, when `label` was cut from something longer. */
   labelTitle?: string;
-  /** Start open regardless of the round's own default. A default, not a lock. */
-  openByDefault?: boolean;
+  /** The last thing in its round so far, so a running round may still add a call to it. */
+  latest?: boolean;
   /** The calls (and anything drawn between them), drawn only while the run is open. */
   children: ReactNode;
 }) {
@@ -73,7 +77,7 @@ export function ToolRun({
   const { count, allShell, inFlight, failed } = summary;
   // Only the *collapsed header* is summarised; the calls under it keep their own per-call verbs.
   const grouped = count > 1 || label !== undefined;
-  const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), running || openByDefault);
+  const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), inFlight || (running && latest));
   const bodyId = useId();
   // Twenty calls unfolding below this row used to shove it off the top of the pane; the header holds
   // still instead. See {@link useAnchoredToggle}.
