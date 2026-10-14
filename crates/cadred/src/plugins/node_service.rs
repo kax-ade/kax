@@ -95,8 +95,10 @@ impl ServiceSpec {
                 // An extension is called by the broker on behalf of the frame that asked, and it
                 // names itself as the caller's contribution so the router admits it.
                 PluginContribution::PluginContributionExtension(c) => Some(c.id.clone()),
+                // A provider runs through the daemon's adapter registry, never as a service caller.
                 PluginContribution::PluginContributionTheme(_)
-                | PluginContribution::PluginContributionExtensionPoint(_) => None,
+                | PluginContribution::PluginContributionExtensionPoint(_)
+                | PluginContribution::PluginContributionAgentProvider(_) => None,
             })
             .collect();
         let methods = service

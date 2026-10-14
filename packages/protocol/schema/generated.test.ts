@@ -3,12 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   MODELS_ARTIFACT,
   PROVIDERS_ARTIFACT,
+  PROVIDER_PLUGINS_DIR,
   VARIANTS,
   buildArtifact,
   serialise,
   serialiseModels,
+  serialiseProviderPlugins,
   serialiseProviders,
 } from "./build.js";
+import { PluginManifest, validatePluginManifest } from "../src/plugins.js";
 
 /**
  * This suite is also the *loader-agreement* check. `pnpm generate` runs under tsx and
@@ -62,5 +65,19 @@ describe("committed artifacts are current", () => {
     const fresh = serialiseProviders();
     expect(await readFile(path, "utf8")).toBe(fresh);
     expect(await readFile(path)).toEqual(Buffer.from(fresh, "utf8"));
+  });
+
+  /**
+   * The built-in provider plugins' manifests, whose committed bytes the daemon embeds: a stale one
+   * would ship a package that describes a provider differently from the table the daemon runs.
+   * Each is also a valid manifest, by the schema and by `validatePluginManifest`.
+   */
+  it("keeps the built-in provider plugin manifests current and valid", async () => {
+    for (const [file, fresh] of serialiseProviderPlugins()) {
+      const path = new URL(`./generated/${PROVIDER_PLUGINS_DIR}/${file}`, import.meta.url);
+      expect(await readFile(path, "utf8")).toBe(fresh);
+      const manifest = PluginManifest.parse(JSON.parse(fresh));
+      expect(validatePluginManifest(manifest)).toEqual([]);
+    }
   });
 });

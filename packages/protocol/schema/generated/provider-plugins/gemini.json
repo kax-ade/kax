@@ -1,0 +1,54 @@
+{
+  "id": "cadre.gemini",
+  "name": "Gemini",
+  "version": "1.0.0",
+  "engines": {
+    "cadre": ">=0.2.0"
+  },
+  "description": "Run Gemini CLI chats on this machine. Experimental.",
+  "permissions": [],
+  "contributions": [
+    {
+      "kind": "agentProvider",
+      "id": "cadre.gemini.provider",
+      "version": "^1.0.0",
+      "provider": {
+        "providerId": "gemini",
+        "label": "Gemini",
+        "productName": "Gemini CLI",
+        "experimental": true,
+        "newChat": false,
+        "drivers": [
+          {
+            "id": "gemini-acp",
+            "kind": "session",
+            "mode": "acp",
+            "enabled": true
+          }
+        ],
+        "executable": {
+          "command": "gemini",
+          "envVar": "CADRE_GEMINI_PATH"
+        },
+        "installUrl": "https://github.com/google-gemini/gemini-cli",
+        "loginCommand": "gemini",
+        "endpointEnv": "GOOGLE_GEMINI_BASE_URL",
+        "capabilities": {
+          "setsModel": false,
+          "requeriesMcp": false,
+          "planMode": false,
+          "branching": false,
+          "forkNeedsSameFolder": false,
+          "rewindCaveat": false,
+          "readsSettingsFile": false,
+          "appServerRestart": false,
+          "promptEnhancement": false
+        },
+        "models": {
+          "aliases": {},
+          "longContext": []
+        }
+      }
+    }
+  ]
+}

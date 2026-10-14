@@ -96,6 +96,10 @@ pub struct BridgedAdapter {
     /// error. `false` for every built-in driver, so their error events pass through exactly as
     /// before whatever their data carries.
     provider_worker: bool,
+    /// Whether this machine's plugins have turned the vendor off (`crate::provider_gate`). `None`
+    /// in every registry built without the daemon's plugins, which is the behaviour before
+    /// providers were plugins exactly.
+    gate: Option<Arc<crate::provider_gate::ProviderGate>>,
 }
 
 impl std::fmt::Debug for BridgedAdapter {
@@ -117,7 +121,22 @@ impl BridgedAdapter {
             can_set_model,
             providers: None,
             provider_worker: false,
+            gate: None,
         }
+    }
+
+    /// Consult `gate` before every probe and start. See [`crate::provider_gate`].
+    #[must_use]
+    pub fn with_gate(mut self, gate: Arc<crate::provider_gate::ProviderGate>) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// Why this adapter's vendor is turned off on this machine, or `None` when it may run.
+    fn turned_off(&self) -> Option<String> {
+        self.gate
+            .as_ref()
+            .and_then(|gate| gate.turned_off(self.inner.vendor()))
     }
 
     /// Mark this as a supervised provider worker. See [`Self::provider_worker`].
@@ -234,7 +253,12 @@ impl dm::AgentAdapter for BridgedAdapter {
         }
     }
 
+    /// A vendor this machine's plugins turned off is unavailable, with that sentence, before the
+    /// driver is asked anything: it is not a question about whether the program is installed.
     fn probe(&self) -> Option<dm::AdapterAvailability> {
+        if let Some(reason) = self.turned_off() {
+            return Some(dm::AdapterAvailability::Unavailable(reason));
+        }
         self.inner.probe().map(|availability| match availability {
             ad::AdapterAvailability::Available => dm::AdapterAvailability::Available,
             ad::AdapterAvailability::Unavailable { reason } => {
@@ -303,6 +327,11 @@ impl dm::AgentAdapter for BridgedAdapter {
     /// [`crate::providers::ProvidersStore::session_env`] for the rest of the reasoning, including
     /// what the vendor agent's own children inherit and why that is accepted.
     async fn start(&self, opts: dm::SpawnOptions) -> Result<dm::StartedAgent, dm::AgentError> {
+        // A spawn and the resume of a dormant chat both start here, so this one check refuses both
+        // for a provider turned off in Plugins. A running session never comes back through here.
+        if let Some(reason) = self.turned_off() {
+            return Err(dm::AgentError::new(reason));
+        }
         let mut opts = to_adapter_options(opts);
         if let Some(providers) = &self.providers {
             /*
@@ -669,7 +698,7 @@ impl dm::PtyChannel for BridgedPty {
 /// `Map.set` semantics, so it takes the real driver's slot rather than queueing behind it.
 #[must_use]
 pub fn create_adapter_registry() -> dm::AdapterRegistry {
-    create_adapter_registry_with(None, None)
+    create_adapter_registry_with(None, None, None)
 }
 
 /// The registry the **daemon** runs with: every adapter, each holding the machine's provider store.
@@ -686,6 +715,7 @@ pub fn create_adapter_registry() -> dm::AdapterRegistry {
 pub fn create_adapter_registry_with(
     providers: Option<Arc<crate::providers::ProvidersStore>>,
     node_runtime: Option<Arc<crate::node_runtime::NodeRuntimeStore>>,
+    gate: Option<Arc<crate::provider_gate::ProviderGate>>,
 ) -> dm::AdapterRegistry {
     let mut registry = dm::AdapterRegistry::new();
     /*
@@ -709,6 +739,12 @@ pub fn create_adapter_registry_with(
         resolver
     });
     for adapter in registrations_with(providers.clone(), node) {
+        // The built-in drivers are what a provider plugin names, so they are what its switch
+        // gates. The fake and the worker below are test and third-party seams, never a plugin's.
+        let adapter = match &gate {
+            Some(gate) => adapter.with_gate(Arc::clone(gate)),
+            None => adapter,
+        };
         registry.register(Arc::new(adapter));
     }
     if let Some(fake) = fake_adapter_registration() {

@@ -2,10 +2,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import {
   MODELS_ARTIFACT,
   PROVIDERS_ARTIFACT,
+  PROVIDER_PLUGINS_DIR,
   VARIANTS,
   buildArtifact,
   serialise,
   serialiseModels,
+  serialiseProviderPlugins,
   serialiseProviders,
 } from "./build.js";
 import { collectSchemas } from "./emit.js";
@@ -38,3 +40,10 @@ console.log(`wrote ${MODELS_ARTIFACT}`);
 // The built-in provider descriptors, likewise a data table — see `PROVIDERS_ARTIFACT`.
 await writeFile(new URL(PROVIDERS_ARTIFACT, OUT), serialiseProviders(), "utf8");
 console.log(`wrote ${PROVIDERS_ARTIFACT}`);
+// The built-in provider plugins' manifests, which the daemon embeds — see `PROVIDER_PLUGINS_DIR`.
+const providerPlugins = new URL(`${PROVIDER_PLUGINS_DIR}/`, OUT);
+await mkdir(providerPlugins, { recursive: true });
+for (const [file, bytes] of serialiseProviderPlugins()) {
+  await writeFile(new URL(file, providerPlugins), bytes, "utf8");
+  console.log(`wrote ${PROVIDER_PLUGINS_DIR}/${file}`);
+}

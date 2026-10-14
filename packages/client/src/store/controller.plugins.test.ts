@@ -903,3 +903,35 @@ describe("controller automatic plugin roster", () => {
     expect(pluginReads(engine)).toHaveLength(2);
   });
 });
+
+describe("toggling a provider plugin", () => {
+  const infoAsks = (engine: ReturnType<typeof makeEngine>) =>
+    (engine.send.mock.calls as unknown as any[][]).filter((call) => call[0]?.type === "daemon.info").length;
+
+  async function toggle(pluginId: string, relay: boolean) {
+    const { controller, engine, store } = harness();
+    if (relay) {
+      store.getState().upsertContext(emptyContext("relay", "relay-1"));
+      store.getState().setActiveScope({ contextId: "relay-1" });
+    }
+    seedConnected(store, LOCAL_MACHINE.machineId);
+    const before = infoAsks(engine);
+    const write = controller.setMachinePluginEnabled(LOCAL_MACHINE.machineId, pluginId, false);
+    const cmd = (engine.send.mock.calls as unknown as any[][]).map((call) => call[0]).find((c) => c?.type === "machine.plugins.setEnabled");
+    engine.emit({ type: "machine.plugins.result", machineId: LOCAL_MACHINE.machineId, requestId: cmd.requestId, plugins: [] });
+    await write;
+    await Promise.resolve();
+    return infoAsks(engine) - before;
+  }
+
+  /**
+   * The pickers read what a machine can run from `daemon.info`, so turning Claude off has to re-ask
+   * it -- otherwise Claude stays offered until the next reconnect and every pick of it is refused.
+   */
+  it("re-asks the local daemon what it can run, and only for a provider", async () => {
+    expect(await toggle("cadre.claude", false)).toBe(1);
+    expect(await toggle("cadre.asset-studio", false)).toBe(0);
+    // A relay machine's capabilities come with its hello; `daemon.info` is the local daemon's.
+    expect(await toggle("cadre.claude", true)).toBe(0);
+  });
+});

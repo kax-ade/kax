@@ -665,3 +665,55 @@ describe("a declared field is one a host reads", () => {
     expect(parsed).toEqual(withoutFrame);
   });
 });
+
+describe("agentProvider", () => {
+  const provider = (providerId: string) => ({
+    providerId,
+    label: "Example",
+    productName: "Example",
+    drivers: [{ id: "example", kind: "session", mode: "sdk", enabled: true }],
+    capabilities: {},
+  });
+  const manifest = (id: string, ...contributions: unknown[]) =>
+    PluginManifest.parse({ id, name: "P", version: "1.0.0", engines: { cadre: ">=0.2.0" }, permissions: [], contributions });
+  const contribution = (providerId: string, version = "^1.0.0") => ({
+    kind: "agentProvider",
+    id: "p.provider",
+    version,
+    provider: provider(providerId),
+  });
+
+  it("is a contribution kind carrying a provider descriptor", () => {
+    expect(PluginContribution.parse(contribution("claude")).kind).toBe("agentProvider");
+    expect(PluginContribution.safeParse({ ...contribution("claude"), provider: { providerId: "claude" } }).success).toBe(false);
+  });
+
+  it("lets only cadre.<id> declare a built-in provider", () => {
+    expect(validatePluginManifest(manifest("cadre.claude", contribution("claude")))).toEqual([]);
+    expect(validatePluginManifest(manifest("acme.claude", contribution("claude")))).toEqual([
+      "contributions[0] (p.provider): the built-in provider claude can only be declared by cadre.claude",
+    ]);
+  });
+
+  it("namespaces any other provider under its plugin", () => {
+    expect(validatePluginManifest(manifest("acme.agent", contribution("acme.agent.fast")))).toEqual([]);
+    expect(validatePluginManifest(manifest("acme.agent", contribution("other.fast")))).toEqual([
+      "contributions[0] (p.provider): a provider id must be namespaced under its plugin, as acme.agent.<name>",
+    ]);
+  });
+
+  it("refuses a second provider and a contract range that does not admit 1.0.0", () => {
+    expect(validatePluginManifest(manifest("cadre.codex", contribution("codex"), contribution("codex")))).toContain(
+      "a package provides at most one agentProvider",
+    );
+    for (const range of ["^1.0.0", ">=1.0.0", " ^1.0.0 ", ">=0.9.0"]) {
+      expect(validatePluginManifest(manifest("cadre.codex", contribution("codex", range))), range).toEqual([]);
+    }
+    // A bare version is refused rather than read: npm reads `1.0.0` as exact, Rust's semver as `^`.
+    for (const range of ["^2.0.0", "^1.0", "~1.0.0", "^0.9.0", "1.0.0", ">=1.1.0"]) {
+      expect(validatePluginManifest(manifest("cadre.codex", contribution("codex", range)))).toEqual([
+        `contributions[0] (p.provider): ${range} does not admit cadre.agentProvider 1.0.0`,
+      ]);
+    }
+  });
+});

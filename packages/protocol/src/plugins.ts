@@ -2,6 +2,7 @@ import { z } from "zod";
 import { PLUGIN_SCOPE_LEVELS } from "./plugin-anchors.js";
 import { openEnum } from "./open-enum.js";
 import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
+import { ProviderDescriptor } from "./providers.js";
 
 /**
  * # Plugins
@@ -407,6 +408,34 @@ export const PluginContributionExtension = z.object({
 });
 export type PluginContributionExtensionMsg = z.infer<typeof PluginContributionExtension>;
 
+/**
+ * The host-owned contract an agent provider registers against (`cadre.agentProvider@1`, design
+ * 2026-10-13 "Agent providers as plugins"). Its version is the contract's, not any package's.
+ */
+export const AGENT_PROVIDER_CONTRACT = { name: "cadre.agentProvider", version: "1.0.0" } as const;
+
+/**
+ * An agent integration this package provides: the provider's descriptor, registered against
+ * {@link AGENT_PROVIDER_CONTRACT}. `version` is the semver range of that contract the package
+ * speaks, as an `extension`'s is of its target's.
+ *
+ * The descriptor is the same wire {@link ProviderDescriptor} a daemon advertises on
+ * `MachineProvider.descriptor`: one shape, so a provider described by a package and one described by
+ * the compiled table cannot disagree about what a field means.
+ *
+ * Rules the schema cannot state (see {@link validatePluginManifest}): one per package; a built-in
+ * provider id (`claude`, `codex`, `gemini`) only from `cadre.<id>`, any other id namespaced under
+ * the declaring plugin. A daemon additionally refuses a provider it has no compiled driver for --
+ * third-party drivers are the worker stage, not this one.
+ */
+export const PluginContributionAgentProvider = z.object({
+  kind: z.literal("agentProvider"),
+  id: PluginContributionId,
+  version: z.string().min(1).max(64),
+  provider: ProviderDescriptor,
+});
+export type PluginContributionAgentProviderMsg = z.infer<typeof PluginContributionAgentProvider>;
+
 // One exported const per branch, as every other discriminated union in the barrel declares
 // them: an anonymous object literal inline in the union emits as an inline JSON Schema object,
 // which a struct generator has no name to give. See schema/unions.test.ts.
@@ -419,6 +448,7 @@ export const PluginContribution = z.discriminatedUnion("kind", [
   PluginContributionPanelView,
   PluginContributionExtensionPoint,
   PluginContributionExtension,
+  PluginContributionAgentProvider,
 ]);
 export type PluginContributionMsg = z.infer<typeof PluginContribution>;
 
@@ -496,7 +526,7 @@ export type PluginManifestMsg = z.infer<typeof PluginManifest>;
  * of it.
  */
 export const validatePluginManifest = (manifest: PluginManifestMsg): string[] => {
-  const problems: string[] = [];
+  const problems: string[] = agentProviderProblems(manifest);
   manifest.contributions.forEach((contribution, index) => {
     if (contribution.kind !== "service" || (contribution.runtime ?? "node") !== "node") return;
     const where = `contributions[${index}] (${contribution.id})`;
@@ -508,6 +538,72 @@ export const validatePluginManifest = (manifest: PluginManifestMsg): string[] =>
     }
   });
   return problems;
+};
+
+/** The provider ids built into CADRE, which only their own `cadre.<id>` package may declare. */
+export const BUILTIN_PROVIDER_IDS = ["claude", "codex", "gemini"] as const;
+
+/**
+ * The `agentProvider` rules {@link validatePluginManifest} applies. The daemon applies the same rules
+ * on load (`crates/cadred/src/plugins/packages.rs`) and the registry on publish
+ * (`services/api/internal/registry/publish.go`), in the same words.
+ */
+const agentProviderProblems = (manifest: PluginManifestMsg): string[] => {
+  const problems: string[] = [];
+  const providers = manifest.contributions.flatMap((contribution, index) =>
+    contribution.kind === "agentProvider" ? [{ contribution, index }] : [],
+  );
+  if (providers.length > 1) problems.push("a package provides at most one agentProvider");
+  for (const { contribution, index } of providers) {
+    const where = `contributions[${index}] (${contribution.id})`;
+    const providerId = contribution.provider.providerId;
+    if ((BUILTIN_PROVIDER_IDS as readonly string[]).includes(providerId)) {
+      if (manifest.id !== `cadre.${providerId}`) {
+        problems.push(`${where}: the built-in provider ${providerId} can only be declared by cadre.${providerId}`);
+      }
+    } else if (!providerId.startsWith(`${manifest.id}.`)) {
+      problems.push(`${where}: a provider id must be namespaced under its plugin, as ${manifest.id}.<name>`);
+    }
+    if (!contractRangeAdmits(contribution.version, AGENT_PROVIDER_CONTRACT.version)) {
+      problems.push(
+        `${where}: ${contribution.version} does not admit ${AGENT_PROVIDER_CONTRACT.name} ${AGENT_PROVIDER_CONTRACT.version}`,
+      );
+    }
+  }
+  return problems;
+};
+
+/**
+ * Whether a contract range admits a version. Exactly two forms are read, `^X.Y.Z` and `>=X.Y.Z`;
+ * anything else admits nothing, so it is reported rather than guessed at.
+ *
+ * Two forms rather than "semver" because the parsers on the three sides disagree beyond them: a bare
+ * `1.0.0` is an exact version to npm's semver and `^1.0.0` to Rust's `semver` crate. The daemon
+ * (`agent_provider_range_admits` in `packages.rs`) and the registry read the same two forms the same
+ * way, so a manifest one side accepts the others cannot refuse.
+ */
+const contractRangeAdmits = (range: string, version: string): boolean => {
+  const parse = (text: string): [number, number, number] | undefined => {
+    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(text.trim());
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
+  };
+  const compare = (a: [number, number, number], b: [number, number, number]) =>
+    a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  const target = parse(version);
+  if (target === undefined) return false;
+  const trimmed = range.trim();
+  if (trimmed.startsWith("^")) {
+    const floor = parse(trimmed.slice(1));
+    if (floor === undefined) return false;
+    const ceiling: [number, number, number] =
+      floor[0] > 0 ? [floor[0] + 1, 0, 0] : floor[1] > 0 ? [0, floor[1] + 1, 0] : [0, 0, floor[2] + 1];
+    return compare(target, floor) >= 0 && compare(target, ceiling) < 0;
+  }
+  if (trimmed.startsWith(">=")) {
+    const floor = parse(trimmed.slice(2));
+    return floor !== undefined && compare(target, floor) >= 0;
+  }
+  return false;
 };
 
 /** Where a package on a machine came from. `bundled` ships with the app; the others were installed. */

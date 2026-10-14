@@ -69,6 +69,7 @@ export interface QuestionAnswerInput {
   answers: { questionId: string; optionIds: string[]; other?: string }[];
   notes?: string;
 }
+import { isBuiltinProviderPlugin } from "@cadre/protocol";
 import { MultiMachineTransport, RelayCredentialRefusedError, RelayTransportClient, TransportClient, createBrowserPeer } from "@cadre/transport/client";
 import {
   localHello,
@@ -6584,7 +6585,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (!machinePluginsReachable(machineId)) {
         return Promise.reject(new Error(`no connection to ${machineId} yet`));
       }
-      return askPlugins(machineId, `machine.plugins.setEnabled ${machineId}`, (requestId) => ({
+      const written = askPlugins(machineId, `machine.plugins.setEnabled ${machineId}`, (requestId) => ({
         type: "machine.plugins.setEnabled",
         machineId,
         pluginId,
@@ -6594,6 +6595,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         ...(answering === undefined ? {} : { answering }),
         requestId,
       }));
+      /*
+        **A provider plugin changes what the machine can run**, which the client reads from
+        `daemon.info` (`capabilities`, `unavailable`) rather than from the roster. So turning Claude
+        off re-asks, and every picker greys it out with the daemon's sentence now rather than at the
+        next reconnect. The local daemon only: a relay machine's capabilities arrive with its
+        `uplink.hello`, and until it next connects a spawn there is refused with the same sentence.
+      */
+      if (isBuiltinProviderPlugin(pluginId) && store.getState().contexts.get(store.getState().active.contextId)?.kind === "local") {
+        void written.then(() => engine.send({ type: "daemon.info" }), () => undefined);
+      }
+      return written;
     },
     installMachinePlugin(machineId, source) {
       if (!machinePluginsReachable(machineId)) {

@@ -300,6 +300,7 @@ export const workspace = {
     kindPanelView: "面板视图",
     kindExtensionPoint: "扩展点",
     kindExtension: "扩展",
+    kindAgentProvider: "Agent",
     blocked: "无法在此运行",
     applyTheme: "应用",
     applyThemeAria: "应用“{{theme}}”主题",
