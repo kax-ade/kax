@@ -27,7 +27,9 @@ use crate::plugins::packages::Roster;
 /// The vendors turned off on this machine, each with the sentence a refusal says.
 #[derive(Debug, Default)]
 pub struct ProviderGate {
-    off: RwLock<Vec<(Vendor, String)>>,
+    /// `None` until the first answer: nothing is turned off, and a caller can tell "never computed"
+    /// from "computed, everything on" (`has_answer`).
+    off: RwLock<Option<Vec<(Vendor, String)>>>,
 }
 
 impl ProviderGate {
@@ -39,14 +41,21 @@ impl ProviderGate {
     /// Why `vendor` cannot start a session here, or `None` when it may.
     #[must_use]
     pub fn turned_off(&self, vendor: Vendor) -> Option<String> {
-        reason_for(
-            &self
-                .off
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            vendor,
-        )
-        .map(str::to_owned)
+        let off = self
+            .off
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        reason_for(off.as_deref().unwrap_or_default(), vendor).map(str::to_owned)
+    }
+
+    /// Whether an answer has ever been set -- what a refresh that cannot read the plugin state asks
+    /// before deciding to keep the last one rather than guess.
+    #[must_use]
+    pub fn has_answer(&self) -> bool {
+        self.off
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     /// Replace the answer with one computed from the current plugin state.
@@ -54,7 +63,7 @@ impl ProviderGate {
         *self
             .off
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = off;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(off);
     }
 }
 
@@ -248,31 +257,72 @@ mod tests {
         ));
     }
 
-    /// A `plugins.json` the migration could not write to -- here an invalid one, which every write
-    /// refuses -- leaves the providers missing from the enabled set; the gate keeps them on anyway,
-    /// because nobody turned them off.
-    #[test]
-    fn a_migration_that_could_not_land_leaves_every_provider_on() {
-        use std::sync::Arc;
-        let state = tempfile::tempdir().expect("tempdir");
-        std::fs::write(state.path().join("plugins.json"), "{ not json").expect("corrupt");
-        let registry = Arc::new(crate::adapters::create_adapter_registry());
+    fn shared_over(
+        state: &std::path::Path,
+        gate: &std::sync::Arc<ProviderGate>,
+    ) -> crate::plugins::PluginsShared {
+        let registry = std::sync::Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
-        let gate = Arc::new(ProviderGate::new());
-        let _shared = crate::plugins::PluginsShared::with_roots(
-            crate::plugins::packages::PackageRoots::discover_for_tests(state.path()),
+        crate::plugins::PluginsShared::with_roots(
+            crate::plugins::packages::PackageRoots::discover_for_tests(state),
             manager,
         )
-        .with_provider_gate(Arc::clone(&gate));
-        assert!(!crate::paths::provider_split_recorded(state.path()));
+        .with_provider_gate(std::sync::Arc::clone(gate))
+    }
+
+    /// A `plugins.json` the migration cannot write -- here an invalid one, which every write refuses
+    /// -- leaves the providers missing from the enabled set. On a daemon's first read the gate opens
+    /// anyway, because nobody turned them off: it *computed* that answer, rather than never having
+    /// been asked, which is why `has_answer` is checked too.
+    #[test]
+    fn a_migration_that_could_not_land_leaves_every_provider_on() {
+        let state = tempfile::tempdir().expect("tempdir");
+        std::fs::write(state.path().join("plugins.json"), "{ not json").expect("corrupt");
+        let gate = std::sync::Arc::new(ProviderGate::new());
+        let _shared = shared_over(state.path(), &gate);
+        assert_eq!(crate::paths::provider_split_recorded(state.path()), None);
+        assert!(gate.has_answer(), "the gate was computed, not left unasked");
         for vendor in cadre_protocol::binding::VENDORS {
             assert_eq!(gate.turned_off(vendor), None, "{vendor:?}");
         }
     }
 
+    /// The other direction: a provider somebody turned off stays off when `plugins.json` later
+    /// becomes unreadable. What was decided is unknown then, so the gate keeps its last answer.
+    #[test]
+    fn an_unreadable_plugins_json_keeps_a_provider_that_was_turned_off_off() {
+        use cadre_protocol::generated::{ClientCommand, MachinePluginsSetEnabledCmd};
+        let state = tempfile::tempdir().expect("tempdir");
+        let gate = std::sync::Arc::new(ProviderGate::new());
+        let shared = shared_over(state.path(), &gate);
+        shared
+            .answer_roster(
+                true,
+                &|| "2026-10-15T00:00:00Z".to_string(),
+                &ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+                    r#type: "machine.plugins.setEnabled".to_string(),
+                    machine_id: "m-1".to_string(),
+                    plugin_id: "cadre.claude".to_string(),
+                    enabled: false,
+                    answering: None,
+                    request_id: Some("r".to_string()),
+                }),
+            )
+            .expect("answered");
+        assert!(gate.turned_off(Vendor::Claude).is_some());
+        std::fs::write(state.path().join("plugins.json"), "{ not json").expect("corrupt");
+        shared.settle_services();
+        assert!(
+            gate.turned_off(Vendor::Claude).is_some(),
+            "Claude stays off"
+        );
+        assert_eq!(gate.turned_off(Vendor::Codex), None, "Codex stays on");
+    }
+
     #[test]
     fn an_uncomputed_gate_turns_nothing_off() {
         let gate = ProviderGate::new();
+        assert!(!gate.has_answer());
         assert_eq!(gate.turned_off(Vendor::Claude), None);
         gate.set(vec![(Vendor::Claude, "off".to_string())]);
         assert_eq!(gate.turned_off(Vendor::Claude).as_deref(), Some("off"));

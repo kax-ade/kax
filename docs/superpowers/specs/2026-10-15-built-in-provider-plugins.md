@@ -53,9 +53,12 @@ cannot be turned off.
 5. **They are on by default.** Nothing is enabled by default in the plugin system, so a one-time
    migration (`provider_split_version`, modelled on `forge_split_version`) adds all three ids to
    the enabled set, on new and existing installs alike. Turning one off afterwards holds.
-   - **Until that migration is on record, the gate keeps every provider on.** If `plugins.json` is
-     unwritable or invalid, the providers are missing from the enabled set because of a disk
-     problem, not because somebody turned them off.
+   - **Until that migration is on record, the gate keeps every provider on.** If its write never
+     landed, the providers are missing from the enabled set because of a disk problem, not because
+     somebody turned them off.
+   - **An unreadable `plugins.json` changes nothing.** It says nothing about what was decided, so a
+     gate that already has an answer keeps it, and a provider somebody turned off stays off. Only a
+     daemon's first read, with no answer yet, opens the gate, as an unmigrated machine would.
 6. **Turning a provider off is enforced at one funnel, `BridgedAdapter`.** A shared
    `ProviderGate` is recomputed whenever plugin state settles. A provider is on when an enabled,
    unblocked package contributes it. When it is off:
