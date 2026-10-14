@@ -1430,6 +1430,9 @@ impl SessionManager {
             // already gone. Owned locally rather than parked in `closing` (which `stop` does),
             // because an evicted mirror has no withdrawals to emit and no ending to announce.
             let session = state.sessions.remove(session_id)?;
+            // Held here too, for the window before the deferred entry below exists: an awakening
+            // that lands in it finds no session and no mirror to carry the numbering from.
+            state.raise_seq_floor(session_id, session.last_seq() + 1);
             Some((live, session))
         });
         let Some((live, session)) = taken else { return };
@@ -4361,7 +4364,13 @@ impl SessionManager {
             live.native_session_id.clone()
         });
         let taken = self.inner.with_state(|state| {
-            let deferred = state.deferred_mirrors.remove(session_id).is_some();
+            let deferred = match state.deferred_mirrors.remove(session_id) {
+                Some(mirror) => {
+                    state.raise_seq_floor(session_id, mirror.start_seq);
+                    true
+                }
+                None => false,
+            };
             // A conversation that has neither a session nor a deferred mirror still has a summary
             // that must be retired. Returning early there left it unreachable forever.
             if !state.sessions.contains_key(session_id)
@@ -4432,6 +4441,7 @@ impl SessionManager {
         }
         self.finalize_archiver(session_id).await;
         self.inner.with_state(|state| {
+            state.remember_seq(session_id);
             state.closing.remove(session_id);
             state.summaries.remove(session_id);
             state.conversation_of.remove(session_id);
