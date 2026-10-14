@@ -59,6 +59,7 @@ import { useOpenNewChat } from "./newChat.js";
 import type { ActiveScope } from "../store/context.js";
 import { scopedSetupController } from "./setup/scopedController.js";
 import { useT } from "../i18n/index.js";
+import { useRemoteFeatures } from "./use-remote-features.js";
 
 function isScenarioPage(): boolean {
   return typeof window !== "undefined" && window.location.pathname.endsWith("/scenarios.html");
@@ -141,10 +142,26 @@ export function AppShell() {
   // D1: gate on "does this context need a login", never on "is there an active server" -
   // the latter is undefined by construction in a local context and pinned the overlay open.
   const requiresRelayAuth = useSessionState((s) => selectRequiresRelayAuth(s, { hasLocalDaemon: platform.hasLocalDaemon }));
-  const showRelayAuthRequired = requiresRelayAuth && !isScenarioPage();
+  const remoteFeatures = useRemoteFeatures();
+  const showRelayAuthRequired = requiresRelayAuth && remoteFeatures && !isScenarioPage();
   // §4.6.2: only on a hard error, and only for the local context.
   const daemonUnreachable = !showRelayAuthRequired && activeContextKind === "local" && connection === "error";
   const localDaemon = useLocalDaemonControls();
+  /*
+    Remote features off (Settings › Experiments, the desktop default) and yet on a server: the
+    switch was just turned off, or something navigated there - a notification, say. The window goes
+    home to this machine rather than staying on a place the rail no longer shows a way back from.
+  */
+  const returningHome = useRef(false);
+  useEffect(() => {
+    // One at a time: the context stays `relay` until the switch has torn it down, so flicking the
+    // experiment off, on and off again inside that window would otherwise dispatch a second one.
+    if (remoteFeatures || activeContextKind !== "relay" || returningHome.current) return;
+    returningHome.current = true;
+    controller.switchContext({ contextId: "local" })
+      .catch((error: unknown) => { reportWorkbenchProblem("Could not return to this machine", error); })
+      .finally(() => { returningHome.current = false; });
+  }, [remoteFeatures, activeContextKind, controller]);
   /**
    * A start is in flight, so the window says so rather than reporting a failure (design 2026-09-06
    * §5.1).

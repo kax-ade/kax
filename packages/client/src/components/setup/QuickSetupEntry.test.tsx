@@ -15,6 +15,7 @@ beforeEach(() => { localStorage.clear(); resetWorkspacePage(); });
 
 it("serializes shared entry, sends only locally, restores scope, and reopens General settings", async () => {
   const store = createSessionStore();
+  store.setState({ remoteFeaturesExperiment: true });
   store.getState().setQuickSetup({ version: 1, state: "deferred", lastPage: "agent", vendor: "claude" });
   store.getState().setMachines([{ machineId: "local", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-10-08" }], "local");
   store.setState({ contexts: new Map([...store.getState().contexts, ["shared", emptyContext("relay", "shared")]]) });
@@ -56,6 +57,7 @@ it("serializes shared entry, sends only locally, restores scope, and reopens Gen
 
 it("does not dispatch a queued scope switch after the shell unmounts", async () => {
   const store = createSessionStore();
+  store.setState({ remoteFeaturesExperiment: true });
   store.setState({ contexts: new Map([...store.getState().contexts, ["shared", emptyContext("relay", "shared")]]) });
   store.getState().setActiveScope({ contextId: "shared", workspaceId: "workspace" });
   const switchContext = vi.fn(async () => {});

@@ -16,7 +16,7 @@ import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
 import { adoptConfig, adoptCredentials, bootWritesSettings, configWritesSettled, createSessionStore, forgetLocalSettings, persistSettingsNow, resolveSettings, type SessionState } from "./store/store.js";
 import { resolveCredentials } from "./store/credentials.js";
-import { selectLocalMachineId, type MachineRow } from "./store/context.js";
+import { selectLocalMachineId, selectRemoteFeatures, type MachineRow } from "./store/context.js";
 import { createController, type Controller } from "./store/controller.js";
 import { createRelaySnapshotStore } from "./store/relaySnapshot.js";
 import { bootConnect } from "./store/boot.js";
@@ -390,6 +390,9 @@ async function main(): Promise<void> {
       sink: platform.notifications,
       navigate: ({ contextId, sessionId }) => {
         const mine = ++navigation;
+        // Posted while remote workspaces were on, clicked after they went off: the server it names is
+        // no longer a place this window goes, so the click does nothing rather than a round trip.
+        if (contextId !== "local" && !selectRemoteFeatures(store.getState(), platform)) return;
         void (async () => {
           if (store.getState().active.contextId !== contextId) await controller.switchContext({ contextId });
           if (mine !== navigation || store.getState().active.contextId !== contextId) return;

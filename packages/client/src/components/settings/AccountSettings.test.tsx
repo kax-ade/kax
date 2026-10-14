@@ -33,8 +33,15 @@ function server(over: Partial<JoinedServer> = {}): JoinedServer {
   };
 }
 
-function renderSection(servers: JoinedServer[], injected: AccountSettingsProps = {}) {
+/** The server rows are a remote surface: drawn only with remote workspaces switched on. */
+function remoteStore() {
   const store = createSessionStore();
+  store.setState({ remoteFeaturesExperiment: true });
+  return store;
+}
+
+function renderSection(servers: JoinedServer[], injected: AccountSettingsProps = {}) {
+  const store = remoteStore();
   store.setState({ servers });
   return render(
     <AppProvider value={{ store, controller: noop() }}>
@@ -52,7 +59,7 @@ function renderSection(servers: JoinedServer[], injected: AccountSettingsProps =
  * builds and `renderSection` deliberately does not.
  */
 function renderSignedIn(joined: JoinedServer, injected: AccountSettingsProps = {}) {
-  const store = createSessionStore();
+  const store = remoteStore();
   store.getState().addServer(joined);
   store.getState().ensureContextForServer(joined);
   store.getState().patchContext(joined.serverId, (ctx) => {
@@ -118,6 +125,20 @@ function failingStatus(detail: string) {
 }
 
 describe("AccountSettings", () => {
+  /**
+   * Remote workspaces off, the desktop default: the page is the local profile alone, even with a
+   * server on file - no rows, no recovery, nothing about signing in.
+   */
+  it("shows only the local profile while remote workspaces are off", () => {
+    const store = createSessionStore();
+    store.setState({ servers: [server()] });
+    render(<AppProvider value={{ store, controller: noop() }}><AccountSettings statusImpl={statusImpl(true)} /></AppProvider>);
+    expect(screen.getByRole("textbox", { name: "Display name" })).toBeDefined();
+    expect(screen.queryByText(/relay\.test/)).toBeNull();
+    expect(screen.queryByText(/No servers joined/)).toBeNull();
+    expect(screen.queryByText(/Recovery code/)).toBeNull();
+  });
+
   it("offers regeneration only when the account is provisioned and this device holds the key", async () => {
     renderSection([server()], { statusImpl: statusImpl(true) });
     expect(await screen.findByText("Recovery code: configured")).toBeDefined();
@@ -364,7 +385,7 @@ describe("deleting the account", () => {
    * the macOS nightly caught it (#1240).
    */
   async function deleteThroughTheForm(labels: { open: string; password: string; confirm: string; notice: string }) {
-    const store = createSessionStore();
+    const store = remoteStore();
     const joined = server();
     store.getState().addServer(joined);
     store.getState().ensureContextForServer(joined);

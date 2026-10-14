@@ -42,8 +42,9 @@ function workspaceNode(role: WorkspaceRole): OrgWorkspaceNode {
  * A joined, active relay context holding one workspace with the given role - or, when `role` is
  * undefined, the local context, which has no workspace at all.
  */
-function seed(role: WorkspaceRole | undefined, overrides: Partial<Controller> = {}) {
+function seed(role: WorkspaceRole | undefined, overrides: Partial<Controller> = {}, remote = true) {
   const store = createSessionStore();
+  store.setState({ remoteFeaturesExperiment: remote });
   if (role) {
     store.getState().addServer(SERVER);
     store.getState().ensureContextForServer(SERVER);
@@ -184,6 +185,17 @@ describe("WorkspaceSettingsPage layout", () => {
     expect(sections()).toEqual(["connection"]);
     expect(screen.queryByLabelText("workspace name")).toBeNull();
     expect(screen.queryByLabelText("create invite")).toBeNull();
+  });
+
+  /**
+   * Remote workspaces off: Machines goes from the local rail, because all it holds there is "join a
+   * server from the corner of the rail" - and that corner is hidden.
+   */
+  it("drops Machines from the local rail while remote workspaces are off", () => {
+    mount(seed(undefined, {}, false));
+
+    expect(railRows()).toEqual(["Connection", "Members"]);
+    expect(screen.queryByText(/corner of the rail/)).toBeNull();
   });
 
   /*

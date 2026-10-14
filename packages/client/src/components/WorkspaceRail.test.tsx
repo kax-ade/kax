@@ -7,6 +7,13 @@ import { emptyContext, type JoinedServer } from "../store/context.js";
 import { createSessionStore } from "../store/store.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 
+/** The rail with remote workspaces switched on, which is what everything but the last case is about. */
+function remoteStore() {
+  const store = createSessionStore();
+  store.setState({ remoteFeaturesExperiment: true });
+  return store;
+}
+
 function controllerWithSpy() {
   const switchContext = vi.fn(async () => {});
   return {
@@ -80,7 +87,7 @@ describe("WorkspaceRail", () => {
    * are not places you can go from here.
    */
   it("lists the active server's workspaces, and only that server's", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
     seedServer(store, BETA, orgWith({ workspaceId: "w-b", name: "Beta Ops" }));
     store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
@@ -100,7 +107,7 @@ describe("WorkspaceRail", () => {
    * server - a workspace icon is a workspace, never a context switch in disguise.
    */
   it("lists an unpinned workspace and switches within the active server", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     seedServer(store, ALPHA, orgWith(
       { workspaceId: "w-a", name: "Alpha Team" },
       { workspaceId: "w-x", name: "Extra Crew" },
@@ -126,7 +133,7 @@ describe("WorkspaceRail", () => {
    * below for the one that has.
    */
   it("falls back to the active server's pins while it is disconnected", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     seedServer(store, ALPHA);
     seedServer(store, BETA);
     store.getState().pinWorkspace({ serverId: ALPHA.serverId, workspaceId: "w-a" });
@@ -151,7 +158,7 @@ describe("WorkspaceRail", () => {
    * carries the name the roster last reported precisely so that this case does not arise.
    */
   it("names a disconnected server's workspaces from the pins rather than by id", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     seedServer(store, ALPHA);
     store.getState().pinWorkspace({ serverId: ALPHA.serverId, workspaceId: "cmt8d1g15", name: "test2" });
     store.getState().pinWorkspace({ serverId: ALPHA.serverId, workspaceId: "cmszip71p", name: "Alpha Team" });
@@ -181,7 +188,7 @@ describe("WorkspaceRail", () => {
    * are; the entries above it say where else there is.
    */
   it("keeps showing the account's workspaces while Local is the active place", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
     store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
     store.getState().setActiveScope({ contextId: "local" });
@@ -201,7 +208,7 @@ describe("WorkspaceRail", () => {
    * context carrying a relay workspace id, a scope nothing can connect to.
    */
   it("switches into the shown server, not into the local context, when a workspace is clicked from Local", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
     store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
     store.getState().setActiveScope({ contextId: "local" });
@@ -219,7 +226,7 @@ describe("WorkspaceRail", () => {
    * which is the state this whole change exists to remove.
    */
   it("falls back to a joined server when the window has not been on one yet", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
     const { controller } = controllerWithSpy();
 
@@ -230,7 +237,7 @@ describe("WorkspaceRail", () => {
 
   // The one case where there genuinely is no account to show, and the stack is Local and `+`.
   it("shows no workspaces when nothing has been joined", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     const { controller } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
@@ -246,7 +253,7 @@ describe("WorkspaceRail", () => {
    * membership the user had removed.
    */
   it("drops the workspaces of a server that was signed out", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
     store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
     store.getState().setActiveScope({ contextId: "local" });
@@ -263,7 +270,7 @@ describe("WorkspaceRail", () => {
    * would swap to another account's workspaces the moment you stepped onto Local.
    */
   it("shows the server you were last on rather than the first one joined", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
     seedServer(store, BETA, orgWith({ workspaceId: "w-b", name: "Beta Ops" }));
     store.getState().setActiveScope({ contextId: BETA.serverId, workspaceId: "w-b" });
@@ -283,7 +290,7 @@ describe("WorkspaceRail", () => {
    * putting a pane toggle at the top of the stack.
    */
   it("orders the stack Local first, the server's workspaces between, add last", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
     store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
     const { controller } = controllerWithSpy();
@@ -298,7 +305,7 @@ describe("WorkspaceRail", () => {
   // Every icon is a workspace: the Chats pane toggle that used to sit above Local is gone, and
   // VS Code's own view menu is what shows and hides that pane now.
   it("offers no sidebar section toggles", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     const { controller } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
@@ -314,7 +321,7 @@ describe("WorkspaceRail", () => {
    * that servers existed. Both ways in are present and neither is gated on having arrived already.
    */
   it("keeps both ways in with no servers joined", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     const { controller } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
@@ -325,7 +332,7 @@ describe("WorkspaceRail", () => {
   });
 
   it("the add button opens a dialog that leads to a server when there is none", () => {
-    const store = createSessionStore();
+    const store = remoteStore();
     const { controller } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
@@ -339,5 +346,22 @@ describe("WorkspaceRail", () => {
     // A dead end that says so and offers the way out, rather than two empty panes: `+` is where
     // someone presses expecting a workspace, and workspaces live on a server.
     expect(screen.getByRole("button", { name: /join a server/i })).toBeDefined();
+  });
+
+  /**
+   * Remote workspaces off, the desktop default for the local-only release: the rail is this machine
+   * and Settings. A joined, connected server with a workspace is still not shown - the switch hides
+   * the way there, whatever is already on file.
+   */
+  it("shows only Local and Settings while remote workspaces are off", () => {
+    const store = createSessionStore();
+    seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    const rail = screen.getByRole("navigation", { name: "workspaces" });
+    const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+    expect(labels).toEqual(["local workspace", "open settings"]);
   });
 });

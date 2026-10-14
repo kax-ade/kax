@@ -28,6 +28,8 @@ const server = {
 };
 
 function withServer(store: StoreApi<SessionState>) {
+  // Joining a server is something only a window with remote workspaces switched on can do.
+  store.getState().setRemoteFeaturesExperiment(true);
   store.getState().addServer(server);
   store.getState().ensureContextForServer(server);
 }
@@ -77,6 +79,45 @@ describe("bootConnect", () => {
   });
 
   /**
+   * Remote workspaces switched off (the desktop default): a window last left on a server opens on
+   * this machine, because the rail no longer offers a way back from a server. The membership is kept,
+   * so switching remote back on restores it.
+   */
+  it("opens on this machine, not the last server, while remote workspaces are off", async () => {
+    const bootConnect = await loadBootConnect();
+    const store = createSessionStore();
+    withServer(store);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    store.getState().setRemoteFeaturesExperiment(false);
+    const restored = createSessionStore();
+    expect(restored.getState().lastContextId).toBe(server.serverId);
+    const { controller, switchContext } = stubController();
+
+    await bootConnect(restored, controller, { hasLocalDaemon: true });
+
+    expect(switchContext).toHaveBeenCalledTimes(1);
+    expect(switchContext).toHaveBeenCalledWith({ contextId: "local" });
+    expect(restored.getState().servers).toHaveLength(1);
+  });
+
+  /**
+   * The web build has no local daemon, so remote is all there is: the switch does not apply there.
+   */
+  it("restores the last server on the web whatever the switch says", async () => {
+    const bootConnect = await loadBootConnect();
+    const store = createSessionStore();
+    withServer(store);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    store.getState().setRemoteFeaturesExperiment(false);
+    const restored = createSessionStore();
+    const { controller, switchContext } = stubController();
+
+    await bootConnect(restored, controller, { hasLocalDaemon: false });
+
+    expect(switchContext).toHaveBeenCalledWith({ contextId: server.serverId });
+  });
+
+  /**
    * The upgrade path, end to end: a `cadre.settings` blob written before #194 keys everything by
    * relay url - the server has no `serverId`, the pin names a `relayUrl`, and `lastContextId` *is*
    * a relay url. Boot has to land on the same server and the same workspace the user left, so the
@@ -95,6 +136,7 @@ describe("bootConnect", () => {
       }],
       pinnedWorkspaces: [{ relayUrl: server.relayUrl, workspaceId: "w-1" }],
       lastContextId: server.relayUrl,
+      remoteFeaturesExperiment: true,
     }));
     const bootConnect = await loadBootConnect();
     const store = createSessionStore();
