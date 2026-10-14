@@ -3,22 +3,35 @@ import { test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /**
- * **No 1M switch: the CLI's own 1M models are rows of the model menu.**
+ * **1M is a switch on the model's own row in the menu**, decided by what the CLI listed.
  *
- * The CLI offers "Sonnet (1M context)" as a model of its own (`sonnet[1m]`), so the menu lists it
- * like any other and a spawn sends exactly that id. The switch this replaced folded a `[1m]` row onto
- * its plain sibling and decided by a hard-coded version rule which models were natively 1M, so it
- * came and went from one model to the next.
+ * The scenario's machine lists what claude 2.1.280 does: `opus[1m]` with no plain `opus`, `sonnet`
+ * beside `sonnet[1m]`, and `haiku` with no 1M form. So Sonnet is one row with a working **1M**
+ * switch, Opus one row marked 1M for good, and Haiku has neither.
  */
-test("the CLI's 1M models are menu rows of their own, and there is no switch", async ({ page }) => {
+test("a model's 1M form is a switch on its row, and the spawn sends the 1M id", async ({ page }) => {
   await gotoScenario(page, "spawn-draft-1m-on");
-  await expect(page.getByRole("combobox", { name: "model", exact: true })).toBeVisible();
-  await expect(page.getByRole("switch", { name: "1M context" })).toHaveCount(0);
+  const picker = page.getByRole("combobox", { name: "model", exact: true });
+  await picker.click();
 
-  await page.getByRole("combobox", { name: "model", exact: true }).click();
-  await expect(page.getByRole("option", { name: /^Sonnet \(1M context\)/ })).toBeVisible();
-  await expect(page.getByRole("option", { name: /^Sonnet[^(]*$/ })).toBeVisible();
-  await page.getByRole("option", { name: /^Sonnet \(1M context\)/ }).click();
+  // One row per model: no separate "(1M context)" rows.
+  await expect(page.getByRole("option", { name: /1M context/ })).toHaveCount(0);
+  const sonnet = page.getByRole("option", { name: /^Sonnet/ });
+  await expect(sonnet).toHaveCount(1);
+  await expect(page.getByRole("option", { name: /^Opus/ }).getByTestId("model-1m-fixed")).toBeVisible();
+  await expect(page.getByRole("option", { name: /^Haiku/ }).getByTestId("model-1m-switch")).toHaveCount(0);
+
+  // The switch on Sonnet's row picks Sonnet at 1M, in one click.
+  await sonnet.getByTestId("model-1m-switch").click();
+  await expect(picker).toHaveText(/Sonnet · 1M/);
+
+  // Clicking the chosen row turns 1M back off, and the switch turns it on again.
+  await picker.click();
+  await page.getByRole("option", { name: /^Sonnet/ }).click();
+  await expect(picker).toHaveText(/^Sonnet$/);
+  await picker.click();
+  await page.getByRole("option", { name: /^Sonnet/ }).getByTestId("model-1m-switch").click();
+  await expect(picker).toHaveText(/Sonnet · 1M/);
 
   await page.getByRole("button", { name: "start chat", exact: true }).click();
   await expect.poll(() => page.evaluate(() =>

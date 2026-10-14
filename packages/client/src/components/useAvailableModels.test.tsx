@@ -99,19 +99,24 @@ describe("useAvailableModels", () => {
   });
 
   /**
-   * **Every entry the CLI listed is its own row**, `[1m]` ones included: the CLI offers "Sonnet 5 (1M
-   * context)" as a model of its own, so the menu does too, and there is no separate 1M switch to
-   * fold it into. Nothing here invents an id: each row's id is a string the CLI advertised.
+   * **One row per model; 1M is a switch on it, decided only by what the CLI listed.** `sonnet` and
+   * `sonnet[1m]` are one row with a working switch; `opus[1m]`, listed without a plain `opus`, is one
+   * row that is always 1M; `haiku`, with no 1M form, has no switch. Rows are named without the 1M
+   * variant's suffix, because the switch says 1M.
    */
-  it("keeps every model the CLI listed as its own row, [1m] ones included", () => {
-    const models = [
+  it("folds a model's 1M form into its row, by what the CLI listed", () => {
+    const options = modelOptionsFor([
       model({ id: "opus[1m]", label: "Opus (1M context)" }),
       model({ id: "sonnet", label: "Sonnet" }),
-      model({ id: "sonnet[1m]", label: "Sonnet (1M context)" }),
+      model({ id: "sonnet[1m]", label: "Sonnet 5 (1M context)" }),
       model({ id: "haiku", label: "Haiku" }),
-    ];
-    expect(modelOptionsFor(models, "claude").map((o) => o.id))
-      .toEqual(["opus[1m]", "sonnet", "sonnet[1m]", "haiku"]);
+    ], "claude");
+    expect(options.map((o) => [o.id, o.label, o.longContextId ?? null, o.longContextOnly ?? false]))
+      .toEqual([
+        ["opus[1m]", "Opus", "opus[1m]", true],
+        ["sonnet", "Sonnet", "sonnet[1m]", false],
+        ["haiku", "Haiku", null, false],
+      ]);
   });
 
   it("carries a description when there is one and omits the key when there is not", () => {

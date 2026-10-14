@@ -1253,6 +1253,15 @@ export const session = {
     modelIdUnlisted: "{{endpoint}} did not list this id",
     /** Stands in for a profile that stores discovered ids without naming the endpoint they came from. */
     modelIdEndpoint: "the endpoint",
+    /** The 1M switch on a model row. `{{model}}` is the model's own name. */
+    longContextFor: "{{model}} with 1M context",
+    /** The fixed 1M mark on a model the CLI offers only with 1M context. */
+    longContextOnly: "This model is offered only with 1M context",
+    /** After the model's name on the closed pill, when it runs with 1M context. */
+    longContextPill: "{{model}} · 1M",
+    /** Read out on a model row with a 1M switch, for keyboard users. */
+    longContextOffHint: "1M context available: press Right arrow to use it",
+    longContextOnHint: "with 1M context: press Left arrow to turn it off",
     /**
      * The 1M-context switch beside the picker, on **both** composers - the new-chat card reads these
      * keys too, unlike the `model*` ones above, because the control is one component and a second

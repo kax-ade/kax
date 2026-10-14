@@ -10,7 +10,7 @@ import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { PermissionModePicker } from "../PermissionModePicker.js";
-import { ModelIdLine } from "../ModelIdLine.js";
+import { longContextKeys, ModelRowAside } from "../ModelRowAside.js";
 import { modelOptionsFor, shownModelOptions, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
 import { useEndpointModels } from "../useEndpointModels.js";
 import { EffortPicker } from "../EffortPicker.js";
@@ -193,6 +193,14 @@ export function ComposerModelPicker({
     return [...own, ...advertised];
   }, [advertised, current, selected, vendor]);
   const option = selected ?? (current === undefined ? undefined : models[0]);
+  // Running at 1M: the session's id is its row's 1M variant (a 1M-only row's own id included).
+  const atLongContext = current !== undefined && option?.longContextId === current;
+  const chosenRow = option;
+  /** Pick `row` with or without 1M, close the menu, and send it. */
+  const pickRow = (row: ModelOption, on: boolean) => {
+    setOpen(false);
+    switchTo(on ? (row.longContextId ?? row.id) : row.id);
+  };
   // The chat's own pick, else what its vendor's new chats start at. See `effort.ts`.
   const effort = useSessionState((s) => s.sessionEfforts[sessionId] ?? (vendor === undefined ? undefined : s.effortByVendor[vendor]));
   const setEffort = useSessionState((s) => s.setEffort);
@@ -306,7 +314,9 @@ export function ComposerModelPicker({
           {/* A custom id is whatever the user typed into machine settings, so the pill's `max-w`
               needs something to do when the name is longer than it. */}
           <span className="truncate">
-            <SelectValue placeholder={t("session.transcript.modelPlaceholder")} />
+            {option === undefined
+              ? <SelectValue placeholder={t("session.transcript.modelPlaceholder")} />
+              : atLongContext ? t("session.transcript.longContextPill", { model: option.label }) : option.label}
           </span>
         </SelectTrigger>
         <SelectContent className="min-w-[max(22rem,var(--anchor-width))]">
@@ -323,7 +333,19 @@ export function ComposerModelPicker({
               // Two lines at most, as the draft's picker shows them: the name with its id, then the
               // machine's own description when there is one ("Default" is only explained by it).
               className="py-1.5 text-xs"
-              aside={vendor === undefined ? null : <ModelIdLine vendor={vendor} option={option} endpoint={endpoint} />}
+              aside={vendor === undefined ? null : (
+                <ModelRowAside
+                  vendor={vendor}
+                  option={option}
+                  endpoint={endpoint}
+                  on={atLongContext && option.id === chosenRow?.id}
+                  onLongContext={(on) => pickRow(option, on)}
+                />
+              )}
+              onKeyDown={longContextKeys(option, (on) => pickRow(option, on))}
+              // Selecting the row that is already chosen raises no change, so a click on it is read
+              // here: picking the model's row means the model without 1M.
+              onClick={() => { if (atLongContext && option.id === chosenRow?.id && !option.longContextOnly) pickRow(option, false); }}
               description={
                 option.description === undefined ? undefined : (
                   <span className="line-clamp-1 text-2xs text-muted-foreground group-data-[highlighted]:text-accent-foreground/80" title={option.description}>
