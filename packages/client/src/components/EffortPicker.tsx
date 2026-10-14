@@ -2,7 +2,7 @@ import { Gauge } from "lucide-react";
 import type { Vendor } from "@cadre/protocol";
 import { useT } from "../i18n/index.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "./composer-chrome.js";
-import { DEFAULT_EFFORT, effortLabel, effortLevelsFor, effortOffered, type EffortSource } from "./effort.js";
+import { DEFAULT_EFFORT, effortDetail, effortLabel, effortLevelsFor, effortOffered, type EffortSource } from "./effort.js";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./ui/select.js";
 
 /**
@@ -65,8 +65,8 @@ export function EffortPicker({
         className={COMPOSER_PILL}
       >
         <Gauge className={COMPOSER_PILL_ICON} aria-hidden />
-        {/* "Effort" rather than a bare "Default", which beside the model pill reads as the model's. */}
-        <span className="truncate">{current === DEFAULT_EFFORT ? t("spawn.effort.pill") : effortLabel(current, t)}</span>
+        {/* The chosen level by name, Default included; the gauge icon says what the pill is about. */}
+        <span className="truncate">{effortLabel(current, t)}</span>
       </SelectTrigger>
       <SelectContent>
         {options.map((level) => (
@@ -74,9 +74,15 @@ export function EffortPicker({
             key={level}
             value={level}
             className="py-1.5 text-xs"
-            {...(level === DEFAULT_EFFORT
-              ? { description: <span className="text-2xs text-muted-foreground group-data-[highlighted]:text-accent-foreground/80">{defaultDetail}</span> }
-              : {})}
+            // A sentence under every level, so the choice says what it does rather than only how much.
+            // `aside={null}` takes the two-line layout, which also makes the sentence the option's
+            // accessible description; it wraps rather than being cut.
+            aside={null}
+            description={
+              <span className="whitespace-normal text-2xs text-muted-foreground group-data-[highlighted]:text-accent-foreground/80">
+                {level === DEFAULT_EFFORT ? defaultDetail : effortDetail(level, t)}
+              </span>
+            }
           >
             {effortLabel(level, t)}
           </SelectItem>
