@@ -2580,6 +2580,7 @@ mod tests {
                 origin: Some(cadre_protocol::generated::ModelOrigin::Cli),
                 efforts: None,
                 default_effort: None,
+                resolved_model: None,
             }],
         );
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))

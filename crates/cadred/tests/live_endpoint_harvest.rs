@@ -131,6 +131,7 @@ async fn a_real_endpoint_fills_the_catalog_a_picker_renders_from() {
             origin: None,
             efforts: None,
             default_effort: None,
+            resolved_model: None,
         }],
     );
 

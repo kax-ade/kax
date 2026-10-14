@@ -26,9 +26,9 @@ const ADVERTISED: MachineModel[] = [
   model({ vendor: "claude", id: "haiku", label: "Haiku" }),
   model({ vendor: "claude", id: "claude-opus-5[1m]", label: "Opus 5 (1M)" }),
   // The floor, merged in because the last harvest did not succeed.
-  model({ vendor: "claude", id: "claude-opus-4-8", label: "Opus 4.8" }),
+  model({ vendor: "claude", id: "claude-opus-5-5", label: "Opus 5.5" }),
   model({ vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5" }),
-  model({ vendor: "claude", id: "claude-fable-5", label: "Fable 5" }),
+  model({ vendor: "claude", id: "claude-sonnet-4-6", label: "Sonnet 4.6" }),
   model({ vendor: "claude", id: "claude-haiku-4-5", label: "Haiku 4.5" }),
   model({ vendor: "claude", id: "my-proxy-model", source: "custom" }),
 ];
@@ -54,8 +54,8 @@ describe("modelRows", () => {
 
   it("does not let a 1M variant's label name the model", () => {
     // The vendor calls `opus[1m]` "Opus (1M)". The row is the *model*, so the first unmodified
-    // contribution's label wins — otherwise a row reading "Opus (1M)" lists `claude-opus-4-8`.
-    expect(byId("claude-opus-4-8")?.label).toBe("Opus 4.8");
+    // contribution's label wins — otherwise a row reading "Opus (1M)" lists `claude-opus-5-5`.
+    expect(byId("claude-opus-5-5")?.label).toBe("Opus 5.5");
     // And where no unmodified sibling was ever advertised, the variant's label is all there is.
     expect(byId("claude-opus-5")?.label).toBe("Opus 5 (1M)");
   });
@@ -63,7 +63,7 @@ describe("modelRows", () => {
   it("reads 1M support off the vendor's own answer rather than assuming it", () => {
     // Measured: the CLI offered `[1m]` siblings for opus and sonnet and **not** for haiku, which
     // matches Haiku 4.5 being a 200K model. Appending the suffix to haiku would invent an id.
-    expect(byId("claude-opus-4-8")?.longContext).toBe(true);
+    expect(byId("claude-opus-5-5")?.longContext).toBe(true);
     expect(byId("claude-haiku-4-5")?.longContext).toBe(false);
   });
 
@@ -74,7 +74,7 @@ describe("modelRows", () => {
     // Derived from `BUILTIN_MODELS`, never from a third `ModelSource` variant: that enum is closed
     // on a wire the Go relay decodes field by field, so a new value would make a newer daemon's
     // whole advertisement unparseable to an older client.
-    expect(byId("claude-fable-5")).toMatchObject({ builtin: true, harvested: false });
+    expect(byId("claude-sonnet-4-6")).toMatchObject({ builtin: true, harvested: false });
     expect(byId("claude-opus-5")).toMatchObject({ builtin: false, harvested: true });
   });
 
@@ -101,11 +101,11 @@ describe("modelRows", () => {
     // The headline number, pinned: five harvested models plus two the floor adds alone.
     expect(offered.map((row) => row.id)).toEqual([
       "default",
-      "claude-opus-4-8",
+      "claude-opus-5-5",
       "claude-sonnet-5",
       "claude-haiku-4-5",
       "claude-opus-5",
-      "claude-fable-5",
+      "claude-sonnet-4-6",
     ]);
   });
 
@@ -135,9 +135,9 @@ describe("shownModelId", () => {
   const row = (id: string) => harvested.find((entry) => entry.id === id)!;
 
   it("prints the advertised string when nothing corroborates the alias", () => {
-    // The reported defect: this row's *identity* is `claude-opus-4-8`, an id the endpoint refuses.
-    expect(row("claude-opus-4-8").id).toBe("claude-opus-4-8");
-    expect(shownModelId("claude", row("claude-opus-4-8"), {})).toBe("opus[1m]");
+    // The reported defect: this row's *identity* is `claude-opus-5-5`, an id the endpoint refuses.
+    expect(row("claude-opus-5-5").id).toBe("claude-opus-5-5");
+    expect(shownModelId("claude", row("claude-opus-5-5"), {})).toBe("opus[1m]");
     expect(shownModelId("claude", row("claude-sonnet-5"), {})).toBe("sonnet");
   });
 

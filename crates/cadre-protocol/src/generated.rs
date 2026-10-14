@@ -3805,6 +3805,8 @@ pub struct MachineModel {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub origin: Option<ModelOrigin>,
+    #[serde(rename = "resolvedModel", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub resolved_model: Option<String>,
     pub source: ModelSource,
     pub vendor: Vendor,
 }
