@@ -544,6 +544,17 @@ pub(crate) struct State {
     /// that emits the ended lifecycle runs against a `Session` the map no longer holds — it works
     /// because the closure captured the object. This is that capture, made explicit.
     pub closing: HashMap<String, Session>,
+    /// **The seq a session id's next registration must start at, at the least.**
+    ///
+    /// A client keys a transcript on the session id and de-duplicates it on `seq`, so within one
+    /// id the stream has to go forwards for as long as this daemon runs. A rebind and a re-attached
+    /// mirror carry their numbering through `register`'s `resumed`; an *awakening* stops the
+    /// mirror and starts a managed session under the same id, and that registered from 0 again.
+    /// Every event of the resumed agent then reused a seq the client already held from the mirror
+    /// and was dropped as a replay: a person typed into a mirrored conversation and saw neither
+    /// their message nor the reply. Written wherever a `Session` or a deferred mirror is retired,
+    /// read by `register`.
+    pub seq_floor: HashMap<String, i64>,
     pub summaries: OrderedMap<SessionSummary>,
     pub deferred_mirrors: OrderedMap<DeferredMirror>,
     pub live_mirrors: OrderedMap<LiveMirror>,
@@ -823,6 +834,7 @@ impl State {
             me,
             sessions: OrderedMap::default(),
             closing: HashMap::new(),
+            seq_floor: HashMap::new(),
             summaries: OrderedMap::default(),
             deferred_mirrors: OrderedMap::default(),
             live_mirrors: OrderedMap::default(),
@@ -1701,7 +1713,9 @@ impl State {
         self.install_pty(session_id, started.session.pty());
         let epoch = self.next_epoch;
         self.next_epoch += 1;
-        let (start_seq, seed) = resumed.clone().unwrap_or((0, Vec::new()));
+        let (carried, seed) = resumed.clone().unwrap_or((0, Vec::new()));
+        // Never below what this id has already used. See [`State::seq_floor`].
+        let start_seq = carried.max(self.seq_floor.remove(session_id).unwrap_or(0));
         let session = Session::new(
             session_id.to_string(),
             Arc::clone(&started.session),
@@ -1721,7 +1735,9 @@ impl State {
         }
         // `begin()`: a resumed session was already announced as spawned, and re-emitting it would
         // surface an internal re-materialise as a lifecycle change to clients.
-        if self.sessions.get(session_id).is_some_and(Session::is_fresh) {
+        // `resumed.is_none()` as well as `is_fresh`: a fresh start under an id that already used
+        // seqs (an awakening) begins past 0, and it is still a start the banner belongs to.
+        if resumed.is_none() || self.sessions.get(session_id).is_some_and(Session::is_fresh) {
             self.emit_session_event(session_id, EventKind::Status, json!({ "phase": "spawned" }));
         }
         // Once per ring: unless what this registration carries over already says so. Read off the
@@ -2438,6 +2454,25 @@ impl State {
     /// the `live_session` row, which is `async` and therefore cannot happen here. `None` means
     /// nothing ended — a rebind or an eviction — and there is deliberately nothing to clear, because
     /// in both cases the row belongs to the binding that is replacing this one. See [`Finished`].
+    /// Record where `session_id`'s stream got to, from whichever `Session` still holds it. See
+    /// [`State::seq_floor`].
+    pub fn remember_seq(&mut self, session_id: &str) {
+        let next = self
+            .closing
+            .get(session_id)
+            .or_else(|| self.sessions.get(session_id))
+            .map(|session| session.last_seq() + 1);
+        if let Some(next) = next {
+            self.raise_seq_floor(session_id, next);
+        }
+    }
+
+    /// Raise, never lower, the seq `session_id` may next start at.
+    pub fn raise_seq_floor(&mut self, session_id: &str, next: i64) {
+        let floor = self.seq_floor.entry(session_id.to_string()).or_insert(0);
+        *floor = (*floor).max(next);
+    }
+
     pub fn finish_session(
         &mut self,
         session_id: &str,
@@ -2502,6 +2537,7 @@ impl State {
             };
             self.emit_lifecycle(session_id, change, None);
         }
+        self.remember_seq(session_id);
         self.closing.remove(session_id);
         Some(Finished { late_native_id })
     }
