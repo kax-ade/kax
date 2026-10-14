@@ -2,7 +2,6 @@
 export const spawn = {
   effort: {
     aria: "下一条消息的推理强度",
-    pill: "推理强度",
     levels: {
       default: "默认",
       none: "无",
@@ -12,7 +11,19 @@ export const spawn = {
       high: "高",
       xhigh: "超高",
       max: "最高",
+      ultra: "极致",
     },
+    details: {
+      none: "不进行扩展思考：回答最快，适合简单请求。",
+      minimal: "几乎不思考，适合快速查询和小改动。",
+      low: "少量思考：快速且省钱，适合日常工作。",
+      medium: "速度与深度兼顾，适合大多数任务。",
+      high: "回答前仔细思考，适合较难的问题。",
+      xhigh: "思考更久，适合棘手的调试和设计工作。",
+      max: "深入长时间思考，适合最难的问题。",
+      ultra: "Codex 高于“最高”的一档，适合很长很难的任务。",
+    },
+    unknownDetail: "此智能体报告的强度，会原样传给智能体。",
     defaultDetail: "使用智能体自身的配置",
     modelDefault: "模型默认：{{level}}",
     notOffered: "此模型不支持该强度，将使用智能体自身的设置",

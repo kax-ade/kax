@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { createSessionStore } from "../store/store.js";
-import { cliEffortLevels, effortForMessage, effortLevelsFor, effortToSend, loadEffortByVendor, type EffortState } from "./effort.js";
+import { cliEffortLevels, effortDetail, effortForMessage, effortLevelsFor, effortToSend, loadEffortByVendor, type EffortState } from "./effort.js";
+
+describe("effort level sentences", () => {
+  const t = (key: string) => key;
+  it("gives every level the vendors ship its own sentence, and an unknown one a generic sentence", () => {
+    for (const level of ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]) {
+      expect(effortDetail(level, t)).toBe(`spawn.effort.details.${level}`);
+    }
+    expect(effortDetail("turbo", t)).toBe("spawn.effort.unknownDetail");
+  });
+});
 
 function state(over: Partial<EffortState> = {}): EffortState {
   return {
