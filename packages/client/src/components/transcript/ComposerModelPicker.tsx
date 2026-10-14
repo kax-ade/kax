@@ -356,6 +356,22 @@ export function ComposerModelPicker({
         </SelectContent>
       </Select>
       {/*
+        How hard the next message is thought about, immediately right of the model it applies to. Not
+        under `busy`: like a message typed mid-turn, the level waits with the message for the turn it
+        starts.
+      */}
+      {mirrorEvents === undefined ? (
+        <EffortPicker
+          vendor={vendor}
+          model={option}
+          value={effort}
+          disabled={!writable}
+          {...(writable ? {} : { disabledWhy: t("spawn.effort.unavailableWhy") })}
+          testId="composer-effort"
+          onChange={(next) => { if (vendor !== undefined) setEffort(vendor, sessionId, next); }}
+        />
+      ) : null}
+      {/*
         The modifier, beside the model it modifies, and dead in exactly the states the picker is: a
         context window chosen for a session that cannot be typed into is a change with no message to
         apply it to. See `LongContextToggle` for what it is allowed to send.
@@ -373,25 +389,8 @@ export function ComposerModelPicker({
         />
       ) : null}
       {/*
-        How hard the next message is thought about, beside the model it applies to. Not under `busy`:
-        like a message typed mid-turn, the level waits with the message for the turn it starts.
-      */}
-      {mirrorEvents === undefined ? (
-        <EffortPicker
-          vendor={vendor}
-          model={option}
-          value={effort}
-          disabled={!writable}
-          {...(writable ? {} : { disabledWhy: t("spawn.effort.unavailableWhy") })}
-          testId="composer-effort"
-          onChange={(next) => { if (vendor !== undefined) setEffort(vendor, sessionId, next); }}
-        />
-      ) : null}
-      {/*
         **What this session asks about**, in the same pill the new-chat card offers, and in the same
-        place in the row: after the model *and* its 1M switch, because that switch is part of the
-        model control and nothing belongs between the two (`e2e/long-context.spec.ts` asserts the
-        adjacency by tabbing from one to the other).
+        place in the row: after the model, its effort and its 1M switch.
 
         Live here, unlike the provider beside it: `session.setPermissionMode` is a T0 rebind, so the
         gate can be moved on a running conversation. Disabled under `disabled`'s *writability* half
