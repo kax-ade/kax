@@ -197,25 +197,39 @@ export function Row({
   data,
   title,
   onOpen,
+  className,
+  ariaCurrent,
   children,
 }: {
   testId: string;
   data?: Record<string, string>;
   title?: string;
   onOpen?: (() => void) | undefined;
+  /** Extra classes for the row itself, e.g. the Goals list's accent on the current step. */
+  className?: string;
+  /** `step` on the row the reader should look at now, as the built-in Goals list marks it. */
+  ariaCurrent?: "step";
   children: ReactNode;
 }) {
-  const body = "flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-1 text-left text-xs";
+  const body = cn("flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-1 text-left text-xs", className);
   const attrs = Object.fromEntries(Object.entries(data ?? {}).map(([key, value]) => [`data-${key}`, value]));
   if (onOpen === undefined) {
+    // The tooltip too: a row that opens nothing is still truncated, and hovering is how its whole
+    // text is read.
     return (
-      <li data-testid={testId} {...attrs} className={body}>
+      <li
+        data-testid={testId}
+        {...attrs}
+        aria-current={ariaCurrent}
+        title={title === undefined ? undefined : truncateForTooltip(title)}
+        className={body}
+      >
         {children}
       </li>
     );
   }
   return (
-    <li>
+    <li aria-current={ariaCurrent}>
       <button
         type="button"
         data-testid={testId}

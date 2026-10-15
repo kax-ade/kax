@@ -30,4 +30,14 @@ describe("native plugin panel documents", () => {
     // Row IDs are not part of a fold key and stay free-form.
     expect(PluginPanelDocument.safeParse(document({ id: "commit:abc.def", text: "x" })).success).toBe(true);
   });
+  it("accepts version 2 with the built-in sections' marks, and no version this host does not know", () => {
+    const row = { id: "g", text: "Build it", icon: "circle-check", emphasis: "struck", status: { message: "session.agent.planTaskDone" } };
+    const v2 = { version: 2, blocks: [{ kind: "section", id: "plan", title: "Goals", badge: "1/2", rows: [row] }] };
+    expect(PluginPanelDocument.safeParse(v2).success).toBe(true);
+    expect(PluginPanelDocument.safeParse({ ...v2, version: 3 }).success).toBe(false);
+    for (const emphasis of ["highlight", "struck", "muted"]) {
+      expect(PluginPanelDocument.safeParse(document({ id: "r", text: "x", emphasis })).success, emphasis).toBe(true);
+    }
+    expect(PluginPanelDocument.safeParse(document({ id: "r", text: "x", emphasis: "bold" })).success).toBe(false);
+  });
 });

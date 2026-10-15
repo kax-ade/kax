@@ -12,7 +12,11 @@ const id = z.string().min(1).max(256);
  * make the host's key derivation throw.
  */
 const blockId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
-const icon = z.enum(["git-branch", "git-commit", "file-diff", "external-link", "circle-dot", "hash"]);
+/**
+ * The glyphs a row may carry. The three plain circles are the built-in Subagents and Goals sections'
+ * own status marks -- pending, done, failed -- so a plugin listing work draws it the way the host does.
+ */
+const icon = z.enum(["git-branch", "git-commit", "file-diff", "external-link", "circle-dot", "hash", "circle", "circle-check", "circle-x"]);
 const action = z.union([
   z.object({ id }).strict(),
   z.object({ url: z.string().url().max(4096).regex(/^https?:\/\//i) }).strict(),
@@ -21,11 +25,21 @@ const suffix = z.object({ text, tone: z.enum(["muted", "positive", "negative"]).
 const row = z.object({
   id, text, icon: icon.optional(), iconTone: z.enum(["muted", "positive", "negative"]).optional(), tooltip: text.optional(), detail: text.optional(),
   mono: z.boolean().optional(), suffix: z.array(suffix).max(8).optional(), action: action.optional(),
+  /**
+   * How the row stands among its siblings, as the built-in sections draw it: `highlight` is the one
+   * being worked on now (accented, and announced as the current step), `struck` a finished goal
+   * (muted and struck through), `muted` a finished subagent (muted only).
+   */
+  emphasis: z.enum(["highlight", "struck", "muted"]).optional(),
+  /** The row's state in words, announced to a screen reader and never drawn: the icon says it visually. */
+  status: text.optional(),
 }).strict();
 const rows = z.array(row).max(256);
 const refresh = z.object({ id, label: text }).strict();
 const section = z.object({
   kind: z.literal("section"), id: blockId, title: text,
+  /** A short figure beside the title, as the built-in Goals section shows `2/5`. */
+  badge: text.optional(),
   heading: z.enum(["visible", "hidden"]).optional(),
   lines: z.array(z.object({ text, icon: icon.optional(), mono: z.boolean().optional(), meta: z.array(text).max(8).optional() }).strict()).max(16).optional(),
   rows: rows.optional(), empty: text.optional(), tone: z.enum(["muted", "negative"]).optional(), notes: z.array(text).max(16).optional(),
@@ -33,9 +47,17 @@ const section = z.object({
   disclosure: z.object({ id: blockId, title: text, rows }).strict().optional(),
 }).strict();
 
-/** A bounded, presentational document. No HTML, CSS, executable code, or host identities. */
+/**
+ * A bounded, presentational document. No HTML, CSS, executable code, or host identities.
+ *
+ * `version` is what a document needs from its host. `2` adds the row `emphasis` and `status`, the
+ * section `badge`, the `circle`/`circle-check`/`circle-x` icons and the `summary.core.*` strings.
+ * A document that relies on any of them says `2`. A host older than them accepts only `1`, so it
+ * refuses that document outright, and the plugin falls back to its own frame, rather than accepting
+ * a document whose keys it would show untranslated.
+ */
 export const PluginPanelDocument = z.object({
-  version: z.literal(1),
+  version: z.union([z.literal(1), z.literal(2)]),
   blocks: z.array(z.discriminatedUnion("kind", [
     section,
     z.object({ kind: z.literal("group"), id: blockId, title: text, layout: z.enum(["nested", "flat"]).optional(), refresh: refresh.optional(), sections: z.array(section).max(16) }).strict(),

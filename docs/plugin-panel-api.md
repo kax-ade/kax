@@ -65,6 +65,15 @@ A plugin with its own translated strings can republish them on `bridge.onLocale`
 The schema admits named icons and muted, positive, or negative tones, not arbitrary
 classes or inline styles. Full row labels remain available in tooltips.
 
+Lists of work can match the built-in Subagents and Goals sections:
+
+- **Status icons.** `circle`, `circle-check` and `circle-x` are their pending, done and failed marks.
+- **Row `emphasis`.** `highlight` is the current step (accented, and announced as the current step),
+  `struck` is a finished goal (muted and struck through), and `muted` is a finished item (muted only).
+- **Section `badge`.** A short figure beside the title, such as a `2/5` progress count.
+
+Core uses all three.
+
 ## Actions And Lifecycle
 
 An `action: { id }` returns an event to that exact live frame over its private port.
