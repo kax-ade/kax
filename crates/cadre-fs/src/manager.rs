@@ -13,7 +13,9 @@
 //!   it land. Rust has no ambient event loop to hand a detached future to without choosing a
 //!   runtime for the caller, so completion is awaited by the caller instead. Nothing observable
 //!   changes; the write still happens when the last of (command, final chunk) arrives.
-//! - **Cancellation cannot interrupt a read in progress.** See [`crate::requests`].
+//! - **Cancellation cannot interrupt a syscall in progress.** See [`crate::requests`]. A file read
+//!   is streamed chunk by chunk (#995), so it does stop between chunks — and while paused for a
+//!   slow consumer, which is where a large read spends its time.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -52,6 +54,49 @@ const KEY_SEP: char = '\0';
 /// land before any authorization ran. At the 1 MiB default this still allows a 64 GiB transfer,
 /// which the byte ceiling refuses long before this one does.
 const MAX_CHUNK_SEQ: i64 = 65_535;
+
+/// Outbox depth above which `fs.readFile` stops queueing chunks (#995).
+///
+/// A read queues its next chunk only if that chunk would not take the connection's outbox past this
+/// mark, so one read never holds more than this much of a file in the outbox, and
+/// [`DEFAULT_MAX_CONCURRENT_READS`] reads racing each other at most one chunk each beyond it.
+/// 4 MiB is four 1 MiB chunks: deep enough that a loopback socket, which drains a chunk in well
+/// under the poll interval, never runs dry while the read is asleep — the same reasoning as the
+/// PTY's `DEFAULT_PTY_HIGH_WATER_BYTES`, at a size that suits bulk content instead of a screen.
+pub const DEFAULT_READ_HIGH_WATER_BYTES: u64 = 4 * MIB as u64;
+
+/// Resume a paused read once the outbox has drained to a quarter of the high-water mark.
+/// Hysteresis, as the PTY bridge does it, so a borderline consumer is not polled chunk-by-chunk.
+const READ_RESUME_FRACTION: u64 = 4;
+
+/// How often a paused read re-checks the outbox, and a queued read re-checks for a slot or a
+/// cancel. The PTY bridge's `PRESSURE_POLL_MS`, for the same reason: the outbox has no wake-up.
+const READ_POLL: Duration = Duration::from_millis(20);
+
+/// How long a paused read waits for the outbox to make **any** progress before it gives up.
+///
+/// Progress-based, not a ceiling on the read: a slow link that keeps draining keeps the read alive
+/// indefinitely, and only a consumer that has stopped reading altogether trips it. 30 s is three
+/// times the client's own 10 s idle deadline (`DaemonFsClient`), which cancels the read first in
+/// every case where the client is alive to notice — so this is the backstop for one that is not,
+/// and what it frees is an open file handle and one of the connection's read slots.
+pub const DEFAULT_READ_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How many `fs.readFile`s one connection may have streaming at once. Further reads wait in line.
+///
+/// Flow control bounds the outbox per *read*; this bounds the reads, so the two together bound
+/// what one connection can make the daemon hold: the outbox at most `high-water + (n - 1) × chunk`
+/// and, outside it, one chunk of read-ahead per read. Four keeps an Explorer opening a handful of
+/// files at once from serialising behind the largest of them.
+pub const DEFAULT_MAX_CONCURRENT_READS: usize = 4;
+
+/// How many reads may wait for a slot before further ones are refused with `too-many-requests`.
+///
+/// A waiting read holds no file handle and no bytes, only its command — so the queue is generous,
+/// and exists only so that the number of parked tasks a caller can create is not unbounded. A chat
+/// full of images asks for all of them at once; 32 in line behind 4 streaming covers that without
+/// refusing any of them.
+pub const DEFAULT_MAX_QUEUED_READS: usize = 32;
 
 /// Every command this manager answers.
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +227,12 @@ struct Inner {
     max_write_bytes: usize,
     pending_write_ttl: Duration,
     max_pending_writes: usize,
+    read_high_water_bytes: u64,
+    read_stall_timeout: Duration,
+    max_concurrent_reads: usize,
+    max_queued_reads: usize,
+    /// connection id -> its streaming and waiting reads. An entry exists only while it has either.
+    read_slots: Mutex<HashMap<String, ReadSlots>>,
     /// connection id + request id -> a write still assembling. Dropped on completion, on timeout,
     /// and on disconnect: an unfinished upload must not outlive the caller that started it.
     pending_writes: Mutex<HashMap<String, PendingWrite>>,
@@ -209,6 +260,10 @@ pub struct FsManagerBuilder {
     max_write_bytes: usize,
     pending_write_ttl: Duration,
     max_pending_writes: usize,
+    read_high_water_bytes: u64,
+    read_stall_timeout: Duration,
+    max_concurrent_reads: usize,
+    max_queued_reads: usize,
     requests: Option<Arc<RequestRegistry>>,
 }
 
@@ -226,6 +281,10 @@ impl Default for FsManagerBuilder {
             max_write_bytes: 64 * MIB,
             pending_write_ttl: Duration::from_secs(60),
             max_pending_writes: 16,
+            read_high_water_bytes: DEFAULT_READ_HIGH_WATER_BYTES,
+            read_stall_timeout: DEFAULT_READ_STALL_TIMEOUT,
+            max_concurrent_reads: DEFAULT_MAX_CONCURRENT_READS,
+            max_queued_reads: DEFAULT_MAX_QUEUED_READS,
             requests: None,
         }
     }
@@ -296,6 +355,32 @@ impl FsManagerBuilder {
         self.max_pending_writes = n;
         self
     }
+    /// Outbox depth at which a read pauses. Default [`DEFAULT_READ_HIGH_WATER_BYTES`].
+    #[must_use]
+    pub fn read_high_water_bytes(mut self, n: u64) -> Self {
+        self.read_high_water_bytes = n;
+        self
+    }
+    /// How long a paused read waits for the outbox to drain at all. Default
+    /// [`DEFAULT_READ_STALL_TIMEOUT`].
+    #[must_use]
+    pub fn read_stall_timeout(mut self, d: Duration) -> Self {
+        self.read_stall_timeout = d;
+        self
+    }
+    /// Reads one connection may stream at once. Default [`DEFAULT_MAX_CONCURRENT_READS`]; at
+    /// least 1.
+    #[must_use]
+    pub fn max_concurrent_reads(mut self, n: usize) -> Self {
+        self.max_concurrent_reads = n.max(1);
+        self
+    }
+    /// Reads one connection may have waiting for a slot. Default [`DEFAULT_MAX_QUEUED_READS`].
+    #[must_use]
+    pub fn max_queued_reads(mut self, n: usize) -> Self {
+        self.max_queued_reads = n;
+        self
+    }
     #[must_use]
     pub fn requests(mut self, registry: Arc<RequestRegistry>) -> Self {
         self.requests = Some(registry);
@@ -319,12 +404,117 @@ impl FsManagerBuilder {
                 max_write_bytes: self.max_write_bytes,
                 pending_write_ttl: self.pending_write_ttl,
                 max_pending_writes: self.max_pending_writes,
+                read_high_water_bytes: self.read_high_water_bytes,
+                read_stall_timeout: self.read_stall_timeout,
+                max_concurrent_reads: self.max_concurrent_reads,
+                max_queued_reads: self.max_queued_reads,
+                read_slots: Mutex::new(HashMap::new()),
                 pending_writes: Mutex::new(HashMap::new()),
                 warned_unpoliced: AtomicBool::new(false),
                 requests: self.requests.unwrap_or_default(),
             }),
         }
     }
+}
+
+/// One connection's reads: how many are streaming and how many are waiting for a slot.
+#[derive(Default)]
+struct ReadSlots {
+    active: usize,
+    waiting: usize,
+    /// Woken whenever a slot is given back.
+    freed: Arc<tokio::sync::Notify>,
+}
+
+impl ReadSlots {
+    fn is_idle(&self) -> bool {
+        self.active == 0 && self.waiting == 0
+    }
+}
+
+/// A streaming read's slot. Dropping it — on every path out of `read_file` — gives it back.
+struct ReadSlot {
+    inner: Arc<Inner>,
+    connection_id: String,
+}
+
+impl ReadSlot {
+    fn new(fs: &FsManager, connection_id: String) -> Self {
+        Self {
+            inner: Arc::clone(&fs.inner),
+            connection_id,
+        }
+    }
+}
+
+impl Drop for ReadSlot {
+    fn drop(&mut self) {
+        let mut table = self.inner.read_slots.lock().unwrap();
+        if let Some(slots) = table.get_mut(&self.connection_id) {
+            slots.active -= 1;
+            slots.freed.notify_waiters();
+            if slots.is_idle() {
+                table.remove(&self.connection_id);
+            }
+        }
+    }
+}
+
+/// What asking for a read slot came to.
+enum Slot {
+    Acquired(ReadSlot),
+    /// Every slot is streaming and the line is full.
+    Full,
+    /// Cancelled while waiting in line.
+    Cancelled,
+}
+
+/// How a streamed read ended.
+enum Streamed {
+    Done { bytes: u64, chunks: i64 },
+    Failed(FsError),
+    Cancelled,
+}
+
+impl Streamed {
+    /// A failure, unless the caller has cancelled — then nobody is listening for it.
+    fn failed(handle: &RequestHandle, error: FsError) -> Self {
+        if handle.cancelled() {
+            Self::Cancelled
+        } else {
+            Self::Failed(error)
+        }
+    }
+}
+
+/// What waiting for outbox room came to.
+enum Room {
+    Ready,
+    Cancelled,
+    Stalled,
+}
+
+/// Up to `n` bytes, short only at EOF. Empty means EOF.
+async fn read_chunk(
+    source: &mut tokio::io::Take<tokio::fs::File>,
+    n: usize,
+) -> io::Result<Vec<u8>> {
+    // Sized to what is left, so a 5-byte file does not allocate a 1 MiB chunk.
+    let cap = usize::try_from(source.limit()).map_or(n, |left| left.min(n));
+    let mut buf = Vec::with_capacity(cap);
+    // `read_to_end` through a second `take` stops at the chunk boundary or at EOF, whichever is
+    // first — so the chunk is short only at the end.
+    (&mut *source).take(n as u64).read_to_end(&mut buf).await?;
+    Ok(buf)
+}
+
+/// A regular file came up shorter than it was when the read began: rewritten underneath it.
+fn changed_during_read(path: &str) -> FsError {
+    errno(
+        "EAGAIN",
+        format!("EAGAIN: '{path}' was truncated while it was being read; read it again"),
+        path,
+    )
 }
 
 /// `os.homedir()`, without a crate for it: the daemon's own user, used only as the `home` hint in
@@ -350,6 +540,17 @@ impl FsManager {
     #[must_use]
     pub fn pending_write_count(&self) -> usize {
         self.inner.pending_writes.lock().unwrap().len()
+    }
+
+    /// Diagnostics and tests: `(streaming, waiting)` reads of one connection.
+    #[must_use]
+    pub fn read_slot_stats(&self, connection_id: &str) -> (usize, usize) {
+        self.inner
+            .read_slots
+            .lock()
+            .unwrap()
+            .get(connection_id)
+            .map_or((0, 0), |s| (s.active, s.waiting))
     }
 
     /// Diagnostics and tests: `(buffered bytes, chunk count)` of one assembling transfer.
@@ -779,11 +980,29 @@ impl FsManager {
             );
             return;
         }
+        // Held until the result is sent, so a read occupies its slot for exactly as long as it can
+        // put bytes in the outbox.
+        let _slot = match self.acquire_read_slot(ctx, handle).await {
+            Slot::Acquired(slot) => slot,
+            Slot::Full => {
+                finish(
+                    Some(fs_denial(
+                        FsDenialReason::TooManyRequests,
+                        Some(&absolute),
+                        "EAGAIN",
+                    )),
+                    None,
+                );
+                return;
+            }
+            Slot::Cancelled => return,
+        };
         // One open handle for the size check, the mtime and the content. Through the *path* those
         // three are three separate lookups with two windows between them, in which the file can
         // grow past `max_read_bytes` or be replaced entirely — so the size guard would guard
-        // nothing and the reported mtime would not describe the bytes that were sent.
-        let mut file = match tokio::fs::File::open(&absolute).await {
+        // nothing and the reported mtime would not describe the bytes that were sent. Streaming
+        // keeps that handle open longer; see `stream_file` for what holds across the wait.
+        let file = match tokio::fs::File::open(&absolute).await {
             Ok(f) => f,
             Err(err) => {
                 if !handle.cancelled() {
@@ -841,55 +1060,110 @@ impl FsManager {
             );
             return;
         }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        if let Err(err) = file.read_to_end(&mut bytes).await {
-            if !handle.cancelled() {
-                finish(Some(fs_error_from(&err, &absolute, "read")), None);
-            }
-            return;
+        let mtime = system_time_ms(meta.modified().ok());
+        match self.stream_file(command, file, &meta, ctx, handle).await {
+            Streamed::Done { bytes, chunks } => finish(None, Some((bytes, chunks, mtime))),
+            Streamed::Failed(error) => finish(Some(error), None),
+            // An aborted read is not a failure to report: the caller cancelled and has stopped
+            // listening.
+            Streamed::Cancelled => {}
         }
-        // An aborted read is not a failure to report: the caller cancelled and has stopped
-        // listening.
-        if handle.cancelled() {
-            return;
-        }
-        if bytes.len() as u64 > self.inner.max_read_bytes {
-            finish(
-                Some(fs_denial(
-                    FsDenialReason::TooLarge,
-                    Some(&absolute),
-                    "EFBIG",
-                )),
-                None,
-            );
-            return;
-        }
-        let chunks = self.send_chunks(command, &bytes, ctx);
-        finish(
-            None,
-            Some((
-                bytes.len() as u64,
-                chunks,
-                system_time_ms(meta.modified().ok()),
-            )),
-        );
     }
 
-    /// Split a payload into `chunk_bytes` frames, `seq`-numbered, the last marked `final`. A single
-    /// frame still carries `seq: 0`/`final: true` so a reassembler has one shape to handle.
-    fn send_chunks(&self, command: &FsReadFileCmd, bytes: &[u8], ctx: &dyn ReplyContext) -> i64 {
-        let total = bytes.len();
+    /// Stream an open file as `chunk_bytes` frames, `seq`-numbered, the last marked `final`, pacing
+    /// itself against the connection's outbox (#995). A single frame still carries
+    /// `seq: 0`/`final: true` so a reassembler has one shape to handle; an empty file sends none.
+    ///
+    /// # One handle, consistent mtime
+    ///
+    /// Every byte comes from the handle `read_file` opened and `fstat`ed, so a rename-replace of the
+    /// path mid-stream — what an editor's atomic save does — changes nothing: the handle still names
+    /// the old file, and the mtime reported is that file's. What streaming adds is *time*: a paused
+    /// read keeps the handle open for as long as its consumer is slow, where reading the whole file
+    /// first kept that window to one `read_to_end`. Two rules keep the reported `(bytes, mtime)` a
+    /// description of what was sent across that longer window:
+    ///
+    /// - **A regular file is read to the length it had when it was `fstat`ed, and no further.**
+    ///   Bytes appended later — a log being written — are not part of the file that mtime describes,
+    ///   and are not sent. That is also why the size ceiling cannot be outgrown mid-stream: the
+    ///   length was checked against it before the first byte.
+    /// - **A regular file that comes up short is refused, not reported.** If the handle reaches EOF
+    ///   before that length the file was truncated underneath the read — a non-atomic rewrite — and
+    ///   what was sent is neither the old content nor the new. The terminal result is an `EAGAIN`
+    ///   error, so the client discards the frames it has (`DaemonFsClient.readFile` throws on an
+    ///   error result) and the caller can read again.
+    ///
+    /// A non-regular file (a `/proc` entry reports length 0 and still has content) is read to EOF,
+    /// bounded by `max_read_bytes`, as before.
+    async fn stream_file(
+        &self,
+        command: &FsReadFileCmd,
+        file: tokio::fs::File,
+        meta: &std::fs::Metadata,
+        ctx: &dyn ReplyContext,
+        handle: &RequestHandle,
+    ) -> Streamed {
+        let absolute = absolute_or_echo(self.inner.flavor, &command.path);
+        let regular = meta.is_file();
+        let limit = if regular {
+            meta.len()
+        } else {
+            self.inner.max_read_bytes.saturating_add(1)
+        };
+        let mut source = file.take(limit);
+        let chunk_bytes = self.inner.chunk_bytes.max(1);
+        let mut total: u64 = 0;
         let mut seq: i64 = 0;
-        let mut offset = 0;
-        while offset < total {
-            let end = (offset + self.inner.chunk_bytes).min(total);
+        // One chunk of read-ahead, so `final` can be set on the frame that really is the last
+        // without trusting the length to still be true.
+        let mut current = match read_chunk(&mut source, chunk_bytes).await {
+            Ok(c) => c,
+            Err(err) => return Streamed::failed(handle, fs_error_from(&err, &absolute, "read")),
+        };
+        while !current.is_empty() {
+            total += current.len() as u64;
+            if total > self.inner.max_read_bytes {
+                return Streamed::failed(
+                    handle,
+                    fs_denial(FsDenialReason::TooLarge, Some(&absolute), "EFBIG"),
+                );
+            }
+            let next = match read_chunk(&mut source, chunk_bytes).await {
+                Ok(c) => c,
+                Err(err) => {
+                    return Streamed::failed(handle, fs_error_from(&err, &absolute, "read"))
+                }
+            };
+            if regular && next.is_empty() && total < limit {
+                return Streamed::failed(handle, changed_during_read(&absolute));
+            }
+            match self.wait_for_room(ctx, handle, current.len() as u64).await {
+                Room::Ready => {}
+                Room::Cancelled => return Streamed::Cancelled,
+                Room::Stalled => {
+                    return Streamed::failed(
+                        handle,
+                        errno(
+                            "ETIMEDOUT",
+                            format!(
+                                "ETIMEDOUT: the connection stopped draining while '{absolute}' was \
+                                 being read"
+                            ),
+                            &absolute,
+                        ),
+                    )
+                }
+            }
+            if handle.cancelled() {
+                return Streamed::Cancelled;
+            }
             ctx.reply_binary(
                 BinaryFrameHeader {
                     r#type: FS_READ_CHUNK.to_string(),
                     request_id: command.request_id.clone(),
                     machine_id: Some(command.machine_id.clone()),
                     seq: Some(seq),
-                    r#final: Some(end >= total),
+                    r#final: Some(next.is_empty()),
                     content_type: Some("application/octet-stream".to_string()),
                     cols: None,
                     error: None,
@@ -897,12 +1171,114 @@ impl FsManager {
                     session_id: None,
                     truncated: None,
                 },
-                &bytes[offset..end],
+                &current,
             );
             seq += 1;
-            offset = end;
+            current = next;
         }
-        seq
+        // Nothing at all came back from a file that was not empty when it was opened.
+        if regular && total < limit {
+            return Streamed::failed(handle, changed_during_read(&absolute));
+        }
+        if handle.cancelled() {
+            return Streamed::Cancelled;
+        }
+        Streamed::Done {
+            bytes: total,
+            chunks: seq,
+        }
+    }
+
+    /// Wait until queueing `next` bytes would not take this connection's outbox past the high-water
+    /// mark — the PTY bridge's pause, applied to one read.
+    ///
+    /// A connection that cannot report its outbox is never waited for: the read then streams
+    /// unpaced and is bounded by the per-connection read cap alone. Once paused, the read resumes at
+    /// a quarter of the mark, and gives up if the outbox goes the stall timeout without reaching a
+    /// new low — a consumer that has stopped reading, not one that is merely slow.
+    async fn wait_for_room(
+        &self,
+        ctx: &dyn ReplyContext,
+        handle: &RequestHandle,
+        next: u64,
+    ) -> Room {
+        let high = self.inner.read_high_water_bytes;
+        let Some(buffered) = ctx.buffered_bytes() else {
+            return Room::Ready;
+        };
+        if buffered.saturating_add(next) <= high {
+            return Room::Ready;
+        }
+        let resume = high / READ_RESUME_FRACTION;
+        let mut lowest = buffered;
+        let mut since = tokio::time::Instant::now();
+        loop {
+            if handle.cancelled() {
+                return Room::Cancelled;
+            }
+            tokio::time::sleep(READ_POLL).await;
+            if handle.cancelled() {
+                return Room::Cancelled;
+            }
+            let Some(buffered) = ctx.buffered_bytes() else {
+                return Room::Ready;
+            };
+            if buffered <= resume {
+                return Room::Ready;
+            }
+            if buffered < lowest {
+                lowest = buffered;
+                since = tokio::time::Instant::now();
+            } else if since.elapsed() >= self.inner.read_stall_timeout {
+                return Room::Stalled;
+            }
+        }
+    }
+
+    /// Take one of this connection's read slots, waiting in line for one if they are all streaming.
+    ///
+    /// [`Slot::Full`] is a refusal because the line itself is full. Taken *after* authorization and *before* the file is opened, so a refused or waiting
+    /// read holds no handle.
+    async fn acquire_read_slot(&self, ctx: &dyn ReplyContext, handle: &RequestHandle) -> Slot {
+        let connection_id = ctx.connection_id().to_string();
+        let notify = {
+            let mut table = self.inner.read_slots.lock().unwrap();
+            let slots = table.entry(connection_id.clone()).or_default();
+            if slots.active < self.inner.max_concurrent_reads {
+                slots.active += 1;
+                return Slot::Acquired(ReadSlot::new(self, connection_id));
+            }
+            if slots.waiting >= self.inner.max_queued_reads {
+                return Slot::Full;
+            }
+            slots.waiting += 1;
+            Arc::clone(&slots.freed)
+        };
+        loop {
+            // Created before the slot is re-checked: `notify_waiters` reaches a `Notified` from the
+            // moment it exists, so a slot freed between the check and the await is not missed. The
+            // timeout is for the cancel flag, which has no wake-up of its own.
+            let freed = notify.notified();
+            {
+                let mut table = self.inner.read_slots.lock().unwrap();
+                let slots = table
+                    .get_mut(&connection_id)
+                    .expect("a waiting read keeps its connection's entry alive");
+                if handle.cancelled() {
+                    slots.waiting -= 1;
+                    if slots.is_idle() {
+                        table.remove(&connection_id);
+                    }
+                    return Slot::Cancelled;
+                }
+                if slots.active < self.inner.max_concurrent_reads {
+                    slots.waiting -= 1;
+                    slots.active += 1;
+                    return Slot::Acquired(ReadSlot::new(self, connection_id));
+                }
+            }
+            let _ = tokio::time::timeout(READ_POLL, freed).await;
+        }
     }
 
     /// The command half of a write. The bytes arrive through [`FsManager::handle_binary`];

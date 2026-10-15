@@ -66,6 +66,18 @@ pub trait ReplyContext: Send + Sync {
     fn reply_binary(&self, header: BinaryFrameHeader, payload: &[u8]) {
         let _ = (header, payload);
     }
+
+    /// Bytes this connection has accepted but not yet handed to the network, if it can say.
+    ///
+    /// The pressure signal `fs.readFile` streams against: it queues the next chunk only while this
+    /// is under the manager's high-water mark, so a slow consumer holds a few MiB of a read in the
+    /// daemon rather than the whole file. `None` — the default — is "no signal", not zero: the read
+    /// then streams without pausing and is bounded only by the per-connection read cap. The
+    /// loopback WebSocket answers exactly (`cadre_transport::ReplyContext::buffered_bytes`); the
+    /// relay path cannot say today.
+    fn buffered_bytes(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The requester view of a reply context, for the authorizer.

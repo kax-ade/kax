@@ -84,14 +84,22 @@ const DEADLINE_CLOSE_GRACE_MS: u64 = 250;
 /// How many bytes may sit in one connection's outbox, queued but not yet written, before the
 /// connection is dropped as a slow consumer (#874).
 ///
-/// Sized for bursts, not for a steady state. One `fs.read` queues up to 64 MiB at once without
-/// waiting for the socket, and reads have no concurrency cap, so a slow webview running several
-/// large reads beside the live stream can legitimately hold hundreds of MiB for a moment; this
-/// admits sixteen such reads. Only an authenticated connection can ask for any of that — before the
-/// token a connection receives at most one `daemon.info` — so the bound is what stops a stalled
-/// consumer taking all of the daemon's memory, not a limit on an attacker. Per-read flow control in
-/// `cadre-fs` is what would let it come down.
-pub const DEFAULT_MAX_OUTBOX_BYTES: u64 = 1024 * 1024 * 1024;
+/// Sized for bursts, not for a steady state. It was 1 GiB while one `fs.readFile` queued its whole
+/// file (up to 64 MiB) at once with no cap on concurrent reads. `cadre-fs` now streams a read
+/// against this outbox — it stops queueing at `DEFAULT_READ_HIGH_WATER_BYTES` (4 MiB) and lets
+/// four reads per connection stream at once, so all of a connection's reads together hold about
+/// 7 MiB here — and the PTY pauses at 1 MiB per subscriber and cuts one off at 8 MiB (#995).
+///
+/// What is still queued whole, without looking at this outbox, sets the number. The largest such
+/// replies are a plugin asset (`machine.plugins.asset.read`, up to 64 MiB, no concurrency cap), a
+/// Gear Zero download (up to 32 MiB), and a single large text event such as a session snapshot.
+/// 256 MiB admits several of those at once beside the live stream, so a slow-but-alive webview
+/// loading a plugin is not dropped; it is still a quarter of the old bound for a consumer that has
+/// stopped reading. Only an authenticated connection can ask for any of that — before the token a
+/// connection receives at most one `daemon.info` — so the bound is what stops a stalled consumer
+/// taking the daemon's memory, not a limit on an attacker. Pacing those remaining producers the way
+/// `fs.readFile` is paced is what would let it come down further.
+pub const DEFAULT_MAX_OUTBOX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// How many connections may be open and **not yet authenticated** at once (#893).
 ///
