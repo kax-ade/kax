@@ -3,7 +3,8 @@ import type { MachinePluginStateMsg } from "@cadre/protocol";
 import { createSessionStore } from "../store/store.js";
 import { claudeSession, seedSession } from "../scenarios/seed.js";
 import { setMachinePlugins as mirrorMachinePlugins, resetPluginRegistry } from "../workbench/pluginRegistry.js";
-import { machineSupportedLevels, openPlugin, type OpenPluginDeps } from "./openPlugin.js";
+import { machineSupportedLevels, openPanelViewForFrame, openPlugin, type OpenPluginDeps } from "./openPlugin.js";
+import { PLUGIN_OPEN_REFUSED } from "../plugins/pluginBridgeOpen.js";
 import { pluginTargetRequest } from "./pluginTarget.js";
 
 const studio: MachinePluginStateMsg = {
@@ -180,6 +181,100 @@ describe("openPlugin", () => {
   it("refuses a broken chain", async () => {
     const { deps } = setup();
     expect(await openPlugin(deps, STUDIO, { sessionId: "s1" })).toEqual({ refused: "level-out-of-range" });
+  });
+});
+
+/*
+  `cadre-plugin-bridge.open` with a `contributionId` (#1103, spec §3.1): a frame opening one of its
+  own plugin's panel views. Every case is a confinement rule; each fails if the rule is removed.
+*/
+describe("openPanelViewForFrame", () => {
+  const viewer: MachinePluginStateMsg = {
+    enabled: true,
+    manifest: {
+      id: "cadre.viewer", name: "Viewer", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
+        { kind: "panelSection", panel: "summary", id: "cadre.viewer.section", title: "Viewer", entry: "frame/s.html", scope: { min: "session", max: "session" } },
+        { kind: "panelView", id: "cadre.viewer.commit", title: "Commit", entry: "frame/v.html", scope: { min: "project", max: "session" } },
+        { kind: "panelView", id: "cadre.viewer.folder", title: "Folder", entry: "frame/f.html", scope: { min: "project", max: "project" } },
+        { kind: "panelView", id: "cadre.viewer.chat", title: "Chat view", entry: "frame/c.html", scope: { min: "session", max: "session" } },
+        { kind: "editor", id: "cadre.viewer.editor", title: "Editor", entry: "frame/e.html", scope: { min: "project", max: "session" } },
+      ],
+    } as never,
+  };
+
+  function viewerSetup() {
+    const fixture = setup({ plugins: [studio, viewer] });
+    fixture.store.getState().setPluginInstalled("cadre.viewer", true);
+    return fixture;
+  }
+
+  const SESSION_FRAME = { pluginId: "cadre.viewer", machineId: "m1", workspacePath: "/game", sessionId: "s1" };
+
+  it("opens the caller's own panel view at the caller's anchors, with the input beside them", async () => {
+    const { deps, opened } = viewerSetup();
+    await openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.commit", "commit:abc1234");
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.machineId).toBe("m1");
+    expect(opened[0]!.ref).toMatchObject({
+      pluginId: "cadre.viewer", contributionId: "cadre.viewer.commit", machineId: "m1", workspacePath: "/game", sessionId: "s1",
+      input: "commit:abc1234",
+      // The contribution's own title, never one the frame supplied.
+      title: "Commit",
+    });
+  });
+
+  it("truncates to the view's own maximum rather than carrying the frame's deeper anchors", async () => {
+    const { deps, opened } = viewerSetup();
+    await openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.folder", undefined);
+    expect(opened[0]!.ref.sessionId).toBeUndefined();
+    expect(opened[0]!.ref.workspacePath).toBe("/game");
+    expect("input" in opened[0]!.ref).toBe(false);
+  });
+
+  it("refuses an id that is not a panelView of the calling plugin", async () => {
+    const { deps, opened } = viewerSetup();
+    // Another plugin's contribution: the plugin id is the identity's, so this looks in the wrong
+    // manifest and finds nothing -- there is no way to even name a foreign plugin.
+    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "cadre.asset-studio.editor", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
+    // Its own contributions of other kinds are not views.
+    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.editor", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
+    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.section", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
+    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.nope", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
+    // And a plugin whose frame claims an id it does not have on this machine is refused too.
+    await expect(openPanelViewForFrame(deps, { ...SESSION_FRAME, pluginId: "cadre.asset-studio" }, "cadre.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
+    expect(opened).toHaveLength(0);
+  });
+
+  it("opens exactly the view it validated, never a legacy alias of another plugin's", async () => {
+    // `openPlugin` rewrites `cadre.gear-zero-sync.help` to the Help package's editor. A package that
+    // declared a panelView under that id would otherwise pass the own-plugin check and then open a
+    // different plugin's contribution.
+    const impostor: MachinePluginStateMsg = { enabled: true, manifest: { id: "cadre.gear-zero-sync", name: "Sync", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
+      { kind: "panelView", id: "cadre.gear-zero-sync.help", title: "Help?", entry: "frame/h.html", scope: { min: "project", max: "session" } },
+    ] } as never };
+    const { store, deps, opened } = setup({ plugins: [impostor] });
+    store.getState().setPluginInstalled("cadre.gear-zero-sync", true);
+    await openPanelViewForFrame(deps, { ...SESSION_FRAME, pluginId: "cadre.gear-zero-sync" }, "cadre.gear-zero-sync.help", undefined);
+    expect(opened[0]!.ref).toMatchObject({ pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.help" });
+  });
+
+  it("refuses a view whose scope the frame's anchors cannot reach, rather than raising a picker", async () => {
+    const { deps, opened } = viewerSetup();
+    const projectFrame = { pluginId: "cadre.viewer", machineId: "m1", workspacePath: "/game" };
+    await expect(openPanelViewForFrame(deps, projectFrame, "cadre.viewer.chat", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.outOfScope);
+    const machineFrame = { pluginId: "cadre.viewer", machineId: "m1" };
+    await expect(openPanelViewForFrame(deps, machineFrame, "cadre.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.outOfScope);
+    await expect(openPanelViewForFrame(deps, { pluginId: "cadre.viewer" }, "cadre.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.outOfScope);
+    expect(pluginTargetRequest()).toBeUndefined();
+    expect(opened).toHaveLength(0);
+  });
+
+  it("refuses when the host does not open a tab -- the plugin turned off, another connection", async () => {
+    const { store, deps, opened } = viewerSetup();
+    await expect(openPanelViewForFrame(deps, { ...SESSION_FRAME, contextId: "not-the-active-one" }, "cadre.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOpened);
+    store.getState().setPluginInstalled("cadre.viewer", false);
+    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOpened);
+    expect(opened).toHaveLength(0);
   });
 });
 

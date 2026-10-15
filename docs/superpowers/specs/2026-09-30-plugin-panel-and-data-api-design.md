@@ -5,6 +5,16 @@
 **Status:** **approved and implemented.** The owner answered the four open questions on
 2026-10-01 (§11) and directed that the plan be implemented as part of the goal; P1, P2, D5 and D6
 have landed (§"What shipped"). The two items in §10 that have not are named there.
+**Status note, 2026-10-16:** §3.1's `cadre-plugin-bridge.open` for a `panelView` and the
+external-URL open that "Deferred" left undecided are **now built** (#1103). Both landed as bridge
+*methods* rather than the message §3.1 sketched (#1125 explains why). The panel-view open follows
+§3.1's confinement as written — the plugin and anchors come from the calling identity, `input` rides
+beside them — and takes no confirmation, as "Deferred" reasons. The URL open is
+`cadre-plugin-bridge.openExternal`: http(s) only, confirmed in the host's dialog showing the exact
+address **every time**, with no standing grant and no Settings bypass. That last part is the
+conservative answer to an owner question this document leaves open. The current contract is
+[`docs/plugin-panel-api.md`](../../plugin-panel-api.md#opening-things-from-a-frame); the text
+below is unchanged history.
 **Extends:** [plugin packages](./2026-09-08-plugin-packages-design.md) (`#651`/`#667`, merged
 2026-09-27) and the [plugin scope model](./2026-09-07-plugin-scope-model-design.md).
 **Governs:** the owner's two asks — *"Is it possible to put all these git related displays into a

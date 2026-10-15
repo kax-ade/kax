@@ -3,7 +3,7 @@ import { chooseGodotPlayDirectory } from "./plugins/godotPlayDirectory.js";
 import React from "react";
 import { addFolder } from "./components/addFolder.js";
 import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProject } from "./plugins/gearZeroSyncTasks.js";
-import { openPlugin } from "./components/openPlugin.js";
+import { openPanelViewForFrame, openPlugin } from "./components/openPlugin.js";
 import { setReviewTarget } from "./diff/reviewTarget.js";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
@@ -328,7 +328,15 @@ async function main(): Promise<void> {
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
     data: pluginDataReaders(controller),
-    open: pluginOpeners(),
+    open: {
+      ...pluginOpeners(),
+      // `cadre-plugin-bridge.open` with a `contributionId`: the plugin's own panel view, through the
+      // same resolver every other entry point opens a plugin with (`openPanelViewForFrame`).
+      openPanelView: (identity, contributionId, input) => openPanelViewForFrame({ store }, identity, contributionId, input),
+      // `cadre-plugin-bridge.openExternal`, after the host's own dialog showed the address: the
+      // platform's browser hop, the one Markdown links and the About page use.
+      openExternal: (url) => platform.openExternal(url),
+    },
     chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
     async chooseSyncFolder(identity, flow, environment, signal) {
       if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
