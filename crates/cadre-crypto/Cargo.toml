@@ -22,8 +22,8 @@ ed25519-dalek = { workspace = true }
 x25519-dalek = { workspace = true }
 # tweetnacl `box`           → crypto_box (SalsaBox == X25519 + HSalsa20 + XSalsa20-Poly1305)
 crypto_box = { workspace = true }
-# tweetnacl `secretbox`     → xsalsa20poly1305 (XSalsa20-Poly1305, 24-byte nonce)
-xsalsa20poly1305 = { workspace = true }
+# tweetnacl `secretbox`     → crypto_secretbox (XSalsa20-Poly1305, 24-byte nonce)
+crypto_secretbox = { workspace = true }
 # ed2curve `convertSecretKey` → sha2 (SHA-512 of the seed, then X25519 clamping)
 sha2 = { workspace = true }
 # hash-wasm `argon2id`      → argon2

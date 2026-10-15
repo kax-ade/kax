@@ -552,6 +552,7 @@ dependencies = [
  "argon2",
  "base64",
  "crypto_box",
+ "crypto_secretbox",
  "ed25519-dalek",
  "rand_core 0.6.4",
  "serde",
@@ -560,7 +561,6 @@ dependencies = [
  "subtle",
  "thiserror 2.0.21",
  "x25519-dalek 3.0.0",
- "xsalsa20poly1305",
  "zeroize",
 ]
 
@@ -4774,19 +4774,6 @@ checksum = "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156"
 dependencies = [
  "libc",
  "rustix",
-]
-
-[[package]]
-name = "xsalsa20poly1305"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02a6dad357567f81cd78ee75f7c61f1b30bb2fe4390be8fb7c69e2ac8dffb6c7"
-dependencies = [
- "aead",
- "poly1305",
- "salsa20",
- "subtle",
- "zeroize",
 ]
 
 [[package]]
