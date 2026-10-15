@@ -282,6 +282,11 @@ reading in full rather than skimming:
     work yet. The design for it is recorded as **unbuilt** rather than withdrawn. HTML frames still
     cannot directly open external URLs. Native panel rows can declare validated HTTP(S) URLs,
     which the host opens on the reader's click.
+  - **A panel view cannot be `frame: "native"`; only an editor can.** A native frame stays alive,
+    hidden, while its tab is in the background, which Godot Play's editor needs for its game view.
+    A panel view never gets that: its frame is torn down when you switch to another tab and rebuilt
+    when you come back, so its in-frame state does not survive a tab switch. A manifest that still
+    declares `frame` on a panel view loads, and the field is ignored.
 
 ## Limits a relay sets
 

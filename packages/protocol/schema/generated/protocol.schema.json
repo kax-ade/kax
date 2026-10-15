@@ -6844,9 +6844,6 @@
         },
         "entry": {
           "$ref": "#/$defs/PluginEntry"
-        },
-        "frame": {
-          "$ref": "#/$defs/PluginFrameKind"
         }
       },
       "required": [

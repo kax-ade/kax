@@ -39,6 +39,15 @@ import coreManifest from "../../../../plugins/core/manifest.json" with { type: "
  * widget, a panel section and a panel view all become a sandboxed frame, and the host decision
  * that differs between them (a tab, a floating box, a section) is made where the frame is placed,
  * not here. A theme and a service have no frame and are absent on purpose.
+ *
+ * **Lifetime follows placement, with one exception.** A tab's frame lives while the tab is its
+ * editor group's active one and is torn down -- port closed, iframe removed, bridge session
+ * dropped -- when another tab takes that place or the tab closes; a section's goes when it is
+ * collapsed, a widget's when it unmounts. The exception is an `editor` declaring `frame: "native"`,
+ * which is retained (hidden, still live) across tab switches and torn down only when its tab
+ * closes, because its host-managed native view must stay connected (`frameKindOf` in
+ * `pluginPane.tsx`). A `panelView` cannot take that path: it has no `frame` field (`#1121`), and
+ * the pane reads `native` off an editor only.
  */
 export type PluginFrameContributionKind = "editor" | "widget" | "panelSection" | "panelView";
 
