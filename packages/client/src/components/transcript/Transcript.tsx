@@ -28,7 +28,7 @@ import type { StoreApi } from "zustand";
 import { FileText, Image as ImageIcon, Paperclip, Plug, SendHorizontal, X } from "lucide-react";
 import { providerCan, type SessionEventMsg, type Vendor } from "@cadre/protocol";
 import type { TFunction } from "i18next";
-import { t, useT, type MessageKey } from "../../i18n/index.js";
+import { useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING } from "../ui/focus.js";
@@ -41,7 +41,7 @@ import {
 } from "../composer-chrome.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
 import { DEFAULT_LOG_LEVEL, type LogLevel } from "./levels.js";
-import { AssistantPart, USER_PART_COMPONENTS, useUserTurn, type CadrePluginOrigin } from "./parts.js";
+import { AssistantPart, USER_PART_COMPONENTS, resolveUserTurn, useUserTurn, type CadrePluginOrigin } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
 import { RoundHistoryContext, type RoundHistoryState } from "./roundHistory.js";
@@ -58,7 +58,7 @@ import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./
 import { ToolRun } from "./ToolRun.js";
 import { summarizeRun, thinkingHeadline } from "./tool-kind.js";
 import { MessageActions, messageText } from "./MessageActions.js";
-import { ViewerProvider } from "./viewer.js";
+import { ViewerProvider, useViewer, type ViewerIdentity } from "./viewer.js";
 import { FileLinkProvider } from "./fileLinks.js";
 import { TranscriptSessionProvider } from "./transcriptSession.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
@@ -351,6 +351,7 @@ export function TranscriptRuntimeProvider({
   ownsUnattributed = false,
   unattributedAuthor,
   ownsLocalInstallTurns = false,
+  onlyHumanIsReader = false,
   onReachedStart,
   logLevel = DEFAULT_LOG_LEVEL,
   roundHistory,
@@ -399,6 +400,8 @@ export function TranscriptRuntimeProvider({
   unattributedAuthor?: { userId?: string | undefined; name?: string | undefined } | undefined;
   /** Turns a local CADRE install wrote are the reader's. See `ViewerIdentity.ownsLocalInstallTurns`. */
   ownsLocalInstallTurns?: boolean;
+  /** Every human turn is the reader's (a local context). See `ViewerIdentity.onlyHumanIsReader`. */
+  onlyHumanIsReader?: boolean;
   /**
    * The reader has reached the top of everything this client holds.
    *
@@ -627,6 +630,7 @@ export function TranscriptRuntimeProvider({
           ownsUnattributed={ownsUnattributed}
           unattributedAuthor={unattributedAuthor}
           ownsLocalInstallTurns={ownsLocalInstallTurns}
+          onlyHumanIsReader={onlyHumanIsReader}
         >
           {/* Resolves this conversation's machine once for every file path rendered below it. A
               session the store does not know - an archive, read with no daemon behind it - yields
@@ -958,18 +962,12 @@ function humanSpeaker(t: TFunction, name: string, mine: boolean): string {
   if (mine) return t("session.transcript.you");
   if (name.length > 0) return name;
   /*
-    **One label for "a human, and that is all that is known", and it must not claim more than that.**
-
-    This used to read "Another person", which asserted two things nothing here had established: that
-    somebody exists to be named, and that they are somebody *else*. It came from `mine`, whose false
-    branch means "not established as yours" rather than "theirs" — false is also what an archive
-    reader and a bare mount get, so the conservative default was being rendered as a positive claim.
-    Mirror a session from your own second machine and the app called your own words a stranger's.
-
-    `Human` instead, which pairs with `agentSpeaker` on the other side of the column. That contrast
-    is the only thing this label is load-bearing for once the name is missing — position stopped
-    distinguishing people (see `UserMessage`), so a linear reading needs to tell a person's turn from
-    the agent's and needs nothing else from a string that has no name behind it.
+    **A person whose name nobody could establish** - a relay too old to send the machine owner, an
+    owner row the relay could not read, or the archive reader. Said as an unknown *user*, never as
+    the role noun "Human": a turn heads with who wrote it - You locally, a user name over a relay -
+    and where that is not known the honest heading is that it is not, not a category. It still
+    claims nothing more ("Another person" once asserted somebody *else*, which `mine` false never
+    established).
   */
   return t("session.transcript.unnamedSpeaker");
 }
@@ -1985,9 +1983,15 @@ const selectTail = (state: ThreadTailState): string => {
   const author = last.role === "user"
     ? (last.metadata?.custom?.["author"] as { name?: string; userId?: string } | undefined)
     : undefined;
+  /*
+    **Who spoke, not yet what to call them.** The heading's rule needs the viewer (local mode, the
+    reader's id, the machine's owner), which a module-level selector cannot read, so the raw author
+    travels here and `TranscriptAnnouncer` resolves it with `resolveUserTurn` - the one rule both
+    readers share. SOH separates its two fields; an agent turn is the bare marker.
+  */
   const speaker = last.role === "user"
-    ? (author?.name ?? author?.userId ?? t("session.transcript.unnamedSpeaker"))
-    : t(AGENT_SPEAKER_KEY);
+    ? `${USER_SPEAKER}${author?.userId ?? ""}\u0001${author?.name ?? ""}`
+    : AGENT_SPEAKER_MARK;
   return `${last.id ?? index}\u0000${speaker}\u0000${text}`;
 };
 
@@ -2014,6 +2018,21 @@ export function nextAnnouncement(encoded: string, spoken: Tail): { words: string
   return { words: continues ? tail.text.slice(spoken.text.length).trim() : tail.text, tail };
 }
 
+/** `selectTail`'s speaker markers. See there. */
+const USER_SPEAKER = "u\u0001";
+const AGENT_SPEAKER_MARK = "a";
+
+/** The heading a tail's speaker field resolves to, by the same rule as the turn's own heading. */
+export function announcedSpeaker(spec: string, viewer: ViewerIdentity, t: TFunction): string {
+  if (!spec.startsWith(USER_SPEAKER)) return t(AGENT_SPEAKER_KEY);
+  const rest = spec.slice(USER_SPEAKER.length);
+  const cut = rest.indexOf("\u0001");
+  const authorId = cut < 0 ? rest : rest.slice(0, cut);
+  const authorName = cut < 0 ? "" : rest.slice(cut + 1);
+  const turn = resolveUserTurn(authorId, authorName, viewer);
+  return humanSpeaker(t, turn.name, turn.mine);
+}
+
 /** The inverse of `selectTail`'s encoding. */
 function parseTail(encoded: string): Tail {
   const first = encoded.indexOf("\u0000");
@@ -2035,6 +2054,7 @@ function parseTail(encoded: string): Tail {
  */
 function TranscriptAnnouncer() {
   const tr = useT();
+  const viewer = useViewer();
   const encoded = useAuiState(selectTail);
   const [announcement, setAnnouncement] = useState("");
   /** What has already been spoken, so a stream that resumes is continued rather than repeated. */
@@ -2045,12 +2065,14 @@ function TranscriptAnnouncer() {
     const timer = setTimeout(() => {
       const { words, tail } = nextAnnouncement(encoded, spoken.current);
       spoken.current = tail;
-      if (words.length > 0) setAnnouncement(tr("session.transcript.announcement", { speaker: tail.speaker, words }));
+      if (words.length > 0) {
+        setAnnouncement(tr("session.transcript.announcement", { speaker: announcedSpeaker(tail.speaker, viewer, tr), words }));
+      }
     }, ANNOUNCE_QUIET_MS);
     // Every token that arrives cancels the pending announcement and starts the wait again, which is
     // what turns "the stream is still going" into "the turn is over".
     return () => clearTimeout(timer);
-  }, [encoded, tr]);
+  }, [encoded, tr, viewer]);
 
   return (
     <div data-transcript-announcer className="sr-only" role="status" aria-live="polite" aria-atomic="true">

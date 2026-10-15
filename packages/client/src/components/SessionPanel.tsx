@@ -882,14 +882,19 @@ export function SessionPanel({
    * taken over is one they typed before the takeover, and their name is a better heading for it than
    * a role noun. See `humanSpeaker` for why `you` is the narrower answer.
    */
+  // No relay, so no other people: every human turn here is the reader's ("You").
+  const localContext = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
   const ownerUserId = machine?.ownerUserId;
   const ownedByReader = ownerUserId !== undefined && userId !== undefined && ownerUserId === userId;
   const ownsUnattributed =
     session !== undefined && session.tracked !== true && (typedHere || ownedByReader);
+  // The roster's name for the owner, else one this relay has already told us (presence, a fetched
+  // workspace roster): a known name must not be dropped for "Unknown user".
+  const knownOwnerName = useSessionState((s) => (ownerUserId === undefined ? undefined : s.knownUsers.get(ownerUserId)?.name));
   const unattributedAuthor =
     ownerUserId === undefined || ownsUnattributed
       ? undefined
-      : { userId: ownerUserId, name: machine?.ownerName };
+      : { userId: ownerUserId, name: machine?.ownerName || knownOwnerName };
   const terminal = session === undefined
     ? { supported: true }
     : terminalAvailability(machine, session.vendor);
@@ -1852,6 +1857,7 @@ export function SessionPanel({
         ownsUnattributed={ownsUnattributed}
         unattributedAuthor={unattributedAuthor}
         ownsLocalInstallTurns={onThisMachine}
+        onlyHumanIsReader={localContext}
         onReachedStart={() => { loadOlder(); }}
         logLevel={logLevel}
       >

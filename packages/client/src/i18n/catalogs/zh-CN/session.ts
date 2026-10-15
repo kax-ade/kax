@@ -575,7 +575,7 @@ export const session = {
     fileMissing: "在 {{machine}} 上找不到该文件",
     fileOpenFailed: "无法打开该文件：{{reason}}",
     agentSpeaker: "代理",
-    unnamedSpeaker: "人类",
+    unnamedSpeaker: "未知用户",
     you: "你",
     viewportAria: "对话记录",
     seamNote: "此行以上还有更早的记录。继续向上滚动即可加载更多。",

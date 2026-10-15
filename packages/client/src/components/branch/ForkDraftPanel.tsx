@@ -18,6 +18,7 @@ export function ForkDraftPanel({ id }: { id: string }) {
   const store = useStoreApi();
   const draft = useSessionState((s) => s.forkDrafts[id]);
   const contextId = useSessionState((s) => s.active.contextId);
+  const localContext = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
   const connection = useSessionState((s) => s.connection);
   const models = useAvailableModels(draft?.source.machineId ?? "", draft?.vendor);
   const selectedModel = resolveModel(draft?.model, models);
@@ -87,7 +88,8 @@ export function ForkDraftPanel({ id }: { id: string }) {
           controller.openSession(draft.source.sessionId);
         }}><X className="size-4" /></Button>
     </div>
-    <TranscriptRuntimeProvider sessionId={draft.source.sessionId} events={draft.events}>
+    {/* Local: the reader is the only human, so the preview's turns are theirs ("You"), as in the chat. */}
+    <TranscriptRuntimeProvider sessionId={draft.source.sessionId} events={draft.events} onlyHumanIsReader={localContext}>
       <TranscriptThread />
     </TranscriptRuntimeProvider>
     <div className="shrink-0 px-4 pb-3">
