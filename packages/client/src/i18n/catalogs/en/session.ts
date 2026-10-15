@@ -1368,6 +1368,7 @@ export const session = {
        * broad to be a write root (#893). The daemon's own reason follows on the line.
        */
       fsWritesDisabled: "File writes are disabled for this working directory.",
+      cwdRelocated: "This conversation now runs in a different folder.",
       /**
        * Records the reader has *already been shown* are no longer part of the conversation. Nothing
        * else on screen retracts them, which is why this is a warning and not a note.
