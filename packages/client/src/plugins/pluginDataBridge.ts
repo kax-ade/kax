@@ -360,9 +360,9 @@ async function forwardData(
       const page = await deps.readSessionHistory(sessionId, before, maxBytes) as SessionHistoryResultMsg;
       // The daemon bounds the *read*; this bounds the *answer*. One transcript line on the local
       // corpus reaches 1.35 MB (`history.ts`), which is several times the whole bridge envelope, so
-      // a page measured in events cannot bound its own size — the events are dropped from the tail
-      // until the answer fits, and `skipped` says how many went, so a caller can tell a complete
-      // page from a clamped one instead of inferring it from a short read.
+      // a page measured in events cannot bound its own size — events are dropped until the answer
+      // fits, and `skipped`/`skippedKinds` say how many went and of which kinds, so a caller can tell
+      // a complete page from a clamped one instead of inferring it from a short read.
       return clampHistoryPage(page, maxBytes);
     }
     default:
@@ -397,74 +397,116 @@ async function forwardData(
  * with — rather than `String.length`, which counts UTF-16 code units and so under-counts every
  * non-ASCII byte, and a transcript is full of them.
  *
- * # The clamp favours the **oldest** events, and a replacement event makes that a trap
+ * # A replacement event is placed before anything else, and that is what #1162 was
  *
- * The loop keeps each event that fits the remaining budget and steps over the ones that do not, so it
- * is greedy toward the **head** of the array — and `session.history` returns events **oldest first**
- * (`packages/protocol/src/history.ts`: "Oldest first, as the file has them"). It is not a strict
- * prefix rule: a large event that does not fit is stepped over and a smaller one after it can still
- * be kept, so the result is "the earliest events that fit", not "everything before the first drop".
- * What it does **not** do is go back for a later event once the budget is spent, so a page over
- * budget is biased toward the oldest events and can lose the newest.
+ * The rest of the page fills **oldest first**, which is the file's own order (`session.history`
+ * returns events oldest first): each event that fits the remaining budget is kept, and one that does
+ * not is stepped over, so a smaller event after a large one can still be kept.
  *
- * That is a trap for the four kinds whose newest event **is** the state. `plan`, `goal`, `loop` and
- * `mcp_status` are **replacements**, not deltas (`event-kind.ts`: "a replacement … a reader replaces
- * whatever it held"), so a page that kept an older one and lost the newer reports a superseded state
- * as current — a checklist the agent abandoned, with nothing in the answer saying so. `skipped`
- * counts the loss but does not name its kind.
+ * Filled that way alone, the clamp was a trap for the four kinds whose newest event **is** the state.
+ * `plan`, `goal`, `loop` and `mcp_status` are **replacements**, not deltas (`event-kind.ts`: "a
+ * reader replaces whatever it held"), and a greedy oldest-first fill over an over-budget page kept an
+ * older plan and dropped the newer one — a checklist the agent abandoned, presented as current, with
+ * nothing in the answer saying so. Paging could not recover it either: the daemon's cursor is the
+ * offset of the window's *oldest* line (`cadre-adapter/src/history.rs`: `start =
+ * lines.first().offset`), so the next page is older still and the dropped newer plan was never handed
+ * to any caller.
  *
- * **This clamp provides bounded history, not current-state semantics**, and that is the honest way to
- * read it: the page is one byte window with a truthful count, and which event matters is knowledge
- * the transport does not have. It is *not* offered as a route to "the current plan", and a caller
- * that treats it as one has the wrong expectation of it.
+ * So the clamp runs in two passes:
  *
- * **And paging does not recover it**, which is the part worth stating because the obvious advice is
- * wrong. The daemon's cursor is the offset of the window's *oldest* line
- * (`cadre-adapter/src/history.rs`: `start = lines.first().offset`), and `before` reads the stretch
- * *below* it — so a further page is entirely older than the one that dropped events, and the newest
- * events of an over-budget page are never handed to a caller at all. Nor does `hasMore: false` imply
- * completeness: it reports that the window reached the start of the file, which a clamped page can do
- * with events still dropped.
+ * 1. **The newest event of each replacement kind in the page is placed first**, newest of those
+ *    first, under the same envelope/budget rule as everything else (the first one placed takes the
+ *    one-event exemption from the caller's budget).
+ * 2. **Everything else fills oldest first, as before** — except that an earlier event of a
+ *    replacement kind whose newest event was *not* placed is dropped too. It is superseded by an event
+ *    the page does not carry, so keeping it would put back exactly the stale state pass 1 exists to
+ *    keep out.
  *
- * **What a consumer can do about it.** A smaller `maxBytes` shrinks the daemon's window until the
- * clamp stops biting, but the ratio between a window's source bytes and its events' JSON is not
- * knowable to the caller, so that is a guess rather than a recovery. The **joined** stream is where
- * the host's own card reads a plan from: `SessionPanel` folds `joinHistory(older, live)` over the
- * session's paged history *and* its live ring, and the history half of that is the daemon's own
- * default window (1 MiB) rather than a bridge-clamped page. That join is the shape a current-state
- * read would need, and this family exposes none of it — a client-sourced member reading the store's
- * transcript would be the small version of it. Recorded and driven by `pluginDataSeam.test.ts`: the
- * stale plan kept, the current one dropped.
+ * The answer is restored to the file's order before it is returned. Two guarantees follow, and they
+ * are what a consumer can rely on:
+ *
+ * - **A page that holds a replacement event of some kind holds the newest one of that kind in its
+ *   window.** An older plan beside the newest is history and may stay; an older plan *instead of*
+ *   the newest cannot happen.
+ * - **`skippedKinds` names the kinds that were dropped**, so a page missing a plan can be told apart
+ *   from a page that dropped one. When `plan` is not in it, the window held no plan the page left
+ *   out, and if the page carries none the current one is further back — paging with the cursor
+ *   reaches it. When `plan` *is* in it and the page carries none, the window's newest plan did not
+ *   fit: an older page would only hold a superseded one, and the recovery is a larger `maxBytes` (up
+ *   to {@link PLUGIN_DATA_EVENTS_MAX_BYTES}) for the same page. A plan bigger than the whole
+ *   envelope is the one case nothing recovers, and `skippedKinds` is what says so.
+ *
+ * **This is still bounded history rather than a read of the session's current state.** The newest
+ * window is the vendor's transcript file; a replacement event the engine emits only on its live
+ * stream (a `loop`, for one) is in no window at all. The host's own card reads a plan from
+ * `joinHistory(older, live)` in `SessionPanel`, which this family does not expose.
  */
 function clampHistoryPage(page: SessionHistoryResultMsg, maxBytes: number): unknown {
   const events = page.events ?? [];
+  // Read defensively: the page is the daemon's, and a malformed event must cost that event its
+  // place in the replacement rule rather than throw the whole answer away.
+  const kindOf = (index: number): string | undefined => (events[index] as { event?: { kind?: unknown } } | undefined)?.event?.kind as string | undefined;
+  const kinds = [...new Set(events.map((_, index) => kindOf(index)).filter((kind) => kind !== undefined))];
   // What the envelope costs *besides* the events: the type, the request id, the identity fields,
   // the cursor and the `hasMore` flag. Measured rather than estimated, because every one of those
   // is attacker-influenced in length (an opaque cursor is the daemon's, but `error` is a string) and
-  // a guessed constant is how a page that "obviously" fits gets refused.
+  // a guessed constant is how a page that "obviously" fits gets refused. The envelope's figure also
+  // reserves the largest `skipped`/`skippedKinds` this page could report, so reporting a loss can
+  // never be what pushes the answer over the limit; the caller's budget is a target and does not.
   const overhead = jsonByteLength({ ...page, events: [] });
+  const reportOverhead = jsonByteLength({ ...page, events: [], skipped: events.length, skippedKinds: kinds });
   const budget = Math.min(maxBytes, PLUGIN_DATA_ENVELOPE_BYTES) - overhead;
-  const kept: typeof events = [];
-  let skipped = 0;
+  const envelope = PLUGIN_DATA_ENVELOPE_BYTES - reportOverhead;
+  const keep = new Array<boolean>(events.length).fill(false);
+  let placed = 0;
   let bytes = 0;
-  for (const event of events) {
-    const size = jsonByteLength(event);
+  const tryPlace = (index: number): boolean => {
+    const size = jsonByteLength(events[index]);
     // The first event is exempt from the *caller's* budget so a small `maxBytes` cannot answer with
     // an empty page -- an empty page is indistinguishable from the end of the conversation -- but
     // never from the envelope, because crossing that produces no answer at all rather than a big
     // one. An event bigger than the whole envelope is therefore skipped, and `skipped` says so.
     // The envelope first, always; the caller's budget second, and only once something is kept.
-    const withinEnvelope = bytes + size <= PLUGIN_DATA_ENVELOPE_BYTES - overhead;
-    const withinBudget = kept.length === 0 || bytes + size <= budget;
-    if (!withinEnvelope || !withinBudget) {
-      skipped += 1;
-      continue;
-    }
-    kept.push(event);
+    const withinEnvelope = bytes + size <= envelope;
+    const withinBudget = placed === 0 || bytes + size <= budget;
+    if (!withinEnvelope || !withinBudget) return false;
+    keep[index] = true;
+    placed += 1;
     bytes += size;
+    return true;
+  };
+
+  // Pass 1: the newest event of each replacement kind, newest first.
+  const newestOfKind = new Map<string, number>();
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const kind = kindOf(index);
+    if (kind !== undefined && REPLACEMENT_KINDS.has(kind) && !newestOfKind.has(kind)) newestOfKind.set(kind, index);
   }
-  return { ...page, events: kept, ...(skipped === 0 ? {} : { skipped }) };
+  const superseded = new Set<string>();
+  for (const [kind, index] of newestOfKind) {
+    if (!tryPlace(index)) superseded.add(kind);
+  }
+  // Pass 2: the rest, oldest first, never an earlier replacement whose newest was not placed.
+  for (let index = 0; index < events.length; index += 1) {
+    const kind = kindOf(index);
+    if (kind !== undefined && (newestOfKind.get(kind) === index || superseded.has(kind))) continue;
+    tryPlace(index);
+  }
+
+  const kept = events.filter((_, index) => keep[index]);
+  const skipped = events.length - kept.length;
+  if (skipped === 0) return { ...page, events: kept };
+  const skippedKinds = kinds.filter((kind) => events.some((_, index) => !keep[index] && kindOf(index) === kind));
+  return { ...page, events: kept, skipped, skippedKinds };
 }
+
+/**
+ * The event kinds whose newest event is the whole state (`event-kind.ts`: "A **replacement**, never
+ * a delta"), and which the clamp therefore places before anything else. A kind added to the protocol
+ * as a replacement belongs here too; one that is additive (`pr`) or a per-id snapshot (`subagent`)
+ * does not, because its newest event is not the state on its own.
+ */
+const REPLACEMENT_KINDS: ReadonlySet<string> = new Set(["plan", "goal", "loop", "mcp_status"]);
 
 /**
  * The encoded size of a value, or `Infinity` for one the port could not carry at all.

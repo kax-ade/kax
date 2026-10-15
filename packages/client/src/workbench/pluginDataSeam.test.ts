@@ -428,24 +428,20 @@ describe("the three surfaces a session pane renders", () => {
     }
   });
 
-  it("keeps a stale plan and drops the current one when a page is over budget", async () => {
+  it("keeps the current plan, never a superseded one, when a page is over budget (#1162)", async () => {
     /*
-      **The hazard a plan-reading pane has to design around, demonstrated at the boundary.**
+      **The hazard a plan-reading pane used to have to design around, closed at the boundary.**
 
       A `plan` is a *replacement*: the newest event is the whole state and every earlier one is
-      superseded. But `clampHistoryPage` fits a page by keeping events from the head of the array,
-      and the daemon returns history **oldest first** — so an over-budget page keeps the older plan
-      and drops the newer one, reporting the count in `skipped` but not which events went. A pane
-      that folds "the last plan in the page" therefore shows a checklist the agent abandoned, and
-      says nothing about having done so.
+      superseded. `clampHistoryPage` used to fit a page by keeping events from the head of the array,
+      and the daemon returns history **oldest first** — so an over-budget page kept the older plan
+      and dropped the newer one, and paging could not recover it because the daemon's cursor is the
+      window's *oldest* line (`cadre-adapter/src/history.rs`: `start = lines.first().offset`).
 
-      **Paging does not recover it.** The daemon's cursor is the window's *oldest* line
-      (`cadre-adapter/src/history.rs`: `start = lines.first().offset`), so the next page is older
-      still — the dropped events are never delivered to any caller. The host's own card is not
-      limited this way: `SessionPanel` folds `joinHistory(older, live)`, its paged history joined to
-      the live ring, and the history half of that is the daemon's default 1 MiB window rather than a
-      bridge-clamped page. No member of this family exposes either half, so until one does a plugin
-      cannot render the *current* plan reliably, and this case is where that is written down.
+      The clamp now places the newest event of each replacement kind first and drops an earlier one
+      whenever the newest did not fit, so a page that holds a plan holds the window's newest — and
+      `skippedKinds` says whether a plan was among what went. Driven through a real `MessageChannel`
+      and the frame's own `CadreBridge`, the same page that used to deliver only STALE.
     */
     const stale = { entries: Array.from({ length: 30 }, (_, i) => ({ content: `STALE ${i}`, priority: "high", status: "pending" })) };
     const current = { entries: Array.from({ length: 30 }, (_, i) => ({ content: `CURRENT ${i}`, priority: "high", status: "in_progress" })) };
@@ -472,12 +468,19 @@ describe("the three surfaces a session pane renders", () => {
       const answer = await read(bridge, PLUGIN_DATA_METHODS.sessionsEvents, { sessionId: SESSION, maxBytes: 16 * 1024 }) as {
         events: { event: { kind: string; data: { entries: { content: string }[] } } }[];
         skipped?: number;
+        skippedKinds?: string[];
       };
       expect(answer.skipped).toBeGreaterThan(0);
       const plans = answer.events.filter((item) => item.event.kind === "plan");
-      // The superseded plan survived and the current one did not — a fold over this page would
-      // present the wrong checklist as the state.
-      expect(plans.map((item) => item.event.data.entries[0]?.content)).toEqual(["STALE 0"]);
+      // The current plan survived, and a fold over this page ("the last plan in it") shows the
+      // checklist the agent is working. The superseded one may stay beside it as history -- it is
+      // older than the current one, so it cannot be mistaken for the state -- and what went to make
+      // room is tool output, which `skippedKinds` says.
+      expect(plans.at(-1)?.event.data.entries[0]?.content).toBe("CURRENT 0");
+      expect(answer.skippedKinds).toEqual(["tool_call"]);
+      expect(answer.events.map((item) => (item as unknown as { seq: number }).seq)).toEqual(
+        [...answer.events.map((item) => (item as unknown as { seq: number }).seq)].sort((a, b) => a - b),
+      );
     } finally {
       bridge.dispose();
       session.dispose();
