@@ -432,9 +432,11 @@ async function forwardData(
  *   from a page that dropped one. When `plan` is not in it, the window held no plan the page left
  *   out, and if the page carries none the current one is further back — paging with the cursor
  *   reaches it. When `plan` *is* in it and the page carries none, the window's newest plan did not
- *   fit: an older page would only hold a superseded one, and the recovery is a larger `maxBytes` (up
- *   to {@link PLUGIN_DATA_EVENTS_MAX_BYTES}) for the same page. A plan bigger than the whole
- *   envelope is the one case nothing recovers, and `skippedKinds` is what says so.
+ *   fit, and an older page would only hold a superseded one. A larger `maxBytes` (up to
+ *   {@link PLUGIN_DATA_EVENTS_MAX_BYTES}) for the same page brings it back when the caller's budget
+ *   was what excluded it; when the envelope was — the plan alone, or the plan beside a newer
+ *   replacement event of another kind, is larger than it — nothing through this method recovers it,
+ *   and `skippedKinds` is what lets a caller say so rather than show an older plan.
  *
  * **This is still bounded history rather than a read of the session's current state.** The newest
  * window is the vendor's transcript file; a replacement event the engine emits only on its live
@@ -450,13 +452,13 @@ function clampHistoryPage(page: SessionHistoryResultMsg, maxBytes: number): unkn
   // What the envelope costs *besides* the events: the type, the request id, the identity fields,
   // the cursor and the `hasMore` flag. Measured rather than estimated, because every one of those
   // is attacker-influenced in length (an opaque cursor is the daemon's, but `error` is a string) and
-  // a guessed constant is how a page that "obviously" fits gets refused. The envelope's figure also
-  // reserves the largest `skipped`/`skippedKinds` this page could report, so reporting a loss can
-  // never be what pushes the answer over the limit; the caller's budget is a target and does not.
+  // a guessed constant is how a page that "obviously" fits gets refused. `skipped` and `skippedKinds`
+  // are not reserved here: they are a count and a list of distinct kind names, a few hundred bytes
+  // at most, and they ride in the margin between this envelope and the bridge's own limit, as
+  // `skipped` always has. Reserving them would refuse a lone event that fits whole and needs neither.
   const overhead = jsonByteLength({ ...page, events: [] });
-  const reportOverhead = jsonByteLength({ ...page, events: [], skipped: events.length, skippedKinds: kinds });
   const budget = Math.min(maxBytes, PLUGIN_DATA_ENVELOPE_BYTES) - overhead;
-  const envelope = PLUGIN_DATA_ENVELOPE_BYTES - reportOverhead;
+  const envelope = PLUGIN_DATA_ENVELOPE_BYTES - overhead;
   const keep = new Array<boolean>(events.length).fill(false);
   let placed = 0;
   let bytes = 0;
