@@ -1301,14 +1301,90 @@ async fn an_awakened_mirror_numbers_its_events_past_the_mirrors() {
     );
 }
 
-/// **A conversation whose folder is gone says so.**
+/// **A conversation whose worktree was removed carries on in its repository.**
 ///
-/// Typing into a conversation that ran in a since-deleted folder (most often a removed git worktree)
-/// failed with the OS's own "No such file or directory (os error 2)", which names no file. The
-/// launch still cannot succeed - a vendor resumes from that folder - but the sentence now names the
-/// folder and what would fix it.
+/// Typing into it refused with "the folder ... no longer exists". A vendor resumes a conversation by
+/// its id from any folder, so the conversation is not lost with the folder: it resumes in the
+/// nearest folder that remains - the repository, for a removed `.claude/worktrees/<name>` - the
+/// message is delivered, and the chat says where it now runs.
 #[tokio::test]
-async fn an_awakening_whose_folder_is_gone_names_the_folder() {
+async fn typing_into_a_conversation_whose_folder_is_gone_resumes_it_nearby() {
+    let h = Harness::build(HarnessOptions::default());
+    let repo = std::env::temp_dir().join(format!("cadre-relocate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(repo.join(".claude").join("worktrees")).unwrap();
+    let worktree = repo
+        .join(".claude")
+        .join("worktrees")
+        .join("local-project-delete");
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        &worktree.to_string_lossy(),
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        SessionStatus::Running,
+    );
+    h.manager
+        .handle(
+            input("mirror-1", "hello"),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.settle().await;
+
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
+    let started = h.adapter.starts().pop().expect("the resumed agent");
+    assert_eq!(
+        started.cwd,
+        repo.to_string_lossy(),
+        "resumed in the repository"
+    );
+    assert_eq!(
+        h.adapter.last_session().unwrap().sent(),
+        vec!["hello".to_string()],
+        "and the message was delivered"
+    );
+    let notices: Vec<_> = h
+        .out
+        .session_events(EventKind::Status)
+        .into_iter()
+        .filter(|e| {
+            e.event.data.as_ref().and_then(|d| d.get("phase")) == Some(&json!("cwd_relocated"))
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "the chat says it moved, once");
+    let notice = notices.into_iter().next().unwrap();
+    let message = notice.event.data.unwrap()["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(message.contains("local-project-delete"), "{message}");
+    assert!(
+        message.contains(&format!("continues in {}", repo.to_string_lossy())),
+        "{message}"
+    );
+    assert!(
+        h.out.errors().is_empty(),
+        "nothing was refused: {:?}",
+        h.out.errors()
+    );
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+/// **A relocated resume that still fails reports the launch's own error.**
+///
+/// A conversation whose folder is gone resumes in the nearest folder that remains (see
+/// `typing_into_a_conversation_whose_folder_is_gone_resumes_it_nearby`). That folder exists, so a
+/// launch that fails there for another reason must be reported as itself - not blamed on the folder
+/// the conversation has already moved out of - and the lost message must still be said.
+#[tokio::test]
+async fn a_relocated_resume_that_fails_reports_the_launchs_own_error() {
     let failing = FakeAdapter::new(FakeAdapterOptions {
         id: "fake".to_string(),
         start_error: Some("No such file or directory (os error 2)".to_string()),
@@ -1349,14 +1425,17 @@ async fn an_awakening_whose_folder_is_gone_names_the_folder() {
         .await;
     let text = out.error_text();
     assert!(
-        text.contains(&format!("{}, no longer exists", gone.to_string_lossy())),
-        "the folder is named: {text}"
+        text.contains("No such file or directory (os error 2)"),
+        "the launch's own error: {text}"
     );
     assert!(
-        text.contains(
-            "restore that folder to continue it (No such file or directory (os error 2))"
-        ),
-        "with the original error kept after the diagnosis, not in place of it: {text}"
+        !text.contains("no longer exists"),
+        "not blamed on the folder it already moved out of: {text}"
+    );
+    assert!(
+        !out.events().iter().any(|e| matches!(e,
+            DaemonEvent::SessionEvent(s) if s.event.data.as_ref().and_then(|d| d.get("phase")) == Some(&json!("cwd_relocated")))),
+        "no notice for a move that did not happen"
     );
     assert!(
         text.contains("could not be resumed, so your message was not delivered"),

@@ -94,6 +94,10 @@ const WARN_PHASES: ReadonlySet<string> = new Set([
   // The daemon gave this session no file-system write root, because its working directory is too
   // broad (`/`, the home directory, a system folder). A reader whose saves fail needs to know why.
   "fs_writes_disabled",
+  // The folder this conversation ran in had been deleted (a removed worktree, most often), so the
+  // daemon resumed it in the nearest folder that remains. Everything it does from here happens
+  // there, which a reader has to be told rather than discover.
+  "cwd_relocated",
   "rewound",
   "informational",
 ]);
@@ -326,6 +330,7 @@ const PHASE_LABELS: Readonly<Record<string, MessageKey>> = {
   wire_drift: "session.transcript.log.wireDrift",
   mcp_config_skipped: "session.transcript.log.mcpSkipped",
   fs_writes_disabled: "session.transcript.log.fsWritesDisabled",
+  cwd_relocated: "session.transcript.log.cwdRelocated",
   rewound: "session.transcript.log.rewound",
   exited: "session.transcript.log.exited",
   vendor_version: "session.transcript.log.vendorVersion",
