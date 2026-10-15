@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::io;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -7,7 +8,7 @@ use std::time::{Duration, Instant};
 use cadre_protocol::generated::PluginContextRef;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -40,6 +41,9 @@ impl OwnedChild {
             #[cfg(target_os = "macos")]
             group: Some(group),
         })
+    }
+    pub(crate) fn id(&self) -> Option<u32> {
+        self.child.id()
     }
     pub(crate) async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
         #[cfg(target_os = "macos")]
@@ -384,13 +388,17 @@ impl Run {
             command.arg(scene);
         }
         let mut child = self.spawn(command)?;
+        let Some(godot) = child.id() else {
+            kill(&mut child).await;
+            return Err("Godot exited before it could be identified.".into());
+        };
         let accepted = tokio::select! {
             _=cancelled.changed()=>{kill(&mut child).await;return Ok(None);}
             result=child.wait()=>return result.map(|s|s.code()).map_err(|e|e.to_string()),
-            result=tokio::time::timeout(Duration::from_secs(20),listener.accept())=>result,
+            result=tokio::time::timeout(Duration::from_secs(20),accept_from(&listener,godot,|line|self.log("stderr",line)))=>result,
         };
-        let (stream, _) = match accepted {
-            Ok(Ok(pair)) => pair,
+        let stream = match accepted {
+            Ok(Ok(stream)) => stream,
             _ => {
                 kill(&mut child).await;
                 return Err(
@@ -494,6 +502,65 @@ impl Run {
         }
         OwnedChild::new(child).map_err(|error| error.to_string())
     }
+}
+/// Accept the first connection to `listener` whose client end is held by the Godot process `godot`
+/// or one of its descendants (#995; the why, and the fail-closed choice, are documented on
+/// `cadre_daemon_support::loopback_peer`). Any other loopback client — and any connection the
+/// lookup cannot attribute — is dropped and logged, and the listener keeps waiting.
+async fn accept_from(
+    listener: &TcpListener,
+    godot: u32,
+    log: impl Fn(&str),
+) -> io::Result<TcpStream> {
+    accept_owned(listener, log, move |peer, address| {
+        cadre_daemon_support::loopback_peer::held_by_tree(godot, peer, address)
+    })
+    .await
+}
+/// Refusals logged one by one; past this, one line says the rest are being refused silently, so a
+/// local flood of connections cannot also flood the bounded run log.
+const LOGGED_REFUSALS: u32 = 8;
+/// `accept_from` with the ownership lookup injected, so a test can stand in for the OS tables.
+async fn accept_owned<F>(
+    listener: &TcpListener,
+    log: impl Fn(&str),
+    owned: F,
+) -> io::Result<TcpStream>
+where
+    F: Fn(SocketAddr, SocketAddr) -> io::Result<bool> + Clone + Send + 'static,
+{
+    let address = listener.local_addr()?;
+    let mut refused = 0u32;
+    loop {
+        let (stream, peer) = listener.accept().await?;
+        let lookup = owned.clone();
+        let verdict = tokio::task::spawn_blocking(move || lookup(peer, address))
+            .await
+            .map_err(io::Error::other)
+            .and_then(|result| result);
+        let reason = match verdict {
+            // The tables were read after `accept`. Had this connection been reset in between, its
+            // source port would be free again and the entry found could be a *new* connection
+            // (Godot's) from the same port — so the accepted stream must still be the live one.
+            Ok(true) if still_connected(&stream, peer) => return Ok(stream),
+            Ok(true) => "it closed before its owner could be confirmed".to_owned(),
+            Ok(false) => "it does not belong to this game's Godot process".to_owned(),
+            Err(error) => format!("could not tell which process owns it ({error})"),
+        };
+        refused = refused.saturating_add(1);
+        if refused <= LOGGED_REFUSALS {
+            log(&format!(
+                "Refused a debugger connection from {peer}: {reason}.\n"
+            ));
+        } else if refused == LOGGED_REFUSALS + 1 {
+            log("Refusing further debugger connections without logging each one.\n");
+        }
+    }
+}
+/// The accepted stream is still the connected one from `peer`: no pending error (a reset) and the
+/// kernel still reports the same remote address.
+fn still_connected(stream: &TcpStream, peer: SocketAddr) -> bool {
+    matches!(stream.take_error(), Ok(None)) && stream.peer_addr().is_ok_and(|now| now == peer)
 }
 fn drain(mut pipe: impl AsyncRead + Unpin + Send + 'static, run: Arc<Run>, stream: &'static str) {
     tokio::spawn(async move {
@@ -672,6 +739,115 @@ mod tests {
             None,
             1,
         )
+    }
+    /// #995: a loopback client that is not the Godot child connects first, inside the start-up
+    /// window. It is refused and logged, and the listener goes on to accept the child's connection.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn the_listener_refuses_a_stranger_and_accepts_the_godot_child() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut stranger = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stranger.write_all(b"stranger").await.unwrap();
+        // Stands in for Godot: a child process that connects after the stranger did.
+        let mut godot = tokio::process::Command::new("bash")
+            .args([
+                "-c",
+                &format!("exec 3<>/dev/tcp/127.0.0.1/{port}; printf godot >&3; read -r _"),
+            ])
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let refusals = Mutex::new(Vec::new());
+        let mut stream = tokio::time::timeout(
+            Duration::from_secs(10),
+            accept_from(&listener, godot.id().unwrap(), |line| {
+                refusals.lock().unwrap().push(line.to_owned())
+            }),
+        )
+        .await
+        .expect("the child's connection is accepted")
+        .unwrap();
+        let mut greeting = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut greeting))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&greeting, b"godot");
+        let refusals = refusals.into_inner().unwrap();
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert!(
+            refusals[0].contains("does not belong to this game"),
+            "{refusals:?}"
+        );
+        // The stranger's socket was closed rather than kept: EOF, or a reset because the bytes it
+        // sent were never read.
+        let mut rest = Vec::new();
+        let read = stranger.read_to_end(&mut rest).await;
+        assert!(
+            matches!(read, Ok(0))
+                || read.is_err_and(|e| e.kind() == io::ErrorKind::ConnectionReset)
+        );
+        let _ = godot.kill().await;
+    }
+    /// #995 review: a stranger connects, sends forged bytes and resets. If Godot then reused the
+    /// freed source port before the lookup ran, the tables would vouch for Godot's socket while the
+    /// accepted stream is still the stranger's. The lookup here vouches for every connection (as
+    /// the tables would in that race) and resets the stranger mid-lookup; the reset stream must
+    /// still be refused, and the next live connection accepted.
+    #[tokio::test]
+    async fn a_connection_reset_during_the_lookup_is_refused_even_if_vouched_for() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut stranger = TcpStream::connect(address).await.unwrap();
+        stranger.write_all(b"forged").await.unwrap();
+        // SO_LINGER 0: dropping the socket sends a reset rather than a FIN.
+        #[allow(deprecated)] // Deprecated only because a non-zero linger blocks on drop.
+        stranger.set_linger(Some(Duration::ZERO)).unwrap();
+        let stranger = Arc::new(Mutex::new(Some(stranger.into_std().unwrap())));
+        let reset = Arc::clone(&stranger);
+        let lookup = move |_peer: SocketAddr, _listener: SocketAddr| {
+            if let Some(socket) = reset.lock().unwrap().take() {
+                drop(socket);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(true)
+        };
+        let refusals = Mutex::new(Vec::new());
+        let accepting = accept_owned(
+            &listener,
+            |line| refusals.lock().unwrap().push(line.to_owned()),
+            lookup,
+        );
+        let connecting = async {
+            // Only once the stranger has been dealt with.
+            while stranger.lock().unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut godot = TcpStream::connect(address).await.unwrap();
+            godot.write_all(b"godot").await.unwrap();
+            godot
+        };
+        let (accepted, _godot) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(accepting, connecting)
+        })
+        .await
+        .expect("a live connection is accepted");
+        let mut greeting = [0u8; 5];
+        let mut accepted = accepted.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), accepted.read_exact(&mut greeting))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&greeting, b"godot");
+        let refusals = refusals.into_inner().unwrap();
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert!(refusals[0].contains("closed before"), "{refusals:?}");
     }
     #[test]
     fn logs_are_bounded_and_poll_advances_without_duplicates() {
