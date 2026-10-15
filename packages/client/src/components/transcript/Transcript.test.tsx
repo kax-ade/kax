@@ -601,7 +601,7 @@ describe("transcript rendering", () => {
    * Which is why the name is no longer conditional. With the side carrying no identity, a run of
    * unlabelled bubbles would change author silently in the middle.
    */
-  it("puts the reader's own turn on the right, under their name", () => {
+  it("puts the reader's own turn on the right, under You", () => {
     mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" })], { viewerUserId: "u-2" });
     expect(screen.getByText("ship it")).toBeDefined();
     expect(turnFor("ship it").className).toContain("items-end");
@@ -609,9 +609,8 @@ describe("transcript rendering", () => {
     // The focus ring inside the reader's own bubble is the bubble's text colour: `--ring` is the
     // primary colour, so a focused link there drew primary on primary.
     expect(bubbleFor("ship it").className).toContain("[--ring:var(--primary-foreground)]");
-    // The person's own name, not "You": a shared session names everybody else that way, and one row
-    // spelled differently is the row nobody else's transcript agrees with.
-    expect(visibleSpeakers()).toEqual(["Grace"]);
+    // "You", not the name it was sent under: for a local install that name was often its random id.
+    expect(visibleSpeakers()).toEqual(["You"]);
   });
 
   it("puts another human's turn on the right too, named, in a bubble that is not the agent's", () => {
@@ -1608,17 +1607,9 @@ describe("transcript accessibility", () => {
       ],
       { viewerUserId: "u-1" },
     );
-    /*
-      "Ada" rather than "You", and the label is on screen as well as in the tree.
-
-      Both halves changed together and for one reason: the reader's own turn used to be identified by
-      its *side*, so the visible name was redundant and the accessible one had to substitute for a
-      cue a screen reader cannot perceive. Every human turn is on the right now, so the name is the
-      identification for everybody — and a name that is somebody's actual name reads the same in this
-      reader's transcript as in their colleague's.
-    */
-    expect(allSpeakers()).toEqual(["Ada", "Agent"]);
-    expect(visibleSpeakers()).toEqual(["Ada"]);
+    // "You" for the reader's own turn, on screen as well as in the tree; everyone else is named.
+    expect(allSpeakers()).toEqual(["You", "Agent"]);
+    expect(visibleSpeakers()).toEqual(["You"]);
   });
 
   /**

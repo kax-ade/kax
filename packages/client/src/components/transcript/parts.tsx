@@ -16,7 +16,7 @@ import { useFileLinkHost } from "./fileLinks.js";
 import { ImageStrip } from "../chatImages/ChatImages.js";
 import { useGalleryImages } from "./TurnSummary.js";
 import { baseName, splitAttachmentImages, type TurnImage } from "./turnImages.js";
-import { useViewer } from "./viewer.js";
+import { useViewer, isLocalInstallId } from "./viewer.js";
 import {
   DATA_PART,
   UNKNOWN_TOOL_NAME,
@@ -451,7 +451,7 @@ export function useUserTurn(): UserTurn {
     ...(pluginOriginJson.length === 0 ? {} : { plugin: JSON.parse(pluginOriginJson) as CadrePluginOrigin }),
     ...(automation.length === 0 ? {} : { automation }),
   }), [pluginOriginJson, automation]);
-  const { userId: viewerUserId, ownsUnattributed = false, unattributedAuthor } = useViewer();
+  const { userId: viewerUserId, ownsUnattributed = false, unattributedAuthor, ownsLocalInstallTurns = false } = useViewer();
   // Name as well as id: a turn carrying only a display name is still attributed to *somebody*, so
   // it must not fall through to the session-level rule and be claimed by the reader.
   const attributed = authorId.length > 0 || authorName.length > 0;
@@ -487,7 +487,9 @@ export function useUserTurn(): UserTurn {
     userId: authorId,
     // An unknown viewer means "not mine" - see `viewer.tsx` for why that is the safe direction.
     mine: attributed
-      ? viewerUserId !== undefined && authorId.length > 0 && authorId === viewerUserId
+      ? (viewerUserId !== undefined && authorId.length > 0 && authorId === viewerUserId)
+        // A turn a local install wrote on this machine: the reader's, whichever install it was.
+        || (ownsLocalInstallTurns && isLocalInstallId(authorId))
       : ownsUnattributed,
     grouped,
     ...attribution,
