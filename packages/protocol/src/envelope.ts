@@ -322,6 +322,9 @@ const ARM_ENUM_SITES: Readonly<Record<string, readonly EnumSite[]>> = {
   service: [
     [["scope", "min"], PluginScopeLevel], [["scope", "max"], PluginScopeLevel, "session"],
     [["runtime"], PluginServiceRuntime], [["methods", "*", "access"], PluginServiceAccess],
+    // `write`, not the enum's first member: a tool whose access this build cannot read is one that
+    // asks before it runs, never one that runs unasked.
+    [["tools", "*", "access"], PluginServiceAccess, "write"],
   ],
   panelSection: [
     [["panel"], PluginPanelId], [["icon", "glyph"], PluginIconGlyph], [["icon", "tone"], PluginIconTone],

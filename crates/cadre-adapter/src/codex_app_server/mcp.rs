@@ -55,6 +55,17 @@ impl std::fmt::Display for ConfigError {
     }
 }
 
+/// The name of the MCP server the CADRE daemon itself serves a session's plugin tools on
+/// (`cadred::agent_tools`). Named here, beside the one translation that treats it differently.
+pub const CADRE_TOOL_SERVER: &str = "cadre";
+
+/// How long codex waits for one of CADRE's own tools, in seconds.
+///
+/// Codex's default is 60. A CADRE tool that changes something waits for a person to approve it in
+/// CADRE before it runs, and a person reading a prompt is not a 60-second process; a timeout there
+/// would report a failure for a call the person then approves into nothing.
+pub const CADRE_TOOL_TIMEOUT_SEC: u64 = 900;
+
 /// The `config.mcp_servers` object for a `thread/start`, in `config.toml`'s field names.
 ///
 /// `None` when there is nothing to say, so a thread started with no servers is the byte-identical
@@ -86,6 +97,9 @@ pub fn thread_config(
                 let mut entry = json!({ "url": http.url });
                 if let Some(headers) = &http.headers {
                     entry["http_headers"] = json!(headers);
+                }
+                if name == CADRE_TOOL_SERVER {
+                    entry["tool_timeout_sec"] = json!(CADRE_TOOL_TIMEOUT_SEC);
                 }
                 entry
             }
@@ -239,6 +253,25 @@ mod tests {
 
     fn config(value: Value) -> McpServerConfig {
         serde_json::from_value(value).unwrap()
+    }
+
+    /// CADRE's own tool server waits for a person to approve a write in CADRE, so codex is told to
+    /// wait for it far longer than its 60-second default. Any other server keeps codex's default.
+    #[test]
+    fn the_daemons_tool_server_gets_a_timeout_a_person_can_answer_within() {
+        let http = |url: &str| config(json!({ "type": "http", "url": url }));
+        let servers = BTreeMap::from([
+            (CADRE_TOOL_SERVER.to_owned(), http("http://127.0.0.1:1/mcp")),
+            ("other".to_owned(), http("http://example.test/mcp")),
+        ]);
+        let out = thread_config(&servers).unwrap().unwrap();
+        assert_eq!(
+            out["mcp_servers"][CADRE_TOOL_SERVER]["tool_timeout_sec"],
+            json!(CADRE_TOOL_TIMEOUT_SEC)
+        );
+        assert!(out["mcp_servers"]["other"]
+            .get("tool_timeout_sec")
+            .is_none());
     }
 
     /// The field names are codex's own, and `type` does not travel: codex reads the transport off

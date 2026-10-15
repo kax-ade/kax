@@ -6091,6 +6091,21 @@ impl<'de> serde::Deserialize<'de> for PlanEntryStatus {
 }
 
 
+/// `#/$defs/PluginAgentTool`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginAgentTool {
+    pub access: PluginServiceAccess,
+    pub description: String,
+    #[serde(rename = "inputSchema")]
+    pub input_schema: std::collections::BTreeMap<String, serde_json::Value>,
+    pub method: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub title: Option<String>,
+}
+
 /// `#/$defs/PluginAssetPath`
 pub type PluginAssetPath = String;
 
@@ -6425,6 +6440,8 @@ pub struct PluginContributionService {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub runtime: Option<PluginServiceRuntime>,
     pub scope: PluginScope,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub tools: Option<Vec<PluginAgentTool>>,
 }
 
 impl PluginContributionService {

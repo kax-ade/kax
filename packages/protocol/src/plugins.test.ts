@@ -731,3 +731,46 @@ describe("agentProvider", () => {
     }
   });
 });
+
+describe("agent tools on a service", () => {
+  const tool = (overrides: Record<string, unknown> = {}) => ({
+    name: "generate_image", method: "createAsset", access: "write", description: "Make an image.",
+    inputSchema: { type: "object", properties: {} }, ...overrides,
+  });
+  const service = (runtime: "node" | "daemon", tools: unknown[]) => ({
+    kind: "service", id: "p.service", name: "P", scope: { min: "session", max: "session" }, runtime,
+    ...(runtime === "node" ? { entry: "service/p.mjs", methods: [{ name: "createAsset", access: "write" }, { name: "list", access: "read" }] } : {}),
+    tools,
+  });
+  const manifest = (contribution: unknown) =>
+    PluginManifest.parse({ id: "acme.p", name: "P", version: "1.0.0", engines: { cadre: ">=0.2.0" }, permissions: [], contributions: [contribution] });
+
+  it("accepts tools on a daemon service, which states each tool's access itself", () => {
+    expect(validatePluginManifest(manifest(service("daemon", [tool()])))).toEqual([]);
+  });
+
+  it("holds a node service's tools to the methods it declares, access included", () => {
+    expect(validatePluginManifest(manifest(service("node", [tool(), tool({ name: "list_things", method: "list", access: "read" })])))).toEqual([]);
+    expect(validatePluginManifest(manifest(service("node", [tool({ method: "missing" })])))).toEqual([
+      "contributions[0] (p.service) tool generate_image: missing is not a method of this service",
+    ]);
+    expect(validatePluginManifest(manifest(service("node", [tool({ name: "sneaky", method: "createAsset", access: "read" })])))).toEqual([
+      "contributions[0] (p.service) tool sneaky: createAsset is a write method, not read",
+    ]);
+  });
+
+  it("refuses a repeated name and an input schema that is not an object", () => {
+    const problems = validatePluginManifest(manifest(service("daemon", [tool(), tool({ inputSchema: { type: "string" } })])));
+    expect(problems).toEqual([
+      "contributions[0] (p.service) tool generate_image: a tool name is used twice in this package",
+      "contributions[0] (p.service) tool generate_image: inputSchema must be a JSON Schema with \"type\": \"object\"",
+    ]);
+  });
+
+  it("holds a name to snake_case the agent can be shown", () => {
+    expect(PluginContribution.safeParse(service("daemon", [tool({ name: "x".repeat(32) })])).success).toBe(true);
+    for (const bad of ["Generate", "generate-image", "1st", "", "x".repeat(33)]) {
+      expect(PluginContribution.safeParse(service("daemon", [tool({ name: bad })])).success, bad).toBe(false);
+    }
+  });
+});

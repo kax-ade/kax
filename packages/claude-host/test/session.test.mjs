@@ -173,6 +173,48 @@ describe("the permission bridge", () => {
     return { session, frames, ask: state.options.canUseTool };
   }
 
+  /**
+   * CADRE's own `cadre` server: the daemon gates every call that changes something itself, so the
+   * host allows its tools without a second question. Only that server, and only when the daemon
+   * named it -- another server's tool, or a `cadre` server the person configured themselves, asks.
+   */
+  it("allows the daemon's own tool server without asking, and nothing else", async () => {
+    const { query, state } = fakeQuery();
+    const { frames, emit } = collector();
+    const session = new Session(emit, query);
+    await session.start({ executable: "/usr/bin/claude", daemonToolServer: "cadre" });
+    const ask = state.options.canUseTool;
+    await expect(ask("mcp__cadre__asset_studio__generate_image", { prompt: "a cat" }, { toolUseID: "t1" }))
+      .resolves.toEqual({ behavior: "allow", updatedInput: { prompt: "a cat" } });
+    expect(frames).toHaveLength(0);
+    void ask("mcp__other__thing", {}, { toolUseID: "t2" });
+    void ask("mcp__cadrex__thing", {}, { toolUseID: "t3" });
+    await Promise.resolve();
+    expect(frames.map((frame) => frame.params.tool)).toEqual(["mcp__other__thing", "mcp__cadrex__thing"]);
+
+    // A session the daemon named no server for: even a server called `cadre` asks.
+    const plain = await started();
+    void plain.ask("mcp__cadre__anything", {}, { toolUseID: "t4" });
+    await Promise.resolve();
+    expect(plain.frames).toHaveLength(1);
+  });
+
+  it("allows nothing automatically when another server's tools share the daemon's prefix", async () => {
+    const { query, state } = fakeQuery();
+    const { frames, emit } = collector();
+    const session = new Session(emit, query);
+    // `cadre__other`'s tools are `mcp__cadre__other__…`, indistinguishable by prefix.
+    await session.start({
+      executable: "/usr/bin/claude",
+      daemonToolServer: "cadre",
+      mcpServers: { cadre: { type: "http", url: "http://127.0.0.1:1/mcp" }, cadre__other: { command: "x" } },
+    });
+    void state.options.canUseTool("mcp__cadre__other__delete", {}, { toolUseID: "t1" });
+    void state.options.canUseTool("mcp__cadre__asset_studio__list_projects", {}, { toolUseID: "t2" });
+    await Promise.resolve();
+    expect(frames).toHaveLength(2);
+  });
+
   it("emits a request frame and leaves the promise pending", async () => {
     const { frames, ask } = await started();
     let settled;
