@@ -261,6 +261,60 @@ test.describe("round nav jumps", () => {
   });
 
   /**
+   * **After a reveal, the scroll spy watches the rounds that arrived** (#1234).
+   *
+   * A reveal mounts older rounds without changing the conversation's round keys, so an observer
+   * rebound only on those keys would still be watching the previous window's wrappers. The press's
+   * own override hides that at first; the reader's wheel clears it, and from then on the marker must
+   * come from the rounds now on screen. So: reveal, then scroll through what was revealed, and after
+   * every step there is exactly one marker and the round it names is actually in the pane.
+   *
+   * Passing on `main` when written: the round wrappers are direct children of the viewport, so the
+   * spy's `childList` observer already sees a reveal. This pins that, so a markup change that nests
+   * them again has a test to fail rather than a marker that quietly goes stale.
+   */
+  test("tracks the revealed rounds as the reader scrolls through them", async ({ page }) => {
+    await gotoScenario(page, "session-rounds-windowed");
+    await page.waitForTimeout(800);
+    // The rounds the window is holding back before the press: the ones the reveal will mount.
+    const heldBack = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-round-dot]")]
+        .map((dot) => dot.getAttribute("data-round-dot")!)
+        .filter((key) => document.querySelector(`[data-round="${CSS.escape(key)}"]`) === null));
+    const firstKey = await dots(page).first().getAttribute("data-round-dot");
+    expect(heldBack).toContain(firstKey);
+    await dots(page).first().click();
+    await expect(page.locator(`[data-round="${firstKey}"]`)).toHaveCount(1);
+    await settled(page);
+
+    /** One read of the claim: a single marker, and whether the round it names is in the pane. */
+    const marked = () => page.evaluate(() => {
+      const active = [...document.querySelectorAll("[data-round-dot-active]")];
+      const key = active.length === 1 ? active[0].getAttribute("data-round-dot") : null;
+      const round = key === null ? null : document.querySelector(`[data-round="${CSS.escape(key)}"]`);
+      const view = document.querySelector("[data-transcript-viewport]")!.getBoundingClientRect();
+      const box = round?.getBoundingClientRect();
+      return { count: active.length, key, inPane: box !== undefined && box.bottom > view.top && box.top < view.bottom };
+    });
+
+    await viewport(page).hover();
+    const seen = new Set<string>();
+    for (let step = 0; step < 4; step += 1) {
+      await page.mouse.wheel(0, 900);
+      // Polled rather than read once after a fixed wait: the previous marker already satisfies a
+      // count of one, so a single read can race the spy's update under load.
+      await expect
+        .poll(async () => { const now = await marked(); return now.count === 1 && now.inPane; }, { timeout: 5_000 })
+        .toBe(true);
+      seen.add((await marked()).key!);
+    }
+    // The marker followed the reader through the *revealed* rounds — at least two of them — rather
+    // than sticking to the pressed one or naming something the window had all along.
+    const revealedSeen = [...seen].filter((key) => heldBack.includes(key));
+    expect(revealedSeen.length, `markers seen: ${[...seen].join(", ")}`).toBeGreaterThanOrEqual(2);
+  });
+
+  /**
    * **The marker belongs to the reader, so scrolling takes it back.** Without this the override
    * would be sticky and a reader who scrolled away from the round they jumped to would still be
    * told they were in it.
