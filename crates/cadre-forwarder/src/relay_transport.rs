@@ -982,8 +982,11 @@ impl RelayTransportClient {
             if waiting.contains_key(*id) {
                 // Behind what is already waiting, whether or not the key has landed since: order is
                 // the user's, and the flush sends them all.
-                self.hold_for_key(waiting, id, value);
+                let overflow = self.hold_for_key(waiting, id, value);
                 drop(awaiting);
+                if let Some(line) = overflow {
+                    self.log(&line);
+                }
                 self.refetch_once();
                 return true;
             }
@@ -1009,8 +1012,11 @@ impl RelayTransportClient {
                 // its user room, the push reached nobody, and the re-fetch below will find it. A
                 // drop here lost the user's first input to `cadre attach` in exactly that race.
                 let first = self.first_miss_for(scope, Some(id));
-                self.hold_for_key(&mut waiting, id, value);
+                let overflow = self.hold_for_key(&mut waiting, id, value);
                 drop(waiting);
+                if let Some(line) = overflow {
+                    self.log(&line);
+                }
                 if first {
                     self.log(&format!(
                         "[cadre:relay] holding a {kind} command for machine={machine} \
@@ -1062,17 +1068,20 @@ impl RelayTransportClient {
         self.emit_sealed(&client, value, &key)
     }
 
-    /// Queue one session-scoped frame behind its session's missing key. The caller holds the lock.
+    /// Queue one session-scoped frame behind its session's missing key. The caller holds the lock,
+    /// and is handed back the overflow line to log **after** releasing it, because a log sink runs
+    /// arbitrary code and must never run under one of this client's locks.
     ///
     /// Bounded like the join gate, and for its reason: the wait is one grant fetch, so a caller that
     /// produced [`MAX_HELD_FRAMES`] commands inside it is not the case this exists for. Unlike the
     /// join gate the overflow is dropped rather than sent — there is no key to seal it with.
+    #[must_use]
     fn hold_for_key(
         &self,
         awaiting: &mut HashMap<String, AwaitingKey>,
         session_id: &str,
         value: &Value,
-    ) {
+    ) -> Option<String> {
         let held_at = self.inner.grant_clock.load(Ordering::SeqCst);
         let entry = awaiting
             .entry(session_id.to_owned())
@@ -1081,18 +1090,21 @@ impl RelayTransportClient {
                 held_at,
                 overflowed: false,
             });
-        entry.held_at = held_at;
         if entry.frames.len() < MAX_HELD_FRAMES {
+            // Only for a frame actually kept: an overflow that is discarded must not make the
+            // entry look younger than the fetch that will settle it, or a steady overflow would keep
+            // owing fetches and never settle what is held.
+            entry.held_at = held_at;
             entry.frames.push(value.clone());
-            return;
+            return None;
         }
-        if !std::mem::replace(&mut entry.overflowed, true) {
-            self.log(&format!(
+        (!std::mem::replace(&mut entry.overflowed, true)).then(|| {
+            format!(
                 "[cadre:relay] {MAX_HELD_FRAMES} commands for session={session_id} are already \
                  waiting on its key; this one and any that follow before it arrives are dropped. \
                  Further overflow on this session is not repeated."
-            ));
-        }
+            )
+        })
     }
 
     /// Send every frame waiting on a key this client now holds, and settle the rest against the grant
