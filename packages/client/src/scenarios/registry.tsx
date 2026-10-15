@@ -285,6 +285,11 @@ declare global {
        * needs a way to trigger one mid-session regardless.
        */
       setMachinePluginEnabled(pluginId: string, enabled: boolean): void;
+      /**
+       * Test hook: rewrite one contribution of one plugin on this scenario's machine, as a roster
+       * from an updated package would report it -- merged over the old fields, written raw.
+       */
+      patchMachinePluginContribution(pluginId: string, contributionId: string, patch: Record<string, unknown>): void;
       /** Test hook: take this scenario's machine offline or bring it back, as a `machine.list` refresh would. */
       setMachineOnline(online: boolean): void;
       /** Test hook: the app-wide layer -- what the Plugin Store's Install/Uninstall records. */
@@ -3371,6 +3376,18 @@ function WorkbenchBoot({
           store.getState().setMachinePlugins(machineId, next, { supportsProjectContext: row?.supportsProjectContext, supportedLevels: row?.supportedLevels });
           // Both writes `Controller.settlePlugins` would make -- see the note where the plugin
           // roster is first seeded in `workbenchScenario`.
+          mirrorMachinePlugins(machineId, next);
+        },
+        patchMachinePluginContribution(pluginId: string, contributionId: string, patch: Record<string, unknown>) {
+          const row = store.getState().machines.get(machineId);
+          const next = (row?.plugins ?? []).map((plugin) => (plugin.manifest.id !== pluginId ? plugin : {
+            ...plugin,
+            manifest: {
+              ...plugin.manifest,
+              contributions: plugin.manifest.contributions.map((c) => (c.id === contributionId ? { ...c, ...patch } : c)),
+            } as MachinePluginStateMsg["manifest"],
+          }));
+          store.getState().setMachinePlugins(machineId, next, { supportsProjectContext: row?.supportsProjectContext, supportedLevels: row?.supportedLevels });
           mirrorMachinePlugins(machineId, next);
         },
         setPluginInstalled(pluginId: string, installed: boolean) {

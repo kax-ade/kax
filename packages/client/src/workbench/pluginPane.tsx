@@ -930,6 +930,8 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         this._register(group.onDidCloseEditor(event => {
           if (event.editor instanceof PluginEditorInput) this.disposeNative(event.editor);
         }));
+        const stopWatchingRoster = onMachinePluginsChanged(() => this.releaseUnretainable());
+        this._register({ dispose: stopWatchingRoster });
       }
 
       protected createEditor(parent: HTMLElement): void {
@@ -1009,7 +1011,31 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
           retained.frames.setVisible(this.editorVisible);
           return;
         }
+        // A tab retained while it *was* a native editor is not one now: its hidden frame goes, so
+        // it cannot outlive the decision that granted it (#1121).
+        this.disposeNative(input);
         this.frames.setTarget(target);
+      }
+
+      /**
+       * A roster write can turn a retained tab into one that may not be retained: an update that
+       * made the contribution a `panelView`, or the bundled manifest the first open was read from
+       * being replaced by a roster that disagrees. Each such frame is torn down now rather than at
+       * its tab's close (#1121), and the one on screen is rebuilt as an ordinary frame.
+       */
+      private releaseUnretainable(): void {
+        for (const input of [...this.nativeFrames.keys()]) {
+          if (frameKindOf(input) === "native") continue;
+          const showing = this.activeNative === input;
+          this.disposeNative(input);
+          if (!showing) continue;
+          if (this.contextLabel) this.contextLabel.hidden = pluginLevelOf(input) !== "project";
+          this.frames.setTarget({
+            pluginId: input.pluginId, contributionId: input.contributionId, sessionId: input.sessionId,
+            workspacePath: input.workspacePath, contextId: input.contextId,
+            machineId: input.machineId, title: input.getName(),
+          });
+        }
       }
 
       override clearInput(): void {
