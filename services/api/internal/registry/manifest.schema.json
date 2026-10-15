@@ -6844,9 +6844,6 @@
         },
         "entry": {
           "$ref": "#/$defs/PluginEntry"
-        },
-        "frame": {
-          "$ref": "#/$defs/PluginFrameKind"
         }
       },
       "required": [
@@ -11966,6 +11963,12 @@
       "type": "string",
       "minLength": 1
     },
+    "Shared_url": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 2048,
+      "pattern": "^https?:\\/\\/"
+    },
     "Shared_writerId": {
       "type": "string",
       "minLength": 1,
@@ -13547,7 +13550,7 @@
                 "type": "string"
               },
               "url": {
-                "type": "string"
+                "$ref": "#/$defs/Shared_url"
               }
             },
             "required": [
@@ -13570,7 +13573,7 @@
                 "type": "string"
               },
               "url": {
-                "type": "string"
+                "$ref": "#/$defs/Shared_url"
               },
               "state": {
                 "type": "string"

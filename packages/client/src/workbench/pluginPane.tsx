@@ -185,21 +185,29 @@ function frameStatus(target: { machineId?: string; rosterMachineId?: string; plu
   return bundledPluginManifest(target.pluginId)?.contributions.some((c) => c.id === target.contributionId) ? "enabled" : "disabled";
 }
 
-/** How the editor's document is hosted, as its manifest declares; a plain iframe unless it says `native`. */
-function frameKindOf(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
+/**
+ * How a tab's document is hosted: `native` only for an **editor** whose manifest says so, a plain
+ * iframe for everything else.
+ *
+ * `native` decides the frame's *lifetime*, not only its look: {@link PluginEditorPane} keeps a
+ * native frame retained across tab switches -- hidden, its `MessagePort` and bridge session still
+ * live -- and tears it down only when its tab closes. That allowance exists for Godot Play's
+ * host-managed native view (`plugins/godotPlayNative.ts`), which must stay connected while the
+ * reader looks at another tab, and it is an editor's. Every other tab's frame is torn down when
+ * another tab takes its place in the group or it closes, as `PluginSectionFrame` does on a collapse.
+ *
+ * Exported for its test only.
+ */
+export function frameKindOf(target: { machineId?: string; rosterMachineId?: string; pluginId: string; contributionId: string }): "iframe" | "native" {
   const contribution = frameManifest(target)?.contributions.find((c) => c.id === target.contributionId);
   /*
-    **Which kinds bear a `frame` is now a real question, not a formality.** Every arm used to declare
-    it the same way, so `"frame" in contribution` was a shape test that happened to be true for all
-    of them. `panelSection` no longer declares it (`#1115`: the field validated and was read nowhere,
-    and a section is always a plain iframe in host chrome), so an editor and a `panelView` are the
-    two arms that answer here and a section must not.
-
-    The narrowing is what makes that safe: `contribution.frame` is reached only after `in` has proved
-    the arm carries the field, and TypeScript drops `panelSection` from the union at exactly that
-    line. A section reaching this function therefore reads as `iframe` -- which is what it is.
+    **Keyed on `kind`, not on whether the field is present (`#1121`).** This used to be
+    `"frame" in contribution`, which let a `panelView` declaring `native` take the retained path: a
+    tab the reader switched away from kept a live channel to its plugin. `frame` is gone from both
+    panel arms of the schema now, but the check does not rely on that: a roster is the daemon's word
+    and an older daemon still reports `frame` on a view, so the kind is what decides.
   */
-  return contribution !== undefined && "frame" in contribution && contribution.frame === "native" ? "native" : "iframe";
+  return contribution?.kind === "editor" && contribution.frame === "native" ? "native" : "iframe";
 }
 
 /**
@@ -899,7 +907,8 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       /**
        * Editors whose manifest says `frame: "native"`, each kept in its own retained container: a
        * native view must stay DOM-connected to keep its MessagePort and lease alive, so these are
-       * hidden and shown rather than rebuilt when the tab changes.
+       * hidden and shown rather than rebuilt when the tab changes, and disposed when the tab closes
+       * (`onDidCloseEditor`, `onWillDispose`). Only an `editor` lands here -- see `frameKindOf`.
        */
       private readonly nativeFrames = new Map<PluginEditorInput, { container: HTMLElement; frames: PluginFrameController; close: Disposable }>();
       private activeNative: PluginEditorInput | undefined;
@@ -921,6 +930,8 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         this._register(group.onDidCloseEditor(event => {
           if (event.editor instanceof PluginEditorInput) this.disposeNative(event.editor);
         }));
+        const stopWatchingRoster = onMachinePluginsChanged(() => this.releaseUnretainable());
+        this._register({ dispose: stopWatchingRoster });
       }
 
       protected createEditor(parent: HTMLElement): void {
@@ -973,6 +984,9 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         };
         if (frameKindOf(input) === "native") {
           this.frames.clear();
+          // Claimed before anything below can run a roster listener, so a write that lands while
+          // the frame is being built finds this tab showing and rebuilds it as an ordinary one.
+          this.activeNative = input;
           let retained = this.nativeFrames.get(input);
           if (!retained) {
             const container = document.createElement("div");
@@ -994,13 +1008,39 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
             this.nativeFrames.set(input, retained);
             frames.setTarget(target);
           }
+          // Released while it was being built (`releaseUnretainable`), which has already put an
+          // ordinary frame and the right label in its place.
+          if (this.nativeFrames.get(input) !== retained || this.activeNative !== input) return;
           this.contextLabel!.hidden = true;
-          this.activeNative = input;
           retained.container.style.display = this.editorVisible ? "flex" : "none";
           retained.frames.setVisible(this.editorVisible);
           return;
         }
+        // A tab retained while it *was* a native editor is not one now: its hidden frame goes, so
+        // it cannot outlive the decision that granted it (#1121).
+        this.disposeNative(input);
         this.frames.setTarget(target);
+      }
+
+      /**
+       * A roster write can turn a retained tab into one that may not be retained: an update that
+       * made the contribution a `panelView`, or the bundled manifest the first open was read from
+       * being replaced by a roster that disagrees. Each such frame is torn down now rather than at
+       * its tab's close (#1121), and the one on screen is rebuilt as an ordinary frame.
+       */
+      private releaseUnretainable(): void {
+        for (const input of [...this.nativeFrames.keys()]) {
+          if (frameKindOf(input) === "native") continue;
+          const showing = this.activeNative === input;
+          this.disposeNative(input);
+          if (!showing) continue;
+          if (this.contextLabel) this.contextLabel.hidden = pluginLevelOf(input) !== "project";
+          this.frames.setTarget({
+            pluginId: input.pluginId, contributionId: input.contributionId, sessionId: input.sessionId,
+            workspacePath: input.workspacePath, contextId: input.contextId,
+            machineId: input.machineId, title: input.getName(),
+          });
+        }
       }
 
       override clearInput(): void {
