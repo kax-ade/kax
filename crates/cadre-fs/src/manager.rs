@@ -1121,11 +1121,12 @@ impl FsManager {
     ///   new, and the mtime describes neither; the client discards the frames on an error result
     ///   (`DaemonFsClient.readFile` throws) and the caller can read again.
     ///
-    /// A file that reports **no length** — every non-regular file, and the regular-but-generated
-    /// files of `/proc`, which `stat` as size 0 and still have content — is read to EOF, bounded by
-    /// `max_read_bytes`, as before, and not re-checked: its metadata does not describe its content.
-    /// A sysfs attribute that reports 4096 and holds less simply ends early; its metadata does not
-    /// move, so it passes.
+    /// A regular file that reports **length 0** is read to EOF, bounded by `max_read_bytes`, as
+    /// before: the generated files of `/proc` `stat` as size 0 and still have content. It is still
+    /// re-checked — an ordinary empty file that gains content mid-read changes length and is
+    /// refused; a `/proc` file's length and mtime stay put, so it passes. A sysfs attribute that
+    /// reports 4096 and holds less simply ends early, unmoved, and passes too. A non-regular file
+    /// is read to EOF and not re-checked: its metadata does not describe its content.
     async fn stream_file(
         &self,
         command: &FsReadFileCmd,
@@ -1135,7 +1136,8 @@ impl FsManager {
         handle: &RequestHandle,
     ) -> Streamed {
         let absolute = absolute_or_echo(self.inner.flavor, &command.path);
-        let sized = meta.is_file() && meta.len() > 0;
+        let checked = meta.is_file();
+        let sized = checked && meta.len() > 0;
         let limit = if sized {
             meta.len()
         } else {
@@ -1151,7 +1153,7 @@ impl FsManager {
             Ok(c) => c,
             Err(err) => return Streamed::failed(handle, fs_error_from(&err, &absolute, "read")),
         };
-        if sized && current.is_empty() && !unchanged(source.get_ref(), meta).await {
+        if checked && current.is_empty() && !unchanged(source.get_ref(), meta).await {
             return Streamed::failed(handle, changed_during_read(&absolute));
         }
         while !current.is_empty() {
@@ -1169,7 +1171,7 @@ impl FsManager {
                 }
             };
             // Every byte has been read: check the handle before the `final` frame can go out.
-            if sized && next.is_empty() && !unchanged(source.get_ref(), meta).await {
+            if checked && next.is_empty() && !unchanged(source.get_ref(), meta).await {
                 return Streamed::failed(handle, changed_during_read(&absolute));
             }
             match self.wait_for_room(ctx, handle, current.len() as u64).await {
@@ -1289,8 +1291,11 @@ impl FsManager {
                     users: 0,
                     waiting: 0,
                 });
-            // A free permit is only ever *available* when nobody is in line: the semaphore hands a
-            // released permit straight to its oldest waiter. So this cannot jump the queue.
+            // A free permit is only *available* when no registered waiter is in line: the semaphore
+            // hands a released permit straight to its oldest waiter, so this cannot jump the queue.
+            // The one exception is a waiter counted below that has not yet polled its `acquire` —
+            // no await separates the two, so the window is the lock release itself, and losing it
+            // costs that read one place, not its turn.
             if let Ok(permit) = Arc::clone(&slots.permits).try_acquire_owned() {
                 let user = ReadUser::join(self, slots, connection_id, false);
                 return Slot::Acquired(ReadSlot {
