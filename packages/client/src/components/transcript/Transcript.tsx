@@ -1218,8 +1218,10 @@ function WindowedMessages({
   useEffect(() => {
     if (sent === 0 || viewportStore === null) return;
     // Reading an older page of indexed history: the end of *that* page is not where the message
-    // lands, so the newest round is paged back in first and the intent below chases its end.
-    if (indexedHistory?.hasLater) indexedHistory.reveal(indexedHistory.rounds.length - 1);
+    // lands, so the page goes back to following the newest rounds first (`followLatest`, not
+    // `reveal`, which would pin it short of the round this send is about to add) and the intent
+    // below chases its end.
+    if (indexedHistory?.hasLater) indexedHistory.followLatest();
     atBottom.current = true;
     viewportStore.getState().scrollToBottom({ behavior: "instant" });
     // `indexedHistory` deliberately not a dependency: it changes with every page and stream event,

@@ -159,10 +159,12 @@ for (const scenario of ["session-rounds-windowed-live", "chat-follow-workbench",
   });
 
   /**
-   * The same, with no pause at all: the wheel lands in the same frame as the send's scroll. A
-   * programmatic scroll does not move the hook's `lastScrollTop`, so the scroll-up read as an
-   * in-flight *downward* scroll and the intent survived to drag the reader back on the next growth -
-   * unless the gesture cancels the intent itself.
+   * The same with as little pause as Playwright allows between the send and the wheel. A review
+   * worried that a scroll-up landing before the send's own scroll event would be read as an
+   * in-flight downward scroll and leave the intent alive; separate `press`/`wheel` calls cannot
+   * force that exact interleaving, so this is a guard for the common case of a quick scroll-up, not
+   * a proof of that race. It passes against the unmodified vendored hook, which is why that hook is
+   * not changed.
    */
   test("a reader who scrolls up in the same instant as sending is still left there", async ({ page }) => {
     await gotoScenario(page, scenario);
@@ -176,6 +178,8 @@ for (const scenario of ["session-rounds-windowed-live", "chat-follow-workbench",
     await page.mouse.wheel(0, -700);
     await page.waitForTimeout(250);
     const parkedTop = await viewport(page).evaluate((el) => el.scrollTop);
+    // The reader really left the end, so "not moved" below means something.
+    expect(await distanceFromEnd(page)).toBeGreaterThan(400);
     await stream(page, "reply in the same instant", 8);
     await page.waitForTimeout(300);
     const nowTop = await viewport(page).evaluate((el) => el.scrollTop);
