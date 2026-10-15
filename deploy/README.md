@@ -141,16 +141,45 @@ which is what a rotation looks like from the relay's side -- with a 30s cooldown
 `kid`s cannot become one outbound request per token. `internal/auth/remote_keys.go` carries
 the reasoning for each bound.
 
-**So rotating `CADRE_API_SIGNING_KEY` needs only `cadre-api` recreated:**
+**So rotating `CADRE_API_SIGNING_KEY` needs only `cadre-api` recreated**, and the relay picks
+the new key up within the cooldown with nothing of its own restarted. Verified on 2026-08-16
+by rotating the dev stack's key: a token signed by the new key went `401` -> `200` at the
+relay while its container id and `StartedAt` were unchanged, and a token signed by the retired
+key went `200` -> `401`.
 
-```sh
-docker compose up -d --force-recreate cadre-api
-```
+That last half is the reason a **planned** rotation keeps the old key published for a while.
+`CADRE_API_RETIRING_SIGNING_KEYS` (or `CADRE_API_RETIRING_SIGNING_KEYS_FILE`, a file of the
+same values one per line) lists keys that `cadre-api` publishes in its JWKS but never signs
+with: the active key alone signs, and every token carries its `kid`. Values are base64 32-byte
+seeds like `CADRE_API_SIGNING_KEY`, separated by commas or whitespace; a malformed entry is
+refused at boot by position without printing it, and a retiring key equal to the active key
+or listed twice stops startup. The startup line prints both, as `kid=` and `retiring-kids=`.
 
-The relay picks the new key up within the cooldown, with nothing of its own restarted.
-Verified on 2026-08-16 by rotating the dev stack's key: a token signed by the new key went
-`401` -> `200` at the relay while its container id and `StartedAt` were unchanged, and a
-token signed by the retired key went `200` -> `401`.
+1. Move the current key into the retiring list and put a new one in its place, in `.env`:
+
+   ```sh
+   CADRE_API_RETIRING_SIGNING_KEYS=<the current CADRE_API_SIGNING_KEY value>
+   CADRE_API_SIGNING_KEY=<output of: openssl rand -base64 32>
+   ```
+
+   then `docker compose up -d cadre-api`. New tokens carry the new `kid`; tokens the old key
+   signed keep verifying, because the document the relay refetches still contains it. What
+   the overlap does not cover is the relay's own 30s cooldown: if it fetched the document in
+   the half-minute before the switch, a token under the new `kid` is refused until the
+   cooldown lets it refetch, and that client retries.
+2. Wait at least one access-token lifetime (`CADRE_API_ACCESS_TOKEN_TTL`, 300s by default,
+   which bounds user and machine tokens alike) **plus** the clock skew between the hosts, since
+   the verifier allows none of its own (§4.1 of the go-services-migration spec). By then every
+   token the old key signed has expired.
+3. Remove `CADRE_API_RETIRING_SIGNING_KEYS` and `docker compose up -d cadre-api` again.
+   `retiring-kids=[]` on the startup line confirms it is gone.
+
+After a **suspected compromise**, skip the overlap: replace `CADRE_API_SIGNING_KEY` and do not
+list the leaked key as retiring. Every outstanding token then stops verifying, which is the
+point. Not quite at once at the relay: it keeps the set it holds until it refetches, which
+the first token under the new `kid` triggers (within the 30s cooldown) and the 300s cache
+expiry forces, and a failed refetch keeps the old set — so check that the relay can reach
+`CADRE_API_JWKS_URL`. See [the incident runbook](../docs/runbooks/incident.md#8-rotating-secrets-after-a-suspected-compromise).
 
 This replaced a `jwks-init` one-shot that copied the document into a volume both containers
 mounted, which made a key change a `--force-recreate` of two services. The one-shot was
@@ -571,7 +600,7 @@ Values are checked as well as presence: URLs must carry the scheme they need
 (`postgresql://`, `redis://`, `smtp://`, `turn:`) *and* name a host, `WEB_BASE_URL` must
 be absolute `http(s)` with no query or fragment (a trailing slash is dropped), booleans
 must be `true`/`false`, `CADRE_BOOTSTRAP_ADMIN_PUBKEY` and `CADRE_API_SIGNING_KEY` must
-each be 32 base64 bytes, and every duration must be a positive integer — the TypeScript
+each be 32 base64 bytes (as must every entry of `CADRE_API_RETIRING_SIGNING_KEYS`), and every duration must be a positive integer — the TypeScript
 relay's `ACCESS_TOKEN_TTL=1h` used to reach the token signer as `NaN`, and the Go loader
 refuses it by name. A value that is set is checked even when the feature it belongs to is
 off, and secrets are used exactly as given: nothing is trimmed, because the `TURN_SECRET`
@@ -921,7 +950,7 @@ record, shown here unwrapped):
 
 ```
 cadre-api listening on :8788 (iss="cadre-api" aud="cadre-relay"/"cadre-relay-uplink"
-  kid="XXg1..." ttl=5m0s refresh-ttl=720h0m0s schema="api" migration=4 register=served
+  kid="XXg1..." retiring-kids=[] ttl=5m0s refresh-ttl=720h0m0s schema="api" migration=4 register=served
   bootstrap-admin=seeded (user cmsv...) rate-limit=100/1m0s auth-rate-limit=10/1m0s
   trust-proxy=1-hop org-bus=redis prefix="cadre" archive=configured)
 ```
