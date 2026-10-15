@@ -963,14 +963,18 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
 
     The reader's own turn went unlabelled because its side said whose it was. With every human turn in
     one column that is no longer true, so the name is the only thing identifying a speaker — and the
-    reader's own label is their *name* rather than "you", so one transcript reads the same to everyone
-    looking at it.
+    reader's own label is **"You"**, not the name the turn was sent under. That reversal is deliberate
+    (`humanSpeaker`): the name on a local turn is whatever this install happened to be called when it
+    sent it, and for most people that is a random id, so a transcript that named the reader `Ada` would
+    be naming them a handle they never chose. The fixture still sends `Ada` on those two turns, which is
+    what makes this assertion able to fail: a label that went back to reading the name would come back
+    as `Ada` here.
 
     `:not(.sr-only)` still matters: every turn carries its speaker for a linear reading (see
     `e2e/a11y.spec.ts`), and a bare `getByText` counts those hidden labels too.
   */
   const named = await viewport.locator("[data-turn-speaker]:not(.sr-only)").allTextContents();
-  expect(new Set(named)).toEqual(new Set(["Bea", "Ada"]));
+  expect(new Set(named)).toEqual(new Set(["You", "Bea"]));
 
   /*
     Same side as the agent, different bubble — and what says so has **changed sides**.
