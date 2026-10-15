@@ -341,6 +341,17 @@ const WHOLE_CONVERSATION: TranscriptWindow = {
 
 const WindowContext = createContext<TranscriptWindow>(WHOLE_CONVERSATION);
 
+/**
+ * **How many messages this pane has sent**, so the scroll box can take the reader to the end.
+ *
+ * Sending is the one moment a chat must show the end whatever the reader was doing - their own
+ * message is what they want to see land, and the reply follows it. assistant-ui does that on its
+ * `thread.runStart` event, which an external-store runtime like this one never fires, so a reader
+ * scrolled up into history sent a message and stayed there. `onNew` lives above the viewport's
+ * store, so the send is counted here and `WindowedMessages`, which holds that store, acts on it.
+ */
+const SentContext = createContext(0);
+
 export function TranscriptRuntimeProvider({
   events,
   sessionId,
@@ -352,6 +363,7 @@ export function TranscriptRuntimeProvider({
   unattributedAuthor,
   ownsLocalInstallTurns = false,
   onlyHumanIsReader = false,
+  externalSends = 0,
   onReachedStart,
   logLevel = DEFAULT_LOG_LEVEL,
   roundHistory,
@@ -402,6 +414,13 @@ export function TranscriptRuntimeProvider({
   ownsLocalInstallTurns?: boolean;
   /** Every human turn is the reader's (a local context). See `ViewerIdentity.onlyHumanIsReader`. */
   onlyHumanIsReader?: boolean;
+  /**
+   * Sends this pane made **outside the composer**, as a running count - the queue strip's "send now".
+   * Each one takes the reader to the end like a composer send does. See `SentContext`. A plugin's
+   * turn is deliberately not one: it is not the reader acting, and must not pull them off what they
+   * are reading.
+   */
+  externalSends?: number;
   /**
    * The reader has reached the top of everything this client holds.
    *
@@ -597,11 +616,17 @@ export function TranscriptRuntimeProvider({
     [start, sessionId, extend, rounds, reveal, roundHistory],
   );
 
+  const [composerSends, setSent] = useState(0);
+  // A send this pane made outside the composer (the queue strip's "send now"), counted by the caller.
+  const sent = composerSends + externalSends;
   const onNew = useCallback(
     async (message: AppendMessage) => {
       if (!onSend) return READ_ONLY_ON_NEW();
       const text = withAttachments(firstText(message), message);
-      if (text.length > 0) onSend(text);
+      if (text.length > 0) {
+        onSend(text);
+        setSent((n) => n + 1);
+      }
     },
     [onSend],
   );
@@ -625,6 +650,7 @@ export function TranscriptRuntimeProvider({
       <ResponseIdentityContext.Provider value={identityContext}>
       <RoundHistoryContext.Provider value={roundHistory}>
       <WindowContext.Provider value={liveWindow}>
+      <SentContext.Provider value={sent}>
         <ViewerProvider
           userId={viewerUserId}
           ownsUnattributed={ownsUnattributed}
@@ -639,6 +665,7 @@ export function TranscriptRuntimeProvider({
             <FileLinkProvider sessionId={sessionId}>{children}</FileLinkProvider>
           </TranscriptSessionProvider>
         </ViewerProvider>
+      </SentContext.Provider>
       </WindowContext.Provider>
       </RoundHistoryContext.Provider>
       </ResponseIdentityContext.Provider>
@@ -1179,6 +1206,26 @@ function WindowedMessages({
     that window, not "our ref says we are away from the end", is what the first line now names.
   */
   const viewportStore = useThreadViewportStore();
+  /*
+    **A send takes the reader to the end.** Through the library's own `scrollToBottom`, not a write
+    to `scrollTop`: it plants a bottom-scroll *intent* that keeps chasing the end while the sent
+    message and the reply arrive (each grows the content after this runs), and that a scroll-up
+    gesture cancels - so a reader who sends and then scrolls up is left alone again. `atBottom` is
+    set too, so the resize observer below follows the growth with it. See `SentContext`.
+  */
+  const sent = useContext(SentContext);
+  const indexedHistory = useContext(RoundHistoryContext);
+  useEffect(() => {
+    if (sent === 0 || viewportStore === null) return;
+    // Reading an older page of indexed history: the end of *that* page is not where the message
+    // lands, so the newest round is paged back in first and the intent below chases its end.
+    if (indexedHistory?.hasLater) indexedHistory.reveal(indexedHistory.rounds.length - 1);
+    atBottom.current = true;
+    viewportStore.getState().scrollToBottom({ behavior: "instant" });
+    // `indexedHistory` deliberately not a dependency: it changes with every page and stream event,
+    // and this answers a send, not a page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
+  }, [sent, viewportStore, atBottom]);
   useLayoutEffect(() => {
     /*
       **Gated on a reveal in flight, and not on `atBottom` — a stale ref clears a correct flag.**
