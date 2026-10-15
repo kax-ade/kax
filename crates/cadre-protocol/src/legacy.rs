@@ -3,7 +3,7 @@
 //!
 //! # Why this is hand-written when everything else is generated
 //!
-//! `stateFromLegacyClass` (`packages/protocol/src/events.ts:209`) maps a pre-`state` peer's
+//! `stateFromLegacyClass` (`packages/protocol/src/events.ts:219`) maps a pre-`state` peer's
 //! legacy `class` field onto `state` and removes `class`. It runs *before* validation, and no
 //! JSON Schema keyword can express it — so it is absent from both artifacts, and the two are
 //! wrong about it in **opposite** directions: the codegen artifact rejects every legacy row
@@ -11,10 +11,11 @@
 //! nothing. An implementation that validates against the permissive artifact, sees green and
 //! concludes no transform is needed reports `dead` for a live human-started session.
 //!
-//! `packages/protocol/go/conformance_test.go` therefore *skips* the 15 corpus vectors whose
-//! verdict depends on this, and says so in a counted, logged skip list. Skipping is the right
-//! answer for a runner that has no transform: validating those vectors against the permissive
-//! artifact would report `ok=true` for all of them and prove nothing.
+//! A runner with no transform must therefore not validate the 15 corpus vectors whose verdict
+//! depends on this: against the permissive artifact they would report the corpus verdict for
+//! all of them and prove nothing. `packages/protocol/go/conformance_test.go` used to skip them
+//! for that reason; since #1000 it ports the migration too (`migrateLegacyClass`) and checks
+//! their `output`/`absent`.
 //!
 //! This crate ports it instead, which is what lets `tests/conformance.rs` execute all 35
 //! vectors rather than 20 — and, because the transform's output is then checked against the
@@ -37,7 +38,7 @@ use serde_json::{Map, Value};
 
 use crate::generated::{RegistrySessionStatus, SessionState, SessionStatus};
 
-/// Map a pre-`state` daemon's `class` onto a state (`events.ts:209`, design §8).
+/// Map a pre-`state` daemon's `class` onto a state (`events.ts:219`, design §8).
 ///
 /// A legacy peer publishes no liveness of its own, so `status` — the only liveness it does
 /// report — stands in for "its process runs". The test is `status === "running"`, **not**
@@ -65,7 +66,7 @@ pub fn state_from_legacy_class(session_class: Option<&str>, running: bool) -> Se
     }
 }
 
-/// `SessionSummary`'s preprocess (`events.ts:226`), which reads `status` as a [`SessionStatus`].
+/// `SessionSummary`'s preprocess (`events.ts:278`), which reads `status` as a [`SessionStatus`].
 ///
 /// # Errors
 ///
@@ -85,7 +86,7 @@ pub fn migrate_session_summary(value: &Value) -> Cow<'_, Value> {
     })
 }
 
-/// `RegistrySession`'s preprocess (`relay.ts:69`), which reads `status` as a
+/// `RegistrySession`'s preprocess (`relay.ts:127`), which reads `status` as a
 /// [`RegistrySessionStatus`].
 ///
 /// A separate function rather than a shared one because the source has two separate closures
@@ -93,9 +94,9 @@ pub fn migrate_session_summary(value: &Value) -> Cow<'_, Value> {
 /// `["running", "ended", "error"]` — and collapsing them here would hide the day they stop
 /// agreeing behind a rename that compiles.
 ///
-/// No corpus vector reaches this yet; `conformance_test.go` lists `RegistrySession` in its skip
-/// map for the same reason, so that adding vectors for it cannot silently start asserting a
-/// verdict no runner can reach.
+/// No corpus vector reaches this yet; `conformance_test.go` lists `RegistrySession` in its
+/// transform map for the same reason, so that adding vectors for it runs them through the
+/// migration rather than straight into the validator.
 #[must_use]
 pub fn migrate_registry_session(value: &Value) -> Cow<'_, Value> {
     with_derived_state(value, |status| {

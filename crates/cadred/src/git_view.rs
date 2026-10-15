@@ -2041,7 +2041,7 @@ fn parse_gh_issues(
             Some(VcsRemoteResultIssuesItem {
                 number: node.get("number")?.as_i64()?,
                 title: node.get("title")?.as_str()?.to_owned(),
-                url: node.get("url")?.as_str()?.to_owned(),
+                url: web_url(node.get("url")?.as_str()?)?,
                 state: node
                     .get("state")
                     .and_then(serde_json::Value::as_str)
@@ -2259,10 +2259,31 @@ fn parse_gh_prs(stdout: &str) -> Result<Vec<VcsRemoteResultPrsItem>, String> {
                     .map(str::to_owned),
                 number: row.get("number")?.as_i64()?,
                 title: row.get("title")?.as_str()?.to_owned(),
-                url: row.get("url")?.as_str()?.to_owned(),
+                url: web_url(row.get("url")?.as_str()?)?,
             })
         })
         .collect())
+}
+
+/// A forge page's address, or `None` for anything the protocol's `ForgeWebUrl` would refuse.
+///
+/// The client parses `vcs.remote.result` with that schema, and turns these strings into links: a
+/// `javascript:` or `file:` value must not reach it, and one that did would fail the whole reply
+/// there. So the check is made here too, per row, with the schema's own three rules, each measured
+/// the way zod measures it:
+///
+/// - **a URL** by the WHATWG parser, which is what `new URL()` behind `z.string().url()` is — a
+///   hand-rolled check let `https://[invalid` and an out-of-range port through;
+/// - **`http://` or `https://`** as a literal prefix of the *raw* string, because the regex reads
+///   the raw string, not the parsed one (`HTTPS://x` parses as `https` and still fails the regex);
+/// - **at most 2,048** UTF-16 code units, JavaScript's string length, not `char`s: an emoji is one
+///   `char` and two units, and counting `char`s let a 2,050-unit string through.
+///
+/// `gh`'s page URLs pass all three; anything else is dropped rather than risk the whole reply.
+fn web_url(raw: &str) -> Option<String> {
+    let prefixed = raw.starts_with("https://") || raw.starts_with("http://");
+    (prefixed && raw.encode_utf16().count() <= 2048 && url::Url::parse(raw).is_ok())
+        .then(|| raw.to_owned())
 }
 
 /* ------------------------------------------------------------------ *
@@ -4004,6 +4025,56 @@ mod tests {
         // No repository at all is a failure with a reason, not an empty list.
         assert!(parse_gh_issues(r#"{"data":{"repository":null}}"#, &[1]).is_err());
         assert!(parse_gh_issues("not json", &[1]).is_err());
+    }
+
+    /// **Only a web address becomes a link** (#1103). The protocol's `ForgeWebUrl` refuses anything
+    /// but `http(s)://`, and the client parses the reply with it, so a `javascript:` URL from `gh`
+    /// would fail the whole reply there — or, to a consumer that did not parse, be a link that runs
+    /// script. A pull request drops just that row, as a row with any malformed field does; an issue
+    /// is a malformed answer, as an Issue node missing a field already is.
+    #[test]
+    fn a_forge_url_that_is_not_a_web_address_never_reaches_the_reply() {
+        let prs = parse_gh_prs(
+            r#"[{"number":1,"title":"A","url":"https://github.com/o/r/pull/1","headRefName":"a"},
+                {"number":2,"title":"B","url":"javascript:alert(1)","headRefName":"b"},
+                {"number":3,"title":"C","url":"file:///etc/passwd","headRefName":"c"},
+                {"number":4,"title":"D","url":"https://[invalid","headRefName":"d"}]"#,
+        )
+        .expect("a list");
+        assert_eq!(
+            prs.iter().map(|pr| pr.number).collect::<Vec<_>>(),
+            vec![1],
+            "{prs:?}"
+        );
+
+        let hostile = r#"{"data":{"repository":{
+            "n7":{"__typename":"Issue","number":7,"title":"t","url":"javascript:alert(1)"}}}}"#;
+        assert!(parse_gh_issues(hostile, &[7]).is_err());
+        let fine = r#"{"data":{"repository":{
+            "n7":{"__typename":"Issue","number":7,"title":"t","url":"https://github.com/o/r/issues/7"}}}}"#;
+        assert_eq!(parse_gh_issues(fine, &[7]).expect("an issue").len(), 1);
+
+        // Each of zod's three rules, at the edge where a hand-rolled check disagreed with it.
+        assert!(web_url("http://example.com/x").is_some());
+        assert!(
+            web_url("https://[invalid").is_none(),
+            "not a URL to new URL()"
+        );
+        assert!(
+            web_url("https://example.com:65536/").is_none(),
+            "a port out of range"
+        );
+        assert!(
+            web_url("HTTPS://example.com/").is_none(),
+            "the regex reads the raw string"
+        );
+        // 2,048 UTF-16 units is the limit, counted the way JavaScript does: an emoji is two.
+        let at_limit = format!("https://h/{}", "a".repeat(2048 - "https://h/".len()));
+        assert!(web_url(&at_limit).is_some());
+        assert!(web_url(&format!("{at_limit}a")).is_none());
+        let emoji = format!("https://h/{}", "😀".repeat(1020));
+        assert_eq!(emoji.chars().count(), 1030);
+        assert!(web_url(&emoji).is_none(), "2,050 UTF-16 units");
     }
 
     /// A history that filled the window is not known to have ended, and one that came back short

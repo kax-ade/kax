@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
@@ -87,6 +88,11 @@ const (
 	EnvSigningKeyFile  = "CADRE_API_SIGNING_KEY_FILE"
 	EnvDatabaseURL     = "DATABASE_URL"
 	EnvDatabaseSchema  = "CADRE_API_DB_SCHEMA"
+
+	// EnvRetiringSigningKeys holds the keys being rotated out: published in the JWKS beside
+	// the active key, never used to sign. Optional. See RetiringSigningKeySeeds.
+	EnvRetiringSigningKeys     = "CADRE_API_RETIRING_SIGNING_KEYS"
+	EnvRetiringSigningKeysFile = "CADRE_API_RETIRING_SIGNING_KEYS_FILE"
 
 	// EnvRefreshTokenTTL is the refresh-token lifetime in seconds. Prefixed, unlike the relay's
 	// bare `REFRESH_TOKEN_TTL`, so the two services can hold different values while both are
@@ -225,6 +231,12 @@ type Config struct {
 	// SigningKeySeed is a 32-byte Ed25519 seed. Never logged, never served, and not
 	// re-read after startup.
 	SigningKeySeed []byte
+	// RetiringSigningKeySeeds are previous generations of the signing key during a rotation,
+	// each a 32-byte Ed25519 seed. Their public halves are published in the JWKS so tokens
+	// they signed before the switch keep verifying until they expire; they never sign
+	// (tokens.NewRotatingSigner keeps only the public half). Empty outside a rotation. Never
+	// logged, for the same reason as SigningKeySeed.
+	RetiringSigningKeySeeds [][]byte
 	// DatabaseURL is the Postgres connection string.
 	//
 	// **This field carries a password.** It has no String method, it is never logged, and
@@ -716,6 +728,9 @@ func Load(env Env) (*Config, error) {
 	// --- signing key ------------------------------------------------------------------
 	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
 	problems = append(problems, keyProblems...)
+	retiringSeeds, retiringProblems := loadRetiringSigningKeys(
+		read(EnvRetiringSigningKeys), read(EnvRetiringSigningKeysFile))
+	problems = append(problems, retiringProblems...)
 
 	// --- soft quotas (#747) -----------------------------------------------------------------
 	//
@@ -756,6 +771,8 @@ func Load(env Env) (*Config, error) {
 		SigningKeySeed:  seed,
 		DatabaseURL:     databaseURL,
 		DatabaseSchema:  databaseSchema,
+
+		RetiringSigningKeySeeds: retiringSeeds,
 
 		RefreshTokenTTL:          refreshTokenTTL,
 		RequireEmailVerification: requireEmailVerification,
@@ -953,6 +970,62 @@ func loadSigningKey(inline, path string) ([]byte, []string) {
 			source, err, generate)}
 	}
 	return seed, nil
+}
+
+// loadRetiringSigningKeys resolves the optional retiring keys from at most one of two sources:
+// CADRE_API_RETIRING_SIGNING_KEYS inline, or CADRE_API_RETIRING_SIGNING_KEYS_FILE naming a file.
+// Either holds base64 seeds in the spellings CADRE_API_SIGNING_KEY accepts, separated by commas
+// or whitespace (newlines included) - none of which any base64 alphabet contains, so the split
+// is unambiguous and a file can hold one key per line.
+//
+// Both sources set is refused for loadSigningKey's reason: two beliefs about which keys are
+// published. A malformed entry is named by position and never echoed - it is a private key.
+// Whether an entry duplicates the active key is checked by tokens.NewRotatingSigner, the one
+// place that derives the `kid`s being compared.
+func loadRetiringSigningKeys(inline, path string) ([][]byte, []string) {
+	if inline != "" && path != "" {
+		return nil, []string{fmt.Sprintf("%s and %s are both set; set at most one so there is no "+
+			"question which keys are published", EnvRetiringSigningKeys, EnvRetiringSigningKeysFile)}
+	}
+	source, encoded := EnvRetiringSigningKeys, inline
+	if path != "" {
+		source = EnvRetiringSigningKeysFile
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			return nil, []string{fmt.Sprintf("%s=%q cannot be read: %v", EnvRetiringSigningKeysFile, path, err)}
+		}
+		encoded = strings.TrimSpace(string(contents))
+		if encoded == "" {
+			// Refused rather than read as "no retiring keys": pointing the variable at a file
+			// says keys are in it, and a file truncated by a failed write would otherwise drop
+			// the old generation mid-rotation without a word.
+			return nil, []string{fmt.Sprintf("%s=%q is empty; unset it when no key is retiring",
+				EnvRetiringSigningKeysFile, path)}
+		}
+	}
+	fields := strings.FieldsFunc(encoded, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	if encoded != "" && len(fields) == 0 {
+		// Separators and nothing else: set, but naming no key - the same silent drop as the
+		// empty file above.
+		return nil, []string{fmt.Sprintf("%s holds separators but no key; unset it when no key is retiring", source)}
+	}
+	var (
+		seeds    [][]byte
+		problems []string
+	)
+	for index, field := range fields {
+		seed, err := decodeSeed(field)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf(
+				"%s: entry %d is not a base64 32-byte Ed25519 seed: %v (value not shown)", source, index+1, err))
+			continue
+		}
+		seeds = append(seeds, seed)
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	return seeds, nil
 }
 
 // decodeSeed accepts base64 in any of the four spellings a keygen one-liner might produce -

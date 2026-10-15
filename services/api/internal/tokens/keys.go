@@ -59,28 +59,80 @@ type JWK struct {
 // JWKS is the document served at /.well-known/jwks.json.
 //
 // A set, not a single key, because rotation publishes both generations for at least one
-// max-token-lifetime before retiring the old one (§4.1). Only one key exists in this slice;
-// the shape is the one that does not need changing when a second arrives.
+// max-token-lifetime plus clock skew before retiring the old one (§4.1). The active key is
+// always first; any retiring keys follow in the order they were configured.
 type JWKS struct {
 	Keys []JWK `json:"keys"`
 }
 
 // Signer owns the private key and is the only thing in the service that can mint a token.
+//
+// It holds one **active** key, which signs everything and whose `kid` every token carries,
+// and zero or more **retiring** keys, which are published and nothing else. A retiring key is
+// the previous generation during a rotation: tokens it signed before the switch are still
+// inside their lifetime, and a verifier that fetched the new document must keep accepting
+// them until they expire (§4.1, "both keys published for max token lifetime + clock skew").
+//
+// Only the public half of a retiring key is kept. Nothing here can sign with one, so "which
+// key signed this token" has exactly one answer however many keys are published - which rules
+// out a rotation that never finishes because the old key kept minting.
 type Signer struct {
 	private ed25519.PrivateKey
 	kid     string
 	jwk     JWK
+	// retiring holds the public halves of the keys being rotated out, in configured order.
+	retiring []JWK
 }
 
-// NewSignerFromSeed builds a Signer from a 32-byte Ed25519 seed.
+// NewSignerFromSeed builds a Signer from a 32-byte Ed25519 seed, with no retiring keys.
 //
 // Seed rather than the 64-byte expanded private key: the seed is what a deployment can
 // store and re-derive from, and the expanded form contains a copy of the public key that
 // could disagree with the scalar half. Deriving means the published JWKS is always the
 // public half of the key that signs.
 func NewSignerFromSeed(seed []byte) (*Signer, error) {
+	return NewRotatingSigner(seed, nil)
+}
+
+// NewRotatingSigner builds a Signer whose active key is derived from activeSeed and which
+// additionally publishes the public half of each retiring seed.
+//
+// Retiring keys are configured as seeds rather than public keys because the seed is what the
+// operator already holds - it was the active key until this rotation - and deriving the public
+// half here means the published key cannot disagree with the one that signed the outstanding
+// tokens. The private half is discarded at once.
+//
+// A retiring key equal to the active key, or to another retiring key, is refused: it would
+// publish one `kid` twice, which the verifier's key set refuses (internal/auth NewKeySet), and
+// a rotation whose "old" key is the new one has not rotated anything.
+func NewRotatingSigner(activeSeed []byte, retiringSeeds [][]byte) (*Signer, error) {
+	private, active, err := keyFromSeed(activeSeed)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	retiring := make([]JWK, 0, len(retiringSeeds))
+	for index, seed := range retiringSeeds {
+		_, public, err := keyFromSeed(seed)
+		if err != nil {
+			return nil, fmt.Errorf("retiring key %d: %w", index+1, err)
+		}
+		switch {
+		case public.Kid == active.Kid:
+			return nil, fmt.Errorf("retiring key %d is the active key (kid %q): a rotation needs a new active key", index+1, public.Kid)
+		case seen[public.Kid]:
+			return nil, fmt.Errorf("retiring key %d (kid %q) is listed twice", index+1, public.Kid)
+		}
+		seen[public.Kid] = true
+		retiring = append(retiring, public)
+	}
+	return &Signer{private: private, kid: active.Kid, jwk: active, retiring: retiring}, nil
+}
+
+// keyFromSeed derives an Ed25519 key and its labelled public JWK from a 32-byte seed.
+func keyFromSeed(seed []byte) (ed25519.PrivateKey, JWK, error) {
 	if len(seed) != SeedSize {
-		return nil, fmt.Errorf("ed25519 seed must be %d bytes, got %d", SeedSize, len(seed))
+		return nil, JWK{}, fmt.Errorf("ed25519 seed must be %d bytes, got %d", SeedSize, len(seed))
 	}
 	private := ed25519.NewKeyFromSeed(seed)
 	public, ok := private.Public().(ed25519.PublicKey)
@@ -88,7 +140,7 @@ func NewSignerFromSeed(seed []byte) (*Signer, error) {
 		// Unreachable: NewKeyFromSeed always yields an ed25519 key. Stated rather than
 		// asserted with a bare type conversion, because the panic version of this line
 		// would be a crash in a request handler.
-		return nil, errors.New("derived key is not ed25519")
+		return nil, JWK{}, errors.New("derived key is not ed25519")
 	}
 	jwk := JWK{
 		Crv: "Ed25519",
@@ -97,7 +149,7 @@ func NewSignerFromSeed(seed []byte) (*Signer, error) {
 	}
 	kid, err := thumbprint(jwk)
 	if err != nil {
-		return nil, err
+		return nil, JWK{}, err
 	}
 	jwk.Kid = kid
 	// `alg` and `use` are advisory - the relay pins both itself and must not take a
@@ -105,17 +157,32 @@ func NewSignerFromSeed(seed []byte) (*Signer, error) {
 	// what every other JWKS consumer expects, and jose's local key set can filter on them.
 	jwk.Alg = "EdDSA"
 	jwk.Use = "sig"
-	return &Signer{private: private, kid: kid, jwk: jwk}, nil
+	return private, jwk, nil
 }
 
-// Kid is the key id stamped into every token header this Signer produces.
+// Kid is the key id stamped into every token header this Signer produces: the active key's.
+// A retiring key's `kid` is never stamped on anything.
 func (s *Signer) Kid() string { return s.kid }
 
-// JWKS is the public document to serve. Copied per call: the caller marshals it into a
-// response, and a handler holding a slice into the Signer's own state is one aliasing bug
-// away from a mutated key set.
+// RetiringKids lists the `kid`s published beside the active one, in configured order. For the
+// startup line: an operator mid-rotation needs to see that the old key is still published, and
+// one who has finished needs to see that it is not.
+func (s *Signer) RetiringKids() []string {
+	kids := make([]string, 0, len(s.retiring))
+	for _, jwk := range s.retiring {
+		kids = append(kids, jwk.Kid)
+	}
+	return kids
+}
+
+// JWKS is the public document to serve: the active key first, then every retiring key.
+// Copied per call: the caller marshals it into a response, and a handler holding a slice into
+// the Signer's own state is one aliasing bug away from a mutated key set.
 func (s *Signer) JWKS() JWKS {
-	return JWKS{Keys: []JWK{s.jwk}}
+	keys := make([]JWK, 0, 1+len(s.retiring))
+	keys = append(keys, s.jwk)
+	keys = append(keys, s.retiring...)
+	return JWKS{Keys: keys}
 }
 
 // thumbprint is the RFC 7638 JWK thumbprint, base64url-encoded, used as the `kid`.

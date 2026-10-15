@@ -284,7 +284,7 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 		AltchaHMACKey:            []byte(options.altchaKey),
 		Logger:                   slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
-	handler := New(Config{
+	handler := mustNew(t, Config{
 		Signer: signer,
 		// The limiter is deliberately turned up here rather than left at the production default.
 		// Every request in this file arrives from `httptest`'s single 192.0.2.1, so a table of

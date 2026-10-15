@@ -355,6 +355,55 @@ describe("routing", () => {
     expect(whole.events).toHaveLength(1);
     // Absent, not zero: a caller checks for the field, and a `0` would make every page look clamped.
     expect(whole.skipped).toBeUndefined();
+    expect((whole as { skippedKinds?: unknown }).skippedKinds).toBeUndefined();
+  });
+
+  it("drops a superseded plan rather than keep it when the newest one does not fit (#1162)", async () => {
+    /*
+      The other half of the replacement rule: placing the newest plan first is not enough on its
+      own, because a newest plan too large for the envelope is stepped over and an older, smaller
+      one would then fill in behind it -- a superseded checklist presented as the state, which is
+      the outcome #1162 exists to rule out. So an earlier plan goes with it, and `skippedKinds`
+      says a plan was dropped: the caller knows not to page back for one, since anything further
+      back is older still.
+    */
+    const page = deps({ readSessionHistory: async (sessionId: string) => ({
+      type: "session.history.result" as const, requestId: "r", machineId: MACHINE, sessionId, hasMore: true,
+      events: [
+        { seq: 0, ts: "2026-09-02T10:00:00Z", event: { kind: "plan" as const, data: { entries: [{ content: "STALE", priority: "high", status: "pending" }] } } },
+        { seq: 1, ts: "2026-09-02T10:00:01Z", event: { kind: "assistant_text" as const, data: { text: "working" } } },
+        { seq: 2, ts: "2026-09-02T10:00:02Z", event: { kind: "plan" as const, data: { entries: [{ content: "x".repeat(70_000), priority: "high", status: "pending" }] } } },
+      ],
+    }) });
+    const answer = await call(PLUGIN_DATA_METHODS.sessionsEvents, { sessionId: SESSION }, page) as {
+      events: { seq: number; event: { kind: string } }[]; skipped?: number; skippedKinds?: string[];
+    };
+    expect(answer.events.map((event) => event.seq)).toEqual([1]);
+    expect(answer.skipped).toBe(2);
+    expect(answer.skippedKinds).toEqual(["plan"]);
+  });
+
+  it("places the newest replacement event of each kind first, and answers in the file's order (#1162)", async () => {
+    // A small budget and filler large enough that an oldest-first fill keeps the first one (under the
+    // one-event exemption) and nothing else. The two replacement kinds near the tail are placed
+    // first instead -- `mcp_status` before `plan`, since it is newer -- a small trailing event fills
+    // in after them, and the answer reads in the file's order rather than in placement order.
+    const page = deps({ readSessionHistory: async (sessionId: string) => ({
+      type: "session.history.result" as const, requestId: "r", machineId: MACHINE, sessionId, hasMore: true,
+      events: [
+        ...Array.from({ length: 10 }, (_, index) => ({
+          seq: index, ts: "2026-09-02T10:00:00Z", event: { kind: "assistant_text" as const, data: { text: "x".repeat(1000) } },
+        })),
+        { seq: 10, ts: "2026-09-02T10:00:01Z", event: { kind: "plan" as const, data: { entries: [] } } },
+        { seq: 11, ts: "2026-09-02T10:00:02Z", event: { kind: "mcp_status" as const, data: { servers: [] } } },
+        { seq: 12, ts: "2026-09-02T10:00:03Z", event: { kind: "assistant_text" as const, data: { text: "tail" } } },
+      ],
+    }) });
+    const answer = await call(PLUGIN_DATA_METHODS.sessionsEvents, { sessionId: SESSION, maxBytes: 1024 }, page) as {
+      events: { seq: number; event: { kind: string } }[]; skippedKinds?: string[];
+    };
+    expect(answer.events.map((event) => event.seq)).toEqual([10, 11, 12]);
+    expect(answer.skippedKinds).toEqual(["assistant_text"]);
   });
 
   it("never answers with a page larger than the envelope, not even for one event", async () => {
