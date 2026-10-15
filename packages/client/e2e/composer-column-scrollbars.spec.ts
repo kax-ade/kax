@@ -14,17 +14,19 @@ import { assertEveryPane } from "./_composer-column.js";
 */
 test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
 
-test.describe("the composer is as wide as the chat, with classic scrollbars", () => {
-  /*
-    **Not on macOS, by name rather than by a runtime check.** Chromium on macOS draws overlay bars
-    whatever the flag says (the system's "show scroll bars" setting decides, and its default is
-    overlay), so the premise above can never be made true there and every case failed on a Mac
-    while passing on Linux CI. Gated on the platform, not on measuring the bar: a runtime skip would
-    also skip on a Linux run whose bar had genuinely vanished, which is exactly what the premise
-    assertion exists to catch. The Windows and Linux bars this file is about are still covered.
-  */
-  test.skip(process.platform === "darwin", "macOS Chromium draws overlay scrollbars; the classic-bar premise cannot hold");
+/*
+  **macOS decides its own bars**, so on a Mac the premise is the machine's setting, not this file's.
+  Chromium there follows System Settings → "Show scroll bars", and its default (automatic, with a
+  trackpad) draws overlay bars that take no width whatever the flag says: every case failed on a Mac
+  that way while passing on Linux CI. With "Always" set, the bar is classic and these cases run.
 
+  So a zero-width bar **skips on macOS only** and still fails everywhere else. A platform-wide skip
+  would throw away the Macs that can run this; a skip on any zero bar would also skip a Linux run whose
+  bar had genuinely vanished, which is exactly what the premise assertion exists to catch.
+*/
+const MAC_OVERLAY = "macOS is drawing overlay scrollbars (System Settings → Show scroll bars); these cases need classic ones";
+
+test.describe("the composer is as wide as the chat, with classic scrollbars", () => {
   for (const { scenario, width, mode } of [
     { scenario: "session-summary-card-wide", width: 1600, mode: "wide" },
     { scenario: "session-queued-messages", width: 1600, mode: "wide" },
@@ -37,6 +39,7 @@ test.describe("the composer is as wide as the chat, with classic scrollbars", ()
         .locator("[data-transcript-viewport]")
         .first()
         .evaluate((node) => (node as HTMLElement).offsetWidth - (node as HTMLElement).clientWidth);
+      test.skip(process.platform === "darwin" && gutter === 0, MAC_OVERLAY);
       expect(gutter, "the transcript draws a scrollbar that takes width").toBeGreaterThan(0);
       await assertEveryPane(page, { panes: 1, mode });
     });
@@ -57,6 +60,11 @@ test.describe("the composer is as wide as the chat, with classic scrollbars", ()
     await assertEveryPane(page, { panes: 1, mode: "wide" });
 
     await page.setViewportSize({ width: 1600, height: 700 });
+    if (process.platform === "darwin") {
+      // Give the bar a moment to arrive before reading "none" as the machine's overlay setting.
+      await page.waitForTimeout(500);
+      test.skip((await gutter()) === 0, MAC_OVERLAY);
+    }
     await expect.poll(gutter, { message: "shortened, the transcript draws a bar" }).toBeGreaterThan(0);
     await assertEveryPane(page, { panes: 1, mode: "wide" });
 
