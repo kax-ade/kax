@@ -1350,14 +1350,16 @@ async fn typing_into_a_conversation_whose_folder_is_gone_resumes_it_nearby() {
         vec!["hello".to_string()],
         "and the message was delivered"
     );
-    let notice = h
+    let notices: Vec<_> = h
         .out
         .session_events(EventKind::Status)
         .into_iter()
-        .find(|e| {
+        .filter(|e| {
             e.event.data.as_ref().and_then(|d| d.get("phase")) == Some(&json!("cwd_relocated"))
         })
-        .expect("the chat says it moved");
+        .collect();
+    assert_eq!(notices.len(), 1, "the chat says it moved, once");
+    let notice = notices.into_iter().next().unwrap();
     let message = notice.event.data.unwrap()["message"]
         .as_str()
         .unwrap()
@@ -1429,6 +1431,11 @@ async fn a_relocated_resume_that_fails_reports_the_launchs_own_error() {
     assert!(
         !text.contains("no longer exists"),
         "not blamed on the folder it already moved out of: {text}"
+    );
+    assert!(
+        !out.events().iter().any(|e| matches!(e,
+            DaemonEvent::SessionEvent(s) if s.event.data.as_ref().and_then(|d| d.get("phase")) == Some(&json!("cwd_relocated")))),
+        "no notice for a move that did not happen"
     );
     assert!(
         text.contains("could not be resumed, so your message was not delivered"),

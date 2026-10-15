@@ -137,14 +137,16 @@ pub(crate) fn resume_folder(cwd: &str) -> Option<String> {
     while !candidate.is_dir() {
         candidate = candidate.parent()?;
     }
-    // Out of any hidden folder: up to the parent of the outermost dot-component.
+    // Out of the agents' own bookkeeping folders - where their worktrees live - and no others: a
+    // repository that is itself a dot-folder (`~/.dotfiles`) is still a place to work. The
+    // outermost one wins, so `<repo>/.claude/worktrees` lands on `<repo>`.
     let mut out = candidate.to_path_buf();
     for ancestor in candidate.ancestors() {
-        let hidden = ancestor
+        let bookkeeping = ancestor
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with('.'));
-        if hidden {
+            .is_some_and(|name| BOOKKEEPING_FOLDERS.contains(&name));
+        if bookkeeping {
             if let Some(parent) = ancestor.parent() {
                 out = parent.to_path_buf();
             }
@@ -152,6 +154,10 @@ pub(crate) fn resume_folder(cwd: &str) -> Option<String> {
     }
     Some(out.to_string_lossy().into_owned())
 }
+
+/// The folders an agent keeps its own worktrees and state in, which a conversation is moved out of
+/// rather than into. See [`resume_folder`].
+const BOOKKEEPING_FOLDERS: &[&str] = &[".claude", ".codex"];
 
 pub(crate) fn refused_cwd(
     refused: &[std::path::PathBuf],
@@ -268,6 +274,15 @@ mod refused_cwd_tests {
         // A removed worktree under `.claude/worktrees` lands on the repository, not inside `.claude`.
         let worktree = repo.join(".claude").join("worktrees").join("feature-x");
         assert_eq!(resume_folder(&s(&worktree)), Some(s(&repo)));
+        // A repository that is itself a dot-folder is still a place to work: only the agents' own
+        // bookkeeping folders are stepped out of.
+        let dotted = base.join(".dotfiles");
+        std::fs::create_dir_all(dotted.join(".claude").join("worktrees")).unwrap();
+        assert_eq!(
+            resume_folder(&s(&dotted.join(".claude").join("worktrees").join("gone"))),
+            Some(s(&dotted))
+        );
+        assert_eq!(resume_folder(&s(&dotted.join("deleted"))), Some(s(&dotted)));
         // An ordinary missing subfolder lands on its nearest existing parent.
         let gone = repo.join("src").join("deleted").join("deeper");
         assert_eq!(resume_folder(&s(&gone)), Some(s(&repo.join("src"))));
@@ -3455,7 +3470,18 @@ impl SessionManager {
         // The folder it ran in may have been deleted - most often a removed git worktree. The
         // conversation is resumed in the nearest folder that remains, and says so. See
         // [`resume_folder`].
-        let relocated = resume_folder(&plan.summary.cwd);
+        let relocated = resume_folder(&plan.summary.cwd).filter(|to| {
+            // Never into a folder this daemon refuses to run in (its own state directory), nor one
+            // too broad to grant (`/`, the home directory): there the person is better served by
+            // the launch's own "no longer exists" than by an agent loose in their whole home.
+            refused_cwd(
+                &self.inner.deps.refuse_cwd_under,
+                &self.inner.deps.refuse_cwd_except,
+                to,
+            )
+            .is_none()
+                && crate::state::fs_write_root_refusal(to, &self.inner.deps.vendor_home).is_none()
+        });
         let cwd = relocated
             .clone()
             .unwrap_or_else(|| plan.summary.cwd.clone());
@@ -3528,7 +3554,14 @@ impl SessionManager {
                 binding_id: plan.binding_id.clone(),
                 conversation_id: enrolled.or_else(|| plan.conversation_id.clone()),
                 project_id: plan.summary.project_id.clone(),
-                worktree_id: plan.summary.worktree_id.clone(),
+                // A relocated conversation no longer runs in the worktree it was filed under, which
+                // is usually the folder that was deleted. Left set, review and diff would keep
+                // addressing a worktree that is gone.
+                worktree_id: if relocated.is_some() {
+                    None
+                } else {
+                    plan.summary.worktree_id.clone()
+                },
                 owner_user_id: Some(plan.owner_user_id.clone()),
                 owner_name: Some(plan.owner_name.clone()),
                 owner_local: plan.owner_local,
