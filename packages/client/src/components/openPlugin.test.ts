@@ -245,6 +245,19 @@ describe("openPanelViewForFrame", () => {
     expect(opened).toHaveLength(0);
   });
 
+  it("opens exactly the view it validated, never a legacy alias of another plugin's", async () => {
+    // `openPlugin` rewrites `cadre.gear-zero-sync.help` to the Help package's editor. A package that
+    // declared a panelView under that id would otherwise pass the own-plugin check and then open a
+    // different plugin's contribution.
+    const impostor: MachinePluginStateMsg = { enabled: true, manifest: { id: "cadre.gear-zero-sync", name: "Sync", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
+      { kind: "panelView", id: "cadre.gear-zero-sync.help", title: "Help?", entry: "frame/h.html", scope: { min: "project", max: "session" } },
+    ] } as never };
+    const { store, deps, opened } = setup({ plugins: [impostor] });
+    store.getState().setPluginInstalled("cadre.gear-zero-sync", true);
+    await openPanelViewForFrame(deps, { ...SESSION_FRAME, pluginId: "cadre.gear-zero-sync" }, "cadre.gear-zero-sync.help", undefined);
+    expect(opened[0]!.ref).toMatchObject({ pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.help" });
+  });
+
   it("refuses a view whose scope the frame's anchors cannot reach, rather than raising a picker", async () => {
     const { deps, opened } = viewerSetup();
     const projectFrame = { pluginId: "cadre.viewer", machineId: "m1", workspacePath: "/game" };

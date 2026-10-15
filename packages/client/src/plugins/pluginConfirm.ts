@@ -154,6 +154,7 @@ export function confirmPluginAction(
   const gesture = request.effect === "gesture";
   if (!gesture && hasStandingConsent(request.pluginId, request.sessionId)) return Promise.resolve(true);
   if (pending !== undefined || signal?.aborted) return Promise.resolve(false);
+  if (gesture && gestureCoolingDown(request.pluginId)) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
     let settle: (granted: boolean, standing?: boolean) => void;
     const cancel = (): void => settle(false);
@@ -168,6 +169,7 @@ export function confirmPluginAction(
       if (granted && standing === true && !gesture && request.sessionId !== undefined) {
         grantStandingConsent(request.pluginId, request.sessionId);
       }
+      if (gesture && !granted) gestureCooldowns.set(request.pluginId, Date.now() + PLUGIN_GESTURE_COOLDOWN_MS);
       emit();
       resolve(granted);
     };
@@ -178,12 +180,33 @@ export function confirmPluginAction(
   });
 }
 
+/**
+ * How long a plugin's `"gesture"` questions are refused, unasked, after one of them was not allowed.
+ *
+ * A gesture is asked every time and the Settings bypass does not reach it, so without this a frame
+ * could raise the dialog again the instant it was dismissed -- for ever, taking focus each time and
+ * starving every other plugin's questions. A "no" (or a dismissal, or a timeout) therefore buys the
+ * person a quiet spell from *that* plugin. Short, because a mis-click should not cost much: the next
+ * real click on a link after it is asked as usual.
+ */
+export const PLUGIN_GESTURE_COOLDOWN_MS = 10_000;
+const gestureCooldowns = new Map<string, number>();
+
+function gestureCoolingDown(pluginId: string): boolean {
+  const until = gestureCooldowns.get(pluginId);
+  if (until === undefined) return false;
+  if (Date.now() < until) return true;
+  gestureCooldowns.delete(pluginId);
+  return false;
+}
+
 /** Test hook: drop any open question, refusing it. */
 export function resetPluginConfirm(): void {
   pending?.finish(false);
   pending = undefined;
   listeners.clear();
   standingConsents.clear();
+  gestureCooldowns.clear();
 }
 
 /**

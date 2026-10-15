@@ -133,9 +133,20 @@ export async function openPlugin(
   deps: OpenPluginDeps,
   action: PluginOpenAction,
   known: PluginAnchors,
-  opts: { contextId?: string; projects?: PluginProjectCandidate[]; stillWanted?: (state: SessionState) => boolean; input?: string } = {},
+  opts: {
+    contextId?: string;
+    projects?: PluginProjectCandidate[];
+    stillWanted?: (state: SessionState) => boolean;
+    input?: string;
+    /**
+     * Open exactly `action`, with no legacy alias applied. Set by a frame's own open: the caller
+     * validated *this* plugin and contribution, and an alias that swapped in another plugin's
+     * would open something nobody checked.
+     */
+    exact?: boolean;
+  } = {},
 ): Promise<OpenOutcome> {
-  if (action.pluginId === "cadre.gear-zero-sync" && action.contributionId === "cadre.gear-zero-sync.help") {
+  if (opts.exact !== true && action.pluginId === "cadre.gear-zero-sync" && action.contributionId === "cadre.gear-zero-sync.help") {
     action = { ...action, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", title: "Gear Zero Assistant" };
   }
   const initial = deps.store.getState();
@@ -258,7 +269,7 @@ export async function openPanelViewForFrame(
     deps,
     { pluginId: frame.pluginId, contributionId, title: contribution.title },
     known,
-    { ...(frame.contextId === undefined ? {} : { contextId: frame.contextId }), ...(input === undefined ? {} : { input }) },
+    { exact: true, ...(frame.contextId === undefined ? {} : { contextId: frame.contextId }), ...(input === undefined ? {} : { input }) },
   );
   if (outcome !== "opened") throw new PluginBridgeRefusal(PLUGIN_OPEN_REFUSED.notOpened);
 }

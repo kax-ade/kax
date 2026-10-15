@@ -40,9 +40,14 @@ export const webPlatform: Platform = {
     // A blocked popup returns `null`, and a caller that shows the URL instead needs to hear about
     // it. `noopener` is deliberately not passed: it forces the return value to `null` on success
     // too, which would make every open indistinguishable from a blocked one.
-    if (window.open(url, "_blank") === null) {
+    const opened = window.open(url, "_blank");
+    if (opened === null) {
       throw new Error("the browser blocked the new tab");
     }
+    // What `noopener` would have done, done by hand: the opened page must not get a handle on this
+    // tab (`window.opener.location = …` is the classic reverse-tabnabbing move). The address may be
+    // a plugin's (#1103), so a page the person merely agreed to visit gets no reach back into CADRE.
+    opened.opener = null;
   },
   notifications: createWebNotificationSink(),
 };
