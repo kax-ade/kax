@@ -984,6 +984,9 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         };
         if (frameKindOf(input) === "native") {
           this.frames.clear();
+          // Claimed before anything below can run a roster listener, so a write that lands while
+          // the frame is being built finds this tab showing and rebuilds it as an ordinary one.
+          this.activeNative = input;
           let retained = this.nativeFrames.get(input);
           if (!retained) {
             const container = document.createElement("div");
@@ -1005,8 +1008,10 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
             this.nativeFrames.set(input, retained);
             frames.setTarget(target);
           }
+          // Released while it was being built (`releaseUnretainable`), which has already put an
+          // ordinary frame and the right label in its place.
+          if (this.nativeFrames.get(input) !== retained || this.activeNative !== input) return;
           this.contextLabel!.hidden = true;
-          this.activeNative = input;
           retained.container.style.display = this.editorVisible ? "flex" : "none";
           retained.frames.setVisible(this.editorVisible);
           return;
