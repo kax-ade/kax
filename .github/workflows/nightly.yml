@@ -162,8 +162,11 @@ jobs:
   # an issue (#783 for Gear Zero Sync, which is macOS-only), so that a red night means a regression.
   crates-windows:
     name: rust (daemon crates, windows)
-    if: github.event_name != 'pull_request'
-    runs-on: windows-latest
+    # **No GitHub-hosted runners in this project**: Windows jobs run on a self-hosted Windows runner
+    # only, and are skipped until one is registered and the repository variable
+    # `SELF_HOSTED_WINDOWS` is set to `true`.
+    if: github.event_name != 'pull_request' && vars.SELF_HOSTED_WINDOWS == 'true'
+    runs-on: [self-hosted, Windows, X64, build]
     timeout-minutes: 45
     defaults:
       run:
@@ -174,6 +177,12 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
     steps:
+      # Self-hosted, so the workspace may hold a sparse checkout an earlier job left: see `ci.yml`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # plugins/ is a private submodule the checkout above does not fetch; see the action.
@@ -194,6 +203,8 @@ jobs:
       # `cache: false` does not apply here).
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
+          # Off on a self-hosted runner: the cache is the machine's, shared with later jobs. See `check-workflow-machine-scope.mjs`.
+          cache: false
           go-version-file: services/api/go.mod
           cache-dependency-path: '**/go.sum'
 
