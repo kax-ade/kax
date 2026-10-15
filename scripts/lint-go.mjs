@@ -18,7 +18,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@v0.8.1";
+export const STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@v0.8.2";
 
 /** Every Go module in the tree. A new one must be added here, or it is not linted. */
 export const MODULES = ["services/api", "packages/protocol/go"];

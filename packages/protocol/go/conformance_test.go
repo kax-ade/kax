@@ -49,20 +49,162 @@ const (
 )
 
 // transformDependent names the schemas whose corpus verdict depends on zod's
-// `z.preprocess` transform (stateFromLegacyClass, src/events.ts:209), which no JSON Schema
-// construct can express. There are two such sites: SessionSummary (src/events.ts:226) and
-// RegistrySession (src/relay.ts:69). Only the first has vectors today; the second is listed
-// so that adding vectors for it does not silently start asserting a verdict this runner
-// cannot reach.
+// `z.preprocess` transform (stateFromLegacyClass, src/events.ts:219), which no JSON Schema
+// construct can express. There are two such sites: SessionSummary (src/events.ts:278) and
+// RegistrySession (src/relay.ts:127). Only the first has vectors today; the second is listed
+// so that adding vectors for it runs them through its migration rather than straight into the
+// validator.
 //
-// Their vectors are skipped rather than validated, and the skip is counted and logged.
-// Validating them would be worse than useless: the permissive artifact's
-// `additionalProperties: true` waves a legacy `{"class": "human-started"}` key straight
-// through, so most of those vectors would report ok=true and *appear* to pass while proving
-// nothing about the migration. The transform is ported in a later spec, not here.
+// Each value names the `$def` of the status enum that site's preprocess reads `status` through
+// (`SessionStatus.safeParse(row.status).data`, `RegistrySessionStatus.safeParse(...)`): two
+// enums behind two closures in the source, kept apart here so the day they stop agreeing is not
+// hidden.
+//
+// These vectors are migrated first and validated second — see migrateLegacyClass for why the
+// order is the whole point — and then their `output`/`absent` assertions are checked, because
+// the verdict alone proves nothing here: the permissive artifact accepts a legacy row whether
+// or not anything derived a state from it.
 var transformDependent = map[string]string{
-	"SessionSummary":  "expect.ok depends on the stateFromLegacyClass preprocess transform",
-	"RegistrySession": "expect.ok depends on the stateFromLegacyClass preprocess transform",
+	"SessionSummary":  "SessionStatus",
+	"RegistrySession": "RegistrySessionStatus",
+}
+
+// stateFromLegacyClass is the port of src/events.ts's function of the same name (design §8).
+//
+// A legacy peer publishes no liveness of its own, so `status` — the only liveness it reports —
+// stands in for "its process runs". The test is status === "running", not status !== "ended": a
+// human-started session in `error` is dead, not occupied. Anything other than "human-started",
+// unrecognised classes included, takes the app-managed branch.
+func stateFromLegacyClass(sessionClass any, running bool) string {
+	if sessionClass == "human-started" {
+		if running {
+			return "occupied"
+		}
+		return "dead"
+	}
+	if running {
+		return "alive"
+	}
+	return "dead"
+}
+
+// migrateLegacyClass is the port of the preprocess both sites run (`withDerivedState` in
+// src/events.ts, the inline closure in src/relay.ts): fill `state` from a legacy `class` when a
+// peer sent only the latter, and drop `class`.
+//
+// It must run BEFORE validation, and the permissive artifact will not tell you so. That
+// artifact's `additionalProperties: true` accepts `{..., "class": "human-started"}` untouched,
+// so a consumer that validates first sees green, concludes no migration is needed, and later
+// defaults `state` to `dead` for a live human-started session.
+//
+// The bail-out is `if (row.state !== undefined || row.class === undefined) return value`, read
+// as key presence: an explicit `"state": null` is not `undefined`, so the row is returned as is,
+// and an explicit `"class": null` is not `undefined` either, so the migration runs and takes the
+// app-managed branch. Testing for a non-nil value instead would change both outcomes.
+//
+// `isStatus` stands in for zod's `safeParse(row.status).data`: a status outside the enum reads
+// as undefined, so it is not "running". Observationally that equals `status == "running"` today;
+// it is checked against the artifact's enum anyway so the statuses read here stay tied to it.
+//
+// Returns a new map; the input is never mutated.
+func migrateLegacyClass(value any, isStatus func(any) bool) any {
+	row, ok := value.(map[string]any)
+	if !ok {
+		return value
+	}
+	_, hasState := row["state"]
+	legacy, hasClass := row["class"]
+	if hasState || !hasClass {
+		return value
+	}
+	out := make(map[string]any, len(row))
+	for k, v := range row {
+		if k != "class" {
+			out[k] = v
+		}
+	}
+	status, present := row["status"]
+	running := present && isStatus(status) && status == "running"
+	out["state"] = stateFromLegacyClass(legacy, running)
+	return out
+}
+
+// postParse is what zod's object parse does to an accepted row after the preprocess, rebuilt
+// from the artifact: strip every key the `$def` does not declare (gap 4), then fill every absent
+// declared key that carries a `default` (gap 2). Neither is a validator's job, which is exactly
+// why a Go consumer has to do both itself. Top-level properties only, which is all the two
+// transform-dependent `$defs` need: both are flat objects whose defaults sit at the top level.
+//
+// The strip is what removes `class` from the three vectors that carry an explicit `state` beside
+// it — the preprocess bails out on those and drops nothing (schema/README.md, gap 1).
+func postParse(t *testing.T, def map[string]any, value any) (map[string]any, bool) {
+	t.Helper()
+	row, ok := value.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	props, ok := def["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("a transform-dependent $def has no properties object")
+	}
+	out := make(map[string]any, len(props))
+	for k, v := range row {
+		if _, declared := props[k]; declared {
+			out[k] = v
+		}
+	}
+	for k, p := range props {
+		prop, _ := p.(map[string]any)
+		if d, has := prop["default"]; has {
+			if _, present := out[k]; !present {
+				out[k] = d
+			}
+		}
+	}
+	return out, true
+}
+
+// checkOutput asserts a migrated vector's `output` and `absent` against the post-parse value.
+//
+// These are what distinguish "the artifact accepted the legacy row" from "the migration derived
+// the right state from it". Without them every accepted SessionSummary vector passes with the
+// migration deleted, or with its mapping inverted.
+func checkOutput(t *testing.T, at string, v vector, input any, parsed map[string]any) {
+	t.Helper()
+	for key, raw := range v.Expect.Output {
+		want, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+		if err != nil {
+			t.Errorf("%s: expect.output.%s is not JSON: %v", at, key, err)
+			continue
+		}
+		got, present := parsed[key]
+		switch {
+		case !present:
+			t.Errorf("%s: output.%s want %v got <absent>", at, key, want)
+		case !reflect.DeepEqual(got, want):
+			t.Errorf("%s: output.%s want %v got %v", at, key, want, got)
+		}
+	}
+	inputRow, _ := input.(map[string]any)
+	declaredAbsent := map[string]bool{}
+	for _, key := range v.Expect.Absent {
+		declaredAbsent[key] = true
+		// An absent key the input never carried asserts nothing: renaming it in the input would
+		// leave this green while the strip it measures stopped happening.
+		if _, carried := inputRow[key]; !carried {
+			t.Errorf("%s: expect.absent names %s, which the input never carried, so the assertion would pass vacuously", at, key)
+		}
+		if got, present := parsed[key]; present {
+			t.Errorf("%s: %s should be absent, got %v", at, key, got)
+		}
+	}
+	// The converse, so the strip cannot quietly widen: a key the input carried that disappears
+	// without being declared absent is a failure, not a pass.
+	for key := range inputRow {
+		if _, present := parsed[key]; !present && !declaredAbsent[key] {
+			t.Errorf("%s: %s was dropped, and the vector does not declare it absent", at, key)
+		}
+	}
 }
 
 // catchDependent names the vectors whose verdict depends on zod's `.catch()` fallback
@@ -107,9 +249,10 @@ var catchDependent = map[string]string{
 // zero value `false` and the vector would go on reporting green while asserting a verdict
 // nobody wrote. vectors.test.ts makes it a required boolean; nil here is a load error.
 //
-// `Output`/`Absent`/`Degraded` are accepted but unused: they assert the result of a transform
-// or a fallback, neither of which this runner models. Declaring them is what makes
-// DisallowUnknownFields safe.
+// `Output`/`Absent` are asserted for the transform-dependent schemas only, after the migration
+// and the post-parse step (checkOutput). Elsewhere they, and `Degraded` everywhere, are accepted
+// but unused: they assert the result of a fallback or a default this runner does not model.
+// Declaring them is what makes DisallowUnknownFields safe.
 type vector struct {
 	Schema string          `json:"schema"`
 	Label  string          `json:"label"`
@@ -314,7 +457,7 @@ func textFromPairs(pairs [][]json.RawMessage) string {
 // `format` assertion is deliberately left off — it is annotation-only by default in draft
 // 2020-12, and the TypeScript runner does not assert formats either. Turning it on here
 // would make the two runners disagree by construction.
-func loadArtifact(t *testing.T) (*jsonschema.Compiler, []string) {
+func loadArtifact(t *testing.T) (*jsonschema.Compiler, []string, map[string]any) {
 	t.Helper()
 	f, err := os.Open(artifactPath)
 	if err != nil {
@@ -346,7 +489,7 @@ func loadArtifact(t *testing.T) (*jsonschema.Compiler, []string) {
 	if err := c.AddResource(artifactURL, doc); err != nil {
 		t.Fatalf("register artifact: %v", err)
 	}
-	return c, names
+	return c, names, defs
 }
 
 // schemaFor compiles one `$defs` entry, memoised by name.
@@ -373,7 +516,7 @@ func schemaFor(t *testing.T, c *jsonschema.Compiler, cache map[string]*jsonschem
 // property a Go struct generator depends on, and the one an unresolvable `$ref` in an
 // unreferenced `$def` would break while every vector still passed.
 func TestEveryDefCompiles(t *testing.T) {
-	c, names := loadArtifact(t)
+	c, names, _ := loadArtifact(t)
 	if len(names) == 0 {
 		t.Fatal("artifact declares no $defs")
 	}
@@ -401,9 +544,9 @@ func TestConformanceVectors(t *testing.T) {
 		seen[key] = v.file
 	}
 
-	c, _ := loadArtifact(t)
+	c, _, defs := loadArtifact(t)
 	cache := map[string]*jsonschema.Schema{}
-	ran, skipped := 0, 0
+	ran, skipped, migrated := 0, 0, 0
 	skipReasons := map[string]int{}
 	// Collected as labels, not merely counted, so the pinned sets below can name a vector
 	// that moved across the executed/skipped boundary.
@@ -412,17 +555,14 @@ func TestConformanceVectors(t *testing.T) {
 	for _, v := range vectors {
 		at := fmt.Sprintf("%s :: %s/%s", v.file, v.Schema, v.Label)
 
-		// Compiled even when the vector is skipped: otherwise a transform-dependent schema
-		// could be renamed out of the artifact and nothing here would notice.
+		// Compiled even when the vector is skipped: otherwise a skipped schema could be renamed
+		// out of the artifact and nothing here would notice.
 		sch := schemaFor(t, c, cache, v.Schema)
 		if sch == nil {
 			continue
 		}
 
-		reason, skip := transformDependent[v.Schema]
-		if !skip {
-			reason, skip = catchDependent[v.Schema+"/"+v.Label]
-		}
+		reason, skip := catchDependent[v.Schema+"/"+v.Label]
 		if skip {
 			skipped++
 			skippedLabels = append(skippedLabels, v.Schema+"/"+v.Label)
@@ -457,7 +597,21 @@ func TestConformanceVectors(t *testing.T) {
 			input = reparsed
 		}
 
-		err = sch.Validate(input)
+		// The migration runs before validation, never after: see migrateLegacyClass.
+		instance := input
+		statusDef, transform := transformDependent[v.Schema]
+		if transform {
+			statusSchema := schemaFor(t, c, cache, statusDef)
+			if statusSchema == nil {
+				continue
+			}
+			instance = migrateLegacyClass(input, func(status any) bool {
+				return statusSchema.Validate(status) == nil
+			})
+			migrated++
+		}
+
+		err = sch.Validate(instance)
 		got := err == nil
 		if got != *v.Expect.OK {
 			why := ""
@@ -465,6 +619,15 @@ func TestConformanceVectors(t *testing.T) {
 				why = fmt.Sprintf(": %v", err)
 			}
 			t.Errorf("%s: want ok=%t got ok=%t%s", at, *v.Expect.OK, got, why)
+		}
+		if transform && got && *v.Expect.OK {
+			def, _ := defs[v.Schema].(map[string]any)
+			parsed, isObject := postParse(t, def, instance)
+			if !isObject {
+				t.Errorf("%s: an accepted transform-dependent row is not an object", at)
+			} else {
+				checkOutput(t, at, v, input, parsed)
+			}
 		}
 		ranLabels = append(ranLabels, v.Schema+"/"+v.Label)
 		ran++
@@ -476,7 +639,7 @@ func TestConformanceVectors(t *testing.T) {
 		reasons = append(reasons, fmt.Sprintf("%d x %s", n, reason))
 	}
 	sort.Strings(reasons)
-	t.Logf("vectors: %d total, %d ran, %d skipped", len(vectors), ran, skipped)
+	t.Logf("vectors: %d total, %d ran (%d of them migrated first), %d skipped", len(vectors), ran, migrated, skipped)
 	for _, reason := range reasons {
 		t.Logf("skipped: %s", reason)
 	}
@@ -484,24 +647,26 @@ func TestConformanceVectors(t *testing.T) {
 	if ran == 0 {
 		t.Fatalf("no vectors ran: %d of %d were skipped", skipped, len(vectors))
 	}
-	// The mirror of the check above, and the less obvious one. The skip list is matched by
-	// schema *name*, so renaming SessionSummary on both sides would send its 15 vectors
-	// down the validating path instead — where the permissive artifact accepts the legacy
-	// rows it cannot interpret, and the corpus would report green while the transform cases
-	// stopped being tracked as unreachable. Zero skips means the skip list has gone stale.
+	// The mirror of the check above, and the less obvious one. The migration is matched by
+	// schema *name*, so renaming SessionSummary on both sides would send its 15 vectors down
+	// the plain validating path instead — where the permissive artifact accepts the legacy rows
+	// it cannot interpret, and the corpus would report green while nothing derived a state.
+	// Zero migrations means the map has gone stale. The skip list gets the same check.
+	if migrated == 0 {
+		t.Errorf("no vectors were migrated, but %v are transform-dependent: the map is stale", keys(transformDependent))
+	}
 	if skipped == 0 {
-		t.Errorf("no vectors were skipped, but %v are transform-dependent and %v are .catch()-dependent: the skip list is stale",
-			keys(transformDependent), keys(catchDependent))
+		t.Errorf("no vectors were skipped, but %v are .catch()-dependent: the skip list is stale", keys(catchDependent))
 	}
 
-	// `ran > 0` and `skipped > 0` together still admit 1 ran of 35, which would be a green
+	// `ran > 0` and `skipped > 0` together still admit 1 ran of 89, which would be a green
 	// run validating almost nothing. The TypeScript runner pins its own per-file counts but
 	// cannot observe how many vectors reach *this* validator: a typo in the skip map, or a
-	// genuine port of the transform, changes the split here and nowhere else.
+	// genuine port of a fallback, changes the split here and nowhere else.
 	//
 	// Pinned by LABEL, not by count, because counts admit a compensating swap: one
 	// intended-executed vector becoming skipped while a skipped one starts executing leaves
-	// 20/15 unchanged and the misclassification invisible. Verified by simulating exactly
+	// 83/6 unchanged and the misclassification invisible. Verified by simulating exactly
 	// that swap — the counts held and these assertions named all four movements.
 	assertSameSet(t, "executed", ranLabels, wantRan)
 	assertSameSet(t, "skipped", skippedLabels, wantSkipped)
@@ -524,6 +689,11 @@ func TestConformanceVectors(t *testing.T) {
 // annotation-only `x-open-enum` marker, so a validator that has never heard of the marker
 // reaches zod's verdict unaided. A vector from that file appearing under wantSkipped would mean
 // the marker had become a constraint somewhere, which is the one regression it must not have.
+//
+// The fifteen SessionSummary vectors at the end are session-state.json, and they run through
+// migrateLegacyClass before the validator sees them, then have their `output`/`absent` checked
+// after postParse. They were skipped until #1000 ported the transform: validated raw, every one
+// of them reports the corpus verdict and proves nothing about the migration.
 var wantRan = []string{
 	"ClientCommand/Codex daemon restart dispatch preserves the addressed machine and request",
 	"ClientCommand/Codex daemon restart requires a request for its correlated completion",
@@ -593,18 +763,6 @@ var wantRan = []string{
 	"FsListDirResult/an optional field present with a value is kept, false included",
 	"FsListDirResult/a bound broken inside an array element costs the whole message",
 	"FsListDirResult/and so does a wrong type inside one, however well-formed the envelope is",
-}
-
-// wantSkipped is every vector whose verdict depends on a zod construct no JSON Schema keyword
-// can express: the stateFromLegacyClass preprocess transform, and the PathStyleField `.catch()`
-// fallback. Porting either is what moves these across, and doing so should fail this test until
-// both lists are updated.
-var wantSkipped = []string{
-	"DaemonInfoResult/a non-string style degrades rather than being a type error",
-	"DaemonInfoResult/a null style degrades too: .catch() wraps the whole schema, not just the enum",
-	"DaemonInfoResult/a structured style degrades too, so the claim covers every JSON type",
-	"DaemonInfoResult/an unknown style degrades and the rest of the result survives",
-	"MachineInfo/the relay's copy degrades the same way the uplink's does",
 	"SessionSummary/a missing required field is still rejected after the transform",
 	"SessionSummary/an explicit name is preserved, not overwritten by the default",
 	"SessionSummary/explicit dead wins even though the legacy pair computes occupied",
@@ -620,6 +778,18 @@ var wantSkipped = []string{
 	"SessionSummary/no class and no state defaults to dead",
 	"SessionSummary/unrecognised legacy class + ended is dead, not alive",
 	"SessionSummary/unrecognised legacy class falls to the app-managed branch",
+}
+
+// wantSkipped is every vector whose verdict depends on a zod construct no JSON Schema keyword
+// can express and this runner does not port: the PathStyleField `.catch()` fallback (#161).
+// Porting it is what moves these across, and doing so should fail this test until both lists
+// are updated.
+var wantSkipped = []string{
+	"DaemonInfoResult/a non-string style degrades rather than being a type error",
+	"DaemonInfoResult/a null style degrades too: .catch() wraps the whole schema, not just the enum",
+	"DaemonInfoResult/a structured style degrades too, so the claim covers every JSON type",
+	"DaemonInfoResult/an unknown style degrades and the rest of the result survives",
+	"MachineInfo/the relay's copy degrades the same way the uplink's does",
 	"UplinkHello/an unknown style does not cost the machine its session list",
 }
 

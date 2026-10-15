@@ -60,9 +60,12 @@ export const tauriPlatform: Platform = {
     if (typeof window === "undefined") throw new Error("no window to open a browser from");
     if (!("__TAURI_INTERNALS__" in window)) {
       // `null` here means the popup was blocked. Thrown rather than ignored so the caller can say so.
-      if (window.open(url, "_blank") === null) {
+      const opened = window.open(url, "_blank");
+      if (opened === null) {
         throw new Error("the browser blocked the new tab");
       }
+      // No handle back into this tab for the page opened; see `platform.web.ts`.
+      opened.opener = null;
       return;
     }
     const { invoke } = await import("@tauri-apps/api/core");

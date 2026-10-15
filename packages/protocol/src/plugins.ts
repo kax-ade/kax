@@ -152,7 +152,10 @@ export type PluginIconFileMsg = z.infer<typeof PluginIconFile>;
  */
 export const PluginInstanceId = z.string().min(1).max(128);
 
-/** How an editor's document is hosted: a plain sandboxed iframe, or one that also carries a host-managed native view. */
+/**
+ * How an editor's document is hosted: a plain sandboxed iframe, or one that also carries a
+ * host-managed native view. Only the `editor` arm declares it (`#1121`).
+ */
 export const PluginFrameKind = z.enum(["iframe", "native"]);
 export type PluginFrameKindMsg = z.infer<typeof PluginFrameKind>;
 
@@ -246,17 +249,21 @@ export type PluginContributionPanelSectionMsg = z.infer<typeof PluginContributio
  * per-session surface, while a panel view is the arm a plugin reaches for when it wants a tab whose
  * subject the plugin chooses -- "click a commit, open that commit" is the case this exists for.
  *
- * **The `input`/`open` half of that is designed and not built.** An earlier version of this comment
- * stated as fact that a panel view "carries an opaque, plugin-defined input string the frame may
- * change by asking the host to open another instance of it". Neither exists: there is no `input` on
- * this arm nor on `PluginPaneRef`, and there is no `cadre-plugin-bridge.open` message. So a frame
- * opened as a panel view today cannot say what it is showing, and a plugin author who reads a
- * promise here writes code against an API that is not there -- the failure this comment is
- * corrected to stop telling (`#1115`, and §3.1 of the design for the intended shape, recorded as
- * **unbuilt rather than withdrawn**).
+ * **The `input`/`open` half is client-side, not on this arm** (#1103, spec §3.1). A frame of the
+ * same plugin opens a view with the `cadre-plugin-bridge.open` bridge method and an opaque `input`
+ * string; the client keeps that string with the tab -- beside its anchors, never among them -- and
+ * hands it to the view's frame on `init`. Nothing about it reaches the manifest or the wire, which is
+ * why this schema has no field for it. See `docs/plugin-panel-api.md` for the contract.
  *
- * The `frame` field *is* implemented on this arm: a `panelView` declaring `native` takes the
- * retained-view path, which is also why a `panelSection` no longer has the field.
+ * **`frame` was removed from this arm (`#1121`), as it was from `panelSection` (`#1115`).** A native
+ * frame is retained across tab switches -- hidden, with its `MessagePort` and bridge session still
+ * live -- because Godot Play's host-managed native view needs that, and that is an *editor*'s reason.
+ * A panel view has none: a frame whose subject the plugin chooses has no native view to keep, and a
+ * tab a reader switched away from must not keep a live channel to its plugin. So a panel view is
+ * always a plain iframe, torn down when its tab is not showing and rebuilt when it is. A manifest
+ * that still declares the field keeps loading -- zod and the generated Rust both strip an unknown
+ * key -- and the client also reads `frame` off an `editor` only (`frameKindOf` in
+ * `workbench/pluginPane.tsx`), so a roster from an older daemon that still carries it is inert too.
  */
 export const PluginContributionPanelView = z.object({
   kind: z.literal("panelView"),
@@ -265,8 +272,6 @@ export const PluginContributionPanelView = z.object({
   icon: PluginIcon.optional(),
   scope: PluginScope,
   entry: PluginEntry,
-  /** Absent means `iframe`. */
-  frame: PluginFrameKind.optional(),
 });
 export type PluginContributionPanelViewMsg = z.infer<typeof PluginContributionPanelView>;
 

@@ -2,6 +2,7 @@ import { bundledPluginManifests } from "../../workbench/pluginFrames.js";
 import { usePlatform } from "../../platform/context.js";
 import { loopbackTokenSource } from "../../daemon/loopbackToken.js";
 import { createLocalPluginController, routePluginControllerByMachine } from "./localPluginController.js";
+import { routePluginAssetsForMachine } from "../../workbench/pluginAssets.js";
 import { isWritable, machineAccessState, useMachineManageable, useMachineWritable } from "../MachinePermissionIcon.js";
 import type { Controller } from "../../store/controller.js";
 import { usePluginWidgetPrefs } from "../PluginWidgetLayer.js";
@@ -516,9 +517,17 @@ function SharedWorkspacePluginStore({ preferredMachineId, registryClientForTests
     // Both connections, chosen per machine. Handing the local one to the whole page is what bound
     // the Store to this box and cost a remote session its editors -- see the note on the router.
     setController(routePluginControllerByMachine(base, local.controller, () => local.machineId()));
-    void local.load().then(() => { if (active) setReady(true); })
-      .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
-    return () => { active = false; local.dispose(); };
+    // And this box's package files over the same connection, once it has said which box it is: the
+    // workspace's engine may not reach this computer, and a local package's icon would otherwise be
+    // asked of it and draw the fallback (#1007).
+    let unrouteAssets: (() => void) | undefined;
+    void local.load().then(() => {
+      if (!active) return;
+      const machineId = local.machineId();
+      if (machineId !== undefined) unrouteAssets = routePluginAssetsForMachine(machineId, local.assets);
+      setReady(true);
+    }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => { active = false; unrouteAssets?.(); local.dispose(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the platform is fixed for the app's life (`main.tsx` builds it once); a scenario's inline stub would restart the Store on every render
   }, [store, base, attempt]);
   if (!controller) return <p role="status" className="p-6">{t("workspace.pluginStore.loading")}</p>;

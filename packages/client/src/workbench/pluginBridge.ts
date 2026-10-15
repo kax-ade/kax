@@ -91,10 +91,17 @@ export type PluginMachineBridgeMethodHandler = (
  * something the user never saw. Anything that types into a session, writes to the machine or sends
  * data off it therefore needs a gesture in UI the plugin cannot draw, spoof or suppress.
  *
+ * `"gesture"` is `"confirm"` with both exemptions taken away: it is asked on **every** call, a
+ * standing "allow for this chat" never answers it, and the user-level "let plugins act without
+ * asking" setting does not skip it. It exists for an effect whose whole risk is *where* it goes —
+ * handing a destination to the user's browser (`cadre-plugin-bridge.openExternal`, #1103) — so a
+ * person has to see that destination each time. A grant remembered from an earlier call would be a
+ * grant about a destination nobody read.
+ *
  * Required on every `plugin.data.*` registration, because an unclassified data method would be the
  * hole the rule leaks through — see `pluginDataEffect`.
  */
-export type PluginEffectClass = "read" | "confirm";
+export type PluginEffectClass = "read" | "confirm" | "gesture";
 
 /**
  * What the host is asked to confirm, before a `"confirm"`-class method runs.
@@ -150,7 +157,31 @@ export interface PluginBridgeMethodRegistration {
    * {@link PluginEffectClass}.
    */
   effect?: PluginEffectClass;
+  /**
+   * Validate and normalise `params` **before** any confirmation is raised, and hand the result to
+   * both the confirmation and the handler in place of what the frame sent.
+   *
+   * A dispatch step rather than a handler's first line, for two reasons. A call the host would refuse
+   * anyway is refused without a dialog, so nobody is asked to approve something that cannot happen.
+   * And the value a person is shown is **the same value** the handler then acts on: a handler that
+   * re-read `params` after the answer could act on a different reading of the frame's string than
+   * the one that was confirmed.
+   *
+   * Throw a {@link PluginBridgeRefusal} to refuse with its host-written sentence; anything else
+   * thrown is refused with {@link PLUGIN_BRIDGE_GENERIC_FAILURE}.
+   */
+  prepare?: (params: unknown, identity: PluginBridgeIdentity) => unknown;
 }
+
+/**
+ * A refusal whose message the host wrote, and which may therefore cross to the frame verbatim.
+ *
+ * Everything else a handler or a `prepare` step throws is collapsed to
+ * {@link PLUGIN_BRIDGE_GENERIC_FAILURE}, because an arbitrary error's text may carry a path or a
+ * token. A sentence that is a host constant carries neither, and a plugin author needs to be told
+ * *which* rule a call broke to fix it. Only throw one with a constant message.
+ */
+export class PluginBridgeRefusal extends Error {}
 
 /** One call the iframe side sends down the transferred port. */
 export interface PluginBridgeCallRequest {
@@ -213,6 +244,15 @@ export interface PluginBridgeInit {
    * restyle a running frame and nothing re-opens it.
    */
   tokens?: PluginFrameTokens;
+  /**
+   * A `panelView`'s opaque view input, as the plugin last asked for it with
+   * `cadre-plugin-bridge.open` (spec §3.1). Present only when the tab has one.
+   *
+   * **Beside the identity, not part of it.** Nothing the bridge checks reads this field: calls are
+   * matched against `pluginId` … `contextId` below, and a frame cannot use its input to claim a
+   * different machine, folder or chat. It is the plugin's own string, round-tripped unread.
+   */
+  input?: string;
   type: "cadre-plugin-bridge.init";
   pluginId: string;
   contributionId: string;
@@ -909,7 +949,7 @@ export class PluginBridgeSession {
    * The identity on the request is the **bridge's**, so the surface names the plugin the call really
    * came from; `params` rides along for display only and decides nothing.
    */
-  private async confirmCall(request: PluginBridgeCallRequest): Promise<boolean> {
+  private async confirmCall(request: PluginBridgeCallRequest, params: unknown, effect: "confirm" | "gesture"): Promise<boolean> {
     if (this.confirm === undefined || this.disposed) return false;
     const abort = new AbortController();
     this.confirmAborts.add(abort);
@@ -931,8 +971,8 @@ export class PluginBridgeSession {
           machineId: this.identity.machineId,
           sessionId: this.identity.sessionId,
           method: request.method,
-          params: request.params,
-          effect: "confirm",
+          params,
+          effect,
         }, abort.signal)).catch(() => false),
         abortSignalFalse(abort.signal),
       ]);
@@ -1123,9 +1163,22 @@ export class PluginBridgeSession {
     if (effect === undefined && request.method.startsWith(PLUGIN_DATA_PREFIX)) {
       return this.reject(request, `no effect class is declared for "${request.method}"`);
     }
+    /*
+      The registration's own validation, ahead of the gate — see
+      `PluginBridgeMethodRegistration.prepare`. What it returns replaces the frame's `params` for the
+      confirmation **and** the handler, so the two cannot disagree about what was asked.
+    */
+    let params = request.params;
+    if (registration.prepare !== undefined) {
+      try {
+        params = registration.prepare(request.params, this.identity);
+      } catch (error) {
+        return this.reject(request, error instanceof PluginBridgeRefusal ? error.message : PLUGIN_BRIDGE_GENERIC_FAILURE);
+      }
+    }
     let confirmed = false;
-    if (effect === "confirm") {
-      const granted = await this.confirmCall(request);
+    if (effect === "confirm" || effect === "gesture") {
+      const granted = await this.confirmCall(request, params, effect);
       if (!granted) return this.reject(request, PLUGIN_BRIDGE_CONFIRM_DENIED);
       confirmed = true;
       /*
@@ -1147,18 +1200,18 @@ export class PluginBridgeSession {
 
     let result: unknown;
     try {
-      result = await registration.handler(request.params, this.identity, {
+      result = await registration.handler(params, this.identity, {
         canWrite,
         bytes: request.bytes === undefined ? undefined : new Uint8Array(request.bytes),
         takeBlob: (blobId) => this.takeBlob(blobId),
         registerCleanup: (cleanup) => this.registerCleanup(cleanup),
       });
-    } catch {
+    } catch (error) {
       // Never the error's own text, and never `String(err)`: a rejection may carry a provider
       // token, a filesystem path or a stack frame, and this crosses into a sandboxed iframe's
-      // postMessage payload -- exactly the boundary provider secrets must not cross. The thrown
-      // value is not even bound to a name here, so there is nothing to leak by accident later.
-      return this.reject(request, PLUGIN_BRIDGE_GENERIC_FAILURE);
+      // postMessage payload -- exactly the boundary provider secrets must not cross. The one
+      // exception is a `PluginBridgeRefusal`, whose message is a host constant by contract.
+      return this.reject(request, error instanceof PluginBridgeRefusal ? error.message : PLUGIN_BRIDGE_GENERIC_FAILURE);
     }
 
     // Disposed mid-flight (the pane closed, or the frame reloaded onto a fresh session): the
@@ -1451,6 +1504,8 @@ export interface PluginBridgeHostOptions {
    * Nothing was granted: the frame has no port and never will.
    */
   onBlocked?: (reason: string) => void;
+  /** The view input to hand the frame in its `init`. See {@link PluginBridgeInit.input}. */
+  input?: string;
 }
 
 /** A warning deadline, never evidence of a drained queue and never a reason to discard it. */
@@ -1647,6 +1702,7 @@ export function attachPluginBridge(
     const init: PluginBridgeInit = {
       locale: ownerDocument.documentElement.lang || "en",
       tokens: readPluginFrameTokens(ownerDocument.documentElement),
+      ...(options.input === undefined ? {} : { input: options.input }),
       type: "cadre-plugin-bridge.init",
       pluginId: identity.pluginId,
       contributionId: identity.contributionId,

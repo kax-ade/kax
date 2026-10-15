@@ -93,6 +93,39 @@ session's panel or receive its actions. Folding a native group hides its section
 while retaining its data controller. Collapsing an iframe section still tears down
 its frame.
 
+## Opening Things From A Frame
+
+A sandboxed frame has `sandbox="allow-scripts"` and nothing else: no `allow-popups`, so a link
+in a frame cannot open a window. It asks the host instead, with three bridge calls.
+
+- **A git diff**: `bridge.call("cadre-plugin-bridge.open", { target })` with `commit:<sha>` or
+  `worktree:<path>` opens it in the calling chat's own Review tab. A frame not bound to a chat is
+  refused.
+- **One of the plugin's own panel views**:
+  `bridge.call("cadre-plugin-bridge.open", { contributionId, input })`. The id must be a
+  `panelView` in the calling plugin's own manifest; another plugin's view, or a contribution of
+  another kind, is refused. The tab is bound to the calling frame's own machine, folder and chat,
+  cut down to the view's `scope.max`; a view whose `scope.min` the frame cannot reach is refused
+  rather than opening a picker. `input` is an optional opaque string of at most 8,192 characters
+  that the host stores with the tab and hands to the view as `input` on its `init` message; it
+  never changes where the tab is bound. A second call for the same view at the same place
+  re-points the open tab at the new input and reloads its frame. The tab's title is always the
+  contribution's own; a `title` in the request is ignored. No confirmation is shown.
+- **A web address**: `bridge.call("cadre-plugin-bridge.openExternal", { url })`. Only an absolute
+  `http:` or `https:` address without a user name or password is accepted; anything else is
+  refused before anything is shown. The host then draws its own dialog naming the plugin and
+  showing the exact address, the host first and then the whole URL as the browser will receive it
+  (ASCII, so an international host appears in punycode), and opens it in the user's browser only
+  when the person picks **Open in browser**. CADRE asks every time: "Allow for this chat" is not
+  offered, and **Settings › Let plugins act without asking does not skip it**. A refusal, a
+  dismissed dialog or the frame going away all reach the frame as a refused call, and after one of
+  them the same plugin's next addresses are refused without a dialog for ten seconds, so a frame
+  cannot raise the dialog again in a loop. A host name longer than DNS allows is refused. In a
+  browser tab the opened page gets no `window.opener` handle back to CADRE.
+
+A refused call names the rule it broke when the host can say so without repeating anything but
+the request, so a plugin author can tell "not my view" from "not a web address".
+
 ## Composing Plugins
 
 A plugin can depend on another and extend it, without either reaching into the other's code.

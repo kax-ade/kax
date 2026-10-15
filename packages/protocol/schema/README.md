@@ -84,8 +84,8 @@ anything. Validating real traffic against it rejects legitimate messages — see
 | `go/conformance_test.go` | the Go runner (`go test -count=1`; see its package comment for why) |
 | `../../../crates/cadre-protocol` | the Rust runner, over generated types as well as the artifact |
 
-**What the 580 `$defs` are, and which ones you dispatch on.** 570 are the barrel's exported
-zod schemas, one `$def` per export name. The other 10 are synthetic: `Shared_*` (`Shared_cols`,
+**What the 581 `$defs` are, and which ones you dispatch on.** 570 are the barrel's exported
+zod schemas, one `$def` per export name. The other 11 are synthetic: `Shared_*` (`Shared_cols`,
 `Shared_nonce`, `Shared_fenceEpoch`, …) are shared property leaves hoisted out of whichever
 `$def` the emitter happened to see first — they are not protocol types and no message is ever
 validated against one. Nothing in the artifact says which `$defs` are wire entry points: the
@@ -106,9 +106,9 @@ from `refinements.json`.
 
 ## What the corpus is for, and what its coverage number means
 
-**The corpus decides verdicts for 20 of the 580 `$defs`, in 89 vectors.** Read that as a
+**The corpus decides verdicts for 20 of the 581 `$defs`, in 89 vectors.** Read that as a
 statement about *mechanisms*, not about breadth, because breadth is not what it is for. A
-conformance suite over 580 definitions would be a second copy of the schema, maintained by hand,
+conformance suite over 581 definitions would be a second copy of the schema, maintained by hand,
 and the schema is already checked against itself by the fences below. What the artifact cannot do
 is settle the cases where **two implementations that both satisfy it still answer differently** —
 and those are finite, enumerable, and the only thing a vector buys.
@@ -133,7 +133,7 @@ A `$def` a vector reaches only through a `$ref` — `FsEntry` inside an `entries
 `AgentPtyTarget` behind a `PtyTarget` arm, `SessionId` behind every `sessionId` — is **not**
 counted. An empty `entries: []` reaches `FsEntry` and proves nothing about it, so counting
 reachability would inflate the number in the one direction that
-matters. The 20 and the 580 are both computed in `vectors.test.ts` ("says how much of the artifact
+matters. The 20 and the 581 are both computed in `vectors.test.ts` ("says how much of the artifact
 it reaches") and pinned, along with which file each schema is exercised from, because this sentence
 has been wrong twice: the denominator grows on its
 own whenever a schema is exported, so a number in prose decays without anyone touching the corpus.
@@ -179,7 +179,7 @@ Fourteen test files, each guarding one class of silent loss.
 `pnpm --filter @cadre/protocol test` runs all of them.
 
 - **`emit.test.ts`** — census: 570 exported zod schemas found, 570 `$defs` emitted pre-hoist
-  (the committed artifact has 580 — see above), 0 conversion failures. Catches a schema that
+  (the committed artifact has 581 — see above), 0 conversion failures. Catches a schema that
   stopped converting, or stopped being exported.
 - **`compile.test.ts`** — the whole artifact loads under `ajv/dist/2020` with `strict: true`
   and every `$def` resolves individually. Catches an emitter-target regression and a broken
@@ -217,9 +217,12 @@ Fourteen test files, each guarding one class of silent loss.
   `expect.rejectedBy` (see "What the corpus is for"): zod *and* the artifact must admit every
   input the corpus says another language refuses, or the divergence is not one.
 - **`go/conformance_test.go`** — the portability claim: a validator in a language that has
-  never seen the zod source compiles all 580 `$defs` and reproduces 68 of the 89 verdicts from
-  the artifact alone. The other 21 are transform-dependent (gap 1, 15 of them) or
-  `.catch()`-dependent (gap 7, 6 of them) and are skipped, counted, and logged. The `.catch()`
+  never seen the zod source compiles all 581 `$defs` and reproduces 83 of the 89 verdicts. 68
+  come from the artifact alone; the other 15 are gap 1's, and run through a hand-port of the
+  `stateFromLegacyClass` migration **before** validation, then through a strip and the
+  artifact's `default`s, so their asserted `output`/`absent` are checked and not only their
+  verdict. The remaining 6 are `.catch()`-dependent (gap 7) and are skipped, counted, and
+  logged. The `.catch()`
   skip is keyed by *vector*, not by schema: three of the nine `path-style.json` cases — a known
   style, and an unknown `startedBy` in the same struct — are decided by the artifact alone and
   are executed here, because skipping a whole file because part of it diverges overstates what
@@ -251,8 +254,8 @@ This is the important section. Everything below is measured, and every item is a
 a second implementation that passes the artifact and is still wrong.
 
 1. **`z.preprocess` (2 sites) is not expressible, and the codegen artifact actively
-   contradicts it.** `stateFromLegacyClass` (`../src/events.ts:210`, used by `SessionSummary`
-   at `events.ts:234` and `RegistrySession` at `relay.ts:77`) maps a pre-`state` peer's legacy
+   contradicts it.** `stateFromLegacyClass` (`../src/events.ts:219`, used by `SessionSummary`
+   at `events.ts:278` and `RegistrySession` at `relay.ts:127`) maps a pre-`state` peer's legacy
    `class` field onto `state` and drops `class`. It must run **before** validation. The two
    artifacts fail to express it in *opposite* directions, which is the trap: the codegen
    artifact **rejects** every legacy row (`additionalProperties: false`), while the permissive
@@ -261,9 +264,13 @@ a second implementation that passes the artifact and is still wrong.
    concludes no transform is needed then reports `dead` for a live human-started session.
    Covered by `vectors/session-state.json`, whose 15 vectors assert the derived `state` and
    the absent `class`; `vectors.test.ts` asserts the divergence itself, so if either artifact
-   ever agrees with zod here the corpus's reason to exist is gone and the test says so. Note
-   that these are exactly the 15 vectors the Go runner **skips**, so today no Go code checks
-   this — the vectors describe the obligation, they do not yet verify a Go implementation of it.
+   ever agrees with zod here the corpus's reason to exist is gone and the test says so. Both
+   second-language runners port the migration and run all 15: Rust in
+   `crates/cadre-protocol/src/legacy.rs`, Go in `go/conformance_test.go`
+   (`migrateLegacyClass`, #1000). The Go runner checks each vector's `output.state` and
+   `absent: ["class"]`, not just its verdict, because the verdict cannot tell the two orders
+   apart — measured: with the migration deleted, all 15 still return the corpus verdict, and
+   only the `output.state` assertions on the three running rows go red.
 
    **"Drops `class`" is two mechanisms, not one, and only one of them is the preprocess.**
    The pipeline is preprocess **then** zod's ordinary object strip. For 3 of the 15 vectors —
@@ -276,7 +283,7 @@ a second implementation that passes the artifact and is still wrong.
 
    **The order is preprocess → validate → apply defaults, and getting it wrong reproduces the
    bug the transform exists to prevent.** The preprocess bails out if `state` is already
-   present (`events.ts:223`, `relay.ts:83`: `if (row.state !== undefined || row.class ===
+   present (`events.ts:232`, `relay.ts:133`: `if (row.state !== undefined || row.class ===
    undefined) return value`). So a consumer that applies the `state: "dead"` default *first*
    makes the field present, the migration declines to run, and a live human-started session is
    reported `dead` — with every validator still green.
@@ -461,8 +468,8 @@ Be precise about how strongly the rest is established, because it is weaker than
 is actually measured is: the strip fence covers unknown-key semantics across all 570 schemas;
 the differential fuzz covers 4 refinement targets over 20,000 inputs; the corpus decides verdicts
 for 20 schemas over 9 divergence mechanisms; and `compile.test.ts` plus the Go and Rust runners
-cover loadability of all 580
-`$defs`. Nothing compares all 570 zod parsers against all 580 definitions over arbitrary input,
+cover loadability of all 581
+`$defs`. Nothing compares all 570 zod parsers against all 581 definitions over arbitrary input,
 so the invariant is a well-fenced expectation rather than an exhaustive result — and gap 7 is
 the reminder that "no counterexample found" was, in fact, a counterexample nobody had run.
 
@@ -475,6 +482,5 @@ tolerated-but-not-stripped keys travel back out across a trust boundary a TypeSc
 have closed.
 
 So the artifact is **not yet a substitute for zod**. What closes the remainder is the
-conformance corpus, and it closes it only for the 20 schemas and 89 cases that exist — with 21
-of those 89 not yet executed by any Go code, all of them the gap 1 and gap 7 vectors that predate
-this section.
+conformance corpus, and it closes it only for the 20 schemas and 89 cases that exist — with 6
+of those 89 not yet executed by any Go code, all of them the gap 7 `.catch()` vectors.

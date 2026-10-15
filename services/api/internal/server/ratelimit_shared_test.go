@@ -28,7 +28,7 @@ func TestTheSharedStoreReachesTheLimiter(t *testing.T) {
 	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 50 * time.Millisecond})
 	t.Cleanup(func() { _ = client.Close() })
 	var logged bytes.Buffer
-	handler := New(Config{Signer: signer, RateLimit: RateLimit{Shared: ratelimit.Shared{
+	handler := mustNew(t, Config{Signer: signer, RateLimit: RateLimit{Shared: ratelimit.Shared{
 		Client: client, Service: "api", Logger: slog.New(slog.NewTextHandler(&logged, nil)),
 	}}})
 	if code := get(t, handler, "/.well-known/jwks.json").Code; code != http.StatusOK {
