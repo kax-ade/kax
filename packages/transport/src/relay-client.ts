@@ -261,6 +261,21 @@ export class RelayTransportClient implements SessionTransport {
   private readonly joinedSessions = new Set<string>();
   private refetching?: Promise<boolean>;
   /**
+   * Session-scoped commands sent while this client held no key for their session, waiting on the
+   * grant re-fetch the first of them provoked (issue #994 §3, from #798). Kept in step with
+   * `relay_transport.rs`'s `awaiting_key`.
+   *
+   * The key is usually a race the client is about to win: the machine pushed the grant before this
+   * client had joined its user room, the push reached nobody, and a re-fetch finds it. Dropping the
+   * command lost a user's first input in exactly that race. `heldAt` is {@link grantClock} when the
+   * newest command was held: a fetch that *started* after it has seen every grant that existed when
+   * they were sent, so if it found no key they are dropped; one that started before it has not, and
+   * another fetch is owed ({@link refetchOwed}).
+   */
+  private readonly awaitingKey = new Map<string, { commands: ClientCommandMsg[]; heldAt: number; overflowed: boolean }>();
+  /** Set by {@link releaseAwaiting}: a command was held after the fetch that just settled began. */
+  private refetchOwed = false;
+  /**
    * The refusal already said out loud, so it is said once rather than once per dropped frame.
    *
    * `refetchOnce` is driven by key misses, and a miss happens for *every* frame while no key is
@@ -418,6 +433,8 @@ export class RelayTransportClient implements SessionTransport {
       const parsed = KeyGrant.safeParse((raw as { grant?: unknown })?.grant);
       if (parsed.success && this.acceptGrant(parsed.data)) {
         this.appliedAt.set(scopeOf(parsed.data), ++this.grantClock);
+        // What was typed before this key arrived goes out now, in order.
+        if (parsed.data.scope === "session") this.releaseAwaiting();
       }
     });
 
@@ -526,6 +543,14 @@ export class RelayTransportClient implements SessionTransport {
     this.dataPath?.close();
     this.dataPath = undefined;
     this.reassembler.reset(); // half-assembled transfers must not outlive the transport
+    const stranded = [...this.awaitingKey.values()].reduce((sum, entry) => sum + entry.commands.length, 0);
+    this.awaitingKey.clear();
+    if (stranded > 0) {
+      (this.options.log ?? ((line: string) => console.error(line)))(
+        `[cadre:relay] closing with ${stranded} command(s) still waiting on a session key: they were ` +
+        "never sent. Whatever was typed has to be sent again.",
+      );
+    }
     this.socket?.disconnect();
     this.socket = undefined;
   }
@@ -583,12 +608,96 @@ export class RelayTransportClient implements SessionTransport {
     return command.type === "session.attach" ? this.machineKey : undefined;
   }
 
+  /**
+   * Queue one session-scoped command behind its session's missing key. Bounded, because the wait is
+   * one grant fetch: a caller that produced this many commands inside it is not the case this is
+   * for, and the overflow is dropped - there is no key to seal it with.
+   */
+  private holdForKey(sessionId: string, command: ClientCommandMsg): void {
+    const heldAt = this.grantClock;
+    let entry = this.awaitingKey.get(sessionId);
+    if (entry === undefined) {
+      // Queued *before* the log line: a log callback is the caller's code, and one that closed this
+      // client would otherwise find nothing held and leave this command attached to nothing.
+      entry = { commands: [command], heldAt, overflowed: false };
+      this.awaitingKey.set(sessionId, entry);
+      (this.options.log ?? ((line: string) => console.error(line)))(
+        `[cadre:relay] holding a ${command.type} command for machine=${this.options.machineId} ` +
+        `session=${sessionId}: this client holds no session key yet. Re-fetching grants; it is sent ` +
+        "when the key arrives.",
+      );
+      return;
+    }
+    if (entry.commands.length < MAX_AWAITING_KEY) {
+      // Only for a command actually kept: a discarded overflow must not make the entry look younger
+      // than the fetch that will settle it, or a steady overflow would owe fetches forever.
+      entry.heldAt = heldAt;
+      entry.commands.push(command);
+      return;
+    }
+    if (!entry.overflowed) {
+      entry.overflowed = true;
+      (this.options.log ?? ((line: string) => console.error(line)))(
+        `[cadre:relay] ${MAX_AWAITING_KEY} commands for session=${sessionId} are already waiting on ` +
+        "its key; this one and any that follow before it arrives are dropped.",
+      );
+    }
+  }
+
+  /**
+   * Send every command waiting on a key this client now holds, and settle the rest against the grant
+   * fetch that `started` at that tick (`undefined` for a pushed grant, which settles nothing). A
+   * session still keyless after a fetch that began *after* its newest command was held is dropped,
+   * and said so; one held after the fetch began sets {@link refetchOwed}.
+   */
+  private releaseAwaiting(started?: number): void {
+    this.refetchOwed = false;
+    const log = this.options.log ?? ((line: string) => console.error(line));
+    for (const [sessionId, entry] of [...this.awaitingKey]) {
+      if (this.sessionKeys.has(sessionId)) {
+        // Removed first, so the sends below take the ordinary path rather than queueing again.
+        this.awaitingKey.delete(sessionId);
+        let unsent = 0;
+        for (const command of entry.commands) if (!this.emitFrame(command)) unsent += 1;
+        if (unsent > 0) {
+          log(
+            `[cadre:relay] ${unsent} command(s) held for session=${sessionId}'s key did not leave: the ` +
+            "relay connection went away while the key was being fetched. Whatever was typed has to be sent again.",
+          );
+        }
+      } else if (started !== undefined && entry.heldAt < started) {
+        this.awaitingKey.delete(sessionId);
+        log(
+          `[cadre:relay] dropped ${entry.commands.length} command(s) for machine=${this.options.machineId} ` +
+          `session=${sessionId}: a re-fetch of the key grants found no key for that session. If this ` +
+          "repeats, the grants the machine published cannot be opened by this device's identity, or the " +
+          "session is not one this user may reach.",
+        );
+      } else if (started !== undefined) {
+        this.refetchOwed = true;
+      }
+    }
+  }
+
   /** False means nothing went out — see {@link sendBinary}, whose result this is. */
   private emitFrame(command: ClientCommandMsg): boolean {
     const socket = this.socket;
     if (!socket) return false;
+    const { scope: frameScope, sessionId: waitingOn } = this.scopeOf(command);
+    if (frameScope === "session" && waitingOn !== undefined && this.awaitingKey.has(waitingOn)) {
+      // Behind what is already waiting, whether or not the key has landed since: order is the
+      // user's, and the release sends them all.
+      this.holdForKey(waitingOn, command);
+      void this.refetchOnce();
+      return true;
+    }
     const key = this.keyFor(command);
     if (!key) {
+      if (frameScope === "session" && waitingOn !== undefined && !this.keyAccessDenied) {
+        this.holdForKey(waitingOn, command);
+        void this.refetchOnce();
+        return true;
+      }
       void this.refetchOnce(); // key may have been granted since connect
       // Pre-§7.13 behaviour: a key still in flight is a race, not a refusal, so it keeps the
       // optimistic answer. A refusal the relay has already stated is not a race - see
@@ -951,8 +1060,26 @@ export class RelayTransportClient implements SessionTransport {
     this.options.onKeyAccessFailure?.(failure);
   }
 
-  /** Resolves `true` when the relay answered with a readable list, whatever it contained. */
+  /**
+   * Resolves `true` when the relay answered with a readable list, whatever it contained.
+   *
+   * However it ends - a list, a refusal, a throw - the commands waiting on a session key are settled
+   * against it; see {@link releaseAwaiting}. A failure counts as a fetch that found nothing: treating
+   * it as "not answered yet" would re-fetch at once, and against a relay that keeps failing that is
+   * a loop.
+   */
   private async fetchGrants(): Promise<boolean> {
+    const started = this.grantClock + 1;
+    try {
+      return await this.fetchGrantsOnce();
+    } finally {
+      this.releaseAwaiting(started);
+      // A connect or reconnect fetch has no loop of its own to honour that; a re-fetch does.
+      if (this.refetchOwed && this.refetching === undefined) void this.refetchOnce();
+    }
+  }
+
+  private async fetchGrantsOnce(): Promise<boolean> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     const machineId = this.options.machineId;
     // Claimed on entry, so every later `reportKeyAccessFailure` from this call can be recognised as
@@ -1046,7 +1173,11 @@ export class RelayTransportClient implements SessionTransport {
 
   private async refetchNow(): Promise<boolean> {
     try {
-      return await this.fetchGrants();
+      let answered: boolean;
+      // Again while a command waiting on a key was held after the last fetch began: that fetch cannot
+      // have seen a grant published after it, so its "no key" is not an answer for that command.
+      do answered = await this.fetchGrants(); while (this.refetchOwed);
+      return answered;
     } catch {
       // Swallowed *here only*: every caller of this one `void`s it, so a rethrow becomes an
       // unhandled rejection rather than anything a user or a caller can act on. It has already been
@@ -1055,9 +1186,20 @@ export class RelayTransportClient implements SessionTransport {
     } finally {
       // allow another refetch after this one settles (one-shot per miss burst)
       this.refetching = undefined;
+      // Whatever is still held gets a fetch of its own: commands a thrown fetch could not settle, and
+      // any held between the last fetch settling and this line - they found a fetch "in flight" and
+      // started none. Bounded: the next fetch starts after them, so its answer settles them.
+      if (this.awaitingKey.size > 0) void this.refetchOnce();
     }
   }
 }
+
+/**
+ * How many session-scoped commands may wait on one session's key. The wait is one grant fetch, so
+ * this is a ceiling on a burst rather than a queue depth. Kept in step with `relay_transport.rs`'s
+ * `MAX_HELD_FRAMES`.
+ */
+const MAX_AWAITING_KEY = 256;
 
 /** A grant's scope as the push/fetch ordering keys it: the scope, and the session for a session key. */
 function scopeOf(grant: KeyGrant): string {

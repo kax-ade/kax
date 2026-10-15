@@ -397,6 +397,95 @@ describe("RelayTransportClient", () => {
     expect(uplink.frames).toHaveLength(0);
   });
 
+  /**
+   * Issue #994 §3 (from #798): the grant for a session was published after this client fetched
+   * grants, and its push reached nobody because the client had not joined its user room yet. The
+   * first command for that session used to be dropped, and only the next one worked. It is held,
+   * and goes out - in order, with what followed it - once the re-fetch it provoked finds the key.
+   */
+  describe("a session command sent before its key arrives", () => {
+    const input = (sessionId: string, text: string): ClientCommandMsg => ({
+      type: "session.input", sessionId, text, userId: "u-1", clientMsgId: `u-1-${text}`, mentions: [], queueWhenBusy: false,
+    });
+    const textsUnder = (key: string): string[] => uplink.frames.flatMap((raw) => {
+      const frame = raw as { nonce: string; ciphertext: string };
+      const plain = secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, key);
+      return plain === null ? [] : [(JSON.parse(plain) as { text: string }).text];
+    });
+    /** The next `/keys` answers from `grants` as they are *now*, and only once released. */
+    const stallNextKeys = (): (() => void) => {
+      let release: (() => void) | undefined;
+      const stalled = new Promise<void>((resolve) => { release = resolve; });
+      const snapshot = [...grants];
+      const baseline = fetchImpl.getMockImplementation()!;
+      fetchImpl.mockImplementationOnce(async (url: string) => {
+        if (!url.endsWith(`/machines/${MACHINE_ID}/keys`)) return baseline(url);
+        keysFetches += 1;
+        await stalled;
+        return { ok: true, status: 200, json: async () => snapshot };
+      });
+      return () => release!();
+    };
+
+    it("is held until the re-fetch finds the key, then sent in order", async () => {
+      await client.connect();
+      const lateKey = generateSymmetricKey();
+      grants = [...grants, grantFor("session", lateKey, "s-2")]; // stored, never pushed
+
+      expect(client.send(input("s-2", "first"))).toBe(true);
+      expect(client.send(input("s-2", "second"))).toBe(true);
+
+      await vi.waitFor(() => expect(uplink.frames).toHaveLength(2));
+      expect(textsUnder(lateKey)).toEqual(["first", "second"]);
+    });
+
+    it("is dropped, and said so, once a fetch that began after it finds no key", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await client.connect();
+        client.send(input("s-nowhere", "lost"));
+        await vi.waitFor(() => expect(errors.mock.calls.flat().join(" "))
+          .toContain("dropped 1 command(s) for machine=m-1 session=s-nowhere"));
+        expect(uplink.frames).toHaveLength(0);
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
+    it("is released by a pushed grant without waiting for the fetch", async () => {
+      await client.connect();
+      const release = stallNextKeys();
+      const fetchesBefore = keysFetches;
+      client.send(input("s-3", "waiting"));
+      await vi.waitFor(() => expect(keysFetches).toBe(fetchesBefore + 1));
+
+      const lateKey = generateSymmetricKey();
+      serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: grantFor("session", lateKey, "s-3") });
+      await vi.waitFor(() => expect(textsUnder(lateKey)).toEqual(["waiting"]));
+
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(uplink.frames).toHaveLength(1);
+    });
+
+    it("is not dropped by a fetch that began before it was held", async () => {
+      await client.connect();
+      const release = stallNextKeys();
+      const fetchesBefore = keysFetches;
+      // An inbound frame for a session with no key starts the fetch that stalls.
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-unknown", ...secretboxSeal("{}", generateSymmetricKey()) });
+      await vi.waitFor(() => expect(keysFetches).toBe(fetchesBefore + 1));
+
+      const lateKey = generateSymmetricKey();
+      grants = [...grants, grantFor("session", lateKey, "s-4")];
+      client.send(input("s-4", "after the fetch began"));
+      release();
+
+      await vi.waitFor(() => expect(textsUnder(lateKey)).toEqual(["after the fetch began"]));
+      expect(keysFetches).toBeGreaterThanOrEqual(fetchesBefore + 2);
+    });
+  });
+
   it("re-fetches grants once when a frame arrives for an unknown session key", async () => {
     await client.connect();
     const lateKey = generateSymmetricKey();
