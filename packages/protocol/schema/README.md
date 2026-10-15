@@ -217,9 +217,12 @@ Fourteen test files, each guarding one class of silent loss.
   `expect.rejectedBy` (see "What the corpus is for"): zod *and* the artifact must admit every
   input the corpus says another language refuses, or the divergence is not one.
 - **`go/conformance_test.go`** — the portability claim: a validator in a language that has
-  never seen the zod source compiles all 579 `$defs` and reproduces 68 of the 89 verdicts from
-  the artifact alone. The other 21 are transform-dependent (gap 1, 15 of them) or
-  `.catch()`-dependent (gap 7, 6 of them) and are skipped, counted, and logged. The `.catch()`
+  never seen the zod source compiles all 579 `$defs` and reproduces 83 of the 89 verdicts. 68
+  come from the artifact alone; the other 15 are gap 1's, and run through a hand-port of the
+  `stateFromLegacyClass` migration **before** validation, then through a strip and the
+  artifact's `default`s, so their asserted `output`/`absent` are checked and not only their
+  verdict. The remaining 6 are `.catch()`-dependent (gap 7) and are skipped, counted, and
+  logged. The `.catch()`
   skip is keyed by *vector*, not by schema: three of the nine `path-style.json` cases — a known
   style, and an unknown `startedBy` in the same struct — are decided by the artifact alone and
   are executed here, because skipping a whole file because part of it diverges overstates what
@@ -261,9 +264,13 @@ a second implementation that passes the artifact and is still wrong.
    concludes no transform is needed then reports `dead` for a live human-started session.
    Covered by `vectors/session-state.json`, whose 15 vectors assert the derived `state` and
    the absent `class`; `vectors.test.ts` asserts the divergence itself, so if either artifact
-   ever agrees with zod here the corpus's reason to exist is gone and the test says so. Note
-   that these are exactly the 15 vectors the Go runner **skips**, so today no Go code checks
-   this — the vectors describe the obligation, they do not yet verify a Go implementation of it.
+   ever agrees with zod here the corpus's reason to exist is gone and the test says so. Both
+   second-language runners port the migration and run all 15: Rust in
+   `crates/cadre-protocol/src/legacy.rs`, Go in `go/conformance_test.go`
+   (`migrateLegacyClass`, #1000). The Go runner checks each vector's `output.state` and
+   `absent: ["class"]`, not just its verdict, because the verdict cannot tell the two orders
+   apart — measured: with the migration deleted, all 15 still return the corpus verdict, and
+   only the `output.state` assertions on the three running rows go red.
 
    **"Drops `class`" is two mechanisms, not one, and only one of them is the preprocess.**
    The pipeline is preprocess **then** zod's ordinary object strip. For 3 of the 15 vectors —
@@ -475,6 +482,5 @@ tolerated-but-not-stripped keys travel back out across a trust boundary a TypeSc
 have closed.
 
 So the artifact is **not yet a substitute for zod**. What closes the remainder is the
-conformance corpus, and it closes it only for the 20 schemas and 89 cases that exist — with 21
-of those 89 not yet executed by any Go code, all of them the gap 1 and gap 7 vectors that predate
-this section.
+conformance corpus, and it closes it only for the 20 schemas and 89 cases that exist — with 6
+of those 89 not yet executed by any Go code, all of them the gap 7 `.catch()` vectors.
