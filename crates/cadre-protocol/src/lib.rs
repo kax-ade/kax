@@ -19,7 +19,7 @@
 //! transform, a table of vendor CLI flags, nor a mapping onto a *foreign* protocol is a shape.
 //!
 //! [`legacy`] is where this crate goes further than the Go runner. `stateFromLegacyClass`
-//! (`packages/protocol/src/events.ts:209`) is a `z.preprocess` transform that no JSON Schema
+//! (`packages/protocol/src/events.ts:219`) is a `z.preprocess` transform that no JSON Schema
 //! construct can express; Go therefore skips the 15 corpus vectors whose verdict depends on it.
 //! Here it is hand-ported and those 15 vectors are executed rather than skipped.
 //!

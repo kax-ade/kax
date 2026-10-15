@@ -82,7 +82,7 @@ drops it. `tests/conformance.rs` measures that on the one schema whose vectors a
 
 ## The two `z.preprocess` sites: validated, not skipped
 
-`stateFromLegacyClass` (`events.ts:209`) maps a pre-`state` peer's legacy `class` onto `state`.
+`stateFromLegacyClass` (`events.ts:219`) maps a pre-`state` peer's legacy `class` onto `state`.
 No JSON Schema construct expresses it, so the Go runner **skips** the 15 corpus vectors whose
 verdict depends on it, counts the skip and logs it. This crate hand-ports the transform
 (`src/legacy.rs`) and runs all 35 vectors: migrate, then validate, then deserialise — the order
@@ -100,7 +100,7 @@ Two things that only a runner with the transform can measure, and both are asser
   migration actually fires that is the transform's doing; for the 3 that carry an explicit
   `state` the transform declines and it is strip's — see finding 1.
 
-`RegistrySession` (`relay.ts:69`) is the second site. It has no vectors yet, so its transform is
+`RegistrySession` (`relay.ts:127`) is the second site. It has no vectors yet, so its transform is
 ported and unit-tested but not corpus-verified — and it is named in `TRANSFORM_DEPENDENT` so that
 adding vectors cannot silently route them down the direct path.
 
