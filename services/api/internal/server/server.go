@@ -15,6 +15,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -204,14 +205,15 @@ const DefaultJWKSMaxAge = 300 * time.Second
 // The limiter is the only middleware, and it is unconditional -- see the wrap at the end of this
 // function. There is still no request-body logging and no CORS: nothing here reads an Origin, and
 // a body on these routes is a credential or a sealed blob.
-func New(config Config) http.Handler {
+func New(config Config) (http.Handler, error) {
 	if config.Signer == nil {
-		// A programming error, not a configuration one, so it is a panic at wire-up rather
-		// than an error to thread through. The alternative is worse than it looks: without
-		// this, a `Config{}` literal missing the field builds a handler that starts, logs a
-		// healthy line, answers /health 200, and then nil-derefs on the relay's *first* key
-		// fetch - i.e. the service appears up and every token in the fleet stops verifying.
-		panic("server.New: Config.Signer is required")
+		// Refused at wire-up, and returned rather than panicked so the binary reports it
+		// through the same startup-error path as every other configuration it cannot serve
+		// with. Refusing is the part that matters: without this check, a `Config{}` literal
+		// missing the field builds a handler that starts, logs a healthy line, answers
+		// /health 200, and then nil-derefs on the relay's *first* key fetch - i.e. the service
+		// appears up and every token in the fleet stops verifying.
+		return nil, errors.New("server.New: Config.Signer is required")
 	}
 	maxAge := config.JWKSMaxAge
 	if maxAge <= 0 {
@@ -278,7 +280,7 @@ func New(config Config) http.Handler {
 		Trust:           config.RateLimit.Trust,
 		Shared:          config.RateLimit.Shared,
 		Now:             config.RateLimit.Now,
-	}).Wrap(observe.Routes(mux))
+	}).Wrap(observe.Routes(mux)), nil
 }
 
 // onlyGET answers anything but GET/HEAD with 405. Both routes are reads; a POST that
