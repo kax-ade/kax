@@ -369,21 +369,21 @@ crates.io archive on its `Source` line; the licence it is distributed under foll
 Apache-2.0 and similar) are not inventoried here, although their licences also ask for their
 notices to accompany binary copies. That predates this section and is tracked in #738.
 
-### cssparser 0.36.0
+### cssparser 0.37.0
 
 - **Licence:** MPL-2.0 (admitted by name in `crates/deny.toml`)
 - **Dependency of:** the desktop app binary (the Tauri shell), pinned in `packages/client/src-tauri/Cargo.lock`
 - **Modified:** not patched in this repository (no `[patch]`; the lockfile resolves it from crates.io)
-- **Source (this exact version):** https://static.crates.io/crates/cssparser/cssparser-0.36.0.crate
-- **Upstream:** https://crates.io/crates/cssparser/0.36.0
+- **Source (this exact version):** https://static.crates.io/crates/cssparser/cssparser-0.37.0.crate
+- **Upstream:** https://crates.io/crates/cssparser/0.37.0
 
-### cssparser-macros 0.6.1
+### cssparser-macros 0.7.1
 
 - **Licence:** MPL-2.0 (admitted by name in `crates/deny.toml`)
 - **Dependency of:** the desktop app binary (the Tauri shell), pinned in `packages/client/src-tauri/Cargo.lock`
 - **Modified:** not patched in this repository (no `[patch]`; the lockfile resolves it from crates.io)
-- **Source (this exact version):** https://static.crates.io/crates/cssparser-macros/cssparser-macros-0.6.1.crate
-- **Upstream:** https://crates.io/crates/cssparser-macros/0.6.1
+- **Source (this exact version):** https://static.crates.io/crates/cssparser-macros/cssparser-macros-0.7.1.crate
+- **Upstream:** https://crates.io/crates/cssparser-macros/0.7.1
 
 ### dtoa-short 0.3.5
 
@@ -401,13 +401,13 @@ notices to accompany binary copies. That predates this section and is tracked in
 - **Source (this exact version):** https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate
 - **Upstream:** https://crates.io/crates/option-ext/0.2.0
 
-### selectors 0.36.1
+### selectors 0.38.0
 
 - **Licence:** MPL-2.0 (admitted by name in `crates/deny.toml`)
 - **Dependency of:** the desktop app binary (the Tauri shell), pinned in `packages/client/src-tauri/Cargo.lock`
 - **Modified:** not patched in this repository (no `[patch]`; the lockfile resolves it from crates.io)
-- **Source (this exact version):** https://static.crates.io/crates/selectors/selectors-0.36.1.crate
-- **Upstream:** https://crates.io/crates/selectors/0.36.1
+- **Source (this exact version):** https://static.crates.io/crates/selectors/selectors-0.38.0.crate
+- **Upstream:** https://crates.io/crates/selectors/0.38.0
 
 ### MPL-2.0 licence text
 
