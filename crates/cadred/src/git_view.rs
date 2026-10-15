@@ -2269,14 +2269,20 @@ fn parse_gh_prs(stdout: &str) -> Result<Vec<VcsRemoteResultPrsItem>, String> {
 ///
 /// The client parses `vcs.remote.result` with that schema, and turns these strings into links: a
 /// `javascript:` or `file:` value must not reach it, and one that did would fail the whole reply
-/// there. So the check is made here too, per row, with the schema's own rule (`http(s)://`, at
-/// most 2,048 characters, and a parsable URL — which `gh`'s page URLs always are).
+/// there. So the check is made here too, per row, with the schema's own three rules, each measured
+/// the way zod measures it:
+///
+/// - **a URL** by the WHATWG parser, which is what `new URL()` behind `z.string().url()` is — a
+///   hand-rolled check let `https://[invalid` and an out-of-range port through;
+/// - **`http://` or `https://`** as a literal prefix of the *raw* string, because the regex reads
+///   the raw string, not the parsed one (`HTTPS://x` parses as `https` and still fails the regex);
+/// - **at most 2,048** UTF-16 code units, JavaScript's string length, not `char`s: an emoji is one
+///   `char` and two units, and counting `char`s let a 2,050-unit string through.
+///
+/// `gh`'s page URLs pass all three; anything else is dropped rather than risk the whole reply.
 fn web_url(raw: &str) -> Option<String> {
-    let scheme_ok = raw.starts_with("https://") || raw.starts_with("http://");
-    let host_ok = raw
-        .split_once("://")
-        .is_some_and(|(_, rest)| !rest.is_empty() && !rest.starts_with('/'));
-    (scheme_ok && host_ok && raw.chars().count() <= 2048 && !raw.contains(char::is_whitespace))
+    let prefixed = raw.starts_with("https://") || raw.starts_with("http://");
+    (prefixed && raw.encode_utf16().count() <= 2048 && url::Url::parse(raw).is_ok())
         .then(|| raw.to_owned())
 }
 
@@ -4032,7 +4038,7 @@ mod tests {
             r#"[{"number":1,"title":"A","url":"https://github.com/o/r/pull/1","headRefName":"a"},
                 {"number":2,"title":"B","url":"javascript:alert(1)","headRefName":"b"},
                 {"number":3,"title":"C","url":"file:///etc/passwd","headRefName":"c"},
-                {"number":4,"title":"D","url":"https:///no-host","headRefName":"d"}]"#,
+                {"number":4,"title":"D","url":"https://[invalid","headRefName":"d"}]"#,
         )
         .expect("a list");
         assert_eq!(
@@ -4048,8 +4054,27 @@ mod tests {
             "n7":{"__typename":"Issue","number":7,"title":"t","url":"https://github.com/o/r/issues/7"}}}}"#;
         assert_eq!(parse_gh_issues(fine, &[7]).expect("an issue").len(), 1);
 
-        assert!(web_url(&format!("https://h/{}", "a".repeat(2048))).is_none());
+        // Each of zod's three rules, at the edge where a hand-rolled check disagreed with it.
         assert!(web_url("http://example.com/x").is_some());
+        assert!(
+            web_url("https://[invalid").is_none(),
+            "not a URL to new URL()"
+        );
+        assert!(
+            web_url("https://example.com:65536/").is_none(),
+            "a port out of range"
+        );
+        assert!(
+            web_url("HTTPS://example.com/").is_none(),
+            "the regex reads the raw string"
+        );
+        // 2,048 UTF-16 units is the limit, counted the way JavaScript does: an emoji is two.
+        let at_limit = format!("https://h/{}", "a".repeat(2048 - "https://h/".len()));
+        assert!(web_url(&at_limit).is_some());
+        assert!(web_url(&format!("{at_limit}a")).is_none());
+        let emoji = format!("https://h/{}", "😀".repeat(1020));
+        assert_eq!(emoji.chars().count(), 1030);
+        assert!(web_url(&emoji).is_none(), "2,050 UTF-16 units");
     }
 
     /// A history that filled the window is not known to have ended, and one that came back short
