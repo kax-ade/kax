@@ -174,7 +174,7 @@ func newAvatarHarness(t *testing.T, name string, writesUnconfigured bool) *avata
 	if !writesUnconfigured {
 		accountWrites = accounts.NewWriter(database.Writer)
 	}
-	handler := New(Config{
+	handler := mustNew(t, Config{
 		Signer: signer,
 		// Turned up for accountHarness's reason: every request arrives from httptest's single
 		// 192.0.2.1, and these tables would otherwise be asserting the limiter.

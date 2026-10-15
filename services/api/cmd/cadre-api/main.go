@@ -346,7 +346,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	orgEvents := orgsink.New(orgCarrier)
 	defer func() { _ = orgCarrier.Close() }()
 
-	apiHandler := server.New(server.Config{
+	apiHandler, err := server.New(server.Config{
 		Signer: signer,
 		// The probe is the pool's own cheapest round trip. It is bounded and cached inside
 		// the reporter, so this route cannot be turned into a database amplifier by an
@@ -448,6 +448,9 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			Shared:     rateLimitStore,
 		},
 	})
+	if err != nil {
+		return err
+	}
 	// The observability chain, outermost: request id, access line, request metrics and the
 	// `requestId` in error bodies -- in front of the rate limiter, so a 429 is logged and counted.
 	// `/health` and `/ready` log at debug: a healthcheck every few seconds would bury the rest.
