@@ -168,9 +168,11 @@ In this order. Each step depends on the one before it.
    Check the port is free first (`lsof -nP -iTCP:7979 -sTCP:LISTEN`), because other sessions'
    test daemons use 7979 too.
 
-   **Stop the smoke daemon by its pid, not with `cadre stop --state-dir`.** `stop` finds the
-   daemon by port, and defaults to 7878 whatever `--state-dir` says. For 0.2.17 that stopped
-   another session's daemon, and it had to be restarted by hand.
+   **Stop the smoke daemon by its pid when the `cadre` under test predates #994's fix.** Before it,
+   `stop --state-dir` found the daemon by port and defaulted to 7878 whatever `--state-dir` said;
+   for 0.2.17 that stopped another session's daemon, and it had to be restarted by hand. A `cadre`
+   with the fix stops the daemon the state directory's `daemon.lock` records, on the port it
+   records, and stops nothing when that daemon is not running.
 
 ### Cut
 
