@@ -276,30 +276,42 @@ test.describe("round nav jumps", () => {
   test("tracks the revealed rounds as the reader scrolls through them", async ({ page }) => {
     await gotoScenario(page, "session-rounds-windowed");
     await page.waitForTimeout(800);
+    // The rounds the window is holding back before the press: the ones the reveal will mount.
+    const heldBack = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-round-dot]")]
+        .map((dot) => dot.getAttribute("data-round-dot")!)
+        .filter((key) => document.querySelector(`[data-round="${CSS.escape(key)}"]`) === null));
     const firstKey = await dots(page).first().getAttribute("data-round-dot");
-    await expect(page.locator(`[data-round="${firstKey}"]`)).toHaveCount(0);
+    expect(heldBack).toContain(firstKey);
     await dots(page).first().click();
     await expect(page.locator(`[data-round="${firstKey}"]`)).toHaveCount(1);
     await settled(page);
 
+    /** One read of the claim: a single marker, and whether the round it names is in the pane. */
+    const marked = () => page.evaluate(() => {
+      const active = [...document.querySelectorAll("[data-round-dot-active]")];
+      const key = active.length === 1 ? active[0].getAttribute("data-round-dot") : null;
+      const round = key === null ? null : document.querySelector(`[data-round="${CSS.escape(key)}"]`);
+      const view = document.querySelector("[data-transcript-viewport]")!.getBoundingClientRect();
+      const box = round?.getBoundingClientRect();
+      return { count: active.length, key, inPane: box !== undefined && box.bottom > view.top && box.top < view.bottom };
+    });
+
     await viewport(page).hover();
     const seen = new Set<string>();
-    for (let step = 0; step < 3; step += 1) {
+    for (let step = 0; step < 4; step += 1) {
       await page.mouse.wheel(0, 900);
-      await page.waitForTimeout(400);
-      const active = page.locator("[data-round-dot-active]");
-      await expect(active).toHaveCount(1);
-      const key = (await active.getAttribute("data-round-dot"))!;
-      seen.add(key);
-      const inPane = await page.locator(`[data-round="${key}"]`).evaluate((el) => {
-        const view = document.querySelector("[data-transcript-viewport]")!.getBoundingClientRect();
-        const box = el.getBoundingClientRect();
-        return box.bottom > view.top && box.top < view.bottom;
-      });
-      expect(inPane, `the marked round ${key} is on screen after wheel step ${step + 1}`).toBe(true);
+      // Polled rather than read once after a fixed wait: the previous marker already satisfies a
+      // count of one, so a single read can race the spy's update under load.
+      await expect
+        .poll(async () => { const now = await marked(); return now.count === 1 && now.inPane; }, { timeout: 5_000 })
+        .toBe(true);
+      seen.add((await marked()).key!);
     }
-    // The marker moved with the reader rather than sticking to the round that was pressed.
-    expect([...seen].some((key) => key !== firstKey)).toBe(true);
+    // The marker followed the reader through the *revealed* rounds — at least two of them — rather
+    // than sticking to the pressed one or naming something the window had all along.
+    const revealedSeen = [...seen].filter((key) => heldBack.includes(key));
+    expect(revealedSeen.length, `markers seen: ${[...seen].join(", ")}`).toBeGreaterThanOrEqual(2);
   });
 
   /**
