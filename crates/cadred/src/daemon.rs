@@ -366,10 +366,20 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // Built before the registry and the plugins both, because it joins them: the plugins decide
     // which providers are turned off and the registry's adapters refuse to run those.
     let provider_gate = Arc::new(crate::provider_gate::ProviderGate::new());
+    // Plugin tools for agents (spec 2026-10-16), likewise built before both: the adapters give a
+    // session its `cadre` server, and the plugins are what the server calls. Its endpoint is bound
+    // here; a daemon that cannot bind it runs without plugin tools rather than not at all.
+    let agent_tools = Arc::new(crate::agent_tools::AgentTools::new(
+        stamped_machine_id.clone(),
+    ));
+    if let Err(err) = agent_tools.start().await {
+        eprintln!("cadred: plugin tools for agents are unavailable: {err}");
+    }
     let registry = Arc::new(create_adapter_registry_with(
         Some(Arc::clone(&providers)),
         Some(Arc::clone(&node_runtime)),
         Some(Arc::clone(&provider_gate)),
+        Some(Arc::clone(&agent_tools)),
     ));
     let projects = Arc::new(ProjectManager::new(ProjectManagerDeps {
         vcs: Arc::new(create_vcs_registry()),
@@ -566,6 +576,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             .with_node_runtime(Arc::clone(&node_runtime))
             .with_provider_gate(Arc::clone(&provider_gate)),
     );
+    agent_tools.set_plugins(&plugins_shared);
     let asset_studio = crate::asset_studio::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),

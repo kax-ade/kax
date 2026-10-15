@@ -6382,6 +6382,45 @@
         "completed"
       ]
     },
+    "PluginAgentTool": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "access": {
+          "$ref": "#/$defs/PluginServiceAccess"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "name",
+        "method",
+        "access",
+        "description",
+        "inputSchema"
+      ],
+      "additionalProperties": false
+    },
     "PluginAssetPath": {
       "type": "string",
       "pattern": "^(?:frame\\/[A-Za-z0-9._-]+\\.html|icon\\.png|icon\\.svg)$"
@@ -6885,6 +6924,13 @@
           "items": {
             "$ref": "#/$defs/PluginServiceMethod"
           }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginAgentTool"
+          },
+          "maxItems": 32
         }
       },
       "required": [

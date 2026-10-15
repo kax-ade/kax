@@ -563,6 +563,8 @@ fn arm_enum_sites(kind: &str) -> Option<&'static [EnumSite]> {
             SCOPE_MAX,
             (&["runtime"], &["node", "daemon"], "node"),
             (&["methods", "*", "access"], &["read", "write"], "read"),
+            // `write`: a tool whose access this build cannot read asks before it runs.
+            (&["tools", "*", "access"], &["read", "write"], "write"),
         ],
         "panelSection" => &[
             (&["panel"], &["summary"], "summary"),

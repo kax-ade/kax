@@ -140,6 +140,13 @@ export class Session {
   #turns = new TurnQueue();
   #pending = new Map();
   #nextRequestId = 1;
+  /**
+   * `mcp__<server>__` for the one MCP server whose tool calls CADRE's daemon gates itself, raising
+   * its own approval for every call that changes something. Its tools are allowed here without a
+   * second question; every other tool, including another server's, still asks. `undefined` when the
+   * daemon gave this session no such server.
+   */
+  #daemonToolPrefix = undefined;
   #closed = false;
   #started;
   /** The options the last `start` passed to the SDK. Read by tests; never by the host. */
@@ -181,8 +188,19 @@ export class Session {
     settings,
     mcpServers,
     extraArgs,
+    daemonToolServer,
   }) {
     if (this.#closed) throw new Error("this session has already closed");
+    /*
+      Only when the prefix is unambiguous. A tool is `mcp__<server>__<tool>`, so a server named
+      `cadre__x` has tools that also start `mcp__cadre__` -- and those the daemon never gated. With
+      such a server present, nothing is auto-allowed: asking twice beats letting one through unasked.
+    */
+    const ambiguous = typeof daemonToolServer === "string"
+      && Object.keys(mcpServers ?? {}).some((name) => name !== daemonToolServer && name.startsWith(`${daemonToolServer}__`));
+    this.#daemonToolPrefix = typeof daemonToolServer === "string" && daemonToolServer !== "" && !ambiguous
+      ? `mcp__${daemonToolServer}__`
+      : undefined;
     if (executable === undefined || executable === "") {
       throw new Error("no claude executable was supplied; the host never searches for one");
     }
@@ -292,6 +310,11 @@ export class Session {
    * exactly what bridges over a pipe.
    */
   #onPermission(toolName, input, options) {
+    // The daemon's own tools: already gated by the daemon, which asks before any call that changes
+    // something. Asking here too would put two prompts in front of one call.
+    if (this.#daemonToolPrefix !== undefined && typeof toolName === "string" && toolName.startsWith(this.#daemonToolPrefix)) {
+      return Promise.resolve({ behavior: "allow", updatedInput: input });
+    }
     const id = `perm-${this.#nextRequestId++}`;
     return new Promise((resolve) => {
       /*

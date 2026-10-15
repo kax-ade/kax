@@ -843,6 +843,9 @@ impl PromptEnhancer {
                 mcp_servers: BTreeMap::new(),
                 cols: None,
                 rows: None,
+                // No session, so no plugin tools: an enhancement is one internal turn.
+                session_id: None,
+                owner_local: false,
             })
             .await
             .map_err(|e| failed(e.to_string()))?;

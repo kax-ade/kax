@@ -432,6 +432,14 @@ impl crate::plugins::ServicePlugin for Router {
     fn refuse(&self, ctx: &dyn ReplyContext, call: &PluginCall, message: &str) {
         crate::asset_studio::router::reply_unroutable(ctx, call, message);
     }
+
+    /// Only the four that report: everything else starts, steers or stops a run.
+    fn writes(&self, method: &str) -> Option<bool> {
+        METHODS.contains(&method).then_some(!matches!(
+            method,
+            "status" | "project.list" | "scene.list" | "directory.resolve"
+        ))
+    }
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> StudioResult<&'a str> {

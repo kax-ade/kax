@@ -717,6 +717,17 @@ pub trait ServicePlugin: Send + Sync {
     /// The `plugin.error` a call gets when it is not routed at all -- the plugin is off, or the call
     /// named another machine. Per plugin because each router builds its own envelope.
     fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str);
+
+    /// Whether `method` changes something, by this router's own classification -- `Some(false)`
+    /// only for a method it knows is a read.
+    ///
+    /// What decides whether an agent's tool call asks a person first (`crate::agent_tools`): a
+    /// manifest's word that a tool only reads is not trusted for a method the router itself calls a
+    /// write, so a package cannot label a write `read` to skip the approval. `None` -- a router that
+    /// has not classified its methods -- asks.
+    fn writes(&self, _method: &str) -> Option<bool> {
+        None
+    }
 }
 
 impl ServicePlugin for crate::asset_studio::Router {
@@ -741,6 +752,13 @@ impl ServicePlugin for crate::asset_studio::Router {
     fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str) {
         crate::asset_studio::router::reply_unroutable(ctx, call, message);
     }
+
+    /// The router's own write list (`access_of`), for a method it routes at all.
+    fn writes(&self, method: &str) -> Option<bool> {
+        crate::asset_studio::router::METHODS
+            .contains(&method)
+            .then(|| crate::asset_studio::router::access_of(method) == cadre_fs::FsAccess::Write)
+    }
 }
 
 impl ServicePlugin for node_service::Router {
@@ -764,6 +782,15 @@ impl ServicePlugin for node_service::Router {
 
     fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str) {
         crate::asset_studio::router::reply_unroutable(ctx, call, message);
+    }
+
+    /// The manifest's own method list, which is what this router admits and authorizes by.
+    fn writes(&self, method: &str) -> Option<bool> {
+        self.spec()
+            .methods
+            .iter()
+            .find(|candidate| candidate.name == method)
+            .map(|candidate| candidate.write)
     }
 }
 

@@ -354,6 +354,37 @@ export type PluginServiceMethodMsg = z.infer<typeof PluginServiceMethod>;
  * `entry` and `methods` are required when `runtime` is `node` or absent. That rule is not in this
  * schema: see `validatePluginManifest`.
  */
+/**
+ * One of this service's methods, offered to an agent as a tool (spec 2026-10-16 "Plugin tools for
+ * agents").
+ *
+ * The daemon serves a session's tools over one MCP server named `cadre`, so the agent sees this tool
+ * as `<plugin id>__<name>` with `.` and `-` turned into `_`. The tool's arguments are passed to
+ * `method` **as its params, unchanged**: a tool describes a method for a model, it is not a second
+ * API.
+ *
+ * `access` is what the daemon asks about: a `write` tool raises an ordinary approval in the session
+ * before it runs, and a `read` tool runs without asking. A `node` service's tool must match the
+ * access its method declares (see {@link validatePluginManifest}). A `daemon` service lists no
+ * methods, so the tool states it, and the router still enforces its own.
+ */
+export const PluginAgentTool = z.object({
+  /**
+   * `snake_case`, at most 32 characters, unique within the package. Short enough that
+   * `mcp__cadre__<plugin>__<name>` always fits the 64 characters a model's tool name may have.
+   */
+  name: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
+  method: z.string().min(1).max(128),
+  access: PluginServiceAccess,
+  /** A short label for people: the approval prompt and the tool list. */
+  title: z.string().min(1).max(120).optional(),
+  /** What the tool does and when to use it, written for the model. */
+  description: z.string().min(1).max(2000),
+  /** A JSON Schema object for the arguments: `{ "type": "object", ... }`. */
+  inputSchema: z.record(z.unknown()),
+});
+export type PluginAgentToolMsg = z.infer<typeof PluginAgentTool>;
+
 export const PluginContributionService = z.object({
   kind: z.literal("service"),
   id: PluginContributionId,
@@ -363,6 +394,12 @@ export const PluginContributionService = z.object({
   runtime: PluginServiceRuntime.optional(),
   entry: PluginServiceEntry.optional(),
   methods: z.array(PluginServiceMethod).optional(),
+  /**
+   * Methods offered to agents as tools. Optional on an existing kind rather than a kind of its own,
+   * deliberately: an older daemon or client drops a field it does not know but refuses a manifest
+   * with a kind it does not know, so a plugin that adds tools still loads, without them, there.
+   */
+  tools: z.array(PluginAgentTool).max(32).optional(),
 });
 export type PluginContributionServiceMsg = z.infer<typeof PluginContributionService>;
 
@@ -527,6 +564,7 @@ export type PluginManifestMsg = z.infer<typeof PluginManifest>;
  */
 export const validatePluginManifest = (manifest: PluginManifestMsg): string[] => {
   const problems: string[] = agentProviderProblems(manifest);
+  problems.push(...agentToolProblems(manifest));
   manifest.contributions.forEach((contribution, index) => {
     if (contribution.kind !== "service" || (contribution.runtime ?? "node") !== "node") return;
     const where = `contributions[${index}] (${contribution.id})`;
@@ -535,6 +573,33 @@ export const validatePluginManifest = (manifest: PluginManifestMsg): string[] =>
     }
     if (contribution.methods === undefined) {
       problems.push(`${where}: a node service must list the methods the router may admit`);
+    }
+  });
+  return problems;
+};
+
+/**
+ * The agent-tool rules {@link validatePluginManifest} applies, in the words the daemon's loader
+ * (`check_agent_tools` in `packages.rs`) uses: names unique in the package, an input schema that is
+ * a JSON Schema object, and -- for a `node` service, whose methods are declared -- a method that
+ * exists with the access the tool claims.
+ */
+const agentToolProblems = (manifest: PluginManifestMsg): string[] => {
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  manifest.contributions.forEach((contribution, index) => {
+    if (contribution.kind !== "service" || contribution.tools === undefined) return;
+    const declared = (contribution.runtime ?? "node") === "node" ? contribution.methods ?? [] : undefined;
+    for (const tool of contribution.tools) {
+      const where = `contributions[${index}] (${contribution.id}) tool ${tool.name}`;
+      if (seen.has(tool.name)) problems.push(`${where}: a tool name is used twice in this package`);
+      seen.add(tool.name);
+      if (tool.inputSchema.type !== "object") problems.push(`${where}: inputSchema must be a JSON Schema with "type": "object"`);
+      if (declared !== undefined) {
+        const method = declared.find((candidate) => candidate.name === tool.method);
+        if (method === undefined) problems.push(`${where}: ${tool.method} is not a method of this service`);
+        else if (method.access !== tool.access) problems.push(`${where}: ${tool.method} is a ${method.access} method, not ${tool.access}`);
+      }
     }
   });
   return problems;

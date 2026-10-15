@@ -637,6 +637,9 @@ pub(crate) struct State {
     /// The flag is [`crate::ReplyContext::local`] of whoever set the mode, so an automatic answer
     /// in their name is labelled as a claimed one exactly as their own click would be (#893).
     pub permission_mode_by: HashMap<String, (Viewer, bool)>,
+    /// Sessions this machine's owner started over the local socket. A rebind relaunches the agent
+    /// with the same answer, so a session that had plugin tools keeps them (spec 2026-10-16).
+    pub started_locally: std::collections::HashSet<String>,
     pub escalations: HashMap<String, Escalation>,
     /// sessionId → its standing automation, and the timer arming its next loop fire.
     ///
@@ -852,6 +855,7 @@ impl State {
             pending_requests: HashMap::new(),
             asked_questions: HashMap::new(),
             permission_mode_by: HashMap::new(),
+            started_locally: std::collections::HashSet::new(),
             escalations: HashMap::new(),
             automation: HashMap::new(),
             connections: OrderedMap::default(),
