@@ -888,10 +888,13 @@ export function SessionPanel({
   const ownedByReader = ownerUserId !== undefined && userId !== undefined && ownerUserId === userId;
   const ownsUnattributed =
     session !== undefined && session.tracked !== true && (typedHere || ownedByReader);
+  // The roster's name for the owner, else one this relay has already told us (presence, a fetched
+  // workspace roster): a known name must not be dropped for "Unknown user".
+  const knownOwnerName = useSessionState((s) => (ownerUserId === undefined ? undefined : s.knownUsers.get(ownerUserId)?.name));
   const unattributedAuthor =
     ownerUserId === undefined || ownsUnattributed
       ? undefined
-      : { userId: ownerUserId, name: machine?.ownerName };
+      : { userId: ownerUserId, name: machine?.ownerName || knownOwnerName };
   const terminal = session === undefined
     ? { supported: true }
     : terminalAvailability(machine, session.vendor);

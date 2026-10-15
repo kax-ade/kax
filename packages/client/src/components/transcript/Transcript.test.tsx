@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { SessionEventMsg } from "@cadre/protocol";
 import {
   EMPTY_TAIL,
+  announcedSpeaker,
   ReadOnlyTranscript,
   TranscriptComposer,
   TranscriptRuntimeProvider,
@@ -833,7 +834,10 @@ describe("transcript rendering", () => {
       evt(0, "user_message", { text: "ship it" }),
       evt(1, "user_message", { text: "and this", userId: "someone-else", name: "Someone" }),
     ], { viewerUserId: "u-9", onlyHumanIsReader: true });
-    expect(screen.getAllByText("You").length).toBeGreaterThanOrEqual(1);
+    // Both turns, exactly: the attributed one too, which would otherwise read "Someone".
+    const headings = [...document.querySelectorAll("[data-turn-speaker]")].map((n) => n.textContent);
+    expect(headings).toEqual(["You", "You"]);
+    expect(screen.queryByText("Someone")).toBeNull();
     expect(screen.queryByText("Unknown user")).toBeNull();
     expect(screen.queryByText(/\bhuman\b/i)).toBeNull();
   });
@@ -1747,5 +1751,39 @@ describe("#893 notices and attribution", () => {
     ]);
     await waitFor(() => expect(container.textContent).toContain("File writes are disabled for this working directory"));
     expect(container.textContent).toContain("your home directory");
+  });
+});
+
+
+/**
+ * **The announcer says what the heading says.** It read the stored author on its own, so a local
+ * reader heard their install's name where the heading said "You", a mirrored turn lost its owner,
+ * and a turn with an empty name was announced as ": ship it".
+ */
+describe("announcedSpeaker", () => {
+  const t = ((key: string) => ({
+    "session.transcript.you": "You",
+    "session.transcript.unnamedSpeaker": "Unknown user",
+    "session.transcript.agentSpeaker": "Agent",
+  } as Record<string, string>)[key] ?? key) as unknown as Parameters<typeof announcedSpeaker>[2];
+  const user = (id: string, name: string) => `u\u0001${id}\u0001${name}`;
+
+  it("is You for every human turn in local mode", () => {
+    expect(announcedSpeaker(user("gui-abc123", "gui-abc123"), { onlyHumanIsReader: true }, t)).toBe("You");
+    expect(announcedSpeaker(user("", ""), { onlyHumanIsReader: true }, t)).toBe("You");
+  });
+
+  it("names the machine's owner for an unattributed turn over a relay", () => {
+    expect(announcedSpeaker(user("", ""), { unattributedAuthor: { userId: "u-g", name: "Grace" } }, t)).toBe("Grace");
+  });
+
+  it("says an unknown user, never an empty speaker or Human", () => {
+    const said = announcedSpeaker(user("", ""), {}, t);
+    expect(said).toBe("Unknown user");
+    expect(said).not.toMatch(/human/i);
+  });
+
+  it("is the agent for an agent turn", () => {
+    expect(announcedSpeaker("a", {}, t)).toBe("Agent");
   });
 });

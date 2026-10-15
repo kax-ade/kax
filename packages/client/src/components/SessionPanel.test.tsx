@@ -631,6 +631,19 @@ describe("SessionPanel", () => {
     expect(speakerOf("ship it")).toBe("Unknown user");
   });
 
+  /** A name the relay already sent (presence, a roster) heads the turn when the roster row has none. */
+  it("names the owner from known users when the roster row carries no name", () => {
+    const store = relaySessionStore();
+    store.getState().setMachines([
+      { machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
+      { machineId: "laptop", name: "Laptop", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z", ownerUserId: "u-grace" },
+    ]);
+    store.getState().rememberUsers([{ userId: "u-grace", name: "Grace" }]);
+    mirrorTurn(store, "laptop");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(speakerOf("ship it")).toBe("Grace");
+  });
+
   /**
    * **Local mode: every human turn is "You".** No relay means no other people, so a turn nobody
    * attributed - a mirror, or a chat CADRE has since taken over (tracked), whose earlier turns the
