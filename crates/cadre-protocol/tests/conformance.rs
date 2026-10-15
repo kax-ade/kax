@@ -20,7 +20,7 @@
 //! `cargo test` turns red. There is no `-count=1` equivalent to remember.
 //!
 //! **The transform-dependent vectors are executed here, not skipped.** `stateFromLegacyClass`
-//! (`src/events.ts:209`) is a `z.preprocess` transform no JSON Schema construct can express, so
+//! (`src/events.ts:219`) is a `z.preprocess` transform no JSON Schema construct can express, so
 //! a runner that only validates cannot decide its 15 vectors. This crate hand-ports the
 //! transform ([`cadre_protocol::legacy`]) and runs them: the input is migrated first, then
 //! validated, then deserialised — which is the order `schema/README.md` gap 1 spells out, and
@@ -51,8 +51,8 @@ use serde_json::Value;
 
 /// Schemas whose corpus verdict depends on the `stateFromLegacyClass` preprocess transform.
 ///
-/// The same two sites `conformance_test.go` lists — `SessionSummary` (`src/events.ts:226`) and
-/// `RegistrySession` (`src/relay.ts:69`) — and for the same reason: only the first has vectors
+/// The same two sites `conformance_test.go` lists — `SessionSummary` (`src/events.ts:278`) and
+/// `RegistrySession` (`src/relay.ts:127`) — and for the same reason: only the first has vectors
 /// today, and the second is named so that adding vectors for it cannot silently start asserting
 /// a verdict through the wrong path. Both this runner and Go's migrate them first. The
 /// classification is still by schema *name*, so a rename on both sides moves vectors across the
@@ -1050,7 +1050,7 @@ fn assert_same_set(what: &str, got: &[String], want: &[&str]) {
 /// migration the closed artifact accepts the row" — is false for three of the fifteen vectors,
 /// and finding out why is worth more than the assertion was. `schema/README.md` gap 1 describes
 /// the transform as mapping `class` onto `state` *and dropping `class`*, but the transform bails
-/// out early when `state` is already present (`events.ts:209`), so for a row carrying **both**
+/// out early when `state` is already present (`events.ts:232`), so for a row carrying **both**
 /// an explicit `state` and a legacy `class` it drops nothing at all. Those rows still satisfy
 /// `absent: ["class"]` in the corpus — because it is zod's ordinary *strip*, at the object parse
 /// after validation, that removes the key. So the pipeline that reconciles the two artifacts is

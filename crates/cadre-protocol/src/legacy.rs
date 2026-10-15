@@ -3,7 +3,7 @@
 //!
 //! # Why this is hand-written when everything else is generated
 //!
-//! `stateFromLegacyClass` (`packages/protocol/src/events.ts:209`) maps a pre-`state` peer's
+//! `stateFromLegacyClass` (`packages/protocol/src/events.ts:219`) maps a pre-`state` peer's
 //! legacy `class` field onto `state` and removes `class`. It runs *before* validation, and no
 //! JSON Schema keyword can express it — so it is absent from both artifacts, and the two are
 //! wrong about it in **opposite** directions: the codegen artifact rejects every legacy row
@@ -38,7 +38,7 @@ use serde_json::{Map, Value};
 
 use crate::generated::{RegistrySessionStatus, SessionState, SessionStatus};
 
-/// Map a pre-`state` daemon's `class` onto a state (`events.ts:209`, design §8).
+/// Map a pre-`state` daemon's `class` onto a state (`events.ts:219`, design §8).
 ///
 /// A legacy peer publishes no liveness of its own, so `status` — the only liveness it does
 /// report — stands in for "its process runs". The test is `status === "running"`, **not**
@@ -66,7 +66,7 @@ pub fn state_from_legacy_class(session_class: Option<&str>, running: bool) -> Se
     }
 }
 
-/// `SessionSummary`'s preprocess (`events.ts:226`), which reads `status` as a [`SessionStatus`].
+/// `SessionSummary`'s preprocess (`events.ts:278`), which reads `status` as a [`SessionStatus`].
 ///
 /// # Errors
 ///
@@ -86,7 +86,7 @@ pub fn migrate_session_summary(value: &Value) -> Cow<'_, Value> {
     })
 }
 
-/// `RegistrySession`'s preprocess (`relay.ts:69`), which reads `status` as a
+/// `RegistrySession`'s preprocess (`relay.ts:127`), which reads `status` as a
 /// [`RegistrySessionStatus`].
 ///
 /// A separate function rather than a shared one because the source has two separate closures
