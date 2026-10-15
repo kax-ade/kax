@@ -578,6 +578,11 @@ struct HostTransport {
     /// and this reads it back for `Transport::failure`.
     failure: Arc<std::sync::Mutex<Option<String>>>,
     killer: std::sync::Mutex<Option<tokio::process::Child>>,
+    /// The stdout reader, aborted by `close`. Ending the inbound stream must not depend on the
+    /// killed host's pipe reaching EOF: a descendant that inherited it would keep the reader - and
+    /// with it the JSON-RPC handlers and the session's event stream - alive, and a daemon stopping
+    /// that session would wait on it for ever.
+    reader: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl std::fmt::Debug for HostTransport {
@@ -635,7 +640,7 @@ impl HostTransport {
         });
 
         let read_failure = std::sync::Arc::clone(&failure);
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             let mut stdout = stdout;
             loop {
                 match cadre_plugin_ipc::read_frame(&mut stdout).await {
@@ -674,6 +679,7 @@ impl HostTransport {
             inbound: tokio::sync::Mutex::new(inbound_rx),
             failure,
             killer: std::sync::Mutex::new(Some(child)),
+            reader: std::sync::Mutex::new(Some(reader)),
         })
     }
 }
@@ -705,6 +711,16 @@ impl Transport for HostTransport {
             // `start_kill` rather than `kill().await`: `close` is called from a synchronous
             // teardown path, and a child that has already exited makes this a no-op.
             let _ = child.start_kill();
+        }
+        if let Some(reader) = self
+            .reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            // Frames already read are already queued and still delivered; only the wait for more
+            // ends. See `reader`.
+            reader.abort();
         }
     }
 }
@@ -839,6 +855,32 @@ mod tests {
           Raised by an independent review.
         */
         let _ = child.kill().await;
+    }
+
+    /// **`close` ends the inbound stream even while a descendant holds the host's stdout.**
+    ///
+    /// Killing the host only reaches EOF if nothing else has the pipe open. A child the host left
+    /// running in the background inherits it, the reader then waits for ever, and so does a daemon
+    /// stopping that session - its event stream is held open by the handlers this stream feeds.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn close_ends_the_stream_even_when_a_descendant_holds_stdout() {
+        let child = tokio::process::Command::new("sh")
+            .args(["-c", "sleep 30 & exec sleep 30"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("sh");
+        let transport = HostTransport::new(child).expect("a transport");
+        // Long enough for `sh` to have started the background child that inherits the pipe.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        transport.close();
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), transport.recv()).await;
+        assert!(
+            matches!(ended, Ok(None)),
+            "the inbound stream outlived close() because a descendant held the pipe"
+        );
     }
 
     /// **A write that fails says why.** The writer used to drop out of its loop silently, so
