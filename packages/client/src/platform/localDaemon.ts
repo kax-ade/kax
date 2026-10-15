@@ -186,7 +186,7 @@ export interface MachineAddInput {
 
 export interface LocalDaemon {
   /** Where the `cadre` binary was found, and the state dir both app and CLI agree on. */
-  paths(): Promise<{ nativeCli: string | null; stateDir: string; isDev: boolean }>;
+  paths(): Promise<{ nativeCli: string | null; stateDir: string; isDev: boolean; osUser?: string | null }>;
   status(port?: number): Promise<DaemonStatus>;
   start(port?: number): Promise<DaemonStatus>;
   stop(port?: number): Promise<DaemonStatus>;
