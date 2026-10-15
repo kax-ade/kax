@@ -65,10 +65,6 @@ const MAX_CHUNK_SEQ: i64 = 65_535;
 /// PTY's `DEFAULT_PTY_HIGH_WATER_BYTES`, at a size that suits bulk content instead of a screen.
 pub const DEFAULT_READ_HIGH_WATER_BYTES: u64 = 4 * MIB as u64;
 
-/// Resume a paused read once the outbox has drained to a quarter of the high-water mark.
-/// Hysteresis, as the PTY bridge does it, so a borderline consumer is not polled chunk-by-chunk.
-const READ_RESUME_FRACTION: u64 = 4;
-
 /// How often a paused read re-checks the outbox, and a queued read re-checks for a slot or a
 /// cancel. The PTY bridge's `PRESSURE_POLL_MS`, for the same reason: the outbox has no wake-up.
 const READ_POLL: Duration = Duration::from_millis(20);
@@ -417,47 +413,73 @@ impl FsManagerBuilder {
     }
 }
 
-/// One connection's reads: how many are streaming and how many are waiting for a slot.
-#[derive(Default)]
+/// One connection's reads.
+///
+/// The slots are a [`tokio::sync::Semaphore`] because it is **fair**: a released permit goes to
+/// the longest-waiting acquirer, so a read that is in line is not overtaken by every read that
+/// arrives after it — which, with the client's 10 s idle deadline, would time the queued one out
+/// while later ones complete. Its `acquire` is also cancel-safe: a dropped waiter leaves the line.
 struct ReadSlots {
-    active: usize,
+    permits: Arc<tokio::sync::Semaphore>,
+    /// Reads holding a [`ReadUser`] — streaming or waiting. The entry is removed at zero.
+    users: usize,
     waiting: usize,
-    /// Woken whenever a slot is given back.
-    freed: Arc<tokio::sync::Notify>,
 }
 
-impl ReadSlots {
-    fn is_idle(&self) -> bool {
-        self.active == 0 && self.waiting == 0
-    }
-}
-
-/// A streaming read's slot. Dropping it — on every path out of `read_file` — gives it back.
-struct ReadSlot {
+/// One read's claim on its connection's [`ReadSlots`] entry, streaming or waiting. A guard, so a
+/// read that leaves by *any* path — including its task being aborted mid-wait — is counted out.
+struct ReadUser {
     inner: Arc<Inner>,
     connection_id: String,
+    waiting: bool,
 }
 
-impl ReadSlot {
-    fn new(fs: &FsManager, connection_id: String) -> Self {
+impl ReadUser {
+    /// Called with the table locked, so the count and the entry move together.
+    fn join(fs: &FsManager, slots: &mut ReadSlots, connection_id: String, waiting: bool) -> Self {
+        slots.users += 1;
+        slots.waiting += usize::from(waiting);
         Self {
             inner: Arc::clone(&fs.inner),
             connection_id,
+            waiting,
+        }
+    }
+
+    /// A waiter got its permit: it now counts as streaming.
+    fn promote(&mut self) {
+        if std::mem::take(&mut self.waiting) {
+            if let Some(slots) = self
+                .inner
+                .read_slots
+                .lock()
+                .unwrap()
+                .get_mut(&self.connection_id)
+            {
+                slots.waiting -= 1;
+            }
         }
     }
 }
 
-impl Drop for ReadSlot {
+impl Drop for ReadUser {
     fn drop(&mut self) {
         let mut table = self.inner.read_slots.lock().unwrap();
         if let Some(slots) = table.get_mut(&self.connection_id) {
-            slots.active -= 1;
-            slots.freed.notify_waiters();
-            if slots.is_idle() {
+            slots.users -= 1;
+            slots.waiting -= usize::from(self.waiting);
+            if slots.users == 0 {
                 table.remove(&self.connection_id);
             }
         }
     }
+}
+
+/// A streaming read's slot. Dropping it — on every path out of `read_file` — gives the permit back
+/// and then counts the read out; fields drop in declaration order.
+struct ReadSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    _user: ReadUser,
 }
 
 /// What asking for a read slot came to.
@@ -508,11 +530,20 @@ async fn read_chunk(
     Ok(buf)
 }
 
-/// A regular file came up shorter than it was when the read began: rewritten underneath it.
+/// Is the open file still the length and mtime it had when the read began?
+///
+/// A failed `fstat` answers no: a read that cannot confirm what it sent should not vouch for it.
+async fn unchanged(file: &tokio::fs::File, before: &std::fs::Metadata) -> bool {
+    file.metadata()
+        .await
+        .is_ok_and(|now| now.len() == before.len() && now.modified().ok() == before.modified().ok())
+}
+
+/// The file moved under a streaming read: what was sent is not one version of it.
 fn changed_during_read(path: &str) -> FsError {
     errno(
         "EAGAIN",
-        format!("EAGAIN: '{path}' was truncated while it was being read; read it again"),
+        format!("EAGAIN: '{path}' changed while it was being read; read it again"),
         path,
     )
 }
@@ -550,7 +581,7 @@ impl FsManager {
             .lock()
             .unwrap()
             .get(connection_id)
-            .map_or((0, 0), |s| (s.active, s.waiting))
+            .map_or((0, 0), |s| (s.users - s.waiting, s.waiting))
     }
 
     /// Diagnostics and tests: `(buffered bytes, chunk count)` of one assembling transfer.
@@ -1080,21 +1111,21 @@ impl FsManager {
     /// path mid-stream — what an editor's atomic save does — changes nothing: the handle still names
     /// the old file, and the mtime reported is that file's. What streaming adds is *time*: a paused
     /// read keeps the handle open for as long as its consumer is slow, where reading the whole file
-    /// first kept that window to one `read_to_end`. Two rules keep the reported `(bytes, mtime)` a
-    /// description of what was sent across that longer window:
+    /// first kept that window to one `read_to_end`. So the claim is checked rather than assumed:
     ///
-    /// - **A regular file is read to the length it had when it was `fstat`ed, and no further.**
-    ///   Bytes appended later — a log being written — are not part of the file that mtime describes,
-    ///   and are not sent. That is also why the size ceiling cannot be outgrown mid-stream: the
-    ///   length was checked against it before the first byte.
-    /// - **A regular file that comes up short is refused, not reported.** If the handle reaches EOF
-    ///   before that length the file was truncated underneath the read — a non-atomic rewrite — and
-    ///   what was sent is neither the old content nor the new. The terminal result is an `EAGAIN`
-    ///   error, so the client discards the frames it has (`DaemonFsClient.readFile` throws on an
-    ///   error result) and the caller can read again.
+    /// - **A file with a length is read to that length and no further**, so it cannot outgrow the
+    ///   size ceiling mid-stream (the length was checked against it before the first byte).
+    /// - **Once the last byte is read, the handle is `fstat`ed again**, and if its length or mtime
+    ///   moved — an append, an in-place overwrite, a truncation — the read is refused with `EAGAIN`
+    ///   *before* the `final` frame is sent. What was sent is then neither the old content nor the
+    ///   new, and the mtime describes neither; the client discards the frames on an error result
+    ///   (`DaemonFsClient.readFile` throws) and the caller can read again.
     ///
-    /// A non-regular file (a `/proc` entry reports length 0 and still has content) is read to EOF,
-    /// bounded by `max_read_bytes`, as before.
+    /// A file that reports **no length** — every non-regular file, and the regular-but-generated
+    /// files of `/proc`, which `stat` as size 0 and still have content — is read to EOF, bounded by
+    /// `max_read_bytes`, as before, and not re-checked: its metadata does not describe its content.
+    /// A sysfs attribute that reports 4096 and holds less simply ends early; its metadata does not
+    /// move, so it passes.
     async fn stream_file(
         &self,
         command: &FsReadFileCmd,
@@ -1104,8 +1135,8 @@ impl FsManager {
         handle: &RequestHandle,
     ) -> Streamed {
         let absolute = absolute_or_echo(self.inner.flavor, &command.path);
-        let regular = meta.is_file();
-        let limit = if regular {
+        let sized = meta.is_file() && meta.len() > 0;
+        let limit = if sized {
             meta.len()
         } else {
             self.inner.max_read_bytes.saturating_add(1)
@@ -1120,6 +1151,9 @@ impl FsManager {
             Ok(c) => c,
             Err(err) => return Streamed::failed(handle, fs_error_from(&err, &absolute, "read")),
         };
+        if sized && current.is_empty() && !unchanged(source.get_ref(), meta).await {
+            return Streamed::failed(handle, changed_during_read(&absolute));
+        }
         while !current.is_empty() {
             total += current.len() as u64;
             if total > self.inner.max_read_bytes {
@@ -1134,7 +1168,8 @@ impl FsManager {
                     return Streamed::failed(handle, fs_error_from(&err, &absolute, "read"))
                 }
             };
-            if regular && next.is_empty() && total < limit {
+            // Every byte has been read: check the handle before the `final` frame can go out.
+            if sized && next.is_empty() && !unchanged(source.get_ref(), meta).await {
                 return Streamed::failed(handle, changed_during_read(&absolute));
             }
             match self.wait_for_room(ctx, handle, current.len() as u64).await {
@@ -1176,10 +1211,6 @@ impl FsManager {
             seq += 1;
             current = next;
         }
-        // Nothing at all came back from a file that was not empty when it was opened.
-        if regular && total < limit {
-            return Streamed::failed(handle, changed_during_read(&absolute));
-        }
         if handle.cancelled() {
             return Streamed::Cancelled;
         }
@@ -1193,9 +1224,18 @@ impl FsManager {
     /// mark — the PTY bridge's pause, applied to one read.
     ///
     /// A connection that cannot report its outbox is never waited for: the read then streams
-    /// unpaced and is bounded by the per-connection read cap alone. Once paused, the read resumes at
-    /// a quarter of the mark, and gives up if the outbox goes the stall timeout without reaching a
-    /// new low — a consumer that has stopped reading, not one that is merely slow.
+    /// unpaced and is bounded by the per-connection read cap alone. A chunk larger than the mark
+    /// goes out once the outbox is empty, so a misconfigured mark slows a read rather than wedging
+    /// it.
+    ///
+    /// There is no resume hysteresis, unlike the PTY's: the outbox is shared with every other
+    /// producer on the connection, and a resume point below the mark is one that steady traffic
+    /// from them could hold the read above for ever. "Does the next chunk fit" is the condition.
+    ///
+    /// The read gives up with [`Room::Stalled`] when the outbox has not gone **down** between two
+    /// polls for the whole stall timeout: a consumer that has stopped reading. Any decrease counts
+    /// as progress, rather than a new low, because other producers refill what the socket drains
+    /// and a live consumer behind steady traffic need never set one.
     async fn wait_for_room(
         &self,
         ctx: &dyn ReplyContext,
@@ -1203,14 +1243,13 @@ impl FsManager {
         next: u64,
     ) -> Room {
         let high = self.inner.read_high_water_bytes;
-        let Some(buffered) = ctx.buffered_bytes() else {
+        let fits = |buffered: u64| buffered == 0 || buffered.saturating_add(next) <= high;
+        let Some(mut previous) = ctx.buffered_bytes() else {
             return Room::Ready;
         };
-        if buffered.saturating_add(next) <= high {
+        if fits(previous) {
             return Room::Ready;
         }
-        let resume = high / READ_RESUME_FRACTION;
-        let mut lowest = buffered;
         let mut since = tokio::time::Instant::now();
         loop {
             if handle.cancelled() {
@@ -1223,61 +1262,70 @@ impl FsManager {
             let Some(buffered) = ctx.buffered_bytes() else {
                 return Room::Ready;
             };
-            if buffered <= resume {
+            if fits(buffered) {
                 return Room::Ready;
             }
-            if buffered < lowest {
-                lowest = buffered;
+            if buffered < previous {
                 since = tokio::time::Instant::now();
             } else if since.elapsed() >= self.inner.read_stall_timeout {
                 return Room::Stalled;
             }
+            previous = buffered;
         }
     }
 
     /// Take one of this connection's read slots, waiting in line for one if they are all streaming.
     ///
-    /// [`Slot::Full`] is a refusal because the line itself is full. Taken *after* authorization and *before* the file is opened, so a refused or waiting
-    /// read holds no handle.
+    /// [`Slot::Full`] is a refusal because the line itself is full. Taken *after* authorization and
+    /// *before* the file is opened, so a refused or waiting read holds no handle.
     async fn acquire_read_slot(&self, ctx: &dyn ReplyContext, handle: &RequestHandle) -> Slot {
         let connection_id = ctx.connection_id().to_string();
-        let notify = {
+        let (permits, mut user) = {
             let mut table = self.inner.read_slots.lock().unwrap();
-            let slots = table.entry(connection_id.clone()).or_default();
-            if slots.active < self.inner.max_concurrent_reads {
-                slots.active += 1;
-                return Slot::Acquired(ReadSlot::new(self, connection_id));
+            let slots = table
+                .entry(connection_id.clone())
+                .or_insert_with(|| ReadSlots {
+                    permits: Arc::new(tokio::sync::Semaphore::new(self.inner.max_concurrent_reads)),
+                    users: 0,
+                    waiting: 0,
+                });
+            // A free permit is only ever *available* when nobody is in line: the semaphore hands a
+            // released permit straight to its oldest waiter. So this cannot jump the queue.
+            if let Ok(permit) = Arc::clone(&slots.permits).try_acquire_owned() {
+                let user = ReadUser::join(self, slots, connection_id, false);
+                return Slot::Acquired(ReadSlot {
+                    _permit: permit,
+                    _user: user,
+                });
             }
             if slots.waiting >= self.inner.max_queued_reads {
                 return Slot::Full;
             }
-            slots.waiting += 1;
-            Arc::clone(&slots.freed)
+            let permits = Arc::clone(&slots.permits);
+            (permits, ReadUser::join(self, slots, connection_id, true))
         };
+        // One `acquire` future for the whole wait — recreating it would lose the place in line —
+        // raced against a poll of the cancel flag, which has no wake-up of its own.
+        let acquire = permits.acquire_owned();
+        tokio::pin!(acquire);
         loop {
-            // Created before the slot is re-checked: `notify_waiters` reaches a `Notified` from the
-            // moment it exists, so a slot freed between the check and the await is not missed. The
-            // timeout is for the cancel flag, which has no wake-up of its own.
-            let freed = notify.notified();
-            {
-                let mut table = self.inner.read_slots.lock().unwrap();
-                let slots = table
-                    .get_mut(&connection_id)
-                    .expect("a waiting read keeps its connection's entry alive");
-                if handle.cancelled() {
-                    slots.waiting -= 1;
-                    if slots.is_idle() {
-                        table.remove(&connection_id);
-                    }
-                    return Slot::Cancelled;
+            tokio::select! {
+                permit = &mut acquire => {
+                    let Ok(permit) = permit else {
+                        return Slot::Cancelled; // never closed; unreachable in practice
+                    };
+                    user.promote();
+                    return Slot::Acquired(ReadSlot {
+                        _permit: permit,
+                        _user: user,
+                    });
                 }
-                if slots.active < self.inner.max_concurrent_reads {
-                    slots.waiting -= 1;
-                    slots.active += 1;
-                    return Slot::Acquired(ReadSlot::new(self, connection_id));
+                () = tokio::time::sleep(READ_POLL) => {
+                    if handle.cancelled() {
+                        return Slot::Cancelled;
+                    }
                 }
             }
-            let _ = tokio::time::timeout(READ_POLL, freed).await;
         }
     }
 

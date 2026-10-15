@@ -45,10 +45,15 @@ impl Slow {
             events: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
         });
-        let drain = Arc::clone(&slow);
+        // Weak, so the task does not keep the consumer alive and ends when the test drops it.
+        let weak = Arc::downgrade(&slow);
         tokio::spawn(async move {
-            while !drain.stop.load(Ordering::SeqCst) {
+            loop {
                 tokio::time::sleep(Duration::from_millis(2)).await;
+                let Some(drain) = weak.upgrade() else { return };
+                if drain.stop.load(Ordering::SeqCst) {
+                    return;
+                }
                 let n = drain.drain_per_tick.load(Ordering::SeqCst);
                 let _ = drain
                     .buffered
@@ -400,18 +405,39 @@ async fn a_file_replaced_mid_stream_is_sent_whole_with_the_mtime_of_what_was_sen
 }
 
 #[tokio::test]
-async fn bytes_appended_mid_stream_are_not_sent_with_the_older_mtime() {
-    let original = pattern(MIB, 8);
-    let (_dir, ctx, _path, mtime) = read_with_meddling(&original, |_, path| {
+async fn a_file_appended_to_mid_stream_is_refused_and_never_marked_final() {
+    let (_dir, ctx, _path, _mtime) = read_with_meddling(&pattern(MIB, 8), |_, path| {
         use std::io::Write as _;
         let mut f = std::fs::File::options().append(true).open(path).unwrap();
         f.write_all(&pattern(512 * KIB, 9)).unwrap();
     })
     .await;
     let r = ctx.result_for("r1").unwrap();
-    assert!(r["error"].is_null(), "{r}");
-    assert_eq!(ctx.payload_for("r1"), original);
-    assert_eq!(r["mtime"], mtime);
+    assert_eq!(r["errorDetail"]["code"], "EAGAIN", "{r}");
+    // Refused before the last frame went out, so no frame claims the payload is whole.
+    assert!(ctx
+        .frames
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(h, _)| h.r#final == Some(false)));
+    // Read to its opening length and no further: the appended bytes were never sent.
+    assert!(ctx.payload_for("r1").len() < MIB);
+}
+
+#[tokio::test]
+async fn a_file_overwritten_in_place_mid_stream_is_refused() {
+    // Same length, new bytes: a length check alone would pass this, and part of what was sent
+    // would be the old file and part the new one.
+    let (_dir, ctx, _path, _mtime) = read_with_meddling(&pattern(MIB, 12), |_, path| {
+        use std::io::{Seek as _, SeekFrom, Write as _};
+        let mut f = std::fs::File::options().write(true).open(path).unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&pattern(MIB, 13)).unwrap();
+    })
+    .await;
+    let r = ctx.result_for("r1").unwrap();
+    assert_eq!(r["errorDetail"]["code"], "EAGAIN", "{r}");
 }
 
 #[tokio::test]
@@ -459,4 +485,111 @@ async fn a_connection_that_cannot_report_its_outbox_still_reads_unpaced() {
     assert_eq!(ctx.1.load(Ordering::SeqCst), 2 * MIB);
     let r = serde_json::to_value(&ctx.0.lock().unwrap()[0]).unwrap();
     assert!(r["error"].is_null(), "{r}");
+}
+
+#[tokio::test]
+async fn a_read_waiting_for_a_slot_whose_task_is_aborted_leaves_the_line() {
+    let dir = Dir::new();
+    let path = dir.write("f.bin", &pattern(MIB, 14));
+    let high = 256 * KIB as u64;
+    let fs = builder(&dir)
+        .chunk_bytes(64 * KIB)
+        .read_high_water_bytes(high)
+        .max_concurrent_reads(1)
+        .max_queued_reads(1)
+        .build();
+    let ctx = Slow::start(high, 0);
+    let a = spawn_read(&fs, &ctx, &path, "a");
+    until("one read streaming", || fs.read_slot_stats("c1") == (1, 0)).await;
+    let b = spawn_read(&fs, &ctx, &path, "b");
+    until("one read waiting", || fs.read_slot_stats("c1") == (1, 1)).await;
+    // Not a `request.cancel`: the task is dropped mid-wait, which runs no cancel path at all.
+    b.abort();
+    let _ = b.await;
+    assert_eq!(
+        fs.read_slot_stats("c1"),
+        (1, 0),
+        "the aborted read left the line"
+    );
+    ctx.drain_at(u64::MAX);
+    a.await.unwrap();
+    assert_eq!(fs.read_slot_stats("c1"), (0, 0));
+}
+
+#[tokio::test]
+async fn a_read_behind_steady_traffic_streams_when_its_chunk_fits() {
+    // Another producer holds the outbox at half the mark: the socket drains and the traffic
+    // refills. The read's chunk fits beside it, so it must neither wait for an outbox that never
+    // empties nor take the refilling for a consumer that stopped reading.
+    let dir = Dir::new();
+    let content = pattern(2 * MIB, 15);
+    let path = dir.write("f.bin", &content);
+    let high = MIB as u64;
+    let fs = builder(&dir)
+        .chunk_bytes(64 * KIB)
+        .read_high_water_bytes(high)
+        .read_stall_timeout(Duration::from_millis(300))
+        .build();
+    let ctx = Slow::start(high / 2, 64 * KIB as u64);
+    let traffic = {
+        let ctx = Arc::clone(&ctx);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                let _ = ctx
+                    .buffered
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |b| {
+                        Some(b.max(high / 2))
+                    });
+            }
+        })
+    };
+    fs.handle(read_cmd(&path, "r1"), ctx.clone()).await;
+    traffic.abort();
+    let r = ctx.result_for("r1").unwrap();
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(ctx.payload_for("r1"), content);
+}
+
+#[tokio::test]
+async fn a_chunk_larger_than_the_mark_still_goes_out_once_the_outbox_is_empty() {
+    let dir = Dir::new();
+    let content = pattern(MIB, 16);
+    let path = dir.write("f.bin", &content);
+    let fs = builder(&dir)
+        .chunk_bytes(256 * KIB)
+        .read_high_water_bytes(64 * KIB as u64)
+        .read_stall_timeout(Duration::from_millis(500))
+        .build();
+    let ctx = Slow::start(0, 64 * KIB as u64);
+    fs.handle(read_cmd(&path, "r1"), ctx.clone()).await;
+    let r = ctx.result_for("r1").unwrap();
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(ctx.payload_for("r1"), content);
+    // One oversized chunk at a time, onto an empty outbox, never two.
+    assert!(ctx.max_buffered.load(Ordering::SeqCst) <= 256 * KIB as u64);
+}
+
+/// `/proc` files are regular files that `stat` as size 0 and still have content.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_regular_file_that_reports_no_length_is_read_to_eof() {
+    let fs = FsManager::builder()
+        .authorizer(Arc::new(FsAuthorizer::new(
+            Arc::new(|| {
+                vec![FsRootGrant::new(
+                    "p1",
+                    FsRootKind::Project,
+                    "/proc".to_string(),
+                )]
+            }),
+            Arc::new(|_| Some(Role::Owner)),
+        )))
+        .build();
+    let ctx = Slow::start(0, u64::MAX);
+    fs.handle(read_cmd("/proc/self/status", "r1"), ctx.clone())
+        .await;
+    let r = ctx.result_for("r1").unwrap();
+    assert!(r["error"].is_null(), "{r}");
+    assert!(String::from_utf8_lossy(&ctx.payload_for("r1")).contains("Pid:"));
 }
