@@ -384,25 +384,25 @@ describe("routing", () => {
   });
 
   it("places the newest replacement event of each kind first, and answers in the file's order (#1162)", async () => {
-    // A small budget, oldest-first filler, and two replacement kinds at the tail: both newest
-    // replacements are kept, the filler takes what is left, and the answer reads oldest first.
+    // A small budget and filler large enough that an oldest-first fill keeps the first one (under the
+    // one-event exemption) and nothing else. The two replacement kinds near the tail are placed
+    // first instead -- `mcp_status` before `plan`, since it is newer -- a small trailing event fills
+    // in after them, and the answer reads in the file's order rather than in placement order.
     const page = deps({ readSessionHistory: async (sessionId: string) => ({
       type: "session.history.result" as const, requestId: "r", machineId: MACHINE, sessionId, hasMore: true,
       events: [
         ...Array.from({ length: 10 }, (_, index) => ({
-          seq: index, ts: "2026-09-02T10:00:00Z", event: { kind: "assistant_text" as const, data: { text: "x".repeat(400) } },
+          seq: index, ts: "2026-09-02T10:00:00Z", event: { kind: "assistant_text" as const, data: { text: "x".repeat(1000) } },
         })),
-        { seq: 10, ts: "2026-09-02T10:00:01Z", event: { kind: "mcp_status" as const, data: { servers: [] } } },
-        { seq: 11, ts: "2026-09-02T10:00:02Z", event: { kind: "plan" as const, data: { entries: [] } } },
+        { seq: 10, ts: "2026-09-02T10:00:01Z", event: { kind: "plan" as const, data: { entries: [] } } },
+        { seq: 11, ts: "2026-09-02T10:00:02Z", event: { kind: "mcp_status" as const, data: { servers: [] } } },
+        { seq: 12, ts: "2026-09-02T10:00:03Z", event: { kind: "assistant_text" as const, data: { text: "tail" } } },
       ],
     }) });
     const answer = await call(PLUGIN_DATA_METHODS.sessionsEvents, { sessionId: SESSION, maxBytes: 1024 }, page) as {
       events: { seq: number; event: { kind: string } }[]; skippedKinds?: string[];
     };
-    const seqs = answer.events.map((event) => event.seq);
-    expect(seqs).toContain(10);
-    expect(seqs).toContain(11);
-    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(answer.events.map((event) => event.seq)).toEqual([10, 11, 12]);
     expect(answer.skippedKinds).toEqual(["assistant_text"]);
   });
 

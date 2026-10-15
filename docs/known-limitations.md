@@ -213,10 +213,11 @@ reading in full rather than skimming:
     newest event of each of those kinds first, and never keeps an older one in place of a newest it
     had to drop — a page that holds a plan holds the newest plan in its window. `skipped` counts what
     went and `skippedKinds` names its kinds: if `plan` is not among them and the page has none, the
-    current plan is further back and paging reaches it; if `plan` is among them, the window's newest
-    plan did not fit, and the recovery is a larger `maxBytes` for the same page rather than an older
-    page, which only holds superseded ones. A plan larger than the whole page envelope cannot be read
-    at all. The app's own Summary card reads a plan from a different source — its paged history and
+    current plan is further back and paging reaches it; if `plan` is among them and the page has
+    none, the window's newest plan did not fit, and an older page only holds superseded ones. A
+    larger `maxBytes` for the same page brings it back when the caller's budget was what excluded it,
+    but not when the plan — alone, or beside a newer `goal`/`loop`/`mcp_status` — is larger than the
+    whole page envelope; then this method cannot deliver it. The app's own Summary card reads a plan from a different source — its paged history and
     its live event stream, joined — and no method exposes that.
 - **What *is* enforced is a plugin's scope, and it is narrower than your own access.** A contribution
   declares the level it may stand at — machine, project or session — and that is checked on every
