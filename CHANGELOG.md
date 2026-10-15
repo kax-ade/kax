@@ -32,6 +32,40 @@ _Written by hand when 0.3.0 is cut._
 
 _Written by hand when 0.3.0 is cut._
 
+## [0.2.22] — 2026-10-15
+
+Fixes for typing into conversations the app found on disk, and for an engine that would not stop.
+No new minimum version.
+
+Fixed:
+
+- **Typing into a mirrored conversation showed nothing.** After you typed into a Claude or Codex
+  session the app was only mirroring, neither your message nor the reply appeared, though the
+  agent had run the turn. They now appear (#1281).
+- **A conversation whose folder was deleted could not be continued**, most often one that ran in
+  a git worktree that has since been removed. It now resumes in the nearest folder that remains
+  (for a removed worktree, its repository), and the chat says where it now runs. Where no
+  suitable folder remains, the error names the missing folder instead of a bare "No such file or
+  directory" (#1283, #1286).
+- **Quitting the app could leave the engine running** whenever a Claude or Codex chat was live:
+  it logged "shutting down" and never exited, leaving its lock file behind. It now stops in about
+  a second (#1284, #1286).
+- Your own messages are labelled **You** rather than a generated `gui-xxxxxx` name (#1285).
+- Models are grouped by what the vendor's CLI says they run, each alias shows what it runs, and
+  the effort pill sits to the right of the model, in the chat only (#1271, #1272, #1277).
+
+Changed:
+
+- **Remote workspaces are an experiment, off by default.** Joining a server, workspaces, relay
+  accounts and machine sharing are hidden in the desktop app until you switch on
+  **Settings › Experiments › Remote workspaces**. Nothing signs you out; the browser build is
+  unaffected (#1276).
+- The model menu is taken entirely from each vendor's CLI, one row per model with its 1M-context
+  switch in the menu; **Default** is named on the effort pill and every level is described (#1274,
+  #1278, #1280).
+- A finished group of tool calls collapses (#1279). A CLI update lists the processes it will close
+  as rows and shows its live output on one line per process.
+
 ## [0.2.19] — 2026-09-30
 
 **Contains a security fix for remote commands. Update every machine that runs Gear Cadre or the

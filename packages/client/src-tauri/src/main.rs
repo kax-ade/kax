@@ -145,6 +145,7 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
         is_dev,
         plugin_root: plugin_root.map(|root| root.to_string_lossy().into_owned()),
         claude_host: claude_host.map(|root| root.to_string_lossy().into_owned()),
+        os_user: paths::os_user(),
     })
 }
 

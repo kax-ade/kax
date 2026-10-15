@@ -315,6 +315,14 @@ impl AgentAdapter for CodexAppServerAdapter {
 
         let notification_sink = sink.clone();
         let request_sink = sink.clone();
+        /*
+          **The stream ends with the transport, not with the session.** The session keeps `sink` to
+          push through, so without this the stream stayed open for as long as the session lived -
+          and the daemon holds a session until its stream ends. Shutdown with a live Codex chat
+          hung for ever, and a Codex that died on its own left the chat reading `running`. The
+          handlers are dropped when the client's read loop ends, which is when the host has gone.
+        */
+        let stream_guard = sink.close_on_drop();
         let pending = Arc::clone(&approvals);
         let child_approvals = Arc::clone(&approvals);
         let withdrawn: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
@@ -336,6 +344,8 @@ impl AgentAdapter for CodexAppServerAdapter {
         let notified_turns = turns.clone();
         client.start(ClientHandlers {
             on_notification: Box::new(move |method, params| {
+                // Owned by this handler, so dropped with it. See `stream_guard` above.
+                let _ = &stream_guard;
                 // **Every notification is routed by thread, not only the turn boundaries** (#1033).
                 // The app-server streams each sub-agent's own `turn/*`, `item/*` and MCP startup on
                 // this same connection, keyed by the child's `threadId`. Checking only
@@ -1407,6 +1417,9 @@ impl AgentSession for CodexAppServerSession {
 
     async fn stop(&self) -> Result<(), AdapterError> {
         self.client.close();
+        // And end the stream now rather than when the killed host's pipe reaches EOF, which a
+        // descendant holding that pipe would postpone for ever. See `stream_guard`.
+        self.sink.close();
         Ok(())
     }
 
@@ -1770,6 +1783,40 @@ mod tests {
             .expect("the handshake to complete");
         driver.await.unwrap();
         (transport, session, events)
+    }
+
+    /// Drain `events` to its end, or report that it never ended.
+    async fn stream_ends(events: &mut Events) -> bool {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while events.recv().await.is_some() {}
+        })
+        .await
+        .is_ok()
+    }
+
+    /// **The event stream ends when Codex does, while the session is still held.** The session
+    /// keeps a sink to push through, so the stream used to stay open for as long as the session
+    /// lived; the daemon holds a session until its stream ends, so shutdown with a live Codex chat
+    /// hung for ever, and a Codex that died on its own left the chat reading `running`.
+    #[tokio::test]
+    async fn the_event_stream_ends_when_codex_exits_on_its_own() {
+        let (transport, _session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        transport.end();
+        assert!(
+            stream_ends(&mut events).await,
+            "the stream outlived the Codex it reports on"
+        );
+    }
+
+    /// The same, through `stop`: what the daemon calls on shutdown and on every take-over.
+    #[tokio::test]
+    async fn the_event_stream_ends_after_stop() {
+        let (_transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        session.stop().await.expect("stop");
+        assert!(
+            stream_ends(&mut events).await,
+            "stop left the event stream open"
+        );
     }
 
     async fn issue_646_start_turn(transport: &ScriptedTransport, events: &mut Events, turn: &str) {

@@ -350,6 +350,7 @@ export function TranscriptRuntimeProvider({
   viewerUserId,
   ownsUnattributed = false,
   unattributedAuthor,
+  ownsLocalInstallTurns = false,
   onReachedStart,
   logLevel = DEFAULT_LOG_LEVEL,
   roundHistory,
@@ -396,6 +397,8 @@ export function TranscriptRuntimeProvider({
    * `ViewerIdentity.unattributedAuthor`, and `SessionPanel` for how it is derived.
    */
   unattributedAuthor?: { userId?: string | undefined; name?: string | undefined } | undefined;
+  /** Turns a local CADRE install wrote are the reader's. See `ViewerIdentity.ownsLocalInstallTurns`. */
+  ownsLocalInstallTurns?: boolean;
   /**
    * The reader has reached the top of everything this client holds.
    *
@@ -623,6 +626,7 @@ export function TranscriptRuntimeProvider({
           userId={viewerUserId}
           ownsUnattributed={ownsUnattributed}
           unattributedAuthor={unattributedAuthor}
+          ownsLocalInstallTurns={ownsLocalInstallTurns}
         >
           {/* Resolves this conversation's machine once for every file path rendered below it. A
               session the store does not know - an archive, read with no daemon behind it - yields
@@ -945,15 +949,14 @@ function ComposedBy({ plugin, automation }: { plugin?: CadrePluginOrigin; automa
  */
 function humanSpeaker(t: TFunction, name: string, mine: boolean): string {
   /*
-    **The person's own name wins over "you", where there is one**, which is a change from when this
-    label was invisible on the reader's own turns. A shared session's roster shows everybody by name,
-    and a column that called one of them `you` and the rest by name made the reader's own turns the
-    one row nobody else's transcript agreed with. `you` survives only where there is nothing else to
-    say — an unattributed turn this reader owns, which is every turn of a session they are driving
-    from their own keyboard.
+    **The reader's own turns say "You"**, whatever name they were sent under. Everyone else is named.
+    A name used to win here, on the grounds that a shared roster names everybody — but the name on a
+    local turn is whatever this install happened to be called when it sent it, which for most people
+    was its random id (`gui-4k2j9x`), and reading your own words under a stranger's handle is worse
+    than a column that says "You" for you and names the rest.
   */
-  if (name.length > 0) return name;
   if (mine) return t("session.transcript.you");
+  if (name.length > 0) return name;
   /*
     **One label for "a human, and that is all that is known", and it must not claim more than that.**
 

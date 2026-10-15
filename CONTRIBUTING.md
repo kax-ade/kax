@@ -165,14 +165,21 @@ CI runs the same three commands on every pull request and on pushes to `main`, p
 Playwright client suite and **two** separate Rust jobs: `cargo test --workspace --locked
 --no-fail-fast` for the daemon port (`crates/`), on every event; and `cargo test --locked` for
 the Tauri shell (`packages/client/src-tauri`), on the events that change it. The shell is a
-GitHub-hosted Windows job, billed at twice the Linux rate on a private repository, so
-[`.github/workflows/tauri-shell.yml`](./.github/workflows/tauri-shell.yml) triggers on
-`paths: packages/client/src-tauri/**` rather than on everything — which covers this crate,
+Windows job, so [`.github/workflows/tauri-shell.yml`](./.github/workflows/tauri-shell.yml)
+triggers on `paths: packages/client/src-tauri/**` rather than on everything — which covers this crate,
 because it has no `path =` dependencies and nothing else depends on it, so nothing else in this
 repository's tree is in its build graph. The workflow's own header lists what that filter still
 cannot see. Until issue #356 that job was dispatch-only and
 the paragraph you are reading was wrong: a Rust file that did not parse reached `main` with
 every job green (#349).
+
+**This repository uses no GitHub-hosted runners.** Every job runs on the self-hosted fleet: the
+Linux build runners and the Mac mini. The Windows jobs (`tauri-shell.yml`, the Windows half of
+`nightly.yml`, `installer.yml` and the Windows row of `packaged-smoke.yml`) target a self-hosted
+`[self-hosted, Windows, X64, build]` runner and are skipped until one is registered and the
+repository variable `SELF_HOSTED_WINDOWS` is set to `true`. Until then the Windows code paths
+have no automated coverage; run `cargo test` in `packages/client/src-tauri` and `crates/` on a
+Windows machine to exercise them.
 
 To reproduce those two jobs locally, run them exactly as CI does. Keep `--locked`: without it
 Cargo may quietly update the lockfile, and CI will then reject what passed for you.

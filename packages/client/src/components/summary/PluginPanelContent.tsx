@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CircleDot, ExternalLink, FileDiff, GitBranch, GitCommitHorizontal, Hash, RefreshCw } from "lucide-react";
+import { Circle, CircleCheck, CircleDot, CircleX, ExternalLink, FileDiff, GitBranch, GitCommitHorizontal, Hash, RefreshCw } from "lucide-react";
 import type { PluginPanelDocumentMsg, PluginPanelRow, PluginPanelSection } from "@cadre/protocol/plugin-panel";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { usePlatform } from "../../platform/context.js";
@@ -8,7 +8,10 @@ import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { Overflow, Row, Section, SectionGroup } from "./SectionKit.js";
 
-const ICONS = { "git-branch": GitBranch, "git-commit": GitCommitHorizontal, "file-diff": FileDiff, "external-link": ExternalLink, "circle-dot": CircleDot, hash: Hash };
+const ICONS = {
+  "git-branch": GitBranch, "git-commit": GitCommitHorizontal, "file-diff": FileDiff, "external-link": ExternalLink, "circle-dot": CircleDot, hash: Hash,
+  circle: Circle, "circle-check": CircleCheck, "circle-x": CircleX,
+} satisfies Record<NonNullable<PluginPanelRow["icon"]>, unknown>;
 type Text = PluginPanelRow["text"];
 
 export function PluginPanelContent({ document, namespace, onAction }: {
@@ -30,11 +33,25 @@ export function PluginPanelContent({ document, namespace, onAction }: {
     const action = item.action;
     const url = action !== undefined && "url" in action ? httpUrl(action.url) : undefined;
     const open = action === undefined ? undefined : "id" in action ? () => onAction(action.id) : url === undefined ? undefined : () => { void platform.openExternal(url).catch(() => undefined); };
+    // The built-in sections' states: the current step accented, a finished goal muted and struck,
+    // a finished subagent muted.
+    const highlight = item.emphasis === "highlight";
+    const struck = item.emphasis === "struck";
+    const muted = struck || item.emphasis === "muted";
     return (
-      <Row key={item.id} testId="plugin-panel-row" data={{ "panel-row": item.id }} title={url ?? text(item.tooltip ?? item.text)} onOpen={open}>
-        {Icon === undefined ? null : <Icon aria-hidden className={cn("size-3.5 shrink-0", item.iconTone === "positive" ? "text-ok" : item.iconTone === "negative" ? "text-destructive" : "text-muted-foreground")} />}
+      <Row
+        key={item.id}
+        testId="plugin-panel-row"
+        data={{ "panel-row": item.id, ...(item.emphasis === undefined ? {} : { "panel-emphasis": item.emphasis }) }}
+        title={url ?? text(item.tooltip ?? item.text)}
+        onOpen={open}
+        className={cn(highlight && "bg-accent font-medium text-foreground", muted && "text-muted-foreground")}
+        ariaCurrent={highlight ? "step" : undefined}
+      >
+        {Icon === undefined ? null : <Icon aria-hidden className={cn("size-3.5 shrink-0", item.iconTone === "positive" ? "text-ok" : item.iconTone === "negative" ? "text-destructive" : highlight ? "text-primary" : "text-muted-foreground")} />}
         <span className="min-w-0 flex-1">
-          <span className={cn("block truncate", item.mono && "font-mono")}>{text(item.text)}</span>
+          <span className={cn("block truncate", item.mono && "font-mono", struck && "line-through")}>{text(item.text)}</span>
+          {item.status === undefined ? null : <span className="sr-only">{text(item.status)}</span>}
           {item.detail === undefined ? null : <span className="block truncate text-2xs text-muted-foreground">{text(item.detail)}</span>}
         </span>
         {item.suffix === undefined ? null : <span className="flex shrink-0 gap-1 text-2xs tabular-nums">{item.suffix.map((suffix, index) => <span key={index} className={cn(suffix.mono && "font-mono", suffix.tone === "positive" ? "text-ok" : suffix.tone === "negative" ? "text-destructive" : "text-muted-foreground")}>{text(suffix.text)}</span>)}</span>}
@@ -60,15 +77,20 @@ export function PluginPanelContent({ document, namespace, onAction }: {
       {block.notes?.map((note, index) => <p key={index} className="px-1 pb-1 text-2xs text-muted-foreground">{text(note)}</p>)}
       {block.disclosure === undefined ? null : <PanelDisclosure key={block.disclosure.id} title={text(block.disclosure.title)} rows={block.disclosure.rows} render={row} />}
   </>;
+  // The figure beside a title, in the built-in Goals section's own style (`2/5`).
+  const badge = (value: PluginPanelSection["badge"]) => value === undefined ? null : (
+    <span data-panel-badge className="tabular-nums text-2xs">{text(value)}</span>
+  );
   const section = (block: PluginPanelSection, group?: string, flat = false) => {
     // Block IDs are slugs with no `.` (`blockId` in the schema), so this join cannot collide.
     const id = `${namespace}.sections.${group === undefined ? "" : `${group}.`}${block.id}`;
     if (flat) return <section key={block.id} data-summary-section={id} data-panel-flat-section aria-label={text(block.title)} className="pb-1.5">
-      {block.heading === "hidden" ? null : <h4 className="flex items-baseline gap-2 px-1 pb-0.5 pt-2 text-2xs font-medium text-muted-foreground">{text(block.title)}{refresh(block.refresh)}</h4>}
+      {block.heading === "hidden" ? null : <h4 className="flex items-baseline gap-2 px-1 pb-0.5 pt-2 text-2xs font-medium text-muted-foreground">{text(block.title)}{badge(block.badge)}{refresh(block.refresh)}</h4>}
       {block.heading === "hidden" && block.refresh !== undefined ? <div className="flex px-1">{refresh(block.refresh)}</div> : null}
       {body(block)}
     </section>;
-    return <Section key={block.id} id={id} title={text(block.title)} aside={refresh(block.refresh)}>{body(block)}</Section>;
+    const aside = block.badge === undefined ? refresh(block.refresh) : <>{badge(block.badge)}{refresh(block.refresh)}</>;
+    return <Section key={block.id} id={id} title={text(block.title)} aside={aside}>{body(block)}</Section>;
   };
   return <div data-cadre-native-panel className="contents">{document.blocks.map((block) => block.kind === "section" ? section(block) : (
     <SectionGroup key={block.id} id={`${namespace}.groups.${block.id}`} title={text(block.title)} aside={refresh(block.refresh)}>{block.sections.map((child) => section(child, block.id, block.layout === "flat"))}</SectionGroup>

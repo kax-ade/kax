@@ -31,6 +31,16 @@ use crate::types::NormalizedEvent;
 
 /// The producing half. Cloneable, so a session can hand one to a tailer and keep one for its own
 /// status events — which is what `PtySession` does (the tail pump and the exit handler both push).
+/// See [`EventSink::close_on_drop`].
+#[derive(Debug)]
+pub struct CloseOnDrop<T = NormalizedEvent>(EventSink<T>);
+
+impl<T> Drop for CloseOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct EventSink<T = NormalizedEvent> {
     /// Shared and takeable, so [`EventSink::close`] can end the stream for **every** clone.
@@ -67,6 +77,19 @@ impl<T> EventSink<T> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
+    }
+
+    /// A guard that [`close`](Self::close)s this sink's stream when it is dropped.
+    ///
+    /// For a session that must keep a sink of its own to push through (its methods emit events), and
+    /// so would otherwise hold its stream open for as long as it lives. The daemon holds a session
+    /// until that stream ends, so the stream has to end with the *transport*: give this guard to
+    /// the transport's handlers, which are dropped when the host goes.
+    #[must_use]
+    pub fn close_on_drop(&self) -> CloseOnDrop<T> {
+        CloseOnDrop(Self {
+            tx: std::sync::Arc::clone(&self.tx),
+        })
     }
 
     /// Push an item. Silent when the consumer is gone, matching `AsyncEventQueue.push`'s
