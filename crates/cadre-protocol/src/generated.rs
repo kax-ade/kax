@@ -10875,6 +10875,9 @@ pub type SharedRows = i64;
 /// `#/$defs/Shared_senderPublicKey`
 pub type SharedSenderPublicKey = String;
 
+/// `#/$defs/Shared_url`
+pub type SharedUrl = String;
+
 /// `#/$defs/Shared_writerId`
 pub type SharedWriterId = String;
 
@@ -12579,7 +12582,7 @@ pub struct VcsRemoteResultIssuesItem {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub state: Option<String>,
     pub title: String,
-    pub url: String,
+    pub url: SharedUrl,
 }
 
 /// `VcsRemoteResult.prs[]`
@@ -12591,7 +12594,7 @@ pub struct VcsRemoteResultPrsItem {
     pub branch: Option<String>,
     pub number: i64,
     pub title: String,
-    pub url: String,
+    pub url: SharedUrl,
 }
 
 /// `#/$defs/VcsRepoSummary`

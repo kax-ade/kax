@@ -112,6 +112,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 # `ServerName::try_from`, which is the one type on the connector's call path that is not re-exported
 # through `cadre-transport`.
 rustls-pki-types = { version = "1", features = ["std"] }
+# WHATWG URL parsing for a forge link from `gh` (`git_view::web_url`): the same standard as the
+# `new URL()` behind the protocol's `z.string().url()`, so the daemon and the client agree on what
+# is a URL. Already in the graph through the transport stack; this names it directly.
+url = "2.5"
 
 # Unpacking the managed Node runtime (`src/node_runtime.rs`): nodejs.org ships `.tar.gz` for macOS
 # and Linux and `.zip` for Windows, so each target carries only the decoder its archive needs. Measured
