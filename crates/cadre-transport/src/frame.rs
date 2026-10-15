@@ -572,7 +572,7 @@ fn arm_enum_sites(kind: &str) -> Option<&'static [EnumSite]> {
             SCOPE_MIN,
             SCOPE_MAX,
         ],
-        "panelView" => &[ICON_GLYPH, ICON_TONE, SCOPE_MIN, SCOPE_MAX, FRAME],
+        "panelView" => &[ICON_GLYPH, ICON_TONE, SCOPE_MIN, SCOPE_MAX],
         _ => return None,
     })
 }

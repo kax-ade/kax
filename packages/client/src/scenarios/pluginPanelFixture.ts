@@ -171,10 +171,23 @@ export const PANEL_FIXTURE_MANIFEST: PluginManifestMsg = {
   ],
 } as unknown as PluginManifestMsg;
 
-/** The fixture as a daemon would report it, with `enabled` the machine's answer. */
-export function panelFixture(enabled = true): MachinePluginStateMsg {
+/**
+ * The fixture as a daemon would report it, with `enabled` the machine's answer.
+ *
+ * `nativeView` makes the view declare `frame: "native"`, as an older daemon's roster still may
+ * (the field left the `panelView` schema in #1121). The roster is handed over raw, never parsed, so
+ * the field reaches the pane exactly as it would over the wire from such a daemon -- which is what
+ * lets the e2e spec assert that the pane, not only the schema, refuses a panel view that lifetime.
+ */
+export function panelFixture(enabled = true, { nativeView = false }: { nativeView?: boolean } = {}): MachinePluginStateMsg {
   return {
-    manifest: PANEL_FIXTURE_MANIFEST,
+    manifest: nativeView
+      ? {
+        ...PANEL_FIXTURE_MANIFEST,
+        contributions: PANEL_FIXTURE_MANIFEST.contributions.map((contribution) =>
+          contribution.kind === "panelView" ? { ...contribution, frame: "native" } : contribution),
+      } as PluginManifestMsg
+      : PANEL_FIXTURE_MANIFEST,
     enabled,
     installed: { version: "1.0.0", source: "bundled", installedAt: "2026-09-01T00:00:00Z", platform: "any" },
   };

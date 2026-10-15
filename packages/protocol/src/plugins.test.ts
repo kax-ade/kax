@@ -173,9 +173,10 @@ describe("PluginContribution", () => {
       .safeParse([roster[0]]).success).toBe(true);
   });
 
-  it("carries `frame: native` on a panel view, as an editor may", () => {
-    expect(PluginContribution.parse({ ...viewContribution, frame: "native" })).toMatchObject({ frame: "native" });
-    expect(PluginContribution.safeParse({ ...viewContribution, frame: "webview" }).success).toBe(false);
+  it("keeps `frame: native` on an editor only, not on a panel view (#1121)", () => {
+    expect(PluginContribution.parse({ ...editorContribution, frame: "native" })).toMatchObject({ frame: "native" });
+    // Stripped, not refused: see "strips a panel view's `frame`" below.
+    expect(PluginContribution.parse({ ...viewContribution, frame: "native" })).not.toHaveProperty("frame");
   });
 
   it("rejects an unknown kind", () => {
@@ -590,7 +591,7 @@ describe("machine.plugins.install / uninstall", () => {
  * field fails here until whoever adds it comes to this list, and the list's comment is where they
  * read what the field has to have before it may join.
  *
- * # What the three removed fields were
+ * # What the removed fields were
  *
  * `PluginContributionPanelView`'s doc comment promised an opaque `input` a frame could carry and a
  * `cadre-plugin-bridge.open` message it could ask the host to open another instance with. Neither
@@ -598,8 +599,9 @@ describe("machine.plugins.install / uninstall", () => {
  * anywhere in the repo — so the promise came out of the comment (the arm's key set never had it).
  * `panelSection.frame` *was* on the arm: it validated, and `PluginSectionFrame` never read it, so
  * `{"kind":"panelSection","frame":"native"}` parsed and then rendered a plain iframe with no signal
- * that the request had been dropped. That one is gone from `plugins.ts`, and the two cases below are
- * what stop it coming back without an implementation behind it.
+ * that the request had been dropped. That one is gone from `plugins.ts`, and the cases below are
+ * what stop it coming back without an implementation behind it. `panelView.frame` followed it
+ * (`#1121`) for the opposite reason: it was honoured, with a lifetime a panel view should not have.
  */
 describe("a declared field is one a host reads", () => {
   /** The keys of an arm's schema, as the zod object declares them. */
@@ -624,20 +626,31 @@ describe("a declared field is one a host reads", () => {
     expect(keysOf(PluginContributionPanelSection)).not.toContain("frame");
   });
 
-  it("declares exactly PanelView's implemented fields, and `frame` is one of them", () => {
+  it("declares exactly PanelView's implemented fields, and `frame` is not one of them", () => {
     /*
-      `panelView` *does* read `frame`: `frameKindOf`'s only caller is the pane path an editor and a
-      panel view share, so a view declaring `native` takes the retained-view path. That is the
-      distinction the two arms now differ by, and it is why this case asserts the opposite of the
-      one above rather than reusing it.
+      `frame` was here until `#1121`. It *was* read -- a view declaring `native` took the editor's
+      retained-view path -- and that was the defect: a retained frame is hidden on a tab switch with
+      its `MessagePort` and bridge session still live, an allowance made for Godot Play's native
+      view, which is an editor. A panel view has no native view to keep alive, so it gets no such
+      lifetime, and the field that granted it is gone. `frameKindOf` reads `frame` off an `editor`
+      only, so an old daemon's roster that still carries the field is inert in the client as well.
 
       No `input`: see this block's header. Adding one is a protocol change with a host method behind
       it, not a field addition.
     */
     expect(keysOf(PluginContributionPanelView)).toEqual([
-      "entry", "frame", "icon", "id", "kind", "scope", "title",
+      "entry", "icon", "id", "kind", "scope", "title",
     ]);
+    expect(keysOf(PluginContributionPanelView)).not.toContain("frame");
     expect(keysOf(PluginContributionPanelView)).not.toContain("input");
+  });
+
+  it("strips a panel view's `frame` rather than honouring it, so an old manifest keeps loading", () => {
+    // The same choice, for the same reason, as the section's case below.
+    const { frame: _frame, ...withoutFrame } = { ...viewContribution, frame: "native" };
+    const parsed = PluginContribution.parse({ ...viewContribution, frame: "native" });
+    expect(parsed).not.toHaveProperty("frame");
+    expect(parsed).toEqual(withoutFrame);
   });
 
   it("strips a panel section's `frame` rather than honouring it, so an old manifest keeps loading", () => {

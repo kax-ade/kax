@@ -285,6 +285,11 @@ declare global {
        * needs a way to trigger one mid-session regardless.
        */
       setMachinePluginEnabled(pluginId: string, enabled: boolean): void;
+      /**
+       * Test hook: rewrite one contribution of one plugin on this scenario's machine, as a roster
+       * from an updated package would report it -- merged over the old fields, written raw.
+       */
+      patchMachinePluginContribution(pluginId: string, contributionId: string, patch: Record<string, unknown>): void;
       /** Test hook: take this scenario's machine offline or bring it back, as a `machine.list` refresh would. */
       setMachineOnline(online: boolean): void;
       /** Test hook: the app-wide layer -- what the Plugin Store's Install/Uninstall records. */
@@ -3373,6 +3378,18 @@ function WorkbenchBoot({
           // roster is first seeded in `workbenchScenario`.
           mirrorMachinePlugins(machineId, next);
         },
+        patchMachinePluginContribution(pluginId: string, contributionId: string, patch: Record<string, unknown>) {
+          const row = store.getState().machines.get(machineId);
+          const next = (row?.plugins ?? []).map((plugin) => (plugin.manifest.id !== pluginId ? plugin : {
+            ...plugin,
+            manifest: {
+              ...plugin.manifest,
+              contributions: plugin.manifest.contributions.map((c) => (c.id === contributionId ? { ...c, ...patch } : c)),
+            } as MachinePluginStateMsg["manifest"],
+          }));
+          store.getState().setMachinePlugins(machineId, next, { supportsProjectContext: row?.supportsProjectContext, supportedLevels: row?.supportedLevels });
+          mirrorMachinePlugins(machineId, next);
+        },
         setPluginInstalled(pluginId: string, installed: boolean) {
           store.getState().setPluginInstalled(pluginId, installed);
         },
@@ -3876,6 +3893,8 @@ function workbenchScenario(
      * `plugins/` is a submodule and the host half of those kinds is what it exists to test.
      */
     panelFixtureEnabled?: boolean;
+    /** With `panelFixtureEnabled`, the fixture's view declares `frame: "native"` (see `panelFixture`). */
+    panelFixtureNativeView?: boolean;
     /**
      * With `pluginEnabled`, turn `cadre.core` on too, and install the `plugin.data.*` seam over this
      * scenario's store.
@@ -3965,7 +3984,7 @@ function workbenchScenario(
     // `BUNDLED_PLUGIN_ROSTER` -- which parses every entry with the wire schema and must keep
     // describing exactly what the app ships.
     const roster = options.panelFixtureEnabled === true
-      ? [...BUNDLED_PLUGIN_ROSTER, panelFixture()]
+      ? [...BUNDLED_PLUGIN_ROSTER, panelFixture(true, { nativeView: options.panelFixtureNativeView === true })]
       : BUNDLED_PLUGIN_ROSTER;
     const enabled = roster.map((plugin) => ({
       ...plugin,
@@ -15858,6 +15877,24 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         pluginEnabled: true,
         panelFixtureEnabled: true,
+      });
+    },
+  },
+  {
+    id: "panel-view-native",
+    title: "Plugin panel view declaring a native frame",
+    description:
+      "The panel fixture with its view declaring `frame: \"native\"`, as a roster from a daemon "
+      + "older than #1121 may still say. A native frame is retained across tab switches, which is an "
+      + "editor's allowance; a panel view must not get it, so this view is torn down like any iframe "
+      + "the moment another tab takes its place.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        panelFixtureEnabled: true,
+        panelFixtureNativeView: true,
       });
     },
   },
