@@ -136,6 +136,41 @@ export const summary = {
     issueClosed: "closed",
     openLink: "Open {{title}} on GitHub",
   },
+  /**
+   * The `cadre.core` plugin's section, drawn by the host from the plugin's panel document. Its
+   * titles and counts reuse `summary.subagents.*` and `summary.plan.*`, so the plugin and the built-in
+   * sections say the same words; these are the sentences only a plugin reading the data API needs.
+   */
+  core: {
+    groupTitle: "Core",
+    loading: "Reading…",
+    refresh: "Refresh",
+    noSubagents: "This session has no subagents.",
+    subagentsRefused: "The subagents of this session could not be read.",
+    noPlan: "This session has no plan.",
+    planRefused: "The plan of this session could not be read.",
+    /** The history was not read to its start, so "no plan" would be a claim the section cannot make. */
+    planPartial: "The session's history was not read to the start, so an older plan may exist.",
+    planStale: "This plan may have been superseded: the host dropped events from the page it was read from.",
+    unreadable: "The host answered with a shape this section cannot read.",
+    notBound: "This section is not bound to a session yet.",
+    /** Nothing to draw: no subagents, no plan. The built-in sections are hidden in this case. */
+    empty: "No subagents or goals in this session yet.",
+    /** The section could not start, or a read threw where it should have answered. */
+    failed: "This section could not read this session.",
+    /** `{{count}}` rows did not fit in the panel. */
+    rowsOmitted: "{{count}} more entries were omitted from this panel.",
+    toolCalls_one: "{{count}} tool",
+    toolCalls_other: "{{count}} tools",
+    /** A subagent row's tooltip: its name, and the status its mark shows. */
+    subagentRunning: "{{name}}, running",
+    subagentDone: "{{name}}, done",
+    subagentFailed: "{{name}}, failed",
+    /** A subagent row's state, for a screen reader: its mark says it visually. */
+    statusRunning: "running",
+    statusDone: "done",
+    statusFailed: "failed",
+  },
   sources: {
     title: "Sources",
     open: "Show {{name}} in the MCP servers panel",
