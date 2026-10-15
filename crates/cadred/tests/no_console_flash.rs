@@ -78,6 +78,11 @@ const ALLOWED: &[(&str, &str)] = &[
          on non-macOS hosts; this cannot spawn a Windows console",
     ),
     (
+        "cadre-daemon-support/src/loopback_peer.rs",
+        "the only spawns are `bash` in its #[cfg(test)] live tests, which are \
+         #[cfg(any(target_os = \"linux\", target_os = \"macos\"))]; the shipped code spawns nothing",
+    ),
+    (
         "cadred/src/godot_play/runtime.rs",
         "Godot Play refuses every operation with PLATFORM_UNSUPPORTED before creating a run \
          on non-macOS hosts; these owned process groups only run on macOS",

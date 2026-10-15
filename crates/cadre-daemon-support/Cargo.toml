@@ -75,11 +75,17 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 # `Win32_Security` + `Win32_Security_Authorization` are `owner_only.rs`: the protected DACL `cadred`
 # puts on its state dir (#755) — SDDL conversion, `Get/SetNamedSecurityInfoW`, and the process
 # token's user SID. Features of a crate already in the tree, not a new dependency.
+#
+# `Win32_NetworkManagement_IpHelper` + `Win32_System_Diagnostics_ToolHelp` are `loopback_peer.rs`:
+# `GetExtendedTcpTable` names the pid holding a TCP connection and a Toolhelp snapshot gives the
+# process tree, so Godot Play's listener can refuse a loopback client that is not its Godot child.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_ProcessStatus",
     "Win32_System_RestartManager",
     "Win32_System_SystemInformation",
@@ -91,3 +97,5 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# `loopback_peer`'s Linux fixtures build a fake `/proc` tree. Already in the lockfile.
+tempfile = "3"
