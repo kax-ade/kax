@@ -103,6 +103,12 @@ describe("pluginExternalUrl", () => {
     for (const url of [host!, path!]) expect(/^[\x21-\x7e]+$/.test(url)).toBe(true);
   });
 
+  it("refuses a host longer than DNS allows, which could only bury the readable part", () => {
+    expect(pluginExternalUrl(`https://${"a".repeat(63)}.example.com/`)).toBeDefined();
+    expect(pluginExternalUrl(`https://${"a".repeat(64)}.example.com/`)).toBeUndefined();
+    expect(pluginExternalUrl(`https://${Array.from({ length: 64 }, () => "abc").join(".")}.example/`)).toBeUndefined();
+  });
+
   it("refuses a non-string and an over-long address", () => {
     for (const value of [undefined, null, 7, {}, ["https://example.com"]]) expect(pluginExternalUrl(value)).toBeUndefined();
     expect(pluginExternalUrl(`https://example.com/${"a".repeat(PLUGIN_EXTERNAL_URL_MAX)}`)).toBeUndefined();

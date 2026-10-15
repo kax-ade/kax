@@ -10,11 +10,11 @@
 
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
-import { confirmPluginAction, grantStandingConsent, pluginConfirmPending, resetPluginConfirm } from "../plugins/pluginConfirm.js";
+import { PLUGIN_GESTURE_COOLDOWN_MS, confirmPluginAction, grantStandingConsent, pluginConfirmPending, resetPluginConfirm } from "../plugins/pluginConfirm.js";
 import { PLUGIN_BRIDGE_OPEN_EXTERNAL_METHOD } from "../plugins/pluginBridgeOpen.js";
 import type { PluginConfirmRequest } from "../workbench/pluginBridge.js";
 import { PluginConfirmDialog, destinationOf } from "./PluginConfirmDialog.js";
@@ -96,6 +96,37 @@ describe("a gesture is never answered on a person's behalf", () => {
     await expect(answer).resolves.toBe(true);
     // A second address is asked again.
     void confirmPluginAction(question({ nonce: "q-2" }), OPEN_URL_LABEL);
+    expect(pluginConfirmPending()?.nonce).toBe("q-2");
+  });
+});
+
+describe("a declined address buys a quiet spell from that plugin", () => {
+  it("refuses the same plugin's next address unasked for the cooldown, and asks again after it", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = confirmPluginAction(question(), OPEN_URL_LABEL);
+      pluginConfirmPending()!.finish(false);
+      await expect(first).resolves.toBe(false);
+      // Straight back with another: refused without a dialog, so a frame cannot re-raise it in a loop.
+      await expect(confirmPluginAction(question({ nonce: "q-2" }), OPEN_URL_LABEL)).resolves.toBe(false);
+      expect(pluginConfirmPending()).toBeUndefined();
+      // Another plugin is not held to this one's refusal.
+      void confirmPluginAction(question({ nonce: "q-3", pluginId: "cadre.other" }), OPEN_URL_LABEL);
+      expect(pluginConfirmPending()?.pluginId).toBe("cadre.other");
+      pluginConfirmPending()!.finish(true);
+      vi.advanceTimersByTime(PLUGIN_GESTURE_COOLDOWN_MS);
+      void confirmPluginAction(question({ nonce: "q-4" }), OPEN_URL_LABEL);
+      expect(pluginConfirmPending()?.nonce).toBe("q-4");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not hold an ordinary confirm to it", () => {
+    const first = confirmPluginAction(question(), OPEN_URL_LABEL);
+    pluginConfirmPending()!.finish(false);
+    void first;
+    void confirmPluginAction(question({ nonce: "q-2", method: "host.sendAgent", effect: "confirm" }), OPEN_URL_LABEL);
     expect(pluginConfirmPending()?.nonce).toBe("q-2");
   });
 });

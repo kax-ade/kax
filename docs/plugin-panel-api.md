@@ -118,7 +118,10 @@ in a frame cannot open a window. It asks the host instead, with three bridge cal
   (ASCII, so an international host appears in punycode), and opens it in the user's browser only
   when the person picks **Open in browser**. CADRE asks every time: "Allow for this chat" is not
   offered, and **Settings › Let plugins act without asking does not skip it**. A refusal, a
-  dismissed dialog or the frame going away all reach the frame as a refused call.
+  dismissed dialog or the frame going away all reach the frame as a refused call, and after one of
+  them the same plugin's next addresses are refused without a dialog for ten seconds, so a frame
+  cannot raise the dialog again in a loop. A host name longer than DNS allows is refused. In a
+  browser tab the opened page gets no `window.opener` handle back to CADRE.
 
 A refused call names the rule it broke when the host can say so without repeating anything but
 the request, so a plugin author can tell "not my view" from "not a web address".

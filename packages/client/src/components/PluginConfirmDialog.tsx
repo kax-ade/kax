@@ -79,7 +79,7 @@ export function PluginConfirmDialog() {
         <p className="font-mono text-2xs text-muted-foreground [overflow-wrap:anywhere]">{request?.pluginId}</p>
         {destination === undefined ? null : (
           <div data-testid="plugin-confirm-destination" className="rounded-md bg-accent px-3 py-2">
-            <p data-testid="plugin-confirm-destination-host" className="text-sm font-medium [overflow-wrap:anywhere]">{destination.host}</p>
+            <p data-testid="plugin-confirm-destination-host" className="max-h-16 overflow-y-auto text-sm font-medium [overflow-wrap:anywhere]">{destination.host}</p>
             <p data-testid="plugin-confirm-destination-url" className="mt-1 max-h-32 overflow-y-auto font-mono text-xs [overflow-wrap:anywhere]">{destination.url}</p>
           </div>
         )}

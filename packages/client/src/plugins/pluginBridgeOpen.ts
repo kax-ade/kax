@@ -247,6 +247,10 @@ export function pluginExternalUrl(value: unknown): string | undefined {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
   if (parsed.username !== "" || parsed.password !== "" || parsed.hostname === "") return undefined;
+  // The WHATWG parser does not hold a host to DNS's limits, so a frame could hand over a host of
+  // thousands of characters -- one no resolver would accept, whose only use is to bury the part of
+  // the address a person needs to read. 253 for the name, 63 for a label, as DNS has it.
+  if (parsed.hostname.length > 253 || parsed.hostname.split(".").some((label) => label.length > 63)) return undefined;
   const href = parsed.href;
   return href.length > PLUGIN_EXTERNAL_URL_MAX ? undefined : href;
 }

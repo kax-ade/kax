@@ -32,6 +32,14 @@ describe("webPlatform", () => {
     expect(open).toHaveBeenCalledWith("https://relay.test", "_blank");
   });
 
+  it("severs the opened page's handle back to this tab", async () => {
+    // Reverse tabnabbing: a page opened with a live `opener` can navigate CADRE's own tab.
+    const opened = { opener: window } as unknown as Window;
+    vi.spyOn(window, "open").mockReturnValue(opened);
+    await webPlatform.openExternal("https://relay.test");
+    expect(opened.opener).toBeNull();
+  });
+
   it("rejects when the tab is blocked instead of reporting success", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     await expect(webPlatform.openExternal("https://relay.test")).rejects.toThrow(/blocked/);
