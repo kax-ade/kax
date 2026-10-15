@@ -268,7 +268,7 @@ reading in full rather than skimming:
   reading the same data through the public API, and it is not on by default. Turning the plugin on
   adds its section; it does not remove the built-in one, and turning it off does not either.
 - **HTML panel sections have a fixed height, and a panel view's input needs the plugin's help.** Three
-  gaps in the panel API itself, both recorded here because a plugin author meets them by writing
+  gaps in the panel API itself, all recorded here because a plugin author meets them by writing
   against the schema rather than by reading a changelog:
   - **HTML sections are fixed at 150 px, so taller content is clipped.** A
     section's body is `<div class="min-h-16" style="height:100%">` holding an `<iframe
