@@ -138,4 +138,25 @@ describe("routePluginAssetsForMachine", () => {
     expect(await readPluginAsset("box", "p", "1.0.0", "b.svg")).toEqual(new Uint8Array([1]));
     expect(workspace).toHaveBeenCalledWith("box", "p", "b.svg");
   });
+
+  /*
+    Closing the Store removes its route and then drops the connection under it: a read still waiting
+    on that connection can only fail, so removal hands it back to the installed source and tells
+    readers to ask again. Bytes that already arrived stay -- they are the same bytes either way.
+  */
+  it("on removal, re-asks a read in flight on the route but keeps bytes it already answered", async () => {
+    const workspace = vi.fn(async () => new Uint8Array([1]));
+    setPluginAssetSource({ read: workspace });
+    const remove = routePluginAssetsForMachine("box", {
+      read: (_machine, _plugin, path) => path === "done.svg" ? Promise.resolve(new Uint8Array([2])) : new Promise<Uint8Array>(() => {}),
+    });
+    expect(await readPluginAsset("box", "p", "1.0.0", "done.svg")).toEqual(new Uint8Array([2]));
+    void readPluginAsset("box", "p", "1.0.0", "hung.svg");
+    const before = pluginAssetRouteVersion("box");
+    remove();
+    expect(pluginAssetRouteVersion("box")).toBe(before + 1);
+    expect(await readPluginAsset("box", "p", "1.0.0", "hung.svg")).toEqual(new Uint8Array([1]));
+    expect(await readPluginAsset("box", "p", "1.0.0", "done.svg")).toEqual(new Uint8Array([2]));
+    expect(workspace).toHaveBeenCalledTimes(1);
+  });
 });
