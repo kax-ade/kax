@@ -91,11 +91,13 @@ const DEADLINE_CLOSE_GRACE_MS: u64 = 250;
 /// 7 MiB here — and the PTY pauses at 1 MiB per subscriber and cuts one off at 8 MiB (#995).
 ///
 /// What is still queued whole, without looking at this outbox, sets the number. The largest such
-/// replies are a plugin asset (`machine.plugins.asset.read`, up to 64 MiB, no concurrency cap), a
-/// Gear Zero download (up to 32 MiB), and a single large text event such as a session snapshot.
-/// 256 MiB admits several of those at once beside the live stream, so a slow-but-alive webview
-/// loading a plugin is not dropped; it is still a quarter of the old bound for a consumer that has
-/// stopped reading. Only an authenticated connection can ask for any of that — before the token a
+/// replies are a plugin asset (`machine.plugins.asset.read`, a 64 MiB ceiling and no concurrency
+/// cap), a Gear Zero download (up to 32 MiB), and a single large text event such as a session
+/// snapshot. The ceilings are not what a webview actually loads: a plugin's assets are its frame
+/// bundles, and the largest whole frame `dist/` in `plugins/` measured 3.2 MiB (2026-10-16). So
+/// 256 MiB holds every real burst many times over, and holds four ceiling-sized assets at once —
+/// a fifth, all queued before the socket drains any, is the case it does not cover, and it is a
+/// pathological one. It is a quarter of the old bound for a consumer that has stopped reading. Only an authenticated connection can ask for any of that — before the token a
 /// connection receives at most one `daemon.info` — so the bound is what stops a stalled consumer
 /// taking the daemon's memory, not a limit on an attacker. Pacing those remaining producers the way
 /// `fs.readFile` is paced is what would let it come down further.
