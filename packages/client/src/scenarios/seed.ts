@@ -1134,10 +1134,11 @@ export function multiHumanTranscriptSample(): SeedTranscriptEvent[] {
     { kind: "status", data: { phase: "thinking", detail: "Two fixes: ack after the flush callback, or keep a pending window and re-send on resume." } },
     { kind: "status", data: { phase: "thinking", detail: "Acking after the flush is smaller, but it still loses anything the socket accepted and never wrote." } },
     { kind: "status", data: { phase: "thinking", detail: "So the pending window is the honest one: hold the frame until the peer says it has it." } },
-    // **A real name, not "You".** The reader's own turns are labelled now that the side no longer
-    // says whose they are, and a fixture calling the reader "You" would show the one label that
-    // reads differently in their transcript than in Bea's. This shot is about two people; both of
-    // them need a name a third person would recognise.
+    // **A real name on the wire, which the app does not show for the reader.** The reader's own turns
+    // are labelled now that the side no longer says whose they are — and the label is "You", decided by
+    // `humanSpeaker` from whose turn it is rather than read off this name. Sending `Ada` here is
+    // deliberate: it is what the turn actually carries, and it is what `e2e/scenarios.spec.ts` watches
+    // come back, so a label that reverted to the sent name shows up as a changed speaker set.
     { kind: "user_message", data: { userId: "gui-scenario", name: "Ada", text: "Take the second one." } },
     { kind: "assistant_text", data: { text: "Moving the acknowledgement behind a pending window, then." } },
   ];
