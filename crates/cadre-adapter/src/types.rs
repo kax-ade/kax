@@ -113,6 +113,13 @@ pub struct SpawnOptions {
     /// same reason `model` is: the daemon reasons about it, since a size change is a rebind.
     pub cols: Option<u16>,
     pub rows: Option<u16>,
+    /// The name of the MCP server in [`Self::mcp_servers`] whose every tool call the **daemon has
+    /// already gated** -- CADRE's own `cadre` server, which raises its approvals itself
+    /// (`cadred::agent_tools`). A driver whose vendor would also ask for those calls may allow them
+    /// without asking, so a person is asked once. `None` for every server a caller configured,
+    /// including one a caller named `cadre`: only the daemon sets this, and only for the server it
+    /// injected.
+    pub daemon_tool_server: Option<String>,
 }
 
 impl SpawnOptions {

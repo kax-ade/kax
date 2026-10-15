@@ -426,6 +426,7 @@ fn check_package(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRef
                 if let Some(entry) = service.entry.as_deref() {
                     named.push(entry);
                 }
+                check_agent_tools(index, service)?;
             }
         }
     }
@@ -443,6 +444,65 @@ fn check_package(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRef
         }
     }
     Ok(())
+}
+
+/// The agent-tool rules, in the words `validatePluginManifest` (`plugins.ts`) uses: a name used once
+/// in the service (one service per package, so once in the package), an input schema with
+/// `"type": "object"`, and -- for a `node` service, which declares its methods -- a method that
+/// exists with the access the tool claims. A `daemon` service declares no methods; its router
+/// refuses a method it does not have, and the access a write method needs, on every call.
+fn check_agent_tools(
+    index: usize,
+    service: &cadre_protocol::generated::PluginContributionService,
+) -> Result<(), PackageRefusal> {
+    let Some(tools) = &service.tools else {
+        return Ok(());
+    };
+    let declared = matches!(service.runtime, None | Some(PluginServiceRuntime::Node))
+        .then(|| service.methods.clone().unwrap_or_default());
+    let mut seen = std::collections::BTreeSet::new();
+    for tool in tools {
+        let place = format!("contributions[{index}] ({}) tool {}", service.id, tool.name);
+        if !seen.insert(tool.name.as_str()) {
+            return Err(PackageRefusal::malformed(format!(
+                "{place}: a tool name is used twice in this package"
+            )));
+        }
+        if tool
+            .input_schema
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            != Some("object")
+        {
+            return Err(PackageRefusal::malformed(format!(
+                "{place}: inputSchema must be a JSON Schema with \"type\": \"object\""
+            )));
+        }
+        if let Some(declared) = &declared {
+            let Some(method) = declared.iter().find(|method| method.name == tool.method) else {
+                return Err(PackageRefusal::malformed(format!(
+                    "{place}: {} is not a method of this service",
+                    tool.method
+                )));
+            };
+            if method.access != tool.access {
+                return Err(PackageRefusal::malformed(format!(
+                    "{place}: {} is a {} method, not {}",
+                    tool.method,
+                    access_word(&method.access),
+                    access_word(&tool.access)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn access_word(access: &cadre_protocol::generated::PluginServiceAccess) -> &'static str {
+    match access {
+        cadre_protocol::generated::PluginServiceAccess::Read => "read",
+        _ => "write",
+    }
 }
 
 /// The `agentProvider` rules, in the words `validatePluginManifest` (`plugins.ts`) and the registry

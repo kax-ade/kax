@@ -1012,6 +1012,8 @@ impl SessionManager {
                 mcp_servers: split.mcp_servers.clone().unwrap_or_default(),
                 cols: split.binding.cols,
                 rows: split.binding.rows,
+                session_id: Some(session_id.to_owned()),
+                owner_local: p.owner_local,
             })
             .await;
         let started = match started {
@@ -1128,6 +1130,11 @@ impl SessionManager {
                 },
                 p.owner_local,
             );
+            if p.owner_local {
+                state.started_locally.insert(session_id.to_string());
+            } else {
+                state.started_locally.remove(session_id);
+            }
             // CADRE launched this process, so its transcript is CADRE's to claim from discovery. Set
             // *before* `register`, because the `created` lifecycle it emits derives the state from
             // exactly this.

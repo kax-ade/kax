@@ -963,6 +963,11 @@ impl ServicePlugin for Router {
     fn refuse(&self, ctx: &dyn ReplyContext, call: &PluginCall, message: &str) {
         crate::asset_studio::router::reply_unroutable(ctx, call, message);
     }
+
+    /// `reviewRequests` is the only method, and it reads.
+    fn writes(&self, method: &str) -> Option<bool> {
+        (method == "reviewRequests").then_some(false)
+    }
 }
 
 #[cfg(test)]

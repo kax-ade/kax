@@ -213,10 +213,14 @@ mod tests {
         // The adapter a spawn naming no driver resolves to, out of the registry the daemon builds --
         // so the gate's attachment in `create_adapter_registry_with` is what is under test, not a
         // `.with_gate` fitted here by hand.
-        let claude =
-            crate::adapters::create_adapter_registry_with(None, None, Some(Arc::clone(&gate)))
-                .resolve(Vendor::Claude, None)
-                .expect("a Claude driver");
+        let claude = crate::adapters::create_adapter_registry_with(
+            None,
+            None,
+            Some(Arc::clone(&gate)),
+            None,
+        )
+        .resolve(Vendor::Claude, None)
+        .expect("a Claude driver");
         assert_eq!(gate.turned_off(Vendor::Claude), None, "on by default");
 
         let set = |enabled: bool| {

@@ -100,6 +100,9 @@ pub struct BridgedAdapter {
     /// in every registry built without the daemon's plugins, which is the behaviour before
     /// providers were plugins exactly.
     gate: Option<Arc<crate::provider_gate::ProviderGate>>,
+    /// The daemon's plugin-tool service (`crate::agent_tools`), which gives a session the owner
+    /// started its `cadre` MCP server. `None` in every registry built without it.
+    agent_tools: Option<Arc<crate::agent_tools::AgentTools>>,
 }
 
 impl std::fmt::Debug for BridgedAdapter {
@@ -122,7 +125,15 @@ impl BridgedAdapter {
             providers: None,
             provider_worker: false,
             gate: None,
+            agent_tools: None,
         }
+    }
+
+    /// Offer plugin tools to the sessions this adapter starts. See [`crate::agent_tools`].
+    #[must_use]
+    pub fn with_agent_tools(mut self, tools: Arc<crate::agent_tools::AgentTools>) -> Self {
+        self.agent_tools = Some(tools);
+        self
     }
 
     /// Consult `gate` before every probe and start. See [`crate::provider_gate`].
@@ -195,6 +206,8 @@ fn to_adapter_options(opts: dm::SpawnOptions) -> ad::SpawnOptions {
         mcp_servers: opts.mcp_servers,
         cols: clamp_terminal_size(opts.cols),
         rows: clamp_terminal_size(opts.rows),
+        // Set by `BridgedAdapter::start` alone, and only once it has injected its own server.
+        daemon_tool_server: None,
     }
 }
 
@@ -332,6 +345,8 @@ impl dm::AgentAdapter for BridgedAdapter {
         if let Some(reason) = self.turned_off() {
             return Err(dm::AgentError::new(reason));
         }
+        let tool_session = opts.session_id.clone();
+        let owner_local = opts.owner_local;
         let mut opts = to_adapter_options(opts);
         if let Some(providers) = &self.providers {
             /*
@@ -390,12 +405,75 @@ impl dm::AgentAdapter for BridgedAdapter {
                 }
             }
         }
+        // Plugin tools (spec 2026-10-16): the session's own `cadre` MCP server, for a session the
+        // owner started locally, unless the caller already named a server `cadre` -- theirs wins.
+        let mut registration = match (&self.agent_tools, &tool_session) {
+            (Some(tools), Some(session_id))
+                if owner_local
+                    && !opts
+                        .mcp_servers
+                        .contains_key(crate::agent_tools::SERVER_NAME) =>
+            {
+                tools.register(session_id, &opts.cwd)
+            }
+            _ => None,
+        };
+        if let Some(registration) = &registration {
+            opts.mcp_servers.insert(
+                crate::agent_tools::SERVER_NAME.to_owned(),
+                registration.config.clone(),
+            );
+            opts.daemon_tool_server = Some(crate::agent_tools::SERVER_NAME.to_owned());
+        }
         let (session, events) = self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
         let provider_worker = self.provider_worker;
+        let session_tools = registration.as_ref().map(|r| Arc::clone(&r.tools));
+        let injected = registration.as_mut().and_then(|r| r.injected.take());
+        let vendor = events.into_stream().map(move |event| {
+            if provider_worker {
+                if let Some(message) = cadre_provider_host::worker_failure_message(&event) {
+                    // The whole failure record, not just its sentence: `workerFailure` (the turn in
+                    // flight, acknowledged or not, the resume handle, `replayed`) is what a client
+                    // needs to offer recovery.
+                    return Err(dm::AgentError::with_data(message, event.data));
+                }
+            }
+            Ok(dm::NormalizedEvent {
+                kind: event.kind,
+                data: event.data,
+                // Carried across the seam rather than re-derived: only the normalizer that read the
+                // vendor's line knows whether it had a stamp (#455).
+                occurred_at: event.occurred_at,
+            })
+        });
+        let events: dm::EventStream = match injected {
+            None => Box::pin(vendor),
+            Some(injected) => {
+                // The tools' approvals join the vendor's events, and the registration lives exactly
+                // as long as the vendor's stream: when the agent stops, the token is revoked and the
+                // approvals still open are withdrawn, which ends the injected half too.
+                let vendor = vendor.chain(
+                    futures::stream::once(async move {
+                        drop(registration);
+                        None
+                    })
+                    .filter_map(
+                        |ended: Option<Result<dm::NormalizedEvent, dm::AgentError>>| async move {
+                            ended
+                        },
+                    ),
+                );
+                let injected = futures::stream::unfold(injected, |mut rx| async move {
+                    rx.recv().await.map(|event| (Ok(event), rx))
+                });
+                Box::pin(futures::stream::select(vendor, injected))
+            }
+        };
         Ok(dm::StartedAgent {
             session: Arc::new(BridgedSession {
                 inner: Arc::from(session),
                 can_set_model: self.can_set_model,
+                tools: session_tools,
             }),
             // The manager's stream is `Result`-typed because it models an agent that can fail
             // mid-run; `cadre-adapter`'s queue carries only events and reports failure as an
@@ -404,23 +482,7 @@ impl dm::AgentAdapter for BridgedAdapter {
             // (`cadre_provider_host::worker_failure_message`, a marker the supervisor strips from
             // the worker's own events) becomes the stream's `Err`, so the daemon finishes that
             // session as `error`. A worker that died is never a session that completed.
-            events: Box::pin(events.into_stream().map(move |event| {
-                if provider_worker {
-                    if let Some(message) = cadre_provider_host::worker_failure_message(&event) {
-                        // The whole failure record, not just its sentence: `workerFailure` (the
-                        // turn in flight, acknowledged or not, the resume handle, `replayed`) is
-                        // what a client needs to offer recovery.
-                        return Err(dm::AgentError::with_data(message, event.data));
-                    }
-                }
-                Ok(dm::NormalizedEvent {
-                    kind: event.kind,
-                    data: event.data,
-                    // Carried across the seam rather than re-derived: only the normalizer that read
-                    // the vendor's line knows whether it had a stamp (#455).
-                    occurred_at: event.occurred_at,
-                })
-            })),
+            events,
         })
     }
 }
@@ -428,6 +490,8 @@ impl dm::AgentAdapter for BridgedAdapter {
 struct BridgedSession {
     inner: Arc<dyn ad::AgentSession>,
     can_set_model: bool,
+    /// This session's plugin tools, whose approvals are answered here rather than by the vendor.
+    tools: Option<Arc<crate::agent_tools::SessionTools>>,
 }
 
 #[async_trait::async_trait]
@@ -444,6 +508,21 @@ impl dm::AgentSession for BridgedSession {
         by: Option<cadre_daemon::adapter::ApprovalDecider>,
     ) -> Result<(), dm::AgentError> {
         let allow = matches!(decision, dm::Decision::Allow);
+        // A plugin tool's approval was raised by the daemon, not the vendor: answer it here. The
+        // vendor never saw the request and would not know the id.
+        if crate::agent_tools::ToolApprovals::owns(request_id) {
+            let answered = self
+                .tools
+                .as_ref()
+                .is_some_and(|tools| tools.approvals.answer(request_id, allow));
+            return if answered {
+                Ok(())
+            } else {
+                Err(dm::AgentError::new(format!(
+                    "{request_id} is no longer waiting for an answer"
+                )))
+            };
+        }
         let scope = match scope {
             dm::ApprovalScope::Once => ad::types::ApprovalScope::Once,
             dm::ApprovalScope::Session => ad::types::ApprovalScope::Session,
@@ -698,7 +777,7 @@ impl dm::PtyChannel for BridgedPty {
 /// `Map.set` semantics, so it takes the real driver's slot rather than queueing behind it.
 #[must_use]
 pub fn create_adapter_registry() -> dm::AdapterRegistry {
-    create_adapter_registry_with(None, None, None)
+    create_adapter_registry_with(None, None, None, None)
 }
 
 /// The registry the **daemon** runs with: every adapter, each holding the machine's provider store.
@@ -716,6 +795,7 @@ pub fn create_adapter_registry_with(
     providers: Option<Arc<crate::providers::ProvidersStore>>,
     node_runtime: Option<Arc<crate::node_runtime::NodeRuntimeStore>>,
     gate: Option<Arc<crate::provider_gate::ProviderGate>>,
+    agent_tools: Option<Arc<crate::agent_tools::AgentTools>>,
 ) -> dm::AdapterRegistry {
     let mut registry = dm::AdapterRegistry::new();
     /*
@@ -743,6 +823,12 @@ pub fn create_adapter_registry_with(
         // gates. The fake and the worker below are test and third-party seams, never a plugin's.
         let adapter = match &gate {
             Some(gate) => adapter.with_gate(Arc::clone(gate)),
+            None => adapter,
+        };
+        // Plugin tools go to the built-in drivers alone, for the same reason: a provider worker is
+        // third-party code, and the tools run with the owner's authority.
+        let adapter = match &agent_tools {
+            Some(tools) => adapter.with_agent_tools(Arc::clone(tools)),
             None => adapter,
         };
         registry.register(Arc::new(adapter));
@@ -1254,6 +1340,104 @@ mod tests {
         }
     }
 
+    /// Plugin tools reach only a session the owner started locally, as a `cadre` server the daemon
+    /// gates itself; a collaborator's session gets none, and a server a caller named `cadre` is
+    /// theirs and is left alone -- without the "already gated" mark that would let it skip approval.
+    #[tokio::test]
+    async fn only_the_owners_sessions_are_given_the_tool_server() {
+        let tools = Arc::new(crate::agent_tools::AgentTools::new("m-1"));
+        tools.start().await.expect("bind");
+        let recording = Arc::new(RecordingAdapter::default());
+        let adapter =
+            BridgedAdapter::new(Arc::clone(&recording) as Arc<dyn ad::AgentAdapter>, false)
+                .with_agent_tools(Arc::clone(&tools));
+        let spawn = |owner_local: bool, own: Option<cadre_protocol::generated::McpServerConfig>| {
+            dm::SpawnOptions {
+                cwd: "/work".into(),
+                session_id: Some("s-1".into()),
+                owner_local,
+                mcp_servers: own
+                    .into_iter()
+                    .map(|config| ("cadre".to_owned(), config))
+                    .collect(),
+                ..dm::SpawnOptions::default()
+            }
+        };
+        let _owner = dm::AgentAdapter::start(&adapter, spawn(true, None))
+            .await
+            .expect("start");
+        let _collaborator = dm::AgentAdapter::start(&adapter, spawn(false, None))
+            .await
+            .expect("start");
+        let theirs = cadre_protocol::generated::McpServerConfig::Stdio(
+            cadre_protocol::generated::McpServerConfigStdio {
+                r#type: None,
+                command: "their-cadre".into(),
+                args: None,
+                env: None,
+            },
+        );
+        let _named = dm::AgentAdapter::start(&adapter, spawn(true, Some(theirs.clone())))
+            .await
+            .expect("start");
+        let starts = recording.starts.lock().unwrap();
+        // The owner's session: CADRE's server, marked as gated by the daemon.
+        let cadre_protocol::generated::McpServerConfig::SseHttp(server) =
+            &starts[0].mcp_servers["cadre"]
+        else {
+            panic!("an http server: {:?}", starts[0].mcp_servers);
+        };
+        assert!(
+            server.url.starts_with("http://127.0.0.1:"),
+            "{}",
+            server.url
+        );
+        assert_eq!(starts[0].daemon_tool_server.as_deref(), Some("cadre"));
+        // A collaborator's session: no server, nothing marked.
+        assert!(starts[1].mcp_servers.is_empty());
+        assert_eq!(starts[1].daemon_tool_server, None);
+        // The caller's own `cadre`: kept as they gave it, and not marked as gated.
+        assert_eq!(starts[2].mcp_servers["cadre"], theirs);
+        assert_eq!(starts[2].daemon_tool_server, None);
+    }
+
+    /// The session's stream ends when the agent's does, tools or not. The tools' approvals are merged
+    /// into it, and the channel they arrive on must close with the agent: left open, it would keep
+    /// the session's stream -- and so the session -- running after its agent exited.
+    #[tokio::test]
+    async fn a_session_with_tools_ends_when_its_agent_does() {
+        use futures::StreamExt as _;
+        let tools = Arc::new(crate::agent_tools::AgentTools::new("m-1"));
+        tools.start().await.expect("bind");
+        let recording = Arc::new(RecordingAdapter::default());
+        let adapter =
+            BridgedAdapter::new(Arc::clone(&recording) as Arc<dyn ad::AgentAdapter>, false)
+                .with_agent_tools(Arc::clone(&tools));
+        let started = dm::AgentAdapter::start(
+            &adapter,
+            dm::SpawnOptions {
+                cwd: "/work".into(),
+                session_id: Some("s-1".into()),
+                owner_local: true,
+                ..dm::SpawnOptions::default()
+            },
+        )
+        .await
+        .expect("start");
+        assert!(
+            !recording.starts.lock().unwrap()[0].mcp_servers.is_empty(),
+            "the session was given its tool server"
+        );
+        // `RecordingAdapter`'s own stream ends at once, so the merged one must too.
+        let drained = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            started.events.collect::<Vec<_>>(),
+        )
+        .await;
+        assert!(drained.is_ok(), "the session's stream outlived its agent");
+        let _keep = started.session;
+    }
+
     fn store_with_active_profile(
         name: &str,
         base_url: &str,
@@ -1708,6 +1892,7 @@ mod tests {
         let session = BridgedSession {
             inner: Arc::clone(&inner) as Arc<dyn ad::AgentSession>,
             can_set_model: false,
+            tools: None,
         };
         dm::AgentSession::respond_permission(
             &session,
@@ -1748,6 +1933,7 @@ mod tests {
         let session = BridgedSession {
             inner: Arc::clone(&inner) as Arc<dyn ad::AgentSession>,
             can_set_model: false,
+            tools: None,
         };
         assert!(!dm::AgentSession::can_set_model(&session));
         dm::AgentSession::set_model(&session, "opus")
