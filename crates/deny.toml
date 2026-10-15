@@ -12,13 +12,7 @@ all-features = true
 # Vulnerabilities, unsound and unmaintained advisories are errors by default; yanked crates too.
 yanked = "deny"
 unmaintained = "workspace"
-ignore = [
-  # `xsalsa20poly1305` was renamed to `crypto_secretbox` by the same RustCrypto maintainers; the
-  # advisory is the rename notice, not a flaw in the cipher. Moving `cadre-crypto` onto the new
-  # crate is a primitive swap that needs the cross-implementation vectors re-run and a
-  # security-aware review, so it is tracked separately rather than folded into the audit PR.
-  { id = "RUSTSEC-2023-0037", reason = "renamed crate, no vulnerability; migration tracked in #767" },
-]
+ignore = []
 
 [licenses]
 # Permissive licences only. The workspace itself is MIT; anything copyleft (GPL/LGPL/AGPL/MPL)
