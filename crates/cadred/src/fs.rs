@@ -297,6 +297,12 @@ impl cadre_fs::ReplyContext for FsContext {
     fn reply_binary(&self, header: BinaryFrameHeader, payload: &[u8]) {
         self.ctx.reply_binary(&header, payload);
     }
+
+    /// The socket's outbox, which is what `fs.readFile` paces itself against (#995). Without it a
+    /// read queues its whole file at once and the outbox budget has to be sized for that.
+    fn buffered_bytes(&self) -> Option<u64> {
+        self.ctx.buffered_bytes()
+    }
 }
 
 /// A **relay** caller, as `cadre-fs` needs to see it.
@@ -581,6 +587,22 @@ mod tests {
             Arc::clone(&channel) as Arc<dyn cadre_transport::ReplyChannel>,
         ));
         (ctx, channel)
+    }
+
+    /// `fs.readFile` paces itself on `buffered_bytes` (#995). The trait's default is `None` — "no
+    /// signal", which streams unpaced — so a loopback context that forgot to forward the socket's
+    /// count would compile, pass every read test, and quietly put the whole-file burst back.
+    #[test]
+    fn the_loopback_context_reports_the_sockets_outbox_to_the_filesystem() {
+        struct Depth;
+        impl cadre_transport::ReplyChannel for Depth {
+            fn reply(&self, _: &DaemonEvent) {}
+            fn buffered_bytes(&self) -> Option<u64> {
+                Some(12_345)
+            }
+        }
+        let ctx = Arc::new(ReplyContext::new("c1".into(), true, Arc::new(Depth)));
+        assert_eq!(FsContext::of(&ctx).buffered_bytes(), Some(12_345));
     }
 
     /// **The failure this module exists to prevent.** An `FsManager` with no authorizer refuses
