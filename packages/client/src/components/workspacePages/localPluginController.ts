@@ -4,6 +4,8 @@ import { createEngine, type Engine } from "../../engine/engine.js";
 import type { SessionState } from "../../store/store.js";
 import type { Controller, MachinePluginsSnapshot } from "../../store/controller.js";
 import { localHello, resolveLoopbackToken, type LoopbackTokenSource } from "../../daemon/loopbackToken.js";
+import { createEnginePluginAssetSource } from "../../plugins/pluginAssetClient.js";
+import type { PluginAssetSource } from "../../workbench/pluginAssets.js";
 
 /**
  * How long an install may take on this connection: a URL install downloads on the daemon's link and
@@ -27,6 +29,33 @@ export function createLocalPluginController(
   let revision = -1;
   let disposed = false;
   const cancel = new Set<() => void>();
+  const engineAssets = createEnginePluginAssetSource(engine);
+  /** The loopback connection, dialled on first use and again after it dropped. */
+  function connect(): Promise<void> {
+    const state = store.getState();
+    if (engine.status() === "disconnected") { connection = undefined; revision = -1; applied = 0; }
+    if (connection === undefined) {
+      const url = state.daemonUrl;
+      /*
+        The token is read before the dial so the hello can carry it - this is a plain direct dial
+        of the local daemon, and the token is required by default (#746).
+
+        Connected synchronously when there is no source to ask (a browser tab: `loopbackToken` is
+        undefined), so `engine.connect` is on the wire before this function returns, exactly as it
+        was when the token did not exist. With a source, the dial is deferred by that read - and
+        the page may close in the meantime, so the state is re-checked before dialling rather than
+        connecting to something the user has walked away from.
+      */
+      const dial = (token: string | undefined) => {
+        if (disposed) throw new Error("Plugin Store closed");
+        return engine.connect(url, { handshake: () => localHello({ userId: state.userId, name: state.name }, token) });
+      };
+      connection = loopbackToken === undefined
+        ? dial(undefined)
+        : resolveLoopbackToken(loopbackToken, url).then(dial);
+    }
+    return connection;
+  }
   function request<T extends DaemonEventMsg["type"]>(command: ClientCommandMsg, type: T, timeoutMs = 15_000): Promise<Extract<DaemonEventMsg, { type: T }>> {
     if (disposed) return Promise.reject(new Error("Plugin Store closed"));
     return new Promise((resolve, reject) => {
@@ -47,29 +76,7 @@ export function createLocalPluginController(
       });
       const timer = setTimeout(() => finish(new Error("This machine did not respond. Try again.")), timeoutMs);
       cancel.add(abort);
-      const state = store.getState();
-      if (engine.status() === "disconnected") { connection = undefined; revision = -1; applied = 0; }
-      if (connection === undefined) {
-        const url = state.daemonUrl;
-        /*
-          The token is read before the dial so the hello can carry it - this is a plain direct dial
-          of the local daemon, and the token is required by default (#746).
-
-          Connected synchronously when there is no source to ask (a browser tab: `loopbackToken` is
-          undefined), so `engine.connect` is on the wire before this function returns, exactly as it
-          was when the token did not exist. With a source, the dial is deferred by that read - and
-          the page may close in the meantime, so the state is re-checked before dialling rather than
-          connecting to something the user has walked away from.
-        */
-        const dial = (token: string | undefined) => {
-          if (disposed) throw new Error("Plugin Store closed");
-          return engine.connect(url, { handshake: () => localHello({ userId: state.userId, name: state.name }, token) });
-        };
-        connection = loopbackToken === undefined
-          ? dial(undefined)
-          : resolveLoopbackToken(loopbackToken, url).then(dial);
-      }
-      void connection.then(() => {
+      void connect().then(() => {
         if (disposed || settled) return;
         if (!engine.send({ ...command, requestId } as ClientCommandMsg)) finish(new Error("Could not reach this machine."));
       }).catch((error: unknown) => { connection = undefined; finish(error instanceof Error ? error : new Error(String(error))); });
@@ -136,6 +143,27 @@ export function createLocalPluginController(
      * connection while the store already names a local machine and the handshake has not answered.
      */
     machineId: () => machineId,
+    /**
+     * This box's package files, over this connection -- for `routePluginAssetsForMachine`, so a
+     * local package's icon is not asked of a workspace engine that may not reach this computer
+     * (#1007). The same machine check as {@link requireLocal}, without its round trip: a read is a
+     * byte stream the daemon stamps with its own id, and the chunk reader already fails one that
+     * arrives stamped with another machine's.
+     */
+    assets: {
+      async read(id, pluginId, path) {
+        if (disposed) throw new Error("Plugin Store closed");
+        if (!machineId || id !== machineId) throw new Error("Plugin files can only be read from this machine here.");
+        try {
+          await connect();
+        } catch (error) {
+          connection = undefined;
+          throw error;
+        }
+        if (disposed) throw new Error("Plugin Store closed");
+        return engineAssets.read(id, pluginId, path);
+      },
+    } satisfies PluginAssetSource,
     controller: {
       ...base,
       async readMachinePlugins(id) { await requireLocal(id); return roster({ type: "machine.plugins.read", machineId: id }); },

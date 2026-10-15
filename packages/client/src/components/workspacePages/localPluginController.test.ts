@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
-import type { Engine } from "../../engine/engine.js";
+import type { Engine, EngineBinaryFrame } from "../../engine/engine.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { createLocalPluginController, routePluginControllerByMachine } from "./localPluginController.js";
@@ -82,6 +82,37 @@ describe("independent local plugin connection", () => {
     await rejected;
     expect(engine.send).not.toHaveBeenCalled();
   });
+});
+
+/**
+ * #1007: this box's package files travel this connection too, so a shared workspace's Store can draw
+ * a local package's icon without asking a relay that may not reach this computer.
+ */
+it("reads this box's package files over the local connection and refuses any other machine", async () => {
+  const { engine, local } = harness();
+  const binary = new Set<(frame: EngineBinaryFrame) => void>();
+  Object.assign(engine, {
+    canReceiveBinary: () => true,
+    onBinary: (handler: (frame: EngineBinaryFrame) => void) => { binary.add(handler); return () => binary.delete(handler); },
+  });
+  await expect(local.assets.read("this-machine", "hello", "icon.svg")).rejects.toThrow("this machine");
+  await local.load();
+  const send = engine.send.getMockImplementation()!;
+  engine.send.mockImplementation((command: ClientCommandMsg) => {
+    if (command.type !== "machine.plugins.asset.read") return send(command);
+    queueMicrotask(() => {
+      for (const handler of binary) handler({
+        header: { type: "plugin.asset.chunk", requestId: command.requestId, machineId: "this-machine", seq: 0, final: true },
+        payload: new Uint8Array([7, 8]),
+      } as unknown as EngineBinaryFrame);
+    });
+    return true;
+  });
+  expect(await local.assets.read("this-machine", "hello", "icon.svg")).toEqual(new Uint8Array([7, 8]));
+  expect(engine.send).toHaveBeenCalledWith(expect.objectContaining({ type: "machine.plugins.asset.read", machineId: "this-machine", pluginId: "hello", path: "icon.svg" }));
+  await expect(local.assets.read("remote", "hello", "icon.svg")).rejects.toThrow("this machine");
+  local.dispose();
+  await expect(local.assets.read("this-machine", "hello", "icon.svg")).rejects.toThrow("closed");
 });
 
 

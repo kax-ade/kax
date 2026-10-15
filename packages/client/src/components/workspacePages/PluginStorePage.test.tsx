@@ -10,6 +10,7 @@ import { selectLocalMachineId } from "../../store/context.js";
 import type { Controller, MachinePluginsSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { pickOption } from "../../test-support/select.js";
+import { resetPluginAssetsForTest, setPluginAssetSource } from "../../workbench/pluginAssets.js";
 import { getWorkspaceRoute, openPluginStore, openWorkspacePage, resetWorkspacePage } from "./route.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { WorkspacePageHost } from "./WorkspacePageHost.js";
@@ -2535,4 +2536,62 @@ it("omits Disable for editor plugins and still lets a disabled editor be enabled
   expect(screen.queryByRole("button", { name: "Disable Asset Studio" })).toBeNull();
   act(() => store.getState().setMachinePlugins("m-1", [{ ...PLUGIN, enabled: false }]));
   expect(await screen.findByRole("button", { name: "Enable Asset Studio" })).toBeDefined();
+});
+
+/**
+ * #1007: this box's package artwork, from a shared workspace whose engine cannot reach this box.
+ *
+ * The installed asset source is the workspace's engine, and here it refuses every read -- the relay
+ * does not list this computer at all. The Store's own loopback connection is the one that owns it,
+ * so the package's `icon.svg` has to be read over that, and drawn, rather than the editor fallback.
+ *
+ * The load is held open on purpose: the icon mounts before the connection has said which box it is,
+ * so its first read takes the workspace engine and fails. Installing the route is what has to make
+ * it ask again.
+ */
+it("draws a local package's icon over this box's connection, not the workspace engine", async () => {
+  Object.defineProperty(URL, "createObjectURL", { value: () => "blob:local-icon", writable: true, configurable: true });
+  Object.defineProperty(URL, "revokeObjectURL", { value: () => {}, writable: true, configurable: true });
+  const workspaceRead = vi.fn(async (machineId: string) => { throw new Error(`${machineId} is not reachable from this relay`); });
+  setPluginAssetSource({ read: workspaceRead });
+  const localRead = vi.fn(async () => new TextEncoder().encode("<svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
+  try {
+    const store = createSessionStore();
+    store.getState().addServer(SERVER);
+    store.getState().ensureContextForServer(SERVER);
+    store.getState().setActiveScope({ contextId: SERVER.serverId });
+    store.getState().setMachines([
+      { machineId: "m-2", name: "Render Box", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [PLUGIN] },
+    ], SERVER.serverId);
+    const withIcon: MachinePluginStateMsg = { ...SIDELOADED, iconFile: "icon.svg" };
+    store.getState().setMachines([
+      { machineId: "box", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-09-03T00:00:00.000Z", plugins: [withIcon] },
+    ], "local");
+    let loaded!: () => void;
+    let known: string | undefined;
+    const activeController = controller({ readMachinePlugins: vi.fn(async () => ({ plugins: [withIcon], broken: [], unreadable: [], installing: [] })) });
+    localBridge.create.mockReturnValue({
+      load: () => new Promise<void>((resolve) => { loaded = () => { known = "box"; resolve(); }; }),
+      dispose: vi.fn(),
+      machineId: () => known,
+      controller: activeController,
+      assets: { read: localRead },
+    });
+    mount(store, activeController);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("combobox", { name: "machine whose plugins to show" }));
+    await user.click(await screen.findByRole("option", { name: "This machine" }));
+    await screen.findByRole("button", { name: "View details for Hello Frame" });
+    await waitFor(() => expect(workspaceRead).toHaveBeenCalledWith("box", "hello-frame", "icon.svg"));
+    expect(screen.queryByTestId("plugin-icon-image")).toBeNull();
+
+    await act(async () => { loaded(); });
+    await waitFor(() => expect(screen.getByTestId("plugin-icon-image").getAttribute("src")).toBe("blob:local-icon"));
+    expect(localRead).toHaveBeenCalledWith("box", "hello-frame", "icon.svg");
+    // The relay's machine is still the workspace engine's to answer for.
+    expect(workspaceRead.mock.calls.every(([machineId]) => machineId === "box")).toBe(true);
+  } finally {
+    resetPluginAssetsForTest();
+  }
 });
