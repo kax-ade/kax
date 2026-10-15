@@ -79,6 +79,15 @@ export const workspace = {
     allow: "Allow once",
     deny: "Don't allow",
     allowForChat: "Allow for this chat",
+    /**
+     The `cadre-plugin-bridge.openExternal` variant (#1103). The address itself is drawn under the
+     sentence, host first; `limitEveryTime` replaces `limit` because neither "allow for this chat"
+     nor the Settings switch applies to an address.
+    */
+    titleOpenUrl: "{{plugin}} wants to open a web address",
+    effectOpenUrl: "Open this address in your web browser:",
+    limitEveryTime: "CADRE asks every time a plugin opens a web address, whatever your settings. Check the address before you open it.",
+    openUrl: "Open in browser",
   },
   /** The page behind the nav's `Archived` row. */
   archivedPage: {

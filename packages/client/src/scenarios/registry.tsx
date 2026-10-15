@@ -2,6 +2,7 @@ import { CARD_DELAY_MS as PROJECT_CARD_DELAY_MS } from "../components/SessionGro
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
+import { openPanelViewForFrame } from "../components/openPlugin.js";
 import { pluginExtensionRegistration } from "../plugins/pluginExtensions.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
@@ -4076,6 +4077,24 @@ function workbenchScenario(
                 setReviewTarget(sessionId, { scope: { kind: "diff", target } });
                 await openReviewEditor(sessionId);
               },
+            }),
+          }
+        : {}),
+      /*
+        **The open family for the panel fixture** (#1103): its own panel view, and a web address.
+
+        Both are the production openers, not fakes: `openPanelViewForFrame` is what `main.tsx`
+        wires, over this scenario's store, and the address goes to this page's `Platform`, whose
+        `openExternal` records it on `window.__cadreOpenExternal` -- the only way a test outside the
+        page can see which address, if any, reached the browser hop. The confirmation in between is
+        the real one too: the bridge raises it, `PluginConfirmDialog` draws it.
+      */
+      ...(options.panelFixtureEnabled === true && options.gitPanelEnabled !== true
+        ? {
+            openRegistration: (request: PluginBridgeCallRequest) => pluginBridgeOpenRegistration(request, {
+              openReviewDiff: () => Promise.reject(new Error("the panel fixture opens no review")),
+              openPanelView: (identity, contributionId, input) => openPanelViewForFrame({ store }, identity, contributionId, input),
+              openExternal: (url) => scenarioPlatform().openExternal(url),
             }),
           }
         : {}),

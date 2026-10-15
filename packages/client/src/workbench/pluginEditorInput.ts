@@ -15,6 +15,15 @@ export interface PluginEditorRef extends PluginPaneRef {
   machineId: string;
   /** The tab's label. */
   title: string;
+  /**
+   * A `panelView`'s opaque, plugin-defined view input (spec §3.1/§3.2): which commit, which file.
+   *
+   * **Not identity.** The URI and {@link pluginEditorMatches} ignore it, so one view at one set of
+   * anchors is one tab whatever it is showing, and a second `open` with another input re-points that
+   * tab rather than opening a sibling. It is persisted with the tab and handed to the frame in its
+   * `init`; the host never parses it.
+   */
+  input?: string;
 }
 
 /** Editor identity includes the connection, machine and bound session or checkout. */

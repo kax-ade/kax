@@ -259,7 +259,7 @@ reading in full rather than skimming:
   section is still the component `#1068` built; `cadre.git-panel` is a second, plugin-drawn section
   reading the same data through the public API, and it is not on by default. Turning the plugin on
   adds its section; it does not remove the built-in one, and turning it off does not either.
-- **HTML panel sections have a fixed height, and a panel view cannot say what it is showing.** Two
+- **HTML panel sections have a fixed height, and a panel view's input needs the plugin's help.** Three
   gaps in the panel API itself, both recorded here because a plugin author meets them by writing
   against the schema rather than by reading a changelog:
   - **HTML sections are fixed at 150 px, so taller content is clipped.** A
@@ -274,15 +274,13 @@ reading in full rather than skimming:
     plugin-side one. Sections using the [native panel API](./plugin-panel-api.md), including Git
     and Core, use the host's normal layout and overflow controls and do not have this iframe-height
     limit.
-  - **A panel view cannot carry an input, and a frame cannot ask the host to open another one.** The
-    arm's documentation used to promise that a view "carries an opaque, plugin-defined input string
-    the frame may change by asking the host to open another instance of it". Neither is implemented:
-    there is no `input` on the arm and no open message a frame can send. So a view opens on the
-    contribution's own identity and cannot say *which* commit, PR or asset it is about — the
-    "click a commit, open that commit" path the two panel kinds were designed to enable does not
-    work yet. The design for it is recorded as **unbuilt** rather than withdrawn. HTML frames still
-    cannot directly open external URLs. Native panel rows can declare validated HTTP(S) URLs,
-    which the host opens on the reader's click.
+  - **A view's input reaches the frame only if the plugin reads it.** A frame can now open one of
+    its own plugin's panel views with an input, and ask the host to open a web address behind a
+    confirmation ([how](./plugin-panel-api.md#opening-things-from-a-frame)). The input arrives on
+    the view's `init` message; a frame built on a version of `@cadre/plugin-frame-runtime` that does
+    not expose it opens on its default view. The input is kept with the tab but is not part of its
+    identity, so one view at one place is one tab: opening it again with another input replaces
+    what that tab shows rather than opening a second tab beside it.
   - **A panel view cannot be `frame: "native"`; only an editor can.** A native frame stays alive,
     hidden, while its tab is in the background, which Godot Play's editor needs for its game view.
     A panel view never gets that: its frame is torn down when you switch to another tab and rebuilt

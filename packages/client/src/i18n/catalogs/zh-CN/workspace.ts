@@ -49,6 +49,10 @@ export const workspace = {
     allow: "允许一次",
     deny: "不允许",
     allowForChat: "在此聊天中允许",
+    titleOpenUrl: "{{plugin}} 想要打开一个网址",
+    effectOpenUrl: "在你的网页浏览器中打开这个地址：",
+    limitEveryTime: "无论设置如何，插件每次打开网址时 CADRE 都会询问。打开前请核对地址。",
+    openUrl: "在浏览器中打开",
   },
   archivedPage: {
     empty: "还没有归档的会话。在聊天列表的会话行上归档，就会出现在这里。",
