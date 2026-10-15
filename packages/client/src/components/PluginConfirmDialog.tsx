@@ -4,6 +4,7 @@ import { useT } from "../i18n/index.js";
 import { onPluginConfirm, pluginConfirmPending } from "../plugins/pluginConfirm.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
+import { pluginExternalUrl } from "../plugins/pluginBridgeOpen.js";
 
 /**
  * The host's own confirmation for a gated plugin action (D4).
@@ -44,7 +45,15 @@ export function PluginConfirmDialog() {
   }, [request, state.machines]);
   useEffect(() => () => request?.finish(false), [request]);
 
-  const payload = payloadOf(request?.params);
+  /*
+    An address to open is a different question from an action to allow, and is drawn as one: the
+    destination is the payload, shown whole and split so the host -- the part a look-alike attack
+    plays with -- is read first. The URL is the bridge's normalised `href` (ASCII by construction),
+    rendered as text.
+  */
+  const opensUrl = request?.effectLabel === "plugin.confirm.effectOpenUrl";
+  const destination = opensUrl ? destinationOf(request.params) : undefined;
+  const payload = opensUrl ? undefined : payloadOf(request?.params);
   const session = request?.sessionId === undefined ? undefined : state.sessions.get(request.sessionId);
   /*
     The effect sentence, from the closed set of templates. A `switch` on the key rather than a
@@ -54,6 +63,7 @@ export function PluginConfirmDialog() {
   const effect = request === undefined ? "" : t(
     request.effectLabel === "plugin.confirm.effectSendInput" ? "workspace.pluginConfirm.effectSendInput"
       : request.effectLabel === "plugin.confirm.effectWriteFile" ? "workspace.pluginConfirm.effectWriteFile"
+      : request.effectLabel === "plugin.confirm.effectOpenUrl" ? "workspace.pluginConfirm.effectOpenUrl"
       : "workspace.pluginConfirm.effectOffMachine",
     { machine: machineName(state, request.machineId), chat: session?.name ?? request.sessionId ?? "" },
   );
@@ -61,18 +71,24 @@ export function PluginConfirmDialog() {
     <Dialog open={request !== undefined} onOpenChange={(open) => { if (!open) request?.finish(false); }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t("workspace.pluginConfirm.title", { plugin: request?.pluginName ?? "" })}</DialogTitle>
+          <DialogTitle>{t(opensUrl ? "workspace.pluginConfirm.titleOpenUrl" : "workspace.pluginConfirm.title", { plugin: request?.pluginName ?? "" })}</DialogTitle>
           <DialogDescription>{effect}</DialogDescription>
         </DialogHeader>
         {/* The id, always: a display name can be anything, and the id is what an install screen and a
             machine's roster both key on. */}
         <p className="font-mono text-2xs text-muted-foreground [overflow-wrap:anywhere]">{request?.pluginId}</p>
+        {destination === undefined ? null : (
+          <div data-testid="plugin-confirm-destination" className="rounded-md bg-accent px-3 py-2">
+            <p data-testid="plugin-confirm-destination-host" className="max-h-16 overflow-y-auto text-sm font-medium [overflow-wrap:anywhere]">{destination.host}</p>
+            <p data-testid="plugin-confirm-destination-url" className="mt-1 max-h-32 overflow-y-auto font-mono text-xs [overflow-wrap:anywhere]">{destination.url}</p>
+          </div>
+        )}
         {payload === undefined ? null : (
           <p className="max-h-32 overflow-y-auto rounded-md bg-accent px-3 py-2 whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{payload}</p>
         )}
         {/* The limit, stated where the decision is made rather than only in the docs: this answer is
             about this call, and turning it down is always available. */}
-        <p role="note" className="text-2xs text-muted-foreground">{t("workspace.pluginConfirm.limit")}</p>
+        <p role="note" className="text-2xs text-muted-foreground">{t(request?.effect === "gesture" ? "workspace.pluginConfirm.limitEveryTime" : "workspace.pluginConfirm.limit")}</p>
         <DialogFooter>
           <Button variant="ghost" onClick={() => request?.finish(false)}>{t("workspace.pluginConfirm.deny")}</Button>
           {/*
@@ -81,10 +97,14 @@ export function PluginConfirmDialog() {
             offering it there would be a button that grants nothing, or worse, a grant recorded
             against no scope at all.
           */}
-          {request?.sessionId === undefined ? null : (
+          {request?.sessionId === undefined || request.effect === "gesture" ? null : (
             <Button variant="outline" onClick={() => request.finish(true, true)}>{t("workspace.pluginConfirm.allowForChat")}</Button>
           )}
-          <Button onClick={() => request?.finish(true)}>{t("workspace.pluginConfirm.allow")}</Button>
+          {/* An address this dialog cannot describe is an address it does not offer to open. */}
+          <Button
+            disabled={opensUrl && destination === undefined}
+            onClick={() => request?.finish(true)}
+          >{t(opensUrl ? "workspace.pluginConfirm.openUrl" : "workspace.pluginConfirm.allow")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -115,6 +135,20 @@ export function payloadOf(params: unknown): string | undefined {
 function textFieldOf(params: object): string | undefined {
   const value = (params as { text?: unknown }).text;
   return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * The address an `openExternal` confirmation is about, split for display, or `undefined` when the
+ * params do not hold one this dialog would open.
+ *
+ * Re-parsed rather than trusted, although the bridge already normalised it: this component renders
+ * whatever `params` it is handed, and the one thing it must never do is show a destination other
+ * than the one that opens. The bridge's value is already the parser's own `href`, so re-parsing it
+ * is the identity -- and an address that does not survive the bridge's rule is not drawn at all.
+ */
+export function destinationOf(params: unknown): { host: string; url: string } | undefined {
+  const url = pluginExternalUrl((params as { url?: unknown } | null | undefined)?.url);
+  return url === undefined ? undefined : { host: new URL(url).host, url };
 }
 
 /** How much of a payload the dialog renders before marking it truncated. */
