@@ -629,11 +629,12 @@ export function SessionPanel({
    * thing deciding whose words these are.
    */
   const localMachineId = useSessionState(selectLocalMachineId);
-  const typedHere =
+  // On the machine this GUI runs on, whoever is driving it — see `ViewerIdentity.ownsLocalInstallTurns`.
+  const onThisMachine =
     session !== undefined &&
-    session.tracked !== true &&
     localMachineId !== undefined &&
     session.machineId.toLowerCase() === localMachineId.toLowerCase();
+  const typedHere = onThisMachine && session.tracked !== true;
   // Still read after the `Viewing:` strip went to the header: this is *my* role, and it decides
   // what this pane will let me do rather than what it prints about anybody else.
   const isObserver =
@@ -1850,6 +1851,7 @@ export function SessionPanel({
         viewerUserId={userId}
         ownsUnattributed={ownsUnattributed}
         unattributedAuthor={unattributedAuthor}
+        ownsLocalInstallTurns={onThisMachine}
         onReachedStart={() => { loadOlder(); }}
         logLevel={logLevel}
       >

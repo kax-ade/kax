@@ -81,6 +81,84 @@ fn mark_handover_attempt(
 /// paths here too, which is the authorizer's job and is already done there; duplicating it would be
 /// a second copy of a security decision, which is worse than an approximate hint in front of an
 /// exact rule.
+/// What a failed launch says, in words a person can act on.
+///
+/// The commonest cause by far is a working directory that has gone - a removed git worktree, a
+/// deleted scratch folder - and a vendor resumes a conversation from that directory, so there is
+/// nowhere else to start it. The OS reports that as a bare "No such file or directory (os error
+/// 2)", with nothing to say *which* file, and that is what people read when they typed into such a
+/// conversation. Checked only after the launch failed, so a launch that works never touches disk.
+///
+/// Only a path that is **not there at all** is blamed: a file in its place, or a permission error
+/// reading it, is a different problem with a different fix, so those keep the original error. And
+/// the original error is kept after the diagnosis rather than replaced, because the folder is the
+/// first thing in the way, not necessarily the only one.
+pub(crate) fn launch_failure_message(error: &str, cwd: &str) -> String {
+    if cwd.is_empty() {
+        return error.to_string();
+    }
+    let missing = matches!(
+        std::fs::metadata(cwd),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    );
+    if !missing {
+        return error.to_string();
+    }
+    format!(
+        "the folder this conversation runs in, {cwd}, no longer exists, so it cannot be \
+         started; restore that folder to continue it ({error})"
+    )
+}
+
+/// Where a conversation whose folder has gone can be resumed instead, or `None` when its folder is
+/// still there.
+///
+/// A vendor resumes a conversation by its id from any directory (Claude finds the transcript and
+/// files the continuation under the new folder; Codex resumes by thread id), so a deleted folder
+/// does not end the conversation - only the place it runs in has to change. The nearest ancestor
+/// that still exists, stepping **out of hidden folders**: a removed `<repo>/.claude/worktrees/x` lands
+/// on `<repo>`, the repository the worktree belonged to, rather than on the tool's bookkeeping
+/// directory beside it.
+///
+/// Only a path that is truly gone (`NotFound`) is moved; a file in its place or a folder that
+/// cannot be read is a different problem, which the launch reports in its own words.
+/// The status phase a resumed conversation reports when its folder had gone. See [`resume_folder`].
+pub const CWD_RELOCATED_PHASE: &str = "cwd_relocated";
+
+pub(crate) fn resume_folder(cwd: &str) -> Option<String> {
+    if cwd.is_empty() {
+        return None;
+    }
+    match std::fs::metadata(cwd) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return None,
+    }
+    let mut candidate = std::path::Path::new(cwd).parent()?;
+    while !candidate.is_dir() {
+        candidate = candidate.parent()?;
+    }
+    // Out of the agents' own bookkeeping folders - where their worktrees live - and no others: a
+    // repository that is itself a dot-folder (`~/.dotfiles`) is still a place to work. The
+    // outermost one wins, so `<repo>/.claude/worktrees` lands on `<repo>`.
+    let mut out = candidate.to_path_buf();
+    for ancestor in candidate.ancestors() {
+        let bookkeeping = ancestor
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| BOOKKEEPING_FOLDERS.contains(&name));
+        if bookkeeping {
+            if let Some(parent) = ancestor.parent() {
+                out = parent.to_path_buf();
+            }
+        }
+    }
+    Some(out.to_string_lossy().into_owned())
+}
+
+/// The folders an agent keeps its own worktrees and state in, which a conversation is moved out of
+/// rather than into. See [`resume_folder`].
+const BOOKKEEPING_FOLDERS: &[&str] = &[".claude", ".codex"];
+
 pub(crate) fn refused_cwd(
     refused: &[std::path::PathBuf],
     except: &[std::path::PathBuf],
@@ -126,7 +204,7 @@ pub(crate) fn refused_cwd(
 
 #[cfg(test)]
 mod refused_cwd_tests {
-    use super::refused_cwd;
+    use super::{launch_failure_message, refused_cwd, resume_folder};
     use std::path::PathBuf;
 
     fn state() -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -173,6 +251,72 @@ mod refused_cwd_tests {
     #[test]
     fn an_empty_list_refuses_nothing() {
         assert!(refused_cwd(&[], &[], "/home/me/.cadre").is_none());
+    }
+
+    /// Where a conversation whose folder has gone resumes: the nearest folder that remains, stepped
+    /// out of hidden folders, so a removed worktree lands on its repository.
+    #[test]
+    fn a_gone_folder_resumes_in_the_nearest_ordinary_folder_that_remains() {
+        let base = std::env::temp_dir().join(format!("cadre-resume-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join(".claude").join("worktrees")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let file = repo.join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+
+        // Still there: nothing moves.
+        assert_eq!(resume_folder(&s(&repo)), None);
+        // A file in its place is not "gone": the launch reports that itself.
+        assert_eq!(resume_folder(&s(&file)), None);
+        assert_eq!(resume_folder(""), None);
+        // A removed worktree under `.claude/worktrees` lands on the repository, not inside `.claude`.
+        let worktree = repo.join(".claude").join("worktrees").join("feature-x");
+        assert_eq!(resume_folder(&s(&worktree)), Some(s(&repo)));
+        // A repository that is itself a dot-folder is still a place to work: only the agents' own
+        // bookkeeping folders are stepped out of.
+        let dotted = base.join(".dotfiles");
+        std::fs::create_dir_all(dotted.join(".claude").join("worktrees")).unwrap();
+        assert_eq!(
+            resume_folder(&s(&dotted.join(".claude").join("worktrees").join("gone"))),
+            Some(s(&dotted))
+        );
+        assert_eq!(resume_folder(&s(&dotted.join("deleted"))), Some(s(&dotted)));
+        // An ordinary missing subfolder lands on its nearest existing parent.
+        let gone = repo.join("src").join("deleted").join("deeper");
+        assert_eq!(resume_folder(&s(&gone)), Some(s(&repo.join("src"))));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A launch failure blames the folder only when the folder is truly gone, and keeps the
+    /// original error either way.
+    #[test]
+    fn a_launch_failure_blames_only_a_folder_that_is_not_there() {
+        let base = std::env::temp_dir().join(format!("cadre-launch-msg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        let gone = base.join("gone");
+
+        // There and a directory: untouched.
+        assert_eq!(
+            launch_failure_message("boom", &base.to_string_lossy()),
+            "boom"
+        );
+        // A file where the folder should be is not "deleted": a different fix, so the original error.
+        assert_eq!(
+            launch_failure_message("boom", &file.to_string_lossy()),
+            "boom"
+        );
+        // No cwd at all: nothing to blame.
+        assert_eq!(launch_failure_message("boom", ""), "boom");
+        // Truly gone: named, with the original error kept, since it may be a second problem.
+        let said = launch_failure_message("claude: unknown option", &gone.to_string_lossy());
+        assert!(said.contains("no longer exists"), "{said}");
+        assert!(said.ends_with("(claude: unknown option)"), "{said}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
@@ -873,8 +1017,9 @@ impl SessionManager {
         let started = match started {
             Ok(started) => started,
             Err(err) => {
+                let message = launch_failure_message(&err.to_string(), &p.cwd);
                 self.inner
-                    .with_state(|state| state.emit_error(session_id, &err.to_string(), None));
+                    .with_state(|state| state.emit_error(session_id, &message, None));
                 return;
             }
         };
@@ -3322,10 +3467,28 @@ impl SessionManager {
         // Before the `stop`, exactly as the TypeScript does it: `stop` deletes the conversation row,
         // and the store's answer is what keeps an awakened conversation's lineage. A `None` here is
         // a genuinely untracked conversation, which is the one case that should get a fresh id.
+        // The folder it ran in may have been deleted - most often a removed git worktree. The
+        // conversation is resumed in the nearest folder that remains, and says so. See
+        // [`resume_folder`].
+        let relocated = resume_folder(&plan.summary.cwd).filter(|to| {
+            // Never into a folder this daemon refuses to run in (its own state directory), nor one
+            // too broad to grant (`/`, the home directory): there the person is better served by
+            // the launch's own "no longer exists" than by an agent loose in their whole home.
+            refused_cwd(
+                &self.inner.deps.refuse_cwd_under,
+                &self.inner.deps.refuse_cwd_except,
+                to,
+            )
+            .is_none()
+                && crate::state::fs_write_root_refusal(to, &self.inner.deps.vendor_home).is_none()
+        });
+        let cwd = relocated
+            .clone()
+            .unwrap_or_else(|| plan.summary.cwd.clone());
         let enrolled = self
             .enrol(
                 session_id,
-                &plan.summary.cwd,
+                &cwd,
                 &plan.summary.name,
                 &plan.resume_id,
                 plan.conversation_id.clone(),
@@ -3385,13 +3548,20 @@ impl SessionManager {
             StartParams {
                 machine_id: plan.summary.machine_id.clone(),
                 vendor: plan.summary.vendor,
-                cwd: plan.summary.cwd.clone(),
+                cwd: cwd.clone(),
                 args,
                 name: Some(plan.summary.name.clone()),
                 binding_id: plan.binding_id.clone(),
                 conversation_id: enrolled.or_else(|| plan.conversation_id.clone()),
                 project_id: plan.summary.project_id.clone(),
-                worktree_id: plan.summary.worktree_id.clone(),
+                // A relocated conversation no longer runs in the worktree it was filed under, which
+                // is usually the folder that was deleted. Left set, review and diff would keep
+                // addressing a worktree that is gone.
+                worktree_id: if relocated.is_some() {
+                    None
+                } else {
+                    plan.summary.worktree_id.clone()
+                },
                 owner_user_id: Some(plan.owner_user_id.clone()),
                 owner_name: Some(plan.owner_name.clone()),
                 owner_local: plan.owner_local,
@@ -3407,6 +3577,26 @@ impl SessionManager {
             },
         )
         .await;
+        if let Some(to) = &relocated {
+            self.inner.with_state(|state| {
+                if state.summaries.contains_key(session_id) {
+                    state.emit_session_event(
+                        session_id,
+                        EventKind::Status,
+                        json!({
+                            "phase": CWD_RELOCATED_PHASE,
+                            "from": plan.summary.cwd,
+                            "to": to,
+                            "message": format!(
+                                "The folder this conversation ran in, {}, no longer exists, so it \
+                                 continues in {to}.",
+                                plan.summary.cwd
+                            ),
+                        }),
+                    );
+                }
+            });
+        }
         self.inner.with_state(|state| {
             // **Release the claim if the awakening did not take.** `stop()` retired the row before
             // the resume was known to work, so a failure leaves the conversation with no summary —

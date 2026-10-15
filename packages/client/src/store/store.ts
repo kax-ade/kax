@@ -1511,8 +1511,27 @@ function isRelayUser(value: unknown): value is RelayUser {
  * both fall back must not be handed the *same* generated id, and a module constant would also be
  * shared mutable state across the tests that construct a store each.
  */
+/** What this install calls its user before the desktop app has said who is logged in. */
+export const DEFAULT_LOCAL_NAME = "Me";
+
+/** `n` random lower-case letters and digits. */
+function randomIdChars(n: number): string {
+  let out = "";
+  while (out.length < n) out += Math.random().toString(36).slice(2);
+  return out.slice(0, n);
+}
+
+/**
+ * Whether `name` is still a placeholder this install made up, rather than one a person or the OS
+ * gave it: the default name, or the old default of the id itself (`gui-4k2j9x`).
+ */
+export function isPlaceholderName(name: string, userId: string): boolean {
+  return name === DEFAULT_LOCAL_NAME || name === "" || (name === userId && /^(gui|local)-[a-z0-9]+$/.test(userId));
+}
+
 function defaultSettings(): PersistedSettings {
-  const userId = `gui-${Math.random().toString(36).slice(2, 8)}`;
+  // `local-` + 8 characters: this install's id on its own machine. Never shown — see `name`.
+  const userId = `local-${randomIdChars(8)}`;
   return {
     quickSetup: parseQuickSetup(undefined, true),
     daemonUrl: "ws://127.0.0.1:7878",
@@ -1521,7 +1540,9 @@ function defaultSettings(): PersistedSettings {
     // value on a developer's machine and never this default.
     registryUrl: DEFAULT_REGISTRY_URL,
     userId,
-    name: userId,
+    // A name a person reads, not the id: "Me" until the desktop app supplies the login name
+    // (`adoptLoginName`). The id was the name once, which is how chats came to say "gui-4k2j9x".
+    name: DEFAULT_LOCAL_NAME,
     themeId: DEFAULT_THEME.id,
     themeMode: "system",
     locale: "system",

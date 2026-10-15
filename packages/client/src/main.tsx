@@ -14,7 +14,7 @@ import { loopbackTokenSource } from "./daemon/loopbackToken.js";
 import { PlatformProvider } from "./platform/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
-import { adoptConfig, adoptCredentials, bootWritesSettings, configWritesSettled, createSessionStore, forgetLocalSettings, persistSettingsNow, resolveSettings, type SessionState } from "./store/store.js";
+import { adoptConfig, adoptCredentials, bootWritesSettings, configWritesSettled, createSessionStore, forgetLocalSettings, persistSettingsNow, resolveSettings, type SessionState, isPlaceholderName } from "./store/store.js";
 import { resolveCredentials } from "./store/credentials.js";
 import { selectLocalMachineId, selectRemoteFeatures, type MachineRow } from "./store/context.js";
 import { createController, type Controller } from "./store/controller.js";
@@ -249,6 +249,15 @@ async function main(): Promise<void> {
    * from module state rather than from the store - so it is reachable from the store layer through a
    * plain callback and needs no provider.
    */
+  /*
+    The person's display name, from the OS login, while this install still has only the name it made
+    up for itself. Never over a name somebody chose, and never blocking startup: the answer arrives
+    when it arrives, and `setName` persists it and updates what the local daemon is told.
+  */
+  void platform.localDaemon?.paths().then((paths) => {
+    const state = store.getState();
+    if (typeof paths.osUser === "string" && isPlaceholderName(state.name, state.userId)) state.setName(paths.osUser);
+  }).catch(() => undefined);
   const controller = createController(store, engine, {
     // The desktop host holds the loopback token in `daemon.lock`; a browser tab has no local daemon
     // and no way to read it (#746).

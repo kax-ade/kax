@@ -217,8 +217,13 @@ pub struct ClaudeHostSession {
     questions: Arc<Mutex<HashMap<String, crate::claude::support::AskedQuestions>>>,
     /// The `claude` this session drives, for the model catalog key.
     executable: String,
-    /// Kept so the event stream stays open for the session's lifetime.
-    _sink: EventSink,
+    // **No sink of its own.** It held one "so the event stream stays open for the session's
+    // lifetime", and that was a cycle: the daemon holds the session until the stream ends, so the
+    // stream could not end until the session was dropped, and the session was not dropped until
+    // the stream ended. Shutdown with a live Claude chat hung for ever, and a host that died on its
+    // own left the chat reading `running`. The handlers own the sinks now, and they are dropped
+    // when the transport ends - on `stop`, which kills the host, or when the host exits - which is
+    // exactly when the stream should end. The Codex app-server session has always worked this way.
 }
 
 impl std::fmt::Debug for ClaudeHostSession {
@@ -375,7 +380,6 @@ impl ClaudeHostSession {
                 pending,
                 questions,
                 executable,
-                _sink: sink,
             },
             handlers,
         )
@@ -940,6 +944,37 @@ mod tests {
             .await
             .expect("stop must not wait on a host that never answers close")
             .expect("stop");
+    }
+
+    /// **The event stream ends when the host does, while the session is still held.**
+    ///
+    /// The daemon keeps the session alive until the stream ends - its pump drains the stream, and
+    /// only then is the `Session` dropped. The session used to hold a sink of its own "so the
+    /// stream stays open", which made that a cycle: the stream could not end until the session
+    /// went, and the session could not go until the stream ended. Every `cadre up` with a live
+    /// Claude chat then hung on shutdown, and a host that died on its own left a chat that read
+    /// `running` for ever.
+    #[tokio::test]
+    async fn the_event_stream_ends_when_the_host_exits_on_its_own() {
+        let (_session, transport, mut events) = relaying_session(&[]);
+        transport.end();
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while events.recv().await.is_some() {}
+        })
+        .await;
+        assert!(ended.is_ok(), "the stream outlived the host it reports on");
+    }
+
+    /// The same, through `stop`: what the daemon calls on shutdown and on every take-over.
+    #[tokio::test(start_paused = true)]
+    async fn the_event_stream_ends_after_stop() {
+        let (session, _transport, mut events) = relaying_session(&[]);
+        session.stop().await.expect("stop");
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while events.recv().await.is_some() {}
+        })
+        .await;
+        assert!(ended.is_ok(), "stop left the event stream open");
     }
 
     /// An init frame with no mode is not a report. The SDK may omit it on some builds, and

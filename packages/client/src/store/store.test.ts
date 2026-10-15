@@ -491,7 +491,7 @@ describe("settings persistence", () => {
   it("falls back to defaults when storage is empty", () => {
     const state = createSessionStore().getState();
     expect(state.daemonUrl).toBe("ws://127.0.0.1:7878");
-    expect(state.userId).toMatch(/^gui-/);
+    expect(state.userId).toMatch(/^local-/);
   });
 
   it("falls back to defaults on corrupt stored JSON", () => {

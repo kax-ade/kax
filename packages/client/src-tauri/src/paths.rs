@@ -36,6 +36,42 @@ pub struct Paths {
     /// and in any build packed without `CADRE_BUNDLE_CLAUDE_HOST` — see
     /// [`resolve_claude_host_bundle`] for why that is opt-in rather than the default.
     pub claude_host: Option<String>,
+    /// The OS login name (`$USER`, or `$USERNAME` on Windows), which the app uses as the person's
+    /// display name until they have one. `null` when neither is set.
+    pub os_user: Option<String>,
+}
+
+/// The OS login name, trimmed, or `None` when the environment names nobody.
+#[must_use]
+pub fn os_user() -> Option<String> {
+    first_named(["USER", "USERNAME"].map(|key| std::env::var(key).ok()))
+}
+
+/// The first value that names somebody: a blank `USER` falls through to `USERNAME`.
+fn first_named<const N: usize>(values: [Option<String>; N]) -> Option<String> {
+    values
+        .into_iter()
+        .flatten()
+        .map(|name| name.trim().to_string())
+        .find(|name| !name.is_empty())
+}
+
+#[cfg(test)]
+mod os_user_tests {
+    use super::first_named;
+
+    #[test]
+    fn a_blank_user_falls_through_to_username() {
+        assert_eq!(
+            first_named([Some(" ".into()), Some("alice".into())]),
+            Some("alice".into())
+        );
+        assert_eq!(
+            first_named([Some("liu".into()), Some("other".into())]),
+            Some("liu".into())
+        );
+        assert_eq!(first_named([None, None]), None);
+    }
 }
 
 /// §7.1: one state root, `CADRE_CONFIG_DIR ?? ~/.cadre` — the *same* directory a contributor's

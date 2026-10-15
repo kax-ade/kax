@@ -59,6 +59,21 @@ export interface ViewerIdentity {
    * has exactly one human in it and no such column.
    */
   unattributedAuthor?: { userId?: string | undefined; name?: string | undefined } | undefined;
+  /**
+   * Does a turn a **local CADRE install** wrote belong to the reader?
+   *
+   * A local install's id (`gui-…`, `local-…`) is minted per install and is re-minted whenever its
+   * settings are lost, so the reader's own earlier turns can carry an id that is no longer
+   * `userId`. Such a turn on **the machine this GUI runs on** was typed through a loopback client,
+   * which only this machine's user can open — so it is the reader's, whichever install wrote it.
+   * False for a session on another machine, where a local id is that machine's user, not this one.
+   */
+  ownsLocalInstallTurns?: boolean;
+}
+
+/** An id a local CADRE install mints for itself: `gui-` + 6 (older installs) or `local-` + 8. */
+export function isLocalInstallId(id: string): boolean {
+  return /^(gui-[a-z0-9]{6}|local-[a-z0-9]{8})$/.test(id);
 }
 
 const ViewerContext = createContext<ViewerIdentity>({});
@@ -67,6 +82,7 @@ export function ViewerProvider({
   userId,
   ownsUnattributed = false,
   unattributedAuthor,
+  ownsLocalInstallTurns = false,
   children,
 }: ViewerIdentity & { children: ReactNode }) {
   /*
@@ -82,6 +98,7 @@ export function ViewerProvider({
     () => ({
       userId,
       ownsUnattributed,
+      ownsLocalInstallTurns,
       // Rebuilt rather than forwarded, so the identity of the context value tracks the strings.
       // Dropped entirely when neither half is known: `useUserTurn` then sees the same `undefined`
       // an archive reader gives it.
@@ -89,7 +106,7 @@ export function ViewerProvider({
         ? { unattributedAuthor: { userId: authorUserId, name: authorName } }
         : {}),
     }),
-    [userId, ownsUnattributed, authorUserId, authorName],
+    [userId, ownsUnattributed, ownsLocalInstallTurns, authorUserId, authorName],
   );
   return <ViewerContext.Provider value={value}>{children}</ViewerContext.Provider>;
 }
