@@ -18,6 +18,7 @@ import {
   pluginPaneResource,
   serializePluginEditor,
   deserializePluginEditor,
+  frameKindOf,
   type PluginFrameTarget,
 } from "./pluginPane.js";
 import {
@@ -1348,5 +1349,43 @@ describe("PluginFrameController against the plugin frame loader", () => {
     expect(host.querySelectorAll("iframe")).toHaveLength(0);
     expect(shown.at(-1)).toEqual({ kind: "gone", reason: "no-document" });
     controller.dispose();
+  });
+});
+
+/*
+  #1121: `native` is a *lifetime*, not a look. The pane retains a native frame across tab switches --
+  hidden, its port and bridge session still live -- which is an allowance for Godot Play's
+  host-managed native view, an editor. A panel view must never get it: a tab the reader switched away
+  from must not keep a live channel to its plugin. The roster is written raw (as an older daemon that
+  still reports `frame` on a view would), so this pins the pane's own check, not the schema's strip.
+*/
+describe("frameKindOf", () => {
+  afterEach(() => {
+    resetPluginRegistry();
+  });
+
+  const roster = (contribution: Record<string, unknown>): MachinePluginStateMsg => ({
+    manifest: {
+      id: "acme.native", name: "Native", version: "1.0.0", engines: { cadre: "*" }, permissions: [],
+      contributions: [{ id: "acme.native.c", title: "C", entry: "frame/c.html", scope: { min: "app", max: "session" }, ...contribution }],
+    },
+    enabled: true,
+    installed: { version: "1.0.0", source: "bundled", installedAt: "2026-09-01T00:00:00Z", platform: "any" },
+  } as unknown as MachinePluginStateMsg);
+  const target = { machineId: "m-1", pluginId: "acme.native", contributionId: "acme.native.c" };
+
+  it("retains an editor that declares `native`", () => {
+    setMachinePlugins("m-1", [roster({ kind: "editor", frame: "native" })]);
+    expect(frameKindOf(target)).toBe("native");
+  });
+
+  it("never retains a panel view, even one whose roster entry still says `native`", () => {
+    setMachinePlugins("m-1", [roster({ kind: "panelView", frame: "native" })]);
+    expect(frameKindOf(target)).toBe("iframe");
+  });
+
+  it("never retains a panel section, whatever its roster entry says", () => {
+    setMachinePlugins("m-1", [roster({ kind: "panelSection", panel: "summary", frame: "native" })]);
+    expect(frameKindOf(target)).toBe("iframe");
   });
 });

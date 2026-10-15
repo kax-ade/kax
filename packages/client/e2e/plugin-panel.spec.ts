@@ -110,6 +110,44 @@ test.describe("plugin panel view", () => {
     expect(await page.locator("iframe[title='Fixture commit']").count()).toBe(1);
   });
 
+  test("a view declaring `native` is torn down when another tab takes its place, not hidden (#1121)", async ({ page }) => {
+    /*
+      `native` is an editor's allowance: the pane retains a native frame across tab switches, hidden
+      but still holding its `MessagePort` and bridge session, because Godot Play's native view must
+      stay connected. A panel view has no such reason, so a view whose roster still says `native`
+      (an older daemon's, which the scenario reproduces by handing the roster over raw) must leave
+      the DOM when the reader switches away -- the same rule a collapsed section follows above.
+    */
+    await gotoScenario(page, "panel-view-native");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const view = page.locator("iframe[title='Fixture commit']");
+
+    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect(view).toHaveCount(1);
+    await expect(view).toBeVisible();
+
+    // Another plugin tab takes the group's active slot. A retained frame would still be in the DOM.
+    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
+    await expect(view).toHaveCount(0);
+    await page.screenshot({ path: "screenshots/plugin-panel-view-native-switched.png" });
+
+    // Back to the view: a fresh frame, built through the ordinary gate.
+    await page.locator(".tabs-container .tab", { hasText: "Fixture commit" }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect(view).toHaveCount(1);
+    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toHaveCount(0);
+
+    // And closing it leaves nothing behind.
+    await page.locator(".tabs-container .tab", { hasText: "Fixture commit" }).getByRole("button", { name: /^Close/ }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect(view).toHaveCount(0);
+  });
+
   test("editor tabs still work beside it", async ({ page }) => {
     // The regression this guards: generalising the resolver for `panelView` must not disturb the
     // arm that already worked. Asset Studio is a real `editor` in the bundled roster.
