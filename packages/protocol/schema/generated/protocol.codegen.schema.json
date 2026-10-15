@@ -6650,8 +6650,38 @@
         },
         {
           "$ref": "#/$defs/PluginContributionExtension"
+        },
+        {
+          "$ref": "#/$defs/PluginContributionAgentProvider"
         }
       ]
+    },
+    "PluginContributionAgentProvider": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "agentProvider"
+        },
+        "id": {
+          "$ref": "#/$defs/PluginContributionId"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderDescriptor"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "version",
+        "provider"
+      ],
+      "additionalProperties": false
     },
     "PluginContributionEditor": {
       "type": "object",

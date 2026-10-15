@@ -1396,6 +1396,13 @@ func TestCheckNamedFilesHoldsEveryContribKindThatNamesAFrame(t *testing.T) {
 			contribution: []map[string]any{{"kind": "extension", "id": "r", "target": testPluginID + ".points", "version": "^1.0.0", "handler": "x"}},
 			wantErr:      "cannot extend its own point",
 		},
+		{
+			name: "an agent provider, which no daemon would run",
+			contribution: []map[string]any{{"kind": "agentProvider", "id": "p", "version": "^1.0.0", "provider": map[string]any{
+				"providerId": testPluginID + ".agent", "label": "A", "productName": "A", "drivers": []any{}, "capabilities": map[string]any{},
+			}}},
+			wantErr: "runs only its built-in providers, which cannot be published",
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

@@ -4,6 +4,9 @@
  *
  * # Three sources, in this order
  *
+ * Ahead of all three, a built-in agent provider (`cadre.claude`, …) is drawn as that agent's own
+ * logo, the art the rest of the app already uses for it (`builtinProviderVendor`).
+ *
  * 1. **The manifest's `icon`** -- a `glyph` and a `tone`, two *names* into sets this build ships
  *    (`PluginIcon` in `@cadre/protocol`). Nothing is fetched: the bundled plugins name a glyph, and
  *    a glyph is drawn from art the client already has, so their artwork does not depend on a daemon
@@ -23,10 +26,11 @@
  * drew unmounts or changes, and a read that resolves after that mints nothing.
  */
 import { useEffect, useState } from "react";
-import { AppWindow, Blocks, Cog, Columns3, HandHelping, Plug, LayoutPanelLeft, LibraryBig, Paintbrush, PanelsTopLeft, Puzzle, RefreshCw, createLucideIcon, type LucideIcon } from "lucide-react";
-import type { MachinePluginStateMsg, PluginContributionMsg, PluginIconGlyphMsg, PluginIconToneMsg, PluginManifestMsg } from "@cadre/protocol";
+import { AppWindow, Blocks, Bot, Cog, Columns3, HandHelping, Plug, LayoutPanelLeft, LibraryBig, Paintbrush, PanelsTopLeft, Puzzle, RefreshCw, createLucideIcon, type LucideIcon } from "lucide-react";
+import { BUILTIN_PROVIDER_IDS, type MachinePluginStateMsg, type PluginContributionMsg, type PluginIconGlyphMsg, type PluginIconToneMsg, type PluginManifestMsg, type Vendor } from "@cadre/protocol";
 import { readPluginAsset } from "../workbench/pluginAssets.js";
 import { cn } from "../lib/utils.js";
+import { ProviderIcon } from "./ProviderIcon.js";
 
 /**
  * The glyph set a manifest's `icon.glyph` names. One 24px grid, rounded strokes and generous negative
@@ -90,6 +94,7 @@ const kinds: Readonly<Record<PluginContributionMsg["kind"], LucideIcon>> = {
   panelView: Columns3,
   extensionPoint: Blocks,
   extension: Plug,
+  agentProvider: Bot,
 };
 
 /** The manifest's own glyph, else a glyph for what the plugin contributes, else the generic piece. */
@@ -182,6 +187,31 @@ function usePluginIconUrl(machineId: string | undefined, plugin: Pick<MachinePlu
  * source's reason: art this build already has is never fetched.
  */
 export function PluginIcon({ machineId, plugin, className, src }: { machineId?: string; plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">; className?: string; src?: string }) {
+  // A built-in agent provider is drawn as that agent, on a plain tile: its logo is art this build
+  // ships for the rest of the app, and a gradient glyph would make Claude look like any other plugin.
+  const vendor = builtinProviderVendor(plugin.manifest);
+  if (vendor !== undefined) {
+    return <span aria-hidden data-cadre-icon="provider" className={cn(
+      "flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-background shadow-sm ring-1 ring-inset ring-border",
+      className,
+    )}>
+      <ProviderIcon vendor={vendor} className="h-[55%] w-[55%]" />
+    </span>;
+  }
+  return <ContributedPluginIcon machineId={machineId} plugin={plugin} className={className} src={src} />;
+}
+
+/** The built-in vendor a package provides, when it is one of the built-in provider plugins. */
+export function builtinProviderVendor(manifest: PluginManifestMsg): Vendor | undefined {
+  for (const contribution of manifest.contributions) {
+    if (contribution.kind !== "agentProvider") continue;
+    const id = contribution.provider.providerId;
+    if ((BUILTIN_PROVIDER_IDS as readonly string[]).includes(id) && manifest.id === `cadre.${id}`) return id as Vendor;
+  }
+  return undefined;
+}
+
+function ContributedPluginIcon({ machineId, plugin, className, src }: { machineId?: string; plugin: Pick<MachinePluginStateMsg, "manifest" | "iconFile">; className?: string; src?: string }) {
   const source = iconSource(plugin, machineId, src);
   const fromFile = usePluginIconUrl(machineId, plugin, source === "file" ? plugin.iconFile : undefined);
   // A supplied URL is already in hand, so it is settled the moment it exists; the file path is the

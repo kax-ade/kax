@@ -32,6 +32,13 @@ use crate::paths::InstalledPluginRecord;
 pub struct PackageRoots {
     pub bundled: Option<PathBuf>,
     pub state_dir: PathBuf,
+    /// Whether the roster carries the built-in provider plugins (`cadre.claude`, `cadre.codex`,
+    /// `cadre.gemini`), and the directory they are reported under. They load from the binary as
+    /// `bundled` packages; nothing is read or written here. See [`super::builtin_providers`].
+    ///
+    /// Set by [`Self::discover`], so every daemon has them whatever shipped beside it. `None` in a
+    /// test that builds its own roots, whose roster then holds exactly what the test put there.
+    pub builtin: Option<PathBuf>,
 }
 
 impl PackageRoots {
@@ -46,6 +53,7 @@ impl PackageRoots {
     /// the source tree's rather than some unrelated folder of the same name.
     #[must_use]
     pub fn discover(state_dir: impl Into<PathBuf>) -> Self {
+        let state_dir = state_dir.into();
         Self {
             bundled: bundled_root(
                 std::env::var_os("CADRE_PLUGIN_ROOT")
@@ -54,7 +62,21 @@ impl PackageRoots {
                 &std::env::current_exe().unwrap_or_default(),
                 &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ),
-            state_dir: state_dir.into(),
+            builtin: Some(crate::paths::builtin_plugins_dir(&state_dir)),
+            state_dir,
+        }
+    }
+
+    /// The roots a daemon has on a machine with nothing shipped beside it: no bundled root, and the
+    /// built-in providers under `state_dir`. What [`Self::discover`] returns there, without the
+    /// environment and executable it would otherwise read.
+    #[cfg(test)]
+    #[must_use]
+    pub fn discover_for_tests(state_dir: &Path) -> Self {
+        Self {
+            bundled: None,
+            builtin: Some(crate::paths::builtin_plugins_dir(state_dir)),
+            state_dir: state_dir.to_path_buf(),
         }
     }
 }
@@ -178,7 +200,8 @@ impl LoadedPackage {
                 PluginContribution::PluginContributionTheme(_)
                 | PluginContribution::PluginContributionService(_)
                 | PluginContribution::PluginContributionExtensionPoint(_)
-                | PluginContribution::PluginContributionExtension(_) => {}
+                | PluginContribution::PluginContributionExtension(_)
+                | PluginContribution::PluginContributionAgentProvider(_) => {}
             }
         }
         paths
@@ -311,6 +334,7 @@ fn check_package(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRef
     // the client falls back to the manifest's glyph, then to the contribution kind.
     let mut named: Vec<&str> = Vec::new();
     let mut services = 0;
+    let mut providers = 0;
     for (name, range) in manifest.requires.iter().flatten() {
         if !is_plugin_id(name) || name == &manifest.id {
             return Err(PackageRefusal::malformed(format!(
@@ -374,6 +398,10 @@ fn check_package(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRef
             }
             PluginContribution::PluginContributionPanelView(view) => named.push(&view.entry),
             PluginContribution::PluginContributionTheme(_) => {}
+            PluginContribution::PluginContributionAgentProvider(provider) => {
+                providers += 1;
+                check_agent_provider(index, provider, &manifest.id, providers)?;
+            }
             PluginContribution::PluginContributionService(service) => {
                 services += 1;
                 if services > 1 {
@@ -415,6 +443,109 @@ fn check_package(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRef
         }
     }
     Ok(())
+}
+
+/// The `agentProvider` rules, in the words `validatePluginManifest` (`plugins.ts`) and the registry
+/// use, plus the one only a daemon can apply: **this build runs only its built-in providers.** A
+/// provider is accepted when it is a built-in vendor, declared by that vendor's own `cadre.<id>`
+/// package, naming only drivers compiled into this daemon for it. Third-party drivers are the
+/// worker stage (spec 2026-10-13 "Driver execution"), so a package describing one is refused here
+/// with that sentence rather than loaded as a provider nothing can run.
+fn check_agent_provider(
+    index: usize,
+    contribution: &cadre_protocol::generated::PluginContributionAgentProvider,
+    plugin_id: &str,
+    seen: usize,
+) -> Result<(), PackageRefusal> {
+    if seen > 1 {
+        return Err(PackageRefusal::malformed(
+            "a package provides at most one agentProvider".to_string(),
+        ));
+    }
+    let place = format!("contributions[{index}] ({})", contribution.id);
+    let provider_id = contribution.provider.provider_id.as_str();
+    let builtin = cadre_protocol::providers::builtin_vendor(provider_id);
+    if builtin.is_some() {
+        if plugin_id != format!("cadre.{provider_id}") {
+            return Err(PackageRefusal::malformed(format!(
+                "{place}: the built-in provider {provider_id} can only be declared by cadre.{provider_id}"
+            )));
+        }
+    } else if !provider_id.starts_with(&format!("{plugin_id}.")) {
+        return Err(PackageRefusal::malformed(format!(
+            "{place}: a provider id must be namespaced under its plugin, as {plugin_id}.<name>"
+        )));
+    }
+    if !agent_provider_range_admits(&contribution.version) {
+        return Err(PackageRefusal::malformed(format!(
+            "{place}: {} does not admit cadre.agentProvider {}.{}.{}",
+            contribution.version,
+            AGENT_PROVIDER_CONTRACT_VERSION.0,
+            AGENT_PROVIDER_CONTRACT_VERSION.1,
+            AGENT_PROVIDER_CONTRACT_VERSION.2
+        )));
+    }
+    let Some(vendor) = builtin else {
+        return Err(PackageRefusal::malformed(format!(
+            "{place}: this build of CADRE runs only its built-in providers, and {provider_id} is not one"
+        )));
+    };
+    let compiled = cadre_protocol::providers::descriptor(vendor);
+    for driver in &contribution.provider.drivers {
+        if !compiled.drivers.iter().any(|known| known.id == driver.id) {
+            return Err(PackageRefusal::malformed(format!(
+                "{place}: driver {:?} is not built into this CADRE for {provider_id}",
+                driver.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The `cadre.agentProvider` contract version this daemon implements (`AGENT_PROVIDER_CONTRACT`).
+pub(crate) const AGENT_PROVIDER_CONTRACT_VERSION: (u64, u64, u64) = (1, 0, 0);
+
+/// Whether a contract range admits [`AGENT_PROVIDER_CONTRACT_VERSION`]. Exactly `^X.Y.Z` and
+/// `>=X.Y.Z` are read, as `contractRangeAdmits` in `plugins.ts` reads them, and nothing else:
+/// `semver::VersionReq` would read a bare `1.0.0` as `^1.0.0` where npm reads it as exact, and a
+/// manifest the client and the daemon read differently is one of them refusing it for no reason it
+/// can show.
+fn agent_provider_range_admits(range: &str) -> bool {
+    // One to fifteen digits, as `\d{1,15}` in the TypeScript: `u64::from_str` alone would also take
+    // a leading `+`, an inner space is refused on both sides rather than trimmed on one, and the cap
+    // keeps every accepted number exact in a JavaScript `number` -- beyond it the two sides would
+    // read the same digits as different values.
+    fn number(part: &str) -> Option<u64> {
+        if part.is_empty() || part.len() > 15 || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    }
+    fn parse(text: &str) -> Option<(u64, u64, u64)> {
+        let mut parts = text.split('.');
+        let triple = (
+            number(parts.next()?)?,
+            number(parts.next()?)?,
+            number(parts.next()?)?,
+        );
+        parts.next().is_none().then_some(triple)
+    }
+    let target = AGENT_PROVIDER_CONTRACT_VERSION;
+    let range = range.trim();
+    if let Some(floor) = range.strip_prefix('^').and_then(parse) {
+        // Checked: a floor of `u64::MAX` parses, and its ceiling has nowhere to go. Such a floor is
+        // above any version this daemon implements, so it admits nothing rather than overflowing.
+        let ceiling = match floor {
+            (0, 0, patch) => patch.checked_add(1).map(|patch| (0, 0, patch)),
+            (0, minor, _) => minor.checked_add(1).map(|minor| (0, minor, 0)),
+            (major, _, _) => major.checked_add(1).map(|major| (major, 0, 0)),
+        };
+        return ceiling.is_some_and(|ceiling| target >= floor && target < ceiling);
+    }
+    if let Some(floor) = range.strip_prefix(">=").and_then(parse) {
+        return target >= floor;
+    }
+    false
 }
 
 /// Does `engines.cadre` admit this daemon?
@@ -496,6 +627,46 @@ pub fn bundled_package_dirs(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
+/// The built-in provider plugins, loaded as `bundled` packages **straight from the bytes compiled
+/// into this binary**, through the same engine and package checks [`load_one`] applies to a shipped
+/// package. A bundled-root package with the same id was loaded first and keeps the name.
+///
+/// Nothing is read from or written to disk, deliberately: these packages name no file, so a
+/// directory would add only ways to fail -- an unwritable state dir, two roster reads racing a write
+/// -- and a failure here turns a provider off. `dir` is `<root>/<id>`, the place they are reported
+/// under, and nothing exists there.
+fn load_builtin_providers(root: &Path, daemon: &semver::Version, roster: &mut Roster) {
+    for (id, bytes) in super::builtin_providers::MANIFESTS {
+        if roster.packages.contains_key(id) {
+            continue;
+        }
+        let dir = root.join(id);
+        let loaded = serde_json::from_str::<PluginManifest>(bytes)
+            .map_err(|err| PackageRefusal::malformed(format!("the built-in {id} manifest: {err}")))
+            .and_then(|manifest| {
+                check_engines(&manifest, daemon)?;
+                check_package(&dir, &manifest)?;
+                Ok(manifest)
+            });
+        match loaded {
+            Ok(manifest) => {
+                let installed = bundled_record(&manifest);
+                roster.packages.insert(
+                    manifest.id.clone(),
+                    LoadedPackage {
+                        manifest,
+                        icon_file: None,
+                        dir,
+                        installed,
+                        shadowed: None,
+                    },
+                );
+            }
+            Err(refusal) => roster.broken.push(refused(root, &dir, refusal)),
+        }
+    }
+}
+
 /// Read both roots into one roster.
 ///
 /// The bundled root first, then `installed.json`, so an installed id lands on top of the bundled
@@ -569,6 +740,10 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
         }
     }
 
+    if let Some(builtin) = &roots.builtin {
+        load_builtin_providers(builtin, daemon, &mut roster);
+    }
+
     let plugins_dir = crate::paths::plugins_dir(&roots.state_dir);
     let index = match read_index(&roots.state_dir) {
         Ok(index) => index,
@@ -583,6 +758,18 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
         }
     };
     for (id, record) in &index.plugins {
+        // A built-in provider names drivers compiled into this daemon and updates with it, so an
+        // installed copy -- one that predates the refusal in `install.rs`, or a hand-edited index --
+        // never shadows it. Reported, so the disk it holds is not a mystery.
+        if roots.builtin.is_some() && super::builtin_providers::is_builtin_provider_plugin(id) {
+            roster.broken.push(broken(
+                &plugins_dir,
+                &plugins_dir.join(id),
+                PluginUnreadableReason::Other,
+                format!("{id} is built into CADRE, so this installed copy is not used"),
+            ));
+            continue;
+        }
         // The index names the directory, so a record is a path before it is a package: an id or
         // version that is not one plain segment would have `plugin_package_dir` join `..` into the
         // state dir. Refused by name, and nothing is read from wherever it would have pointed.
@@ -928,6 +1115,37 @@ pub fn is_plugin_id(id: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The contract-range grammar `contractRangeAdmits` in `plugins.ts` reads, case for case: the
+    /// same two forms, digits only, no space inside, and a floor too large to have a ceiling admits
+    /// nothing rather than overflowing.
+    #[test]
+    fn the_agent_provider_range_grammar_matches_the_typescript() {
+        for admitted in ["^1.0.0", ">=1.0.0", " ^1.0.0 ", ">=0.9.0", "^1.0.0"] {
+            assert!(agent_provider_range_admits(admitted), "{admitted:?}");
+        }
+        for refused in [
+            "^2.0.0",
+            "^1.0",
+            "~1.0.0",
+            "^0.9.0",
+            "1.0.0",
+            ">=1.1.0",
+            "^ 1.0.0",
+            ">= 1.0.0",
+            "^+1.0.0",
+            "^1.0.0.0",
+            "^18446744073709551615.0.0",
+            "^0.18446744073709551615.0",
+            "^0.0.18446744073709551615",
+            // Sixteen digits: past the shared cap, so refused on both sides, rather than admitted by
+            // the TypeScript's float reading and refused by the daemon's integer one.
+            ">=0.1000000000000000.0",
+            ">=0.18446744073709551616.0",
+        ] {
+            assert!(!agent_provider_range_admits(refused), "{refused:?}");
+        }
+    }
+
     fn temp(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("cadred-packages-{name}-{}", std::process::id()));
@@ -994,6 +1212,7 @@ mod tests {
 
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(bundled.clone()),
                 state_dir: state.clone(),
             },
@@ -1031,6 +1250,7 @@ mod tests {
         std::fs::create_dir_all(bundled.join("nomanifest")).unwrap();
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(bundled.clone()),
                 state_dir: root.join("state"),
             },
@@ -1085,6 +1305,7 @@ mod tests {
         )
         .unwrap();
         let roots = PackageRoots {
+            builtin: None,
             bundled: Some(bundled.clone()),
             state_dir: root.join("state"),
         };
@@ -1153,6 +1374,7 @@ mod tests {
         write_package(&bundled.join("twin-2"), "twin", "1.0.0", "*", true);
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(bundled.clone()),
                 state_dir: root.join("state"),
             },
@@ -1206,6 +1428,7 @@ mod tests {
 
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(bundled),
                 state_dir: root.join("state"),
             },
@@ -1386,6 +1609,7 @@ mod tests {
         assert!(refused.contains("larger than"), "{refused}");
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(root.clone()),
                 state_dir: root.join("state"),
             },
@@ -1464,6 +1688,7 @@ mod tests {
         .unwrap();
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(bundled.clone()),
                 state_dir: state.clone(),
             },
@@ -1556,6 +1781,7 @@ mod tests {
             }
             let roster = load_roster(
                 &PackageRoots {
+                    builtin: None,
                     bundled: Some(missing.clone()),
                     state_dir: root.join("state"),
                 },
@@ -1614,6 +1840,7 @@ mod tests {
         .unwrap();
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: None,
                 state_dir: state.clone(),
             },
@@ -1708,6 +1935,7 @@ mod tests {
 
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(bundled),
                 state_dir: state,
             },
@@ -1750,6 +1978,7 @@ mod tests {
         .unwrap();
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(bundled),
                 state_dir: state.clone(),
             },
@@ -1791,6 +2020,7 @@ mod tests {
         ).unwrap();
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: None,
                 state_dir: state.clone(),
             },
@@ -1915,6 +2145,7 @@ mod tests {
 
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(bundled),
                 state_dir: root.join("state"),
             },
@@ -1990,6 +2221,7 @@ mod tests {
         })
         .unwrap();
         let roots = PackageRoots {
+            builtin: None,
             bundled: None,
             state_dir: state.clone(),
         };
@@ -2021,6 +2253,7 @@ mod tests {
         let root = temp("unreadable-root-category");
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(root.join("absent")),
                 state_dir: root.join("state"),
             },
@@ -2099,6 +2332,7 @@ mod tests {
 
         let roster = load_roster(
             &PackageRoots {
+                builtin: None,
                 bundled: Some(bundled),
                 state_dir: root.join("state"),
             },
