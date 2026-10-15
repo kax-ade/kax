@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"os"
@@ -290,6 +291,113 @@ func TestLoadReadsTheSigningKeyFromAFile(t *testing.T) {
 		env[EnvSigningKeyFile] = path
 		if _, err := Load(envOf(env)); err == nil {
 			t.Error("accepted both an inline key and a key file")
+		}
+	})
+}
+
+// Retiring keys are optional and default to none; when set, inline or from a file, each entry
+// decodes like the active key does, in order, and a bad entry is named by position without its
+// value - it is a private key.
+func TestLoadReadsRetiringSigningKeys(t *testing.T) {
+	first := sha256.Sum256([]byte("retiring generation one"))
+	second := sha256.Sum256([]byte("retiring generation two"))
+	firstStd := base64.StdEncoding.EncodeToString(first[:])
+	secondURL := base64.RawURLEncoding.EncodeToString(second[:])
+	wantBoth := func(t *testing.T, cfg *Config) {
+		t.Helper()
+		if len(cfg.RetiringSigningKeySeeds) != 2 ||
+			string(cfg.RetiringSigningKeySeeds[0]) != string(first[:]) ||
+			string(cfg.RetiringSigningKeySeeds[1]) != string(second[:]) {
+			t.Fatalf("retiring seeds %x, want the two generations in order", cfg.RetiringSigningKeySeeds)
+		}
+	}
+
+	t.Run("unset is no retiring keys", func(t *testing.T) {
+		cfg, err := Load(envOf(minimalEnv()))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if len(cfg.RetiringSigningKeySeeds) != 0 {
+			t.Fatalf("retiring seeds %d, want none", len(cfg.RetiringSigningKeySeeds))
+		}
+	})
+
+	t.Run("inline, comma separated", func(t *testing.T) {
+		env := minimalEnv()
+		env[EnvRetiringSigningKeys] = firstStd + ", " + secondURL
+		cfg, err := Load(envOf(env))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		wantBoth(t, cfg)
+	})
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "retiring.keys")
+	if err := os.WriteFile(path, []byte(firstStd+"\n"+secondURL+"\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	t.Run("from a file, one per line", func(t *testing.T) {
+		env := minimalEnv()
+		env[EnvRetiringSigningKeysFile] = path
+		cfg, err := Load(envOf(env))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		wantBoth(t, cfg)
+	})
+
+	t.Run("both sources", func(t *testing.T) {
+		env := minimalEnv()
+		env[EnvRetiringSigningKeys] = firstStd
+		env[EnvRetiringSigningKeysFile] = path
+		if _, err := Load(envOf(env)); err == nil {
+			t.Error("accepted both an inline list and a file of retiring keys")
+		}
+	})
+
+	t.Run("empty file", func(t *testing.T) {
+		empty := filepath.Join(dir, "empty.keys")
+		if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		env := minimalEnv()
+		env[EnvRetiringSigningKeysFile] = empty
+		if _, err := Load(envOf(env)); err == nil {
+			t.Error("read an empty retiring-keys file as no retiring keys")
+		}
+	})
+
+	t.Run("separators but no key", func(t *testing.T) {
+		separators := filepath.Join(dir, "separators.keys")
+		if err := os.WriteFile(separators, []byte(",\n"), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		env := minimalEnv()
+		env[EnvRetiringSigningKeysFile] = separators
+		if _, err := Load(envOf(env)); err == nil {
+			t.Error("read a retiring-keys file holding only a separator as no retiring keys")
+		}
+		env = minimalEnv()
+		env[EnvRetiringSigningKeys] = " , ,"
+		if _, err := Load(envOf(env)); err == nil {
+			t.Error("read an inline list holding only separators as no retiring keys")
+		}
+	})
+
+	t.Run("malformed entry is named, not echoed", func(t *testing.T) {
+		env := minimalEnv()
+		expanded := base64.StdEncoding.EncodeToString(make([]byte, 64))
+		env[EnvRetiringSigningKeys] = firstStd + "," + expanded
+		err := errorFrom(Load(envOf(env)))
+		if err == nil {
+			t.Fatal("accepted a 64-byte retiring key")
+		}
+		if !strings.Contains(err.Error(), "entry 2") {
+			t.Errorf("error does not name the bad entry: %v", err)
+		}
+		if strings.Contains(err.Error(), expanded) || strings.Contains(err.Error(), firstStd) {
+			t.Errorf("error echoes key material: %v", err)
 		}
 	})
 }
