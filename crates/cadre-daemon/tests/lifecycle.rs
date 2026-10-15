@@ -1399,8 +1399,13 @@ async fn a_relocated_resume_that_fails_reports_the_launchs_own_error() {
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
     let started = failing.clone();
-    let gone = std::env::temp_dir().join("cadre-a-folder-that-was-removed-7f3a");
-    let _ = std::fs::remove_dir_all(&gone);
+    // Under an ordinary parent, not straight under the temp dir: on Linux that is `/tmp`, which the
+    // daemon rightly refuses to relocate into (too broad to grant), so the move would not happen and
+    // this case would be testing the refusal instead.
+    let parent = std::env::temp_dir().join(format!("cadre-relocate-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&parent);
+    std::fs::create_dir_all(&parent).unwrap();
+    let gone = parent.join("a-folder-that-was-removed");
     manager.register_deferred_mirror(
         "mirror-1",
         "local",
