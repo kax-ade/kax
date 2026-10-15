@@ -15,6 +15,16 @@ import { assertEveryPane } from "./_composer-column.js";
 test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
 
 test.describe("the composer is as wide as the chat, with classic scrollbars", () => {
+  /*
+    **Not on macOS, by name rather than by a runtime check.** Chromium on macOS draws overlay bars
+    whatever the flag says (the system's "show scroll bars" setting decides, and its default is
+    overlay), so the premise above can never be made true there and every case failed on a Mac
+    while passing on Linux CI. Gated on the platform, not on measuring the bar: a runtime skip would
+    also skip on a Linux run whose bar had genuinely vanished, which is exactly what the premise
+    assertion exists to catch. The Windows and Linux bars this file is about are still covered.
+  */
+  test.skip(process.platform === "darwin", "macOS Chromium draws overlay scrollbars; the classic-bar premise cannot hold");
+
   for (const { scenario, width, mode } of [
     { scenario: "session-summary-card-wide", width: 1600, mode: "wide" },
     { scenario: "session-queued-messages", width: 1600, mode: "wide" },
