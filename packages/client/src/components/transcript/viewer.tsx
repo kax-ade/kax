@@ -69,6 +69,16 @@ export interface ViewerIdentity {
    * False for a session on another machine, where a local id is that machine's user, not this one.
    */
   ownsLocalInstallTurns?: boolean;
+  /**
+   * **Every human turn is the reader's**, attributed or not.
+   *
+   * True in a local context: with no relay there is nobody else - no server to share through, no
+   * other account - so every turn a person typed, in a chat CADRE runs or one it mirrors, was typed
+   * by whoever is sitting at this machine. Without it a chat CADRE had taken over labelled its own
+   * earlier, unattributed turns with the role noun, because `ownsUnattributed` deliberately excludes
+   * tracked sessions for the relay's sake.
+   */
+  onlyHumanIsReader?: boolean;
 }
 
 /** An id a local CADRE install mints for itself: `gui-` + 6 (older installs) or `local-` + 8. */
@@ -83,6 +93,7 @@ export function ViewerProvider({
   ownsUnattributed = false,
   unattributedAuthor,
   ownsLocalInstallTurns = false,
+  onlyHumanIsReader = false,
   children,
 }: ViewerIdentity & { children: ReactNode }) {
   /*
@@ -99,6 +110,7 @@ export function ViewerProvider({
       userId,
       ownsUnattributed,
       ownsLocalInstallTurns,
+      onlyHumanIsReader,
       // Rebuilt rather than forwarded, so the identity of the context value tracks the strings.
       // Dropped entirely when neither half is known: `useUserTurn` then sees the same `undefined`
       // an archive reader gives it.
@@ -106,7 +118,7 @@ export function ViewerProvider({
         ? { unattributedAuthor: { userId: authorUserId, name: authorName } }
         : {}),
     }),
-    [userId, ownsUnattributed, ownsLocalInstallTurns, authorUserId, authorName],
+    [userId, ownsUnattributed, ownsLocalInstallTurns, onlyHumanIsReader, authorUserId, authorName],
   );
   return <ViewerContext.Provider value={value}>{children}</ViewerContext.Provider>;
 }

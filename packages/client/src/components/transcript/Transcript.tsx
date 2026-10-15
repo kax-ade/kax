@@ -351,6 +351,7 @@ export function TranscriptRuntimeProvider({
   ownsUnattributed = false,
   unattributedAuthor,
   ownsLocalInstallTurns = false,
+  onlyHumanIsReader = false,
   onReachedStart,
   logLevel = DEFAULT_LOG_LEVEL,
   roundHistory,
@@ -399,6 +400,8 @@ export function TranscriptRuntimeProvider({
   unattributedAuthor?: { userId?: string | undefined; name?: string | undefined } | undefined;
   /** Turns a local CADRE install wrote are the reader's. See `ViewerIdentity.ownsLocalInstallTurns`. */
   ownsLocalInstallTurns?: boolean;
+  /** Every human turn is the reader's (a local context). See `ViewerIdentity.onlyHumanIsReader`. */
+  onlyHumanIsReader?: boolean;
   /**
    * The reader has reached the top of everything this client holds.
    *
@@ -627,6 +630,7 @@ export function TranscriptRuntimeProvider({
           ownsUnattributed={ownsUnattributed}
           unattributedAuthor={unattributedAuthor}
           ownsLocalInstallTurns={ownsLocalInstallTurns}
+          onlyHumanIsReader={onlyHumanIsReader}
         >
           {/* Resolves this conversation's machine once for every file path rendered below it. A
               session the store does not know - an archive, read with no daemon behind it - yields
@@ -958,18 +962,12 @@ function humanSpeaker(t: TFunction, name: string, mine: boolean): string {
   if (mine) return t("session.transcript.you");
   if (name.length > 0) return name;
   /*
-    **One label for "a human, and that is all that is known", and it must not claim more than that.**
-
-    This used to read "Another person", which asserted two things nothing here had established: that
-    somebody exists to be named, and that they are somebody *else*. It came from `mine`, whose false
-    branch means "not established as yours" rather than "theirs" — false is also what an archive
-    reader and a bare mount get, so the conservative default was being rendered as a positive claim.
-    Mirror a session from your own second machine and the app called your own words a stranger's.
-
-    `Human` instead, which pairs with `agentSpeaker` on the other side of the column. That contrast
-    is the only thing this label is load-bearing for once the name is missing — position stopped
-    distinguishing people (see `UserMessage`), so a linear reading needs to tell a person's turn from
-    the agent's and needs nothing else from a string that has no name behind it.
+    **A person whose name nobody could establish** - a relay too old to send the machine owner, an
+    owner row the relay could not read, or the archive reader. Said as an unknown *user*, never as
+    the role noun "Human": a turn heads with who wrote it - You locally, a user name over a relay -
+    and where that is not known the honest heading is that it is not, not a category. It still
+    claims nothing more ("Another person" once asserted somebody *else*, which `mine` false never
+    established).
   */
   return t("session.transcript.unnamedSpeaker");
 }
@@ -1986,6 +1984,7 @@ const selectTail = (state: ThreadTailState): string => {
     ? (last.metadata?.custom?.["author"] as { name?: string; userId?: string } | undefined)
     : undefined;
   const speaker = last.role === "user"
+    // Same fallback as `humanSpeaker`: who, when known, and an unknown user otherwise.
     ? (author?.name ?? author?.userId ?? t("session.transcript.unnamedSpeaker"))
     : t(AGENT_SPEAKER_KEY);
   return `${last.id ?? index}\u0000${speaker}\u0000${text}`;

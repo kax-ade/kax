@@ -451,7 +451,11 @@ export function useUserTurn(): UserTurn {
     ...(pluginOriginJson.length === 0 ? {} : { plugin: JSON.parse(pluginOriginJson) as CadrePluginOrigin }),
     ...(automation.length === 0 ? {} : { automation }),
   }), [pluginOriginJson, automation]);
-  const { userId: viewerUserId, ownsUnattributed = false, unattributedAuthor, ownsLocalInstallTurns = false } = useViewer();
+  const { userId: viewerUserId, ownsUnattributed = false, unattributedAuthor, ownsLocalInstallTurns = false, onlyHumanIsReader = false } = useViewer();
+  // Local: the reader is the only human there is. See `ViewerIdentity.onlyHumanIsReader`.
+  if (onlyHumanIsReader) {
+    return { name: authorName || authorId, userId: authorId, mine: true, grouped, ...attribution };
+  }
   // Name as well as id: a turn carrying only a display name is still attributed to *somebody*, so
   // it must not fall through to the session-level rule and be claimed by the reader.
   const attributed = authorId.length > 0 || authorName.length > 0;

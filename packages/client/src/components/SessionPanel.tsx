@@ -882,6 +882,8 @@ export function SessionPanel({
    * taken over is one they typed before the takeover, and their name is a better heading for it than
    * a role noun. See `humanSpeaker` for why `you` is the narrower answer.
    */
+  // No relay, so no other people: every human turn here is the reader's ("You").
+  const localContext = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
   const ownerUserId = machine?.ownerUserId;
   const ownedByReader = ownerUserId !== undefined && userId !== undefined && ownerUserId === userId;
   const ownsUnattributed =
@@ -1852,6 +1854,7 @@ export function SessionPanel({
         ownsUnattributed={ownsUnattributed}
         unattributedAuthor={unattributedAuthor}
         ownsLocalInstallTurns={onThisMachine}
+        onlyHumanIsReader={localContext}
         onReachedStart={() => { loadOlder(); }}
         logLevel={logLevel}
       >
