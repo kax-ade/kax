@@ -261,6 +261,48 @@ test.describe("round nav jumps", () => {
   });
 
   /**
+   * **After a reveal, the scroll spy watches the rounds that arrived** (#1234).
+   *
+   * A reveal mounts older rounds without changing the conversation's round keys, so an observer
+   * rebound only on those keys would still be watching the previous window's wrappers. The press's
+   * own override hides that at first; the reader's wheel clears it, and from then on the marker must
+   * come from the rounds now on screen. So: reveal, then scroll through what was revealed, and after
+   * every step there is exactly one marker and the round it names is actually in the pane.
+   *
+   * Passing on `main` when written: the round wrappers are direct children of the viewport, so the
+   * spy's `childList` observer already sees a reveal. This pins that, so a markup change that nests
+   * them again has a test to fail rather than a marker that quietly goes stale.
+   */
+  test("tracks the revealed rounds as the reader scrolls through them", async ({ page }) => {
+    await gotoScenario(page, "session-rounds-windowed");
+    await page.waitForTimeout(800);
+    const firstKey = await dots(page).first().getAttribute("data-round-dot");
+    await expect(page.locator(`[data-round="${firstKey}"]`)).toHaveCount(0);
+    await dots(page).first().click();
+    await expect(page.locator(`[data-round="${firstKey}"]`)).toHaveCount(1);
+    await settled(page);
+
+    await viewport(page).hover();
+    const seen = new Set<string>();
+    for (let step = 0; step < 3; step += 1) {
+      await page.mouse.wheel(0, 900);
+      await page.waitForTimeout(400);
+      const active = page.locator("[data-round-dot-active]");
+      await expect(active).toHaveCount(1);
+      const key = (await active.getAttribute("data-round-dot"))!;
+      seen.add(key);
+      const inPane = await page.locator(`[data-round="${key}"]`).evaluate((el) => {
+        const view = document.querySelector("[data-transcript-viewport]")!.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return box.bottom > view.top && box.top < view.bottom;
+      });
+      expect(inPane, `the marked round ${key} is on screen after wheel step ${step + 1}`).toBe(true);
+    }
+    // The marker moved with the reader rather than sticking to the round that was pressed.
+    expect([...seen].some((key) => key !== firstKey)).toBe(true);
+  });
+
+  /**
    * **The marker belongs to the reader, so scrolling takes it back.** Without this the override
    * would be sticky and a reader who scrolled away from the round they jumped to would still be
    * told they were in it.
