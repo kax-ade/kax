@@ -44,7 +44,7 @@ import { installPluginDataFixture } from "./pluginDataFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
-import { BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
+import { BUILTIN_PROVIDER_ROSTER, BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
 import { PANEL_FIXTURE_PLUGIN_ID, panelFixture } from "./pluginPanelFixture.js";
 import { createRegistryClient } from "../plugins/registryClient.js";
 import { pluginDataRegistration, type PluginDataDeps } from "../plugins/pluginDataBridge.js";
@@ -12872,6 +12872,36 @@ export const SCENARIOS: Scenario[] = [
         {
           ...controller,
           readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
+        },
+        <PluginStorePage />,
+      );
+    },
+  },
+  {
+    id: "plugin-store-providers",
+    title: "Plugin Store — Claude, Codex and Gemini as plugins",
+    description:
+      "The built-in agent providers listed beside the bundled plugins, each drawn as its agent and under the Agent "
+      + "filter. Claude and Codex are on, as the daemon turns them on for every machine; Gemini has been turned off.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: new URLSearchParams(location.search).get("mode") === "dark" ? "dark" : "light" });
+      seedMachineSettings(store);
+      let plugins: readonly MachinePluginStateMsg[] = [
+        ...BUILTIN_PROVIDER_ROSTER.map((plugin) => (plugin.manifest.id === "cadre.gemini" ? { ...plugin, enabled: false } : plugin)),
+        ...BUNDLED_PLUGIN_ROSTER,
+      ];
+      seedPluginRoster(store, "machine-studio", plugins);
+      for (const plugin of plugins) store.getState().setPluginInstalled(plugin.manifest.id, true);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
+          setMachinePluginEnabled: async (machineId, pluginId, enabled) => {
+            plugins = plugins.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
+            store.getState().setMachinePlugins(machineId, plugins);
+            return { plugins, broken: [], unreadable: [], installing: [] };
+          },
         },
         <PluginStorePage />,
       );

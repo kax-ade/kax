@@ -29,6 +29,7 @@ export {
   type PluginAnchors,
 } from "./plugin-anchors.js";
 export * from "./plugins.js";
+export * from "./provider-plugins.js";
 export * from "./node-runtime.js";
 export * from "./codex-daemon.js";
 export * from "./provider-cli.js";

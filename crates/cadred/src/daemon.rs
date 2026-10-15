@@ -363,9 +363,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         &state_dir,
         Arc::clone(&http),
     ));
+    // Built before the registry and the plugins both, because it joins them: the plugins decide
+    // which providers are turned off and the registry's adapters refuse to run those.
+    let provider_gate = Arc::new(crate::provider_gate::ProviderGate::new());
     let registry = Arc::new(create_adapter_registry_with(
         Some(Arc::clone(&providers)),
         Some(Arc::clone(&node_runtime)),
+        Some(Arc::clone(&provider_gate)),
     ));
     let projects = Arc::new(ProjectManager::new(ProjectManagerDeps {
         vcs: Arc::new(create_vcs_registry()),
@@ -559,7 +563,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // service the local socket would.
     let plugins_shared = Arc::new(
         crate::plugins::PluginsShared::new(state_dir.clone(), manager.clone())
-            .with_node_runtime(Arc::clone(&node_runtime)),
+            .with_node_runtime(Arc::clone(&node_runtime))
+            .with_provider_gate(Arc::clone(&provider_gate)),
     );
     let asset_studio = crate::asset_studio::Router::new(
         crate::asset_studio::StudioAuthorizer::new(

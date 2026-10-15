@@ -155,15 +155,20 @@ fn a_packed_fixture_installs_on_a_real_daemon_and_then_appears_in_the_listing() 
     let fixture = Fixture::new("round-trip");
     let daemon = Daemon::start(&fixture, free_port());
 
-    // Nothing is installed and no bundled root has anything, so the listing says so rather than
-    // printing an empty block a reader would have to interpret.
-    let empty = fixture.cadre(&["plugin", "list", "--url", &daemon.url()]);
+    // Nothing is installed and no bundled root has anything, so the listing is exactly the packages
+    // compiled into the daemon itself: the three agent providers, on, as every machine has them.
+    let fresh = fixture.cadre(&["plugin", "list", "--url", &daemon.url()]);
     assert_eq!(
-        empty.code, 0,
+        fresh.code, 0,
         "stdout: {} stderr: {}",
-        empty.stdout, empty.stderr
+        fresh.stdout, fresh.stderr
     );
-    assert_eq!(empty.stdout, "no plugin packages on this machine");
+    assert_eq!(
+        fresh.stdout,
+        "cadre.claude  1.0.0  bundled  enabled\n\
+         cadre.codex   1.0.0  bundled  enabled\n\
+         cadre.gemini  1.0.0  bundled  enabled"
+    );
 
     // `pack` writes into the working directory by default, which the fixture points at its scratch.
     let packed = fixture.cadre(&["plugin", "pack", &fixture_package().to_string_lossy()]);

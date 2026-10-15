@@ -444,6 +444,15 @@ impl PluginsShared {
             }
         }
 
+        // A built-in provider is the package that names drivers compiled into this daemon, and it is
+        // updated with CADRE. An installed copy would shadow it while describing drivers it cannot
+        // change -- the same reason a `daemon` service without a router is refused just below.
+        if super::builtin_providers::is_builtin_provider_plugin(&plugin_id) {
+            return Err(format!(
+                "{plugin_id} is built into CADRE and is updated with it, so it cannot be installed"
+            ));
+        }
+
         // A `daemon` service is bound to a router compiled into this binary; a package declaring one
         // that this build has no router for would install and then refuse every call it is sent.
         if declares_daemon_service(&manifest) && self.service(&plugin_id).is_none() {
@@ -2494,6 +2503,30 @@ pub(crate) mod tests {
     }
 
     /// A shared half over a fresh fixture: the seven bundled manifests and an empty state dir.
+    /// A built-in provider cannot be installed over: it names drivers compiled into this daemon and
+    /// updates with CADRE. Refused by name, before anything is staged or recorded.
+    #[tokio::test]
+    async fn a_built_in_provider_cannot_be_installed() {
+        let (state, shared) = shared_for("install-builtin-provider");
+        let source = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            source.path().join("manifest.json"),
+            crate::plugins::builtin_providers::MANIFESTS[0].1,
+        )
+        .expect("manifest");
+        let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+        let before = world(&state, &shared);
+        let refused = shared
+            .install(InstallSource::Path(source.path().to_path_buf()), &deps)
+            .await
+            .expect_err("a built-in provider");
+        assert_eq!(
+            refused,
+            "cadre.claude is built into CADRE and is updated with it, so it cannot be installed"
+        );
+        assert_eq!(world(&state, &shared), before);
+    }
+
     fn shared_for(name: &str) -> (PathBuf, Arc<PluginsShared>) {
         let (state, roots) = fixture(name);
         let registry = Arc::new(crate::adapters::create_adapter_registry());

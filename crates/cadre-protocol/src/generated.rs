@@ -6241,6 +6241,8 @@ pub enum PluginContribution {
     PluginContributionExtensionPoint(PluginContributionExtensionPoint),
     /// `kind`: `extension`
     PluginContributionExtension(PluginContributionExtension),
+    /// `kind`: `agentProvider`
+    PluginContributionAgentProvider(PluginContributionAgentProvider),
 }
 
 impl<'de> serde::Deserialize<'de> for PluginContribution {
@@ -6281,12 +6283,31 @@ impl<'de> serde::Deserialize<'de> for PluginContribution {
             Some("extension") => serde_json::from_value(value)
                 .map(Self::PluginContributionExtension)
                 .map_err(D::Error::custom),
+            Some("agentProvider") => serde_json::from_value(value)
+                .map(Self::PluginContributionAgentProvider)
+                .map_err(D::Error::custom),
             Some(other) => Err(D::Error::custom(format!(
                 "PluginContribution: unknown `kind` {other:?}"
             ))),
             None => Err(D::Error::custom("PluginContribution: missing string `kind`")),
         }
     }
+}
+
+/// `#/$defs/PluginContributionAgentProvider`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginContributionAgentProvider {
+    pub id: PluginContributionId,
+    pub kind: String,
+    pub provider: ProviderDescriptor,
+    pub version: String,
+}
+
+impl PluginContributionAgentProvider {
+    /// The value the artifact pins `kind` to.
+    pub const KIND: &'static str = "agentProvider";
 }
 
 /// `#/$defs/PluginContributionEditor`

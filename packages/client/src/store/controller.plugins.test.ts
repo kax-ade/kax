@@ -903,3 +903,55 @@ describe("controller automatic plugin roster", () => {
     expect(pluginReads(engine)).toHaveLength(2);
   });
 });
+
+describe("toggling a provider plugin", () => {
+  const infoAsks = (engine: ReturnType<typeof makeEngine>) =>
+    (engine.send.mock.calls as unknown as any[][]).filter((call) => call[0]?.type === "daemon.info").length;
+
+  const plugin = (id: string, enabled: boolean) => ({ manifest: { ...ASSET_STUDIO_MANIFEST, id }, enabled });
+  const ON = [plugin("cadre.claude", true), plugin("cadre.codex", true), plugin("cadre.asset-studio", true)];
+
+  /**
+   * How many `daemon.info` asks one roster broadcast causes, on a window that already held `ON`. The
+   * broadcast is uncorrelated -- the copy every window receives when *any* of them, the CLI or a
+   * collaborator changes the roster -- which is the case a toggle-site re-ask would have missed.
+   */
+  // `null` for "no roster held yet", not `undefined`: an explicit `undefined` would take the default.
+  function broadcast(after: ReturnType<typeof plugin>[], relay = false, held: ReturnType<typeof plugin>[] | null = ON) {
+    const { engine, store } = harness();
+    if (relay) {
+      store.getState().upsertContext(emptyContext("relay", "relay-1"));
+      store.getState().setActiveScope({ contextId: "relay-1" });
+    }
+    seedConnected(store, LOCAL_MACHINE.machineId);
+    if (held !== null) store.getState().setMachinePlugins(LOCAL_MACHINE.machineId, held as any);
+    const before = infoAsks(engine);
+    engine.emit({ type: "machine.plugins.result", machineId: LOCAL_MACHINE.machineId, plugins: after });
+    return infoAsks(engine) - before;
+  }
+
+  /**
+   * The pickers read what a machine can run from `daemon.info`, so a roster turning Claude off has
+   * to re-ask it -- otherwise Claude stays offered until the next reconnect and every pick of it is
+   * refused.
+   */
+  it("re-asks the local daemon what it can run when a provider is switched, in any window", () => {
+    expect(broadcast([plugin("cadre.claude", false), plugin("cadre.codex", true), plugin("cadre.asset-studio", true)])).toBe(1);
+    // Another plugin's switch, or the same roster again, changes nothing a picker reads.
+    expect(broadcast([plugin("cadre.claude", true), plugin("cadre.codex", true), plugin("cadre.asset-studio", false)])).toBe(0);
+    expect(broadcast(ON)).toBe(0);
+    // A relay machine's capabilities come with its hello; `daemon.info` is the local daemon's.
+    expect(broadcast([plugin("cadre.claude", false), plugin("cadre.codex", true)], true)).toBe(0);
+  });
+
+  /**
+   * A window's first roster has nothing to compare with, and the connect's own `daemon.info` may
+   * predate somebody turning a provider off -- so a first roster with a provider off re-asks, and one
+   * with every provider on (or none at all, from a daemon older than provider plugins) does not.
+   */
+  it("re-asks on a window's first roster only when it has a provider off", () => {
+    expect(broadcast([plugin("cadre.claude", false), plugin("cadre.codex", true)], false, null)).toBe(1);
+    expect(broadcast(ON, false, null)).toBe(0);
+    expect(broadcast([plugin("cadre.asset-studio", false)], false, null)).toBe(0);
+  });
+});

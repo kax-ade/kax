@@ -745,6 +745,12 @@ func checkComposition(manifest publishedManifest) error {
 	for index, contribution := range manifest.Contributions {
 		where := fmt.Sprintf("contributions[%d] (%s)", index, contribution.ID)
 		switch contribution.Kind {
+		// No published package can carry a provider a daemon will run: the built-in providers
+		// (`cadre.claude`, ...) are compiled into the daemon and refuse to be installed over, and the
+		// daemon refuses every other provider on load until third-party drivers exist. Refused here
+		// in the daemon's own words rather than published and then refused by every machine.
+		case "agentProvider":
+			return refuse("%s: this build of CADRE runs only its built-in providers, which cannot be published", where)
 		case "extensionPoint":
 			if !ownedBy(contribution.ID, manifest.ID) {
 				return refuse("%s: an extension point must be named under %s", where, manifest.ID)

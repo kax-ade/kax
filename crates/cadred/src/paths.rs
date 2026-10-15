@@ -2459,6 +2459,11 @@ pub struct StoredPlugins {
     /// plugin, enabled wherever Git already was.
     #[serde(default)]
     pub forge_split_version: u8,
+    /// `1` once [`migrate_provider_split`] has run: Claude, Codex and Gemini became plugins, and
+    /// were turned on everywhere -- including a machine that never wrote this file -- because they
+    /// ran before they were plugins.
+    #[serde(default)]
+    pub provider_split_version: u8,
     #[serde(default)]
     pub enabled: std::collections::BTreeSet<String>,
     /**
@@ -2516,6 +2521,24 @@ pub fn read_enabled_plugins(state_dir: &Path) -> std::collections::BTreeSet<Stri
             );
             std::collections::BTreeSet::new()
         }
+    }
+}
+
+/// Whether [`migrate_provider_split`] is on record in `plugins.json`.
+///
+/// - `Some(true)` -- recorded: the enabled set holds every decision about the providers.
+/// - `Some(false)` -- no file, or a readable one without the record: the migration's write did not
+///   land, so the providers' absence from the set is not a decision anybody made.
+/// - `None` -- a file that exists and cannot be read or parsed: what was decided is unknown, in
+///   either direction. The gate keeps its last answer rather than guessing (`settle_provider_gate`).
+#[must_use]
+pub fn provider_split_recorded(state_dir: &Path) -> Option<bool> {
+    match std::fs::read_to_string(plugins_path(state_dir)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+        Ok(raw) => serde_json::from_str::<StoredPlugins>(&raw)
+            .ok()
+            .map(|stored| stored.provider_split_version >= 1),
     }
 }
 
@@ -2889,6 +2912,26 @@ pub fn migrate_forge_split(state_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Turn the built-in provider plugins on, once (spec 2026-10-15 "Built-in provider plugins").
+///
+/// **On every machine, new or old.** Unlike the forge split, which enabled GitHub only where Git
+/// already was, every provider ran before it was a plugin, and a plugin system where nothing is on
+/// by default would otherwise make Claude vanish from a fresh install. Guarded by its own version,
+/// so turning one off afterwards holds across restarts.
+pub fn migrate_provider_split(state_dir: &Path) -> std::io::Result<()> {
+    update_enabled_plugins(state_dir, |stored| {
+        if stored.provider_split_version >= 1 {
+            return Ok(false);
+        }
+        for (id, _) in crate::plugins::builtin_providers::MANIFESTS {
+            stored.enabled.insert(id.to_string());
+        }
+        stored.provider_split_version = 1;
+        Ok(true)
+    })?;
+    Ok(())
+}
+
 fn update_enabled_plugins(
     state_dir: &Path,
     change: impl FnOnce(&mut StoredPlugins) -> std::io::Result<bool>,
@@ -2959,6 +3002,17 @@ pub fn plugin_secrets_path(state_dir: &Path, plugin_id: &str) -> PathBuf {
 #[must_use]
 pub fn plugins_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("plugins")
+}
+
+/// `<state_dir>/builtin-plugins` -- the directory the plugin packages compiled into the daemon (the
+/// built-in providers) are **reported under**, as `<id>`. Nothing is written there: they load from
+/// the binary (`plugins::packages::load_builtin_providers`), so this is a name for them, not a place.
+///
+/// **Beside [`plugins_dir`], never under it.** That directory is the installed root, whose
+/// `<id>/<version>/` folders are packages the index has to account for.
+#[must_use]
+pub fn builtin_plugins_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("builtin-plugins")
 }
 
 /// `<state_dir>/plugins/installed.json` -- the index of what [`plugins_dir`] holds.
