@@ -96,23 +96,24 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # **No GitHub-hosted runners in this project**: the self-hosted Mac and Linux machines, and
+      # Windows only once a self-hosted Windows runner exists (repository variable
+      # `SELF_HOSTED_WINDOWS` = `true`) — until then that row is not in the matrix at all.
       matrix:
-        include:
-          - os: windows-x64
-            runner: windows-latest
-          - os: macos-arm64
-            runner: macos-14
-          # 22.04, the glibc floor the AppImage is built against, rather than `ubuntu-latest`.
-          - os: linux-x64
-            runner: ubuntu-22.04
+        include: ${{ fromJSON(vars.SELF_HOSTED_WINDOWS == 'true' && '[{"os":"macos-arm64","runner":["self-hosted","macOS","ARM64","build"]},{"os":"linux-x64","runner":["self-hosted","Linux","X64","build"]},{"os":"windows-x64","runner":["self-hosted","Windows","X64","build"]}]' || '[{"os":"macos-arm64","runner":["self-hosted","macOS","ARM64","build"]},{"os":"linux-x64","runner":["self-hosted","Linux","X64","build"]}]') }}
     defaults:
       run:
         shell: bash
     steps:
+      # Self-hosted, so the workspace may hold a sparse checkout an earlier job left: see `ci.yml`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
+      # A full checkout, not a sparse one: a sparse checkout left on a self-hosted runner's workspace
+      # breaks the next job there (`scripts/check-workflow-shared-state.mjs`).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: scripts/smoke-packaged.mjs
-          sparse-checkout-cone-mode: false
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -167,11 +168,24 @@ jobs:
         if: matrix.os == 'linux-x64'
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
           # libEGL/libGL/libGLES are what any desktop already has (Mesa) and what the AppImage
           # expects from the host rather than bundling: measured, `cadre-desktop` exits 127 with
-          # "libEGL.so.1: cannot open shared object file" on the bare hosted image without them.
-          sudo apt-get install -y -qq xvfb libegl1 libgl1 libgles2
+          # "libEGL.so.1: cannot open shared object file" without them. The self-hosted runner has no
+          # passwordless sudo (see `ci.yml`'s Playwright step), so they are installed only where it
+          # can, and otherwise must already be there — said by name rather than failing at launch.
+          if sudo -n true 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq xvfb libegl1 libgl1 libgles2
+          fi
+          missing=""
+          command -v xvfb-run > /dev/null || missing="$missing xvfb"
+          for lib in libEGL.so.1 libGL.so.1 libGLESv2.so.2; do
+            ldconfig -p | grep -F "$lib" > /dev/null || missing="$missing $lib"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::$(hostname) lacks what the AppImage needs from the host:$missing. Install them on the runner (no passwordless sudo here)."
+            exit 1
+          fi
           chmod +x "$ASSET"
           cd "$RUNNER_TEMP"
           "$ASSET" --appimage-extract > /dev/null
