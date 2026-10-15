@@ -170,6 +170,9 @@ services:
       # each publish only their own JWKS, so a token would verify or not depending on
       # which one answered. `openssl rand -base64 32`.
       CADRE_API_SIGNING_KEY: ${CADRE_API_SIGNING_KEY}
+      # Published, never used to sign: the previous key during a planned rotation. Unset
+      # outside one (deploy/README.md, "The JWKS hand-off").
+      CADRE_API_RETIRING_SIGNING_KEYS: ${CADRE_API_RETIRING_SIGNING_KEYS:-}
       CADRE_API_ACCESS_TOKEN_TTL: ${CADRE_API_ACCESS_TOKEN_TTL}
       CADRE_API_REFRESH_TOKEN_TTL: ${CADRE_API_REFRESH_TOKEN_TTL}
       # The public origin of this deployment. Verification links and the device-flow page
