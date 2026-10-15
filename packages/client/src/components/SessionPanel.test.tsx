@@ -8,6 +8,7 @@ import { CADRE_COMMANDS } from "./transcript/slashCommands.js";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore as createStore, settingsFromDocument } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
+import { emptyContext } from "../store/context.js";
 import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
 
 /** A daemon that found no Node anywhere: what a fake controller answers `machine.node.*` with. */
@@ -28,6 +29,18 @@ const NO_NODE: NodeRuntimeResolutionMsg = {
 function createSessionStore(...args: Parameters<typeof createStore>): ReturnType<typeof createStore> {
   const store = createStore(...args);
   store.setState({ turnLockExperiment: true });
+  return store;
+}
+
+/**
+ * A store whose active context is a **relay** one: the only place other people's machines, owners
+ * and turns exist. In a local context every human turn is the reader's ("You"), so a case about
+ * somebody else's mirror has to be set on a relay to mean anything.
+ */
+function relaySessionStore(): ReturnType<typeof createStore> {
+  const store = createSessionStore();
+  store.setState({ contexts: new Map([...store.getState().contexts, ["relay-1", emptyContext("relay", "relay-1")]]) });
+  store.getState().setActiveScope({ contextId: "relay-1" });
   return store;
 }
 
@@ -515,7 +528,7 @@ describe("SessionPanel", () => {
   });
 
   it("does not claim it when the mirror is another machine's", () => {
-    const store = createSessionStore();
+    const store = relaySessionStore();
     store.getState().setMachines([{ machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" }]);
     mirrorTurn(store, "laptop");
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
@@ -528,7 +541,7 @@ describe("SessionPanel", () => {
    * session id would be a guess deciding whose words these are.
    */
   it("claims nothing when the local machine cannot be identified", () => {
-    const store = createSessionStore();
+    const store = relaySessionStore();
     store.getState().setMachines([
       { machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
       { machineId: "laptop", name: "Laptop", online: true, capabilities: ["codex"], lastSeenAt: "2026-06-09T10:00:00Z" },
@@ -554,7 +567,7 @@ describe("SessionPanel", () => {
    * answer, and it is a name rather than a description.
    */
   it("names the machine's owner on a mirror from somebody else's machine", () => {
-    const store = createSessionStore();
+    const store = relaySessionStore();
     // Two rows, so `selectLocalMachineId` cannot name one and `typedHere` is out of the picture:
     // this case is about the owner and nothing else.
     store.getState().setMachines([
@@ -607,15 +620,52 @@ describe("SessionPanel", () => {
    * A relay too old to name an owner, or an owner row it could not read. The label says only what is
    * known -- a person typed this, not the agent -- and invents neither a name nor a stranger.
    */
-  it("keeps the plain human label when the relay named no owner", () => {
-    const store = createSessionStore();
+  it("says an unknown user, never the role noun, when the relay named no owner", () => {
+    const store = relaySessionStore();
     store.getState().setMachines([
       { machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
       { machineId: "laptop", name: "Laptop", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
     ]);
     mirrorTurn(store, "laptop");
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    expect(speakerOf("ship it")).toBe("Human");
+    expect(speakerOf("ship it")).toBe("Unknown user");
+  });
+
+  /** A name the relay already sent (presence, a roster) heads the turn when the roster row has none. */
+  it("names the owner from known users when the roster row carries no name", () => {
+    const store = relaySessionStore();
+    store.getState().setMachines([
+      { machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
+      { machineId: "laptop", name: "Laptop", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z", ownerUserId: "u-grace" },
+    ]);
+    store.getState().rememberUsers([{ userId: "u-grace", name: "Grace" }]);
+    mirrorTurn(store, "laptop");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(speakerOf("ship it")).toBe("Grace");
+  });
+
+  /**
+   * **Local mode: every human turn is "You".** No relay means no other people, so a turn nobody
+   * attributed - a mirror, or a chat CADRE has since taken over (tracked), whose earlier turns the
+   * vendor recorded with no author - is the reader's. It used to read "Human" on a tracked one.
+   */
+  it("calls every human turn You in local mode, a tracked chat's unattributed turns included", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
+      { machineId: "laptop", name: "Laptop", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
+    ]);
+    store.getState().applyEvent({
+      type: "session.lifecycle", sessionId: "s-1", change: "created",
+      summary: { sessionId: "s-1", machineId: "laptop", vendor: "claude", cwd: "/x", name: "x", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const, tracked: true },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-09T10:00:00Z",
+      event: { kind: "user_message", data: { text: "ship it" } },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(speakerOf("ship it")).toBe("You");
+    expect(document.body.textContent).not.toMatch(/\bHuman\b/);
   });
 
   /**

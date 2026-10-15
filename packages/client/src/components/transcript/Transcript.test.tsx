@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { SessionEventMsg } from "@cadre/protocol";
 import {
   EMPTY_TAIL,
+  announcedSpeaker,
   ReadOnlyTranscript,
   TranscriptComposer,
   TranscriptRuntimeProvider,
@@ -27,6 +28,7 @@ function mount(
     viewerUserId?: string;
     ownsUnattributed?: boolean;
     unattributedAuthor?: { userId?: string; name?: string };
+    onlyHumanIsReader?: boolean;
     logLevel?: LogLevel;
   } = {},
 ) {
@@ -813,20 +815,31 @@ describe("transcript rendering", () => {
   });
 
   /**
-   * A turn nobody can attribute is headed `Human`, which claims exactly one thing: a person typed
-   * this rather than the agent. That contrast is what the heading is load-bearing for, since
-   * position stopped distinguishing people.
-   *
-   * It replaced `Another person`, and the reason that string had to go is that it asserted a
-   * *stranger*. Nothing here establishes one -- this is the archive reader's case, and a relay too
-   * old to name an owner, and an owner row that could not be read.
+   * A turn nobody can attribute is headed **"Unknown user"** - never the role noun "Human". A turn is
+   * headed by who wrote it ("You" locally, a user name over a relay); where that is not known, it
+   * says so. This is the archive reader's case, a relay too old to name an owner, and an owner row
+   * that could not be read. Still not "Another person", which asserted a stranger.
    */
-  it("falls back to Human when nobody can say who typed", () => {
+  it("says an unknown user, never Human, when nobody can say who typed", () => {
     mount([evt(0, "user_message", { text: "ship it" })], { viewerUserId: "u-9" });
     expect(screen.getByText("ship it")).toBeDefined();
-    expect(screen.getByText("Human")).toBeDefined();
+    expect(screen.getByText("Unknown user")).toBeDefined();
     expect(screen.queryByText(/another person/i)).toBeNull();
-    expect(screen.queryByText(/unknown/i)).toBeNull();
+    expect(screen.queryByText(/\bhuman\b/i)).toBeNull();
+  });
+
+  /** A local window: every human turn is the reader's, attributed or not. */
+  it("calls every human turn You when the reader is the only human", () => {
+    mount([
+      evt(0, "user_message", { text: "ship it" }),
+      evt(1, "user_message", { text: "and this", userId: "someone-else", name: "Someone" }),
+    ], { viewerUserId: "u-9", onlyHumanIsReader: true });
+    // Both turns, exactly: the attributed one too, which would otherwise read "Someone".
+    const headings = [...document.querySelectorAll("[data-turn-speaker]")].map((n) => n.textContent);
+    expect(headings).toEqual(["You", "You"]);
+    expect(screen.queryByText("Someone")).toBeNull();
+    expect(screen.queryByText("Unknown user")).toBeNull();
+    expect(screen.queryByText(/\bhuman\b/i)).toBeNull();
   });
 
   /**
@@ -844,7 +857,7 @@ describe("transcript rendering", () => {
     });
     expect(screen.getByText("Grace")).toBeDefined();
     expect(screen.getByLabelText("about Grace")).toBeDefined();
-    expect(screen.queryByText("Human")).toBeNull();
+    expect(screen.queryByText("Unknown user")).toBeNull();
     // Still not the reader's: naming the author says nothing about whose turn it is.
     expect(bubbleFor("ship it").className).toContain("bg-primary/25");
   });
@@ -858,7 +871,7 @@ describe("transcript rendering", () => {
       viewerUserId: "u-9",
       unattributedAuthor: { userId: "u-2" },
     });
-    expect(screen.getByText("Human")).toBeDefined();
+    expect(screen.getByText("Unknown user")).toBeDefined();
     expect(screen.queryByLabelText(/^about/)).toBeNull();
   });
 
@@ -900,7 +913,7 @@ describe("transcript rendering", () => {
       ownsUnattributed: true,
     });
     expect(screen.getByText("You")).toBeDefined();
-    expect(screen.queryByText("Human")).toBeNull();
+    expect(screen.queryByText("Unknown user")).toBeNull();
   });
 
   /*
@@ -1618,12 +1631,12 @@ describe("transcript accessibility", () => {
    * with the side no longer distinguishing the agent from a person, a bubble with no heading at all
    * would be the one row whose speaker is unstated on screen.
    *
-   * `Human` and not `Another person`, which claimed a stranger nothing here establishes.
+   * `Unknown user` and not `Another person`, which claimed a stranger nothing here establishes.
    */
   it("calls an unattributed human turn what it is instead of inventing a participant", () => {
     mount([evt(0, "user_message", { text: "mirrored, nobody recorded who typed" })]);
-    expect(allSpeakers()).toEqual(["Human"]);
-    expect(visibleSpeakers()).toEqual(["Human"]);
+    expect(allSpeakers()).toEqual(["Unknown user"]);
+    expect(visibleSpeakers()).toEqual(["Unknown user"]);
   });
 
   /**
@@ -1738,5 +1751,39 @@ describe("#893 notices and attribution", () => {
     ]);
     await waitFor(() => expect(container.textContent).toContain("File writes are disabled for this working directory"));
     expect(container.textContent).toContain("your home directory");
+  });
+});
+
+
+/**
+ * **The announcer says what the heading says.** It read the stored author on its own, so a local
+ * reader heard their install's name where the heading said "You", a mirrored turn lost its owner,
+ * and a turn with an empty name was announced as ": ship it".
+ */
+describe("announcedSpeaker", () => {
+  const t = ((key: string) => ({
+    "session.transcript.you": "You",
+    "session.transcript.unnamedSpeaker": "Unknown user",
+    "session.transcript.agentSpeaker": "Agent",
+  } as Record<string, string>)[key] ?? key) as unknown as Parameters<typeof announcedSpeaker>[2];
+  const user = (id: string, name: string) => `u\u0001${id}\u0001${name}`;
+
+  it("is You for every human turn in local mode", () => {
+    expect(announcedSpeaker(user("gui-abc123", "gui-abc123"), { onlyHumanIsReader: true }, t)).toBe("You");
+    expect(announcedSpeaker(user("", ""), { onlyHumanIsReader: true }, t)).toBe("You");
+  });
+
+  it("names the machine's owner for an unattributed turn over a relay", () => {
+    expect(announcedSpeaker(user("", ""), { unattributedAuthor: { userId: "u-g", name: "Grace" } }, t)).toBe("Grace");
+  });
+
+  it("says an unknown user, never an empty speaker or Human", () => {
+    const said = announcedSpeaker(user("", ""), {}, t);
+    expect(said).toBe("Unknown user");
+    expect(said).not.toMatch(/human/i);
+  });
+
+  it("is the agent for an agent turn", () => {
+    expect(announcedSpeaker("a", {}, t)).toBe("Agent");
   });
 });

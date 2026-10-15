@@ -1171,16 +1171,11 @@ export const session = {
     fileOpenFailed: "Could not open this file: {{reason}}",
     agentSpeaker: "Agent",
     /**
-     * A human turn with no identity behind it — and the **only** thing said about one, which is why
-     * it reads as a role rather than as a person.
-     *
-     * Paired with `agentSpeaker` deliberately: person-versus-agent is all this label has to carry
-     * once there is no name, and it is the one distinction a linear read of the column cannot do
-     * without. It replaced a second string, `anotherPerson` ("Another person"), which said the same
-     * thing plus one claim nothing had established — that the speaker is somebody *else*. See
-     * `humanSpeaker`.
+     * A person's turn when nobody could establish who wrote it. Never the role noun "Human": a turn
+     * is headed by who wrote it ("You" in local mode, a user name over a relay), and where that is
+     * unknown this says so. See `humanSpeaker`.
      */
-    unnamedSpeaker: "Human",
+    unnamedSpeaker: "Unknown user",
     you: "You",
     viewportAria: "transcript",
     /**
