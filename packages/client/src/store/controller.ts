@@ -2833,6 +2833,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     */
     const seq = (orgTreeSeq.get(server.serverId) ?? 0) + 1;
     orgTreeSeq.set(server.serverId, seq);
+    /*
+      The connection this refresh was asked for, so a failure that lands after it was torn down
+      cannot arm a retry for it. `teardownConnection` cancels the retry timer, but a `GET /org`
+      still in flight at that moment failed *afterwards* and armed a fresh one -- which then signed
+      in and asked again, on its whole backoff schedule, for a connection that no longer existed
+      (#993). Every connect path claims a new generation before it calls this, so the refresh that
+      owns the retry for the next connection is always a current one.
+    */
+    const generation = connectGeneration;
     try {
       // Read before the fetch lands, so what is compared below is the tree this refresh replaces
       // rather than one a concurrent refresh may have written in the meantime.
@@ -2885,7 +2894,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * retry, and letting a late refusal spend a window would report an outage that the request
        * behind it may have already disproved.
        */
-      if (orgTreeSeq.get(server.serverId) === seq) scheduleOrgRetry(server.serverId, error);
+      if (orgTreeSeq.get(server.serverId) === seq && generation === connectGeneration) {
+        scheduleOrgRetry(server.serverId, error);
+      }
     } finally {
       /*
         Same triggers as the tree, and deliberately *after* it: this is a badge as well as a gate,

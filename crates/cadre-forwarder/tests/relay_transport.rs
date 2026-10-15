@@ -2474,6 +2474,136 @@ async fn a_command_with_no_key_yet_is_a_race_rather_than_a_refusal() {
     );
 }
 
+fn input_texts(frames: &[RelayFrame], key: &str) -> Vec<String> {
+    frames
+        .iter()
+        .filter_map(|frame| open(frame, key))
+        .filter(|value| value["type"] == "session.input")
+        .filter_map(|value| value["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Issue #994 §3 (from #798): the grant for a session was published *after* this client fetched
+/// grants, and its push reached nobody because the client had not joined its user room yet. The
+/// first command for that session used to be dropped with "holds no session key yet", and only
+/// the next one worked. It is held instead, and goes out — in order, with what followed it — once
+/// the re-fetch it provoked finds the key.
+#[tokio::test]
+async fn a_session_command_sent_before_its_key_arrives_waits_for_the_re_fetch() {
+    let harness = connected(|_| {}).await;
+    // Stored after the connect's fetch, and never pushed: only a re-fetch can find it.
+    let late_key = generate_symmetric_key();
+    let grant = harness.grant(FrameScope::Session, &late_key, Some("s-2"));
+    harness.rest.grant(&grant);
+
+    harness.client.send(&session_input("s-2", "first"));
+    harness.client.send(&session_input("s-2", "second"));
+
+    let frames = harness.wait_for_frames(2).await;
+    assert_eq!(
+        input_texts(&frames, &late_key),
+        vec!["first".to_owned(), "second".to_owned()],
+        "both commands, in the order they were sent, sealed under the key the re-fetch found"
+    );
+    assert_eq!(harness.client.awaiting_key_count(), 0);
+}
+
+/// The hold is for a key in flight, not a queue for a key that does not exist: once a fetch that
+/// began after the command was sent has found nothing, the command is dropped and said so.
+#[tokio::test]
+async fn a_session_command_whose_key_no_fetch_finds_is_dropped_and_reported() {
+    let harness = connected(|_| {}).await;
+    harness.client.send(&session_input("s-nowhere", "lost"));
+
+    until("the held command to settle", || {
+        harness.client.awaiting_key_count() == 0
+    })
+    .await;
+    settle().await;
+    assert!(harness.frames().is_empty(), "nothing could be sealed");
+    assert!(
+        harness
+            .logged()
+            .contains("dropped 1 command(s) for machine=m-1 session=s-nowhere"),
+        "{}",
+        harness.logged()
+    );
+}
+
+/// A key **pushed** while commands wait on it releases them, without waiting on the fetch.
+#[tokio::test]
+async fn a_pushed_grant_releases_the_commands_waiting_on_its_key() {
+    let harness = connected(|_| {}).await;
+    let late_key = generate_symmetric_key();
+    // The fetch the command provokes answers from the store as it is now — no grant — and only
+    // when released, so the push is the only route that can deliver before then.
+    harness
+        .rest
+        .gate_next_keys
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    harness.client.send(&session_input("s-3", "waiting"));
+    until("the provoked fetch", || harness.rest.key_fetches() == 2).await;
+
+    let grant = harness.grant(FrameScope::Session, &late_key, Some("s-3"));
+    harness.relay.push(
+        "key.grant",
+        serde_json::json!({ "type": "key.grant", "grant": grant }),
+    );
+    let frames = harness.wait_for_frames(1).await;
+    assert_eq!(input_texts(&frames, &late_key), vec!["waiting".to_owned()]);
+
+    // The stale fetch settling afterwards neither resends it nor reports it lost.
+    harness.rest.keys_gate.notify_one();
+    until("the fetch to settle", || {
+        harness.client.awaiting_key_count() == 0
+    })
+    .await;
+    settle().await;
+    assert_eq!(harness.frames().len(), 1, "sent once, not once per route");
+    assert!(
+        !harness.logged().contains("dropped 1 command"),
+        "{}",
+        harness.logged()
+    );
+}
+
+/// A fetch already in flight when a command is held cannot have seen a grant published after it
+/// began, so its "no key" is not an answer for that command: another fetch is owed, and finds it.
+#[tokio::test]
+async fn a_fetch_that_began_before_a_command_was_held_does_not_drop_it() {
+    let harness = connected(|_| {}).await;
+    // An inbound frame for a session this client has no key for starts a fetch, gated so that it
+    // answers from the store as it is *now*.
+    harness
+        .rest
+        .gate_next_keys
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    harness.deliver(
+        FrameScope::Session,
+        Some("s-9"),
+        &generate_symmetric_key(),
+        &a_session_event("s-9", "status"),
+    );
+    until("the in-flight fetch", || harness.rest.key_fetches() == 2).await;
+
+    // The grant lands after that fetch looked, and then the command is sent.
+    let late_key = generate_symmetric_key();
+    let grant = harness.grant(FrameScope::Session, &late_key, Some("s-4"));
+    harness.rest.grant(&grant);
+    harness
+        .client
+        .send(&session_input("s-4", "after the fetch began"));
+    settle().await;
+    harness.rest.keys_gate.notify_one();
+
+    let frames = harness.wait_for_frames(1).await;
+    assert_eq!(
+        input_texts(&frames, &late_key),
+        vec!["after the fetch began".to_owned()]
+    );
+    assert!(harness.rest.key_fetches() >= 3, "a second fetch was made");
+}
+
 /// [`SessionTransport::transport_info`] is `relay`, always, and carries `relay_only` through.
 #[tokio::test]
 async fn the_transport_reports_itself_as_relay_and_carries_relay_only() {

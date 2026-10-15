@@ -587,6 +587,201 @@ fn state_dir_actually_redirects_what_a_daemon_verb_reads() {
     );
 }
 
+/// Start a detached daemon on `port` in `dir`, answering its pid and boot nonce.
+fn start_on(dir: &StateDir, port: u16) -> (i64, String) {
+    let start = cadre(
+        dir.path(),
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port.to_string(),
+            "--wait",
+            "30000",
+            "--no-mirror",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        start.code, 0,
+        "stdout: {} stderr: {}",
+        start.stdout, start.stderr
+    );
+    let info = &start.json()["info"];
+    (
+        info["pid"].as_i64().expect("pid"),
+        info["nonce"].as_str().expect("nonce").to_string(),
+    )
+}
+
+/// The stop gate the next two tests drive `stop_daemon` with: it may stop **only** the daemon whose
+/// boot nonce it names.
+///
+/// That is a safety property of the tests, not something under test. Both exercise "`--state-dir`
+/// alone", whose defect (issue #994 §1) was to stop whatever answers on the default port 7878 — the
+/// developer's own daemon, on any machine that runs one. The CLI's gate is unrestricted, so a
+/// regression driven through the binary would stop that daemon; driven through this gate, the same
+/// regression is refused with `not-stoppable` and fails the test instead.
+fn only(nonce: &str) -> cadre_cli::control::StopGate {
+    cadre_cli::control::StopGate {
+        observed_nonces: Some(vec![nonce.to_string()]),
+        unrestricted: false,
+    }
+}
+
+fn by_state_dir(dir: &StateDir) -> cadre_cli::control::DaemonTarget {
+    cadre_cli::control::DaemonTarget {
+        state_dir: Some(dir.path().to_path_buf()),
+        url: None,
+        port: None,
+    }
+}
+
+#[tokio::test]
+async fn stop_with_only_a_state_dir_stops_the_daemon_its_lock_records() {
+    let dir = StateDir::new("stop-by-dir");
+    let port = free_port();
+    let _guard = Daemon {
+        state_dir: &dir,
+        port,
+    };
+    let (pid, nonce) = start_on(&dir, port);
+
+    let result = cadre_cli::control::stop_daemon(&cadre_cli::control::StopOptions {
+        target: by_state_dir(&dir),
+        gate: only(&nonce),
+        ..Default::default()
+    })
+    .await
+    .unwrap_or_else(|failure| panic!("stop by state dir: {failure:?}"));
+    assert!(result.stopped, "{result:?}");
+    assert_eq!(result.pid, Some(pid));
+    // Graceful, so it reached the daemon on its own port — not the lock's pid fallback, which is
+    // what a probe of the wrong port that found nothing there would fall through to.
+    assert_eq!(
+        serde_json::to_value(result.method).expect("method"),
+        "shutdown"
+    );
+
+    let after = cadre(
+        dir.path(),
+        &["daemon", "status", "--port", &port.to_string(), "--json"],
+    );
+    assert_eq!(after.json()["state"], "stopped");
+}
+
+/// `ours`'s `daemon.lock` names `port` and `pid`, under a boot nonce no daemon has.
+fn forge_lock(ours: &StateDir, port: u16, pid: u32) {
+    let lock = serde_json::json!({
+        "schema": 1,
+        "pid": pid,
+        "port": port,
+        "nonce": "a-boot-long-gone",
+        "startedAt": "2026-10-16T00:00:00.000Z",
+        "startedBy": "cli",
+        "token": "t",
+    });
+    std::fs::write(ours.path().join("daemon.lock"), lock.to_string()).expect("lock");
+}
+
+fn assert_still_running(theirs: &StateDir, port: u16, nonce: &str) {
+    let still = cadre(
+        theirs.path(),
+        &["daemon", "status", "--port", &port.to_string(), "--json"],
+    );
+    assert_eq!(still.json()["state"], "running", "{}", still.stdout);
+    assert_eq!(still.json()["info"]["nonce"], nonce);
+}
+
+#[tokio::test]
+async fn stop_with_only_a_state_dir_whose_daemon_is_gone_stops_nothing() {
+    // `ours` is a state dir whose daemon died without removing its lock; another state dir's daemon
+    // has since taken the port that lock names. Stopping by `ours` must not stop `theirs`.
+    let theirs = StateDir::new("stop-stale-theirs");
+    let ours = StateDir::new("stop-stale-ours");
+    let port = free_port();
+    let _guard = Daemon {
+        state_dir: &theirs,
+        port,
+    };
+    let (_, nonce) = start_on(&theirs, port);
+
+    // A pid that has certainly exited.
+    let mut gone = Command::new(env!("CARGO_BIN_EXE_cadre"))
+        .arg("--version")
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let dead_pid = gone.id();
+    gone.wait().expect("wait");
+    forge_lock(&ours, port, dead_pid);
+
+    // The gate would let this stop `theirs`; only reading the lock can decline to.
+    let result = cadre_cli::control::stop_daemon(&cadre_cli::control::StopOptions {
+        target: by_state_dir(&ours),
+        gate: only(&nonce),
+        ..Default::default()
+    })
+    .await
+    .unwrap_or_else(|failure| panic!("a stale lock is not running, not a failure: {failure:?}"));
+    assert!(!result.stopped, "{result:?}");
+    assert_eq!(result.reason.as_deref(), Some("not-running"));
+    assert_still_running(&theirs, port, &nonce);
+}
+
+#[tokio::test]
+async fn stop_with_only_a_state_dir_refuses_a_daemon_its_lock_does_not_record() {
+    // The lock's pid is alive — this test's own, standing in for a recycled pid — so only the boot
+    // nonce can tell that the daemon on its port is somebody else's. `theirs` runs without the
+    // loopback token so that `daemon.info` answers the probe at all: with a token required, the
+    // stale lock's token is refused and the port reads as a conflict, which refuses for a vaguer
+    // reason and never reaches the nonce check under test.
+    let theirs = StateDir::new("stop-foreign-theirs");
+    let ours = StateDir::new("stop-foreign-ours");
+    let port = free_port();
+    let _guard = Daemon {
+        state_dir: &theirs,
+        port,
+    };
+    let start = Command::new(env!("CARGO_BIN_EXE_cadre"))
+        .args([
+            "daemon",
+            "start",
+            "--port",
+            &port.to_string(),
+            "--wait",
+            "30000",
+            "--no-mirror",
+            "--json",
+            "--state-dir",
+            &theirs.path().to_string_lossy(),
+        ])
+        .env_remove("CADRE_CONFIG_DIR")
+        .env_remove("CADRE_STARTED_BY")
+        .env("CADRE_REQUIRE_TOKEN", "0")
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn cadre");
+    assert_eq!(start.status.code(), Some(0), "{start:?}");
+    let started: serde_json::Value = serde_json::from_slice(&start.stdout).expect("json");
+    let nonce = started["info"]["nonce"]
+        .as_str()
+        .expect("nonce")
+        .to_string();
+    forge_lock(&ours, port, std::process::id());
+
+    let refused = cadre_cli::control::stop_daemon(&cadre_cli::control::StopOptions {
+        target: by_state_dir(&ours),
+        gate: only(&nonce),
+        ..Default::default()
+    })
+    .await
+    .expect_err("a daemon the lock does not record was stopped");
+    assert_eq!(refused.kind, "not-running", "{refused:?}");
+    assert!(refused.message.contains(&port.to_string()), "{refused:?}");
+    assert_still_running(&theirs, port, &nonce);
+}
+
 #[test]
 fn an_unknown_verb_exits_two_with_usage() {
     let dir = StateDir::new("usage");

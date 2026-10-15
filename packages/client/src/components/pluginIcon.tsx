@@ -25,10 +25,10 @@
  * reports one of two fixed file names and refuses any other path. A URL is revoked when the entry it
  * drew unmounts or changes, and a read that resolves after that mints nothing.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { AppWindow, Blocks, Bot, Cog, Columns3, HandHelping, Plug, LayoutPanelLeft, LibraryBig, Paintbrush, PanelsTopLeft, Puzzle, RefreshCw, createLucideIcon, type LucideIcon } from "lucide-react";
 import { BUILTIN_PROVIDER_IDS, type MachinePluginStateMsg, type PluginContributionMsg, type PluginIconGlyphMsg, type PluginIconToneMsg, type PluginManifestMsg, type Vendor } from "@cadre/protocol";
-import { readPluginAsset } from "../workbench/pluginAssets.js";
+import { pluginAssetRouteVersion, readPluginAsset, subscribePluginAssetRoutes } from "../workbench/pluginAssets.js";
 import { cn } from "../lib/utils.js";
 import { ProviderIcon } from "./ProviderIcon.js";
 
@@ -154,6 +154,9 @@ function usePluginIconUrl(machineId: string | undefined, plugin: Pick<MachinePlu
   const { id, version } = plugin.manifest;
   const [url, setUrl] = useState<string>();
   const [failed, setFailed] = useState(false);
+  // A new route for this machine is a new connection to it (#1007): a read that failed over the old
+  // one -- the workspace's engine, which may not reach this computer -- is asked again over the new.
+  const route = useSyncExternalStore(subscribePluginAssetRoutes, () => pluginAssetRouteVersion(machineId));
   useEffect(() => {
     if (iconFile === undefined || machineId === undefined) return;
     let live = true;
@@ -172,7 +175,7 @@ function usePluginIconUrl(machineId: string | undefined, plugin: Pick<MachinePlu
       setUrl(undefined);
       setFailed(false);
     };
-  }, [machineId, id, version, iconFile]);
+  }, [machineId, id, version, iconFile, route]);
   return { url, settled: url !== undefined || failed };
 }
 

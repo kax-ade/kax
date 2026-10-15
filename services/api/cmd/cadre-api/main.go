@@ -198,9 +198,11 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		return err
 	}
 
-	signer, err := tokens.NewSignerFromSeed(cfg.SigningKeySeed)
+	// The active key signs; any retiring keys are only published, so tokens they signed before
+	// a rotation keep verifying until they expire (§4.1).
+	signer, err := tokens.NewRotatingSigner(cfg.SigningKeySeed, cfg.RetiringSigningKeySeeds)
 	if err != nil {
-		return err
+		return fmt.Errorf("signing keys (%s, %s): %w", config.EnvSigningKey, config.EnvRetiringSigningKeys, err)
 	}
 
 	// Postgres, before the listener: a service that cannot reach its database should fail to
@@ -346,7 +348,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	orgEvents := orgsink.New(orgCarrier)
 	defer func() { _ = orgCarrier.Close() }()
 
-	apiHandler := server.New(server.Config{
+	apiHandler, err := server.New(server.Config{
 		Signer: signer,
 		// The probe is the pool's own cheapest round trip. It is bounded and cached inside
 		// the reporter, so this route cannot be turned into a database amplifier by an
@@ -448,6 +450,9 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			Shared:     rateLimitStore,
 		},
 	})
+	if err != nil {
+		return err
+	}
 	// The observability chain, outermost: request id, access line, request metrics and the
 	// `requestId` in error bodies -- in front of the rate limiter, so a 429 is logged and counted.
 	// `/health` and `/ready` log at debug: a healthcheck every few seconds would bury the rest.
@@ -491,11 +496,13 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		registerRoute = "served, no email verification"
 	}
 
-	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
+	// retiring-kids= is on the line so an operator mid-rotation can see the old key is still
+	// published, and one finishing it can see that it no longer is.
+	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q retiring-kids=%q ttl=%s refresh-ttl=%s schema=%q "+
 		"migration=%d deployment=%s register=%q bootstrap-admin=%s "+
 		"rate-limit=%d/%s auth-rate-limit=%d/%s rate-limit-store=%s trust-proxy=%s org-bus=%s archive=%s "+
 		"key-proof=%s)",
-		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
+		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), signer.RetiringKids(), cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
 		// deployment= decides whether an unguarded register route is a deployment or a boot
 		// failure; in `public` the register field cannot read bare "served".

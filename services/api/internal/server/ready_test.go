@@ -61,7 +61,7 @@ func TestReadyIs503WhileADependencyIsDown(t *testing.T) {
 // TestReadyIsNotRateLimited: a monitor that got a 429 would page someone about a healthy process.
 func TestReadyIsNotRateLimited(t *testing.T) {
 	_, signer := testHandler(t)
-	handler := New(Config{Signer: signer, RateLimit: RateLimit{Global: ratelimit.Policy{Max: 1, Window: time.Hour}}})
+	handler := mustNew(t, Config{Signer: signer, RateLimit: RateLimit{Global: ratelimit.Policy{Max: 1, Window: time.Hour}}})
 	for i := 0; i < 5; i++ {
 		if code := get(t, handler, ReadyPath).Code; code != http.StatusOK {
 			t.Fatalf("request %d to /ready = %d", i+1, code)
@@ -81,7 +81,7 @@ func TestObservedHandlerEndToEnd(t *testing.T) {
 	var logs bytes.Buffer
 	_, signer := testHandler(t)
 	logger := observe.NewLogger(&logs, "cadre-api", slog.LevelInfo)
-	handler := observe.NewMiddleware(logger).Wrap(New(Config{
+	handler := observe.NewMiddleware(logger).Wrap(mustNew(t, Config{
 		Signer:    signer,
 		RateLimit: RateLimit{Credential: ratelimit.Policy{Max: 1, Window: time.Hour}},
 	}))
