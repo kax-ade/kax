@@ -212,7 +212,7 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 	if inviteTTL == 0 {
 		inviteTTL = time.Hour
 	}
-	handler := New(Config{
+	handler := mustNew(t, Config{
 		Signer: signer,
 		// Turned up, for accountHarness's reason: every request arrives from httptest's single
 		// 192.0.2.1, so a 200-row matrix would otherwise be asserting the limiter.

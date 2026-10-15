@@ -21,7 +21,7 @@ func testHandler(t *testing.T) (http.Handler, *tokens.Signer) {
 	if err != nil {
 		t.Fatalf("NewSignerFromSeed: %v", err)
 	}
-	return New(Config{Signer: signer}), signer
+	return mustNew(t, Config{Signer: signer}), signer
 }
 
 // testMachineKey is the stand-in for `public."Machine"."publicKey"`: a real Ed25519 public key,
@@ -140,14 +140,34 @@ func TestJwksServesThePublicKey(t *testing.T) {
 // A `Config{}` literal that forgets the signer used to build a handler that started, logged a
 // healthy line, answered /health 200, and only then nil-derefed on the relay's *first* key
 // fetch - a service that looks up while every token in the fleet stops verifying. Failing at
-// wire-up is the whole improvement, so it is asserted rather than left to a comment.
+// wire-up is the whole improvement, so it is asserted rather than left to a comment; and it is
+// an error, not a panic, so the binary reports it through its ordinary startup-error path.
 func TestNewRefusesToBuildAHandlerWithNoSigner(t *testing.T) {
 	defer func() {
-		if recovered := recover(); recovered == nil {
-			t.Error("New(Config{}) returned a handler; it would nil-deref on the first JWKS request")
+		if recovered := recover(); recovered != nil {
+			t.Errorf("New(Config{}) panicked (%v); it must return an error instead", recovered)
 		}
 	}()
-	New(Config{})
+	handler, err := New(Config{})
+	if err == nil {
+		t.Fatal("New(Config{}) returned no error; the handler would nil-deref on the first JWKS request")
+	}
+	if !strings.Contains(err.Error(), "Signer") {
+		t.Errorf("error %q does not name the missing field", err)
+	}
+	if handler != nil {
+		t.Errorf("New(Config{}) returned a handler alongside its error: %v", handler)
+	}
+}
+
+// mustNew is New for a test whose config is meant to be valid: an error is a broken test.
+func mustNew(t testing.TB, config Config) http.Handler {
+	t.Helper()
+	handler, err := New(config)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return handler
 }
 
 func TestRoutesAreExactAndReadOnly(t *testing.T) {
@@ -187,7 +207,7 @@ func limitedHandler(t *testing.T, global, credential int) (http.Handler, *testCl
 		t.Fatalf("NewSignerFromSeed: %v", err)
 	}
 	clock := &testClock{at: time.Date(2026, 8, 16, 12, 0, 0, 0, time.UTC)}
-	return New(Config{
+	return mustNew(t, Config{
 		Signer: signer,
 		RateLimit: RateLimit{
 			Global:     ratelimit.Policy{Max: global, Window: time.Minute},
