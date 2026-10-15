@@ -73,7 +73,7 @@ describe("levelOf", () => {
 
   it("puts failures at error and the things worth interrupting a reader for at warn", () => {
     expect(status({ phase: "api_error", detail: "529" })).toBe("error");
-    for (const phase of ["wire_drift", "mcp_config_skipped", "rewound", "fs_writes_disabled"]) {
+    for (const phase of ["wire_drift", "mcp_config_skipped", "rewound", "fs_writes_disabled", "cwd_relocated"]) {
       expect(status({ phase })).toBe("warn");
     }
   });
@@ -251,6 +251,8 @@ describe("phaseLabelKey", () => {
     expect(phaseLabelKey("interrupted")).toBe("session.transcript.log.interrupted");
     expect(phaseLabelKey("compact_boundary")).toBe("session.transcript.log.compactBoundary");
     expect(phaseLabelKey("fs_writes_disabled")).toBe("session.transcript.log.fsWritesDisabled");
+    // The daemon resumed a conversation whose folder was deleted somewhere else; a reader is told.
+    expect(phaseLabelKey("cwd_relocated")).toBe("session.transcript.log.cwdRelocated");
     // Not a gap: the wire name is the string a reader can search the vendor's own source for, where
     // an invented English sentence would be worse than useless.
     expect(phaseLabelKey("some_subtype_from_a_later_release")).toBeUndefined();

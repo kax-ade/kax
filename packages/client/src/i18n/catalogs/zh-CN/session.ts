@@ -636,6 +636,7 @@ export const session = {
       wireDrift: "厂商返回结构已变化",
       mcpSkipped: "部分 MCP 服务未加载",
       fsWritesDisabled: "此工作目录已禁用文件写入。",
+      cwdRelocated: "此对话现在在另一个文件夹中运行。",
       rewound: "对话已回退",
       exited: "代理已退出",
       vendorVersion: "厂商版本",
