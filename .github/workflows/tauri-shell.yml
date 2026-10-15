@@ -101,7 +101,11 @@ permissions:
 jobs:
   rust:
     name: rust (tauri shell)
-    runs-on: windows-latest
+    # **No GitHub-hosted runners in this project**: Windows jobs run on a self-hosted Windows runner
+    # only, and are skipped until one is registered and the repository variable
+    # `SELF_HOSTED_WINDOWS` is set to `true`.
+    if: vars.SELF_HOSTED_WINDOWS == 'true'
+    runs-on: [self-hosted, Windows, X64, build]
     timeout-minutes: 30
     defaults:
       run:
@@ -119,6 +123,12 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
     steps:
+      # Self-hosted, so the workspace may hold a sparse checkout an earlier job left: see `ci.yml`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
