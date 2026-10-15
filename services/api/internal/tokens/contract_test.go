@@ -7,6 +7,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -553,7 +554,7 @@ func reportFixtureDrift(t *testing.T, gotRaw, wantRaw []byte) {
 		t.Logf("generated fixture does not parse: %v", err)
 		return
 	}
-	if len(got.JWKS.Keys) != len(want.JWKS.Keys) || (len(want.JWKS.Keys) == 1 && got.JWKS.Keys[0] != want.JWKS.Keys[0]) {
+	if !slices.Equal(got.JWKS.Keys, want.JWKS.Keys) {
 		t.Logf("jwks differs: committed %+v, generated %+v", got.JWKS.Keys, want.JWKS.Keys)
 	}
 	committed := map[string]contractToken{}
@@ -632,10 +633,27 @@ func TestFixtureCorpusCoversBothVerdicts(t *testing.T) {
 // vitest failure in another package.
 func TestFixtureTokensAreVerifiableGoSide(t *testing.T) {
 	fixture := buildFixture(t)
-	if len(fixture.JWKS.Keys) != 1 {
-		t.Fatalf("fixture publishes %d keys, want 1", len(fixture.JWKS.Keys))
+	// This used to require exactly one published key, and the point of that was "there is no
+	// question which key signed the accepted tokens". A rotating signer publishes retiring keys
+	// beside the active one (#995, 2b.3), so the same point is now stated against the shape:
+	// the active key is first and is the fixture signer's, no kid appears twice, and every
+	// accepted token is signed by the active key and by no other published key.
+	signer, err := NewSignerFromSeed(fixtureSeed[:])
+	if err != nil {
+		t.Fatalf("signer from fixture seed: %v", err)
+	}
+	if len(fixture.JWKS.Keys) == 0 || fixture.JWKS.Keys[0].Kid != signer.Kid() {
+		t.Fatalf("fixture publishes %+v; the first key must be the active one, kid %q", fixture.JWKS.Keys, signer.Kid())
+	}
+	kids := map[string]bool{}
+	for _, key := range fixture.JWKS.Keys {
+		if kids[key.Kid] {
+			t.Fatalf("kid %q is published twice; a verifier's key set refuses that", key.Kid)
+		}
+		kids[key.Kid] = true
 	}
 	published := fixture.JWKS.Keys[0]
+	retiring := fixture.JWKS.Keys[1:]
 	for _, token := range fixture.Tokens {
 		if token.Verdict != verdictAccept {
 			continue
@@ -643,6 +661,11 @@ func TestFixtureTokensAreVerifiableGoSide(t *testing.T) {
 		t.Run(token.Name, func(t *testing.T) {
 			if !verifyTokenSignature(t, token.Token, published.X) {
 				t.Fatalf("the committed token does not verify against the published key: the fixture would fail on the relay side for a reason no label explains")
+			}
+			for _, key := range retiring {
+				if verifyTokenSignature(t, token.Token, key.X) {
+					t.Errorf("the token also verifies under retiring key %q, which must never sign", key.Kid)
+				}
 			}
 			h, claims := decodeToken(t, token.Token)
 			if h.Alg != "EdDSA" || h.Kid != published.Kid {
