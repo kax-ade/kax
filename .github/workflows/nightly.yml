@@ -94,6 +94,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
           toolchain: '1.96.0'
+          components: clippy
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -131,6 +132,15 @@ jobs:
         env:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
         run: cargo test --workspace --locked --no-fail-fast
+
+      # `ci.yml`'s Clippy step runs on Linux only, so code under `cfg(target_os = "macos")` was
+      # compiled and tested here but never linted (#993). Same command and the same `-D warnings`;
+      # after the tests so it reuses their build, and `!cancelled()` so a red test does not hide it.
+      - name: Clippy (macOS)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        working-directory: crates
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       # The client's unit suite drives the real `cadre` binary; this is the one built by the tests
       # above from this same tree, so `CADRE_TEST_BINARY` cannot point at a stale artefact.
@@ -193,6 +203,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
           toolchain: '1.96.0'
+          components: clippy
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -219,6 +230,14 @@ jobs:
         env:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay.exe
         run: cargo test --workspace --locked --no-fail-fast
+
+      # The Windows half of the macOS job's `Clippy (macOS)`: code under `cfg(windows)` is linted
+      # nowhere else (#993).
+      - name: Clippy (Windows)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        working-directory: crates
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   # A scheduled run has nobody watching it, so a red night needs somewhere to land. One issue,
   # reused, for the reason `vendor-drift.yml` gives: a fresh issue every night teaches people to
