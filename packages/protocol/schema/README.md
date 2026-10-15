@@ -254,8 +254,8 @@ This is the important section. Everything below is measured, and every item is a
 a second implementation that passes the artifact and is still wrong.
 
 1. **`z.preprocess` (2 sites) is not expressible, and the codegen artifact actively
-   contradicts it.** `stateFromLegacyClass` (`../src/events.ts:210`, used by `SessionSummary`
-   at `events.ts:234` and `RegistrySession` at `relay.ts:77`) maps a pre-`state` peer's legacy
+   contradicts it.** `stateFromLegacyClass` (`../src/events.ts:219`, used by `SessionSummary`
+   at `events.ts:278` and `RegistrySession` at `relay.ts:127`) maps a pre-`state` peer's legacy
    `class` field onto `state` and drops `class`. It must run **before** validation. The two
    artifacts fail to express it in *opposite* directions, which is the trap: the codegen
    artifact **rejects** every legacy row (`additionalProperties: false`), while the permissive
@@ -283,7 +283,7 @@ a second implementation that passes the artifact and is still wrong.
 
    **The order is preprocess → validate → apply defaults, and getting it wrong reproduces the
    bug the transform exists to prevent.** The preprocess bails out if `state` is already
-   present (`events.ts:223`, `relay.ts:83`: `if (row.state !== undefined || row.class ===
+   present (`events.ts:232`, `relay.ts:133`: `if (row.state !== undefined || row.class ===
    undefined) return value`). So a consumer that applies the `state: "dead"` default *first*
    makes the field present, the migration declines to run, and a live human-started session is
    reported `dead` — with every validator still green.
