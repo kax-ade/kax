@@ -3698,6 +3698,12 @@ function workbenchScenario(
     fileLinkTranscript?: boolean;
     /** A round that produced images, and the files behind them. See `chatImagesTranscript`. */
     imageTranscript?: boolean;
+    /**
+     * A conversation long enough to scroll, with `window.__cadreStreamEvent` installed on it, so a
+     * spec can stream into the chat **inside the real shell** (either layout) rather than into a bare
+     * pane. `transcript-send-and-follow.spec.ts` uses it.
+     */
+    streamHook?: boolean;
     dirty?: boolean;
     /** Open the fixture `.md`, which resolves to the rendered preview editor. */
     openMarkdown?: boolean;
@@ -4122,6 +4128,12 @@ function workbenchScenario(
         join them to the child sessions seeded below by those ids.
       */
       ...(options.imageTranscript ? chatImagesTranscript().slice(1) : []),
+      ...(options.streamHook
+        ? Array.from({ length: 30 }, (_, i) => [
+            { kind: "user_message" as const, data: { text: `Earlier question ${i}: what does step ${i} of the build do?` } },
+            { kind: "assistant_text" as const, data: { text: `Step ${i} compiles one package and checks its types. `.repeat(5) } },
+          ]).flat()
+        : []),
       ...(options.fileLinkTranscript
         ? [
             {
@@ -4177,6 +4189,7 @@ function workbenchScenario(
       ...(options.codexEdits ? codexEditsTranscript(EDITOR_CWD) : []),
     ],
   );
+  if (options.streamHook) installStreamHook(store, "session-editor");
   if (options.shells) answerTaskOutput(mock, "session-editor", SHELL_RUNNING_TASK);
   }
   if (options.presence) {
@@ -13907,6 +13920,9 @@ export const SCENARIOS: Scenario[] = [
       // Light on purpose: every other transcript scenario defaults to dark, and the three bubble
       // treatments have to be told apart under both palettes.
       const { store, controller } = createScenarioContext({ themeMode: "light" });
+      // On a relay: other people only exist there. In a local context every human turn is the
+      // reader's ("You"), which would make this a picture of one person talking to themselves.
+      activateServer(store);
       const sessionId = "session-two-humans";
       seedMachines(store, [MACHINES[0]]);
       seedSession(
@@ -13928,6 +13944,9 @@ export const SCENARIOS: Scenario[] = [
     description: "The two-human conversation under the dark theme tokens.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      // On a relay: other people only exist there. In a local context every human turn is the
+      // reader's ("You"), which would make this a picture of one person talking to themselves.
+      activateServer(store);
       const sessionId = "session-two-humans-dark";
       seedMachines(store, [MACHINES[0]]);
       seedSession(
@@ -15186,6 +15205,16 @@ export const SCENARIOS: Scenario[] = [
       return workbenchScenario({ themeId: "alaya-lab", themeMode: "dark", layoutMode: "buddy", fonts: { ...DEFAULT_FONTS, display: "Geologica", body: "Geologica" } });
     },
   },
+  ...(["workbench", "buddy"] as const).map((layoutMode) => ({
+    /**
+     * A long chat in the **real shell**, with the stream hook: what `transcript-send-and-follow`
+     * sends into and streams into, in the layout a person actually uses.
+     */
+    id: `chat-follow-${layoutMode}`,
+    title: `Chat follows its end (${layoutMode})`,
+    description: "A chat long enough to scroll, in the real shell, that a spec can stream into.",
+    render() { return workbenchScenario({ themeMode: "light", layoutMode, streamHook: true }); },
+  })),
   {
     id: "provider-fork-workbench",
     title: "Provider fork draft",
