@@ -564,7 +564,15 @@ async fn a_same_size_replacement_with_its_mtime_restored_is_still_caught() {
     let mut bytes = std::fs::read(&worker).expect("read");
     let last = bytes.len() - 1;
     bytes[last] ^= 0xff;
-    std::fs::write(&worker, &bytes).expect("rewrite");
+    match std::fs::write(&worker, &bytes) {
+        Ok(()) => {}
+        // Linux refuses to write an executable while it runs (ETXTBSY). The in-place replacement
+        // this test models cannot happen there at all - a stronger guarantee than the check under
+        // test - so that refusal is the passing outcome, and the rest only runs where the OS
+        // allows the rewrite (macOS). Without this the test could never pass on the Linux CI leg.
+        Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => return,
+        Err(err) => panic!("rewrite: {err}"),
+    }
     std::fs::File::options()
         .write(true)
         .open(&worker)
