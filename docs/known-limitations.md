@@ -207,17 +207,17 @@ reading in full rather than skimming:
     engine emits a loop on its own live stream rather than writing one into that file. So a plugin
     that wants to show loop status has nothing to call. A **goal** is a related gap and a different
     one: the event kind exists, but nothing in the engine emits it yet.
-  - **`sessions.events` favours the oldest events, so a plan read from one page may be a superseded
-    one.** The page is byte-bounded and fills from the oldest end, and a plan (`goal`, `loop` and
-    `mcp_status` too) is a *replacement*: the newest event is the whole state, and every earlier one
-    is stale. So a page over budget can keep an old plan and lose the current one, reporting how many
-    events went in `skipped` but not which. Reading a plan from a single page therefore shows what the
-    agent was doing some turns ago — **and reading further does not fix it, because the cursor moves
-    backwards**: the next page is older still, so those events are never delivered, and `hasMore:
-    false` does not mean nothing was dropped. The method is a bounded window into the transcript, not
-    a read of the session's current state, and a plugin that needs the current plan has no route to it
-    through it. The app's own Summary card reads a plan from a different source — its paged history
-    and its live event stream, joined — and no method exposes that.
+  - **`sessions.events` is a bounded window into the transcript, not a read of the session's current
+    state.** The page is byte-bounded, and a plan (`goal`, `loop` and `mcp_status` too) is a
+    *replacement*: the newest event is the whole state. So an over-budget page places the window's
+    newest event of each of those kinds first, and never keeps an older one in place of a newest it
+    had to drop — a page that holds a plan holds the newest plan in its window. `skipped` counts what
+    went and `skippedKinds` names its kinds: if `plan` is not among them and the page has none, the
+    current plan is further back and paging reaches it; if `plan` is among them, the window's newest
+    plan did not fit, and the recovery is a larger `maxBytes` for the same page rather than an older
+    page, which only holds superseded ones. A plan larger than the whole page envelope cannot be read
+    at all. The app's own Summary card reads a plan from a different source — its paged history and
+    its live event stream, joined — and no method exposes that.
 - **What *is* enforced is a plugin's scope, and it is narrower than your own access.** A contribution
   declares the level it may stand at — machine, project or session — and that is checked on every
   open, so a session-bound section cannot read another session. That is a real bound, and it is the
