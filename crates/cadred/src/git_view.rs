@@ -2041,7 +2041,7 @@ fn parse_gh_issues(
             Some(VcsRemoteResultIssuesItem {
                 number: node.get("number")?.as_i64()?,
                 title: node.get("title")?.as_str()?.to_owned(),
-                url: node.get("url")?.as_str()?.to_owned(),
+                url: web_url(node.get("url")?.as_str()?)?,
                 state: node
                     .get("state")
                     .and_then(serde_json::Value::as_str)
@@ -2259,10 +2259,25 @@ fn parse_gh_prs(stdout: &str) -> Result<Vec<VcsRemoteResultPrsItem>, String> {
                     .map(str::to_owned),
                 number: row.get("number")?.as_i64()?,
                 title: row.get("title")?.as_str()?.to_owned(),
-                url: row.get("url")?.as_str()?.to_owned(),
+                url: web_url(row.get("url")?.as_str()?)?,
             })
         })
         .collect())
+}
+
+/// A forge page's address, or `None` for anything the protocol's `ForgeWebUrl` would refuse.
+///
+/// The client parses `vcs.remote.result` with that schema, and turns these strings into links: a
+/// `javascript:` or `file:` value must not reach it, and one that did would fail the whole reply
+/// there. So the check is made here too, per row, with the schema's own rule (`http(s)://`, at
+/// most 2,048 characters, and a parsable URL — which `gh`'s page URLs always are).
+fn web_url(raw: &str) -> Option<String> {
+    let scheme_ok = raw.starts_with("https://") || raw.starts_with("http://");
+    let host_ok = raw
+        .split_once("://")
+        .is_some_and(|(_, rest)| !rest.is_empty() && !rest.starts_with('/'));
+    (scheme_ok && host_ok && raw.chars().count() <= 2048 && !raw.contains(char::is_whitespace))
+        .then(|| raw.to_owned())
 }
 
 /* ------------------------------------------------------------------ *
@@ -4004,6 +4019,37 @@ mod tests {
         // No repository at all is a failure with a reason, not an empty list.
         assert!(parse_gh_issues(r#"{"data":{"repository":null}}"#, &[1]).is_err());
         assert!(parse_gh_issues("not json", &[1]).is_err());
+    }
+
+    /// **Only a web address becomes a link** (#1103). The protocol's `ForgeWebUrl` refuses anything
+    /// but `http(s)://`, and the client parses the reply with it, so a `javascript:` URL from `gh`
+    /// would fail the whole reply there — or, to a consumer that did not parse, be a link that runs
+    /// script. A pull request drops just that row, as a row with any malformed field does; an issue
+    /// is a malformed answer, as an Issue node missing a field already is.
+    #[test]
+    fn a_forge_url_that_is_not_a_web_address_never_reaches_the_reply() {
+        let prs = parse_gh_prs(
+            r#"[{"number":1,"title":"A","url":"https://github.com/o/r/pull/1","headRefName":"a"},
+                {"number":2,"title":"B","url":"javascript:alert(1)","headRefName":"b"},
+                {"number":3,"title":"C","url":"file:///etc/passwd","headRefName":"c"},
+                {"number":4,"title":"D","url":"https:///no-host","headRefName":"d"}]"#,
+        )
+        .expect("a list");
+        assert_eq!(
+            prs.iter().map(|pr| pr.number).collect::<Vec<_>>(),
+            vec![1],
+            "{prs:?}"
+        );
+
+        let hostile = r#"{"data":{"repository":{
+            "n7":{"__typename":"Issue","number":7,"title":"t","url":"javascript:alert(1)"}}}}"#;
+        assert!(parse_gh_issues(hostile, &[7]).is_err());
+        let fine = r#"{"data":{"repository":{
+            "n7":{"__typename":"Issue","number":7,"title":"t","url":"https://github.com/o/r/issues/7"}}}}"#;
+        assert_eq!(parse_gh_issues(fine, &[7]).expect("an issue").len(), 1);
+
+        assert!(web_url(&format!("https://h/{}", "a".repeat(2048))).is_none());
+        assert!(web_url("http://example.com/x").is_some());
     }
 
     /// A history that filled the window is not known to have ended, and one that came back short
