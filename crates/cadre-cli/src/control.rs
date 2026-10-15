@@ -1140,12 +1140,14 @@ where
     // yet a daemon that has exited: it can still hold the socket, and the lock, while it shuts
     // down, so a start fired the moment the port goes quiet met its own predecessor and reported
     // "port … is in use by pid … (cadre), which is not a CADRE daemon". Seen in the macOS nightly.
+    //
+    // Bounded, and **never** followed by a kill. A number is all that identifies the old process
+    // here, and once it has exited that number can belong to anything — so a pid still alive at the
+    // deadline is either a daemon wedged in shutdown or a recycled pid, and only the first would be
+    // ours to kill. The start below diagnoses a wedged predecessor on its own (its port or its lock
+    // is still held), which is the honest answer; killing a stranger is not.
     if let Some(pid) = stopped.pid {
-        if !wait_for_exit(pid, timeout_ms).await {
-            // Asked to leave and still here after the whole stop timeout: the same verdict the stop
-            // reaches about a port that never goes quiet (§7.5).
-            force_kill(pid).await;
-        }
+        wait_for_exit(pid, timeout_ms).await;
     }
     wait_for_port_free(&host, port, timeout_ms).await;
     start(StartOptions {
@@ -1157,6 +1159,9 @@ where
 
 /// Whether `pid` exited within `timeout_ms`.
 async fn wait_for_exit(pid: i64, timeout_ms: u64) -> bool {
+    if pid <= 0 {
+        return true;
+    }
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
         if !pid_alive(pid) {
@@ -1592,17 +1597,12 @@ mod tests {
         let dir = temp_dir("restart-wait-pid");
         let mut old = lingering_process();
         let pid = i64::from(old.id());
-        let exited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let reaper = {
-            let exited = std::sync::Arc::clone(&exited);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(600));
-                exited.store(true, std::sync::atomic::Ordering::SeqCst);
-                let _ = old.kill();
-                // Reaped, so a Unix zombie does not read as alive.
-                let _ = old.wait();
-            })
-        };
+        let reaper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = old.kill();
+            // Reaped, so a Unix zombie does not read as alive.
+            let _ = old.wait();
+        });
         let options = RestartOptions {
             start: StartOptions {
                 target: DaemonTarget {
@@ -1615,7 +1615,8 @@ mod tests {
             timeout_ms: Some(10_000),
             ..Default::default()
         };
-        let started_after_exit = Mutex::new(None);
+        // Recorded at the moment the start runs: whether the old process was still alive then.
+        let old_alive_at_start = Mutex::new(None);
         restart_with(
             &options,
             |_| async move {
@@ -1627,8 +1628,7 @@ mod tests {
                 })
             },
             |_| {
-                *started_after_exit.lock().expect("start") =
-                    Some(exited.load(std::sync::atomic::Ordering::SeqCst));
+                *old_alive_at_start.lock().expect("start") = Some(pid_alive(pid));
                 async { Ok(started()) }
             },
         )
@@ -1636,8 +1636,8 @@ mod tests {
         .expect("restart");
         reaper.join().expect("reaper");
         assert_eq!(
-            *started_after_exit.lock().expect("start"),
-            Some(true),
+            *old_alive_at_start.lock().expect("start"),
+            Some(false),
             "the new daemon was started while the old one's process was still alive"
         );
     }

@@ -617,16 +617,21 @@ export class RelayTransportClient implements SessionTransport {
     const heldAt = this.grantClock;
     let entry = this.awaitingKey.get(sessionId);
     if (entry === undefined) {
-      entry = { commands: [], heldAt, overflowed: false };
+      // Queued *before* the log line: a log callback is the caller's code, and one that closed this
+      // client would otherwise find nothing held and leave this command attached to nothing.
+      entry = { commands: [command], heldAt, overflowed: false };
       this.awaitingKey.set(sessionId, entry);
       (this.options.log ?? ((line: string) => console.error(line)))(
         `[cadre:relay] holding a ${command.type} command for machine=${this.options.machineId} ` +
         `session=${sessionId}: this client holds no session key yet. Re-fetching grants; it is sent ` +
         "when the key arrives.",
       );
+      return;
     }
-    entry.heldAt = heldAt;
     if (entry.commands.length < MAX_AWAITING_KEY) {
+      // Only for a command actually kept: a discarded overflow must not make the entry look younger
+      // than the fetch that will settle it, or a steady overflow would owe fetches forever.
+      entry.heldAt = heldAt;
       entry.commands.push(command);
       return;
     }
@@ -1181,9 +1186,10 @@ export class RelayTransportClient implements SessionTransport {
     } finally {
       // allow another refetch after this one settles (one-shot per miss burst)
       this.refetching = undefined;
-      // A fetch that threw still owes the commands held after it began their own attempt. Bounded:
-      // the next fetch starts after them, so its answer settles them whichever way it goes.
-      if (this.refetchOwed) void this.refetchOnce();
+      // Whatever is still held gets a fetch of its own: commands a thrown fetch could not settle, and
+      // any held between the last fetch settling and this line - they found a fetch "in flight" and
+      // started none. Bounded: the next fetch starts after them, so its answer settles them.
+      if (this.awaitingKey.size > 0) void this.refetchOnce();
     }
   }
 }
