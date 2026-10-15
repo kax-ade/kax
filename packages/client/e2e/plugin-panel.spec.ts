@@ -185,6 +185,35 @@ test.describe("plugin panel view", () => {
     await expect(view).toBeVisible();
   });
 
+  test("a native editor turned into a panel view while on screen is rebuilt as an ordinary frame (#1121)", async ({ page }) => {
+    // The same transition with the tab showing: the retained frame goes and an ordinary one takes
+    // its place at once, so the reader is not left looking at an empty tab -- and the new frame is
+    // torn down on the next switch like any panel view's.
+    await gotoScenario(page, "panel-view-native");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const view = page.locator("iframe[title='Fixture commit']");
+    await page.evaluate(() => window.__cadreWorkbench!.patchMachinePluginContribution("cadre.panel-fixture", "cadre.panel-fixture.commit", { kind: "editor" }));
+
+    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect(view).toHaveCount(1);
+    await expect(view).toBeVisible();
+    const retained = await view.elementHandle();
+
+    await page.evaluate(() => window.__cadreWorkbench!.patchMachinePluginContribution("cadre.panel-fixture", "cadre.panel-fixture.commit", { kind: "panelView" }));
+    await expect(view).toHaveCount(1);
+    await expect(view).toBeVisible();
+    // A different element: the retained one was torn down, not kept.
+    expect(await view.evaluate((frame, old) => frame !== old, retained)).toBe(true);
+
+    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
+    await expect(view).toHaveCount(0);
+  });
+
   test("editor tabs still work beside it", async ({ page }) => {
     // The regression this guards: generalising the resolver for `panelView` must not disturb the
     // arm that already worked. Asset Studio is a real `editor` in the bundled roster.
