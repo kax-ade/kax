@@ -148,6 +148,43 @@ test.describe("plugin panel view", () => {
     await expect(view).toHaveCount(0);
   });
 
+  test("a retained native editor that a roster turns into a panel view loses its hidden frame (#1121)", async ({ page }) => {
+    /*
+      The other way into the retained path: a tab opened while its contribution *was* a native
+      editor, whose package then reports it as a panel view. The retention was granted by the old
+      answer, so it must not outlive the new one -- the hidden frame goes when the roster changes,
+      not when the reader eventually closes a tab they are not looking at.
+    */
+    await gotoScenario(page, "panel-view-native");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const view = page.locator("iframe[title='Fixture commit']");
+    await page.evaluate(() => window.__cadreWorkbench!.patchMachinePluginContribution("cadre.panel-fixture", "cadre.panel-fixture.commit", { kind: "editor" }));
+
+    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect(view).toHaveCount(1);
+
+    // A native editor is retained across the switch: that is the editor's allowance, working.
+    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
+    await expect(view).toHaveCount(1);
+    await expect(view).toBeHidden();
+
+    // The package now says it is a panel view: the retained frame is torn down at once.
+    await page.evaluate(() => window.__cadreWorkbench!.patchMachinePluginContribution("cadre.panel-fixture", "cadre.panel-fixture.commit", { kind: "panelView" }));
+    await expect(view).toHaveCount(0);
+    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
+
+    // And coming back builds an ordinary frame.
+    await page.locator(".tabs-container .tab", { hasText: "Fixture commit" }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect(view).toHaveCount(1);
+    await expect(view).toBeVisible();
+  });
+
   test("editor tabs still work beside it", async ({ page }) => {
     // The regression this guards: generalising the resolver for `panelView` must not disturb the
     // arm that already worked. Asset Studio is a real `editor` in the bundled roster.
