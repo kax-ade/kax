@@ -159,6 +159,14 @@ UI Studio, Asset Studio and the 3D previewer) are bundled but start off, because
 the maintainers' own studio work and are not part of the supported alpha. An install that already
 had any of them keeps them.
 
+**Plugin tools for agents have four limits.**
+
+- They are offered only in chats the machine's owner started. A chat a collaborator started over the
+  relay gets none, because a tool call runs with the owner's authority.
+- A tool's result is text and data for the agent. It cannot show its own interface in the chat.
+- A tool that changes something waits up to ten minutes for your answer, then is refused.
+- The Gemini (experimental) agent does not receive plugin tools.
+
 **Agents are plugins, but only the three built in can run.** Claude, Codex and Gemini are listed in
 the Store as plugins and can be turned off there. A plugin package describing any other agent is
 refused when it loads (it appears under *Not loaded*) and cannot be published to the registry,

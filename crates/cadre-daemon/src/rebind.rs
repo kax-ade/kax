@@ -823,9 +823,15 @@ impl SessionManager {
             &plan.native_id,
             &plan.cwd,
         );
+        // A relaunch keeps whatever the spawn decided about plugin tools.
+        let owner_local = self
+            .inner
+            .with_state(|state| state.started_locally.contains(session_id));
         let started = plan
             .adapter
             .start(crate::adapter::SpawnOptions {
+                session_id: Some(session_id.to_owned()),
+                owner_local,
                 cwd: plan.cwd.clone(),
                 args,
                 model: plan.next.model.clone(),

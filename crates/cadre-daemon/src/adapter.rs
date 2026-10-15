@@ -182,6 +182,12 @@ pub struct SpawnOptions {
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub cols: Option<i64>,
     pub rows: Option<i64>,
+    /// The CADRE session this launch is for. `None` where a launch has no session (a probe, a
+    /// harvest) or the caller predates the field.
+    pub session_id: Option<String>,
+    /// The session was started over the local socket, so by this machine's owner. What decides
+    /// whether the agent is offered plugin tools, which run with owner authority (spec 2026-10-16).
+    pub owner_local: bool,
 }
 
 /// The event stream half of a started agent. Drained by exactly one pump task.

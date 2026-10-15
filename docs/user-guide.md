@@ -147,6 +147,27 @@ active Node.js version is below the machine's minimum.
 In a narrow settings pane, choose a section from the menu at the top. Wider panes show the
 navigation rail.
 
+### Letting the agent use your plugins
+
+Plugins can give the agent in a chat tools of their own. For example, Claude or Codex can list your
+Godot scenes, check the pull requests for the chat's branch, or generate a sprite with Asset Studio.
+The agent finds these tools by itself once the plugin is turned on; in a chat they appear as tools
+from a server called `cadre`. A tool that only reads runs straight away. A tool that changes
+something, such as generating an image with a paid provider, asks you first in the chat, like any
+other approval; decline it and the agent is told you said no. Turning a plugin off takes its tools
+away from the agent's next request. Tools are available only in chats you started on your own
+machine, not in chats a collaborator started on it.
+
+The plugins that come with CADRE offer:
+
+- **GitHub** and **GitLab**: the pull or merge requests for the chat's branch.
+- **Godot Play**: whether Godot is installed, the Godot projects in the chat's folder, and their
+  scenes.
+- **2D Asset Studio**: its projects and their images, creating a project, and generating or editing
+  an image (these ask first).
+
+Plugin authors: see [Plugin tools for agents](./plugin-agent-tools.md).
+
 ### Turning an agent off
 
 Claude, Codex and Gemini are plugins: open the **Plugin Store** and choose the **Agent** filter to

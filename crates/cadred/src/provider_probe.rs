@@ -656,6 +656,9 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
             mcp_servers: BTreeMap::new(),
             cols: None,
             rows: None,
+            // No session, so no plugin tools: a probe is one internal turn.
+            session_id: None,
+            owner_local: false,
         })
         .await
         .map_err(|e| e.to_string())?;

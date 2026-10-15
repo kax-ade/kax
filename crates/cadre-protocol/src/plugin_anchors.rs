@@ -202,6 +202,7 @@ mod tests {
                     runtime: None,
                     entry: None,
                     methods: None,
+                    tools: None,
                 }),
                 PluginContribution::PluginContributionTheme(PluginContributionTheme {
                     kind: "theme".into(),

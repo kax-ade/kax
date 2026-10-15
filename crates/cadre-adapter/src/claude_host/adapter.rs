@@ -492,6 +492,12 @@ fn start_frame(
             serde_json::Value::Object(mcp_servers)
         },
         /*
+          The server whose calls the daemon gates itself (`SpawnOptions::daemon_tool_server`): the
+          host allows its tools without asking, so a person is asked once, by CADRE, rather than
+          twice. Absent for every session the daemon gave no such server.
+        */
+        "daemonToolServer": opts.daemon_tool_server,
+        /*
           The takeover trio, read from the untyped passthrough exactly as `claude_options` read
           them: a resume wins over a pin, and a fork is a resume that says so.
         */
@@ -782,6 +788,18 @@ mod tests {
             merge_session_over(ambient, session)["weather"]["command"],
             "new"
         );
+    }
+
+    /// The server the daemon gates itself reaches the host by name, so the host can allow its tools
+    /// without asking twice; a session with none sends `null`, which the host reads as "ask".
+    #[test]
+    fn the_daemons_gated_server_reaches_the_start_frame() {
+        let mut opts = SpawnOptions::new(".");
+        let plain = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(plain["daemonToolServer"], serde_json::Value::Null);
+        opts.daemon_tool_server = Some("cadre".into());
+        let gated = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(gated["daemonToolServer"], "cadre");
     }
 
     /// `cliArgs` reaches the start frame as the SDK's `extraArgs` record.
