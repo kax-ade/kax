@@ -215,17 +215,18 @@ reading in full rather than skimming:
     engine emits a loop on its own live stream rather than writing one into that file. So a plugin
     that wants to show loop status has nothing to call. A **goal** is a related gap and a different
     one: the event kind exists, but nothing in the engine emits it yet.
-  - **`sessions.events` favours the oldest events, so a plan read from one page may be a superseded
-    one.** The page is byte-bounded and fills from the oldest end, and a plan (`goal`, `loop` and
-    `mcp_status` too) is a *replacement*: the newest event is the whole state, and every earlier one
-    is stale. So a page over budget can keep an old plan and lose the current one, reporting how many
-    events went in `skipped` but not which. Reading a plan from a single page therefore shows what the
-    agent was doing some turns ago — **and reading further does not fix it, because the cursor moves
-    backwards**: the next page is older still, so those events are never delivered, and `hasMore:
-    false` does not mean nothing was dropped. The method is a bounded window into the transcript, not
-    a read of the session's current state, and a plugin that needs the current plan has no route to it
-    through it. The app's own Summary card reads a plan from a different source — its paged history
-    and its live event stream, joined — and no method exposes that.
+  - **`sessions.events` is a bounded window into the transcript, not a read of the session's current
+    state.** The page is byte-bounded, and a plan (`goal`, `loop` and `mcp_status` too) is a
+    *replacement*: the newest event is the whole state. So an over-budget page places the window's
+    newest event of each of those kinds first, and never keeps an older one in place of a newest it
+    had to drop — a page that holds a plan holds the newest plan in its window. `skipped` counts what
+    went and `skippedKinds` names its kinds: if `plan` is not among them and the page has none, the
+    current plan is further back and paging reaches it; if `plan` is among them and the page has
+    none, the window's newest plan did not fit, and an older page only holds superseded ones. A
+    larger `maxBytes` for the same page brings it back when the caller's budget was what excluded it,
+    but not when the plan — alone, or beside a newer `goal`/`loop`/`mcp_status` — is larger than the
+    whole page envelope; then this method cannot deliver it. The app's own Summary card reads a plan from a different source — its paged history and
+    its live event stream, joined — and no method exposes that.
 - **What *is* enforced is a plugin's scope, and it is narrower than your own access.** A contribution
   declares the level it may stand at — machine, project or session — and that is checked on every
   open, so a session-bound section cannot read another session. That is a real bound, and it is the
@@ -266,7 +267,7 @@ reading in full rather than skimming:
   section is still the component `#1068` built; `cadre.git-panel` is a second, plugin-drawn section
   reading the same data through the public API, and it is not on by default. Turning the plugin on
   adds its section; it does not remove the built-in one, and turning it off does not either.
-- **HTML panel sections have a fixed height, and a panel view cannot say what it is showing.** Two
+- **HTML panel sections have a fixed height, and a panel view's input needs the plugin's help.** Three
   gaps in the panel API itself, both recorded here because a plugin author meets them by writing
   against the schema rather than by reading a changelog:
   - **HTML sections are fixed at 150 px, so taller content is clipped.** A
@@ -281,15 +282,18 @@ reading in full rather than skimming:
     plugin-side one. Sections using the [native panel API](./plugin-panel-api.md), including Git
     and Core, use the host's normal layout and overflow controls and do not have this iframe-height
     limit.
-  - **A panel view cannot carry an input, and a frame cannot ask the host to open another one.** The
-    arm's documentation used to promise that a view "carries an opaque, plugin-defined input string
-    the frame may change by asking the host to open another instance of it". Neither is implemented:
-    there is no `input` on the arm and no open message a frame can send. So a view opens on the
-    contribution's own identity and cannot say *which* commit, PR or asset it is about — the
-    "click a commit, open that commit" path the two panel kinds were designed to enable does not
-    work yet. The design for it is recorded as **unbuilt** rather than withdrawn. HTML frames still
-    cannot directly open external URLs. Native panel rows can declare validated HTTP(S) URLs,
-    which the host opens on the reader's click.
+  - **A view's input reaches the frame only if the plugin reads it.** A frame can now open one of
+    its own plugin's panel views with an input, and ask the host to open a web address behind a
+    confirmation ([how](./plugin-panel-api.md#opening-things-from-a-frame)). The input arrives on
+    the view's `init` message; a frame built on a version of `@cadre/plugin-frame-runtime` that does
+    not expose it opens on its default view. The input is kept with the tab but is not part of its
+    identity, so one view at one place is one tab: opening it again with another input replaces
+    what that tab shows rather than opening a second tab beside it.
+  - **A panel view cannot be `frame: "native"`; only an editor can.** A native frame stays alive,
+    hidden, while its tab is in the background, which Godot Play's editor needs for its game view.
+    A panel view never gets that: its frame is torn down when you switch to another tab and rebuilt
+    when you come back, so its in-frame state does not survive a tab switch. A manifest that still
+    declares `frame` on a panel view loads, and the field is ignored.
 
 ## Limits a relay sets
 

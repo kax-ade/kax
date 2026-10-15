@@ -36,6 +36,41 @@ describe("round history loading", () => {
     expect(hook.current?.liveEvents).toEqual([]);
     expect(hook.current?.events).toHaveLength(2);
   });
+  /**
+   * **A send from an older page must land on a page that keeps following.** `reveal` pins the page
+   * to a position, so the round the send adds - and the reply - fell past its end and were dropped
+   * from view. `followLatest` clears the pin, so a round the index gains afterwards is still shown.
+   */
+  it.each([
+    ["followLatest", true],
+    ["reveal to the newest", false],
+  ] as const)("%s from an older page keeps a round added afterwards in view: %s", async (how, followsGrowth) => {
+    const { controller, rounds, read } = harness(40);
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live), { initialProps: { live: [] as SessionEventMsg[] } });
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+    act(() => hook.current!.reveal(0));
+    expect(hook.current?.hasLater).toBe(true);
+
+    act(() => {
+      if (how === "followLatest") hook.current!.followLatest();
+      else hook.current!.reveal(hook.current!.rounds.length - 1);
+    });
+    expect(hook.current?.hasLater).toBe(false);
+
+    // The send: the index gains a round, and the live stream carries its prompt.
+    const added = summary(40);
+    read.mockImplementation(async (_session: string, id?: string) => result(id === undefined ? [...rounds, added] : [], id));
+    rerender({ live: [event(4_000, "user_message", "prompt 40")] });
+    await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1), { timeout: 3_000 });
+    // What the reader sees: is the message they just sent on the page?
+    const onPage = () => (hook.current?.events ?? []).some((e) => (e.event.data as { text?: string } | undefined)?.text === "prompt 40");
+    if (followsGrowth) await waitFor(() => expect(onPage()).toBe(true), { timeout: 3_000 });
+    else {
+      await act(async () => { await new Promise((r) => setTimeout(r, 800)); });
+      expect(onPage()).toBe(false);
+    }
+  });
+
   it("keeps each block of the final response in its preview", () => {
     const round = summary(0);
     round.responses = [{ seq: 80, ts, event: { kind: "assistant_text", data: { text: "first block" } } }, round.response!];

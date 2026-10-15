@@ -538,6 +538,22 @@ struct Inner {
     /// between [`SessionTransport::send`]'s `SessionAttach` and the join settling. See
     /// [`RelayTransportClient::hold_until_joined`] — issue #183.
     joining: Mutex<HashMap<String, Held>>,
+    /// Session-scoped commands sent while this client held no key for their session, waiting on
+    /// the grant re-fetch the first of them provoked. See [`RelayTransportClient::hold_for_key`] —
+    /// issue #994 §3 (from #798).
+    awaiting_key: Mutex<HashMap<String, AwaitingKey>>,
+}
+
+/// What is waiting on one session's key.
+struct AwaitingKey {
+    /// The frames, in the order they were sent.
+    frames: Vec<Value>,
+    /// [`Inner::grant_clock`] when the newest of them was held. A grant fetch that *started* after
+    /// this tick has seen every grant that existed when they were sent, so if it found no key they
+    /// are dropped; one that started before it has not, and another fetch is owed.
+    held_at: u64,
+    /// Whether the overflow above [`MAX_HELD_FRAMES`] has already been reported for this session.
+    overflowed: bool,
 }
 
 /// What is waiting on one session's room join.
@@ -633,6 +649,7 @@ impl RelayTransportClient {
                         }),
                 ),
                 joining: Mutex::new(HashMap::new()),
+                awaiting_key: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -876,9 +893,13 @@ impl RelayTransportClient {
     ///
     /// A timeout is reported rather than swallowed, on the same principle as the flush's own log: a
     /// frame the caller was told would be sent, that then was not, is worth a line.
+    ///
+    /// Commands waiting on a session key are waited for too, for the same reason: they were
+    /// accepted, and the grant fetch in flight settles every one of them — sent, or dropped and
+    /// reported — within one REST round trip.
     async fn drain_joins(&self) {
-        // The guard is taken and dropped inside this call, never held across the awaits below.
-        let held = || self.held_frame_count();
+        // The guards are taken and dropped inside this call, never held across the awaits below.
+        let held = || self.held_frame_count() + self.awaiting_key_count();
         if held() == 0 {
             return;
         }
@@ -892,9 +913,9 @@ impl RelayTransportClient {
         let stranded = held();
         if stranded > 0 {
             self.log(&format!(
-                "[cadre:relay] closing with {stranded} command(s) still waiting on a room join \
-                 after {}s: the relay never settled the join, so they were never sent. Whatever \
-                 was typed has to be sent again.",
+                "[cadre:relay] closing with {stranded} command(s) still waiting on a room join or \
+                 a session key after {}s: neither settled, so they were never sent. Whatever was \
+                 typed has to be sent again.",
                 JOIN_DRAIN.as_secs(),
             ));
         }
@@ -942,6 +963,34 @@ impl RelayTransportClient {
             return false;
         };
         let (scope, session_id) = Self::scope_of(value);
+        // Taken before the key is looked up and held until the frame is either queued or known not
+        // to need queueing, so a key installed in between cannot let this frame overtake ones
+        // already waiting: the flush that follows every install takes this same lock.
+        let mut awaiting = (scope == FrameScope::Session)
+            .then_some(session_id.as_deref())
+            .flatten()
+            .map(|id| {
+                (
+                    id,
+                    self.inner
+                        .awaiting_key
+                        .lock()
+                        .expect("awaiting-key mutex poisoned"),
+                )
+            });
+        if let Some((id, waiting)) = awaiting.as_mut() {
+            if waiting.contains_key(*id) {
+                // Behind what is already waiting, whether or not the key has landed since: order is
+                // the user's, and the flush sends them all.
+                let overflow = self.hold_for_key(waiting, id, value);
+                drop(awaiting);
+                if let Some(line) = overflow {
+                    self.log(&line);
+                }
+                self.refetch_once();
+                return true;
+            }
+        }
         // The session key when it is held; the machine key for an attach that would otherwise be
         // discarded forever. See [`MACHINE_KEY_FALLBACK_COMMAND`] - this is the only place the
         // fallback applies, and it changes nothing about how the frame is routed.
@@ -957,6 +1006,32 @@ impl RelayTransportClient {
             }
         });
         let Some(key) = resolved else {
+            if let Some((id, mut waiting)) = awaiting {
+                // **Held, not dropped** (issue #994 §3, from #798). The key is usually a race this
+                // client is about to win: the machine pushed the grant before this client had joined
+                // its user room, the push reached nobody, and the re-fetch below will find it. A
+                // drop here lost the user's first input to `cadre attach` in exactly that race.
+                let first = self.first_miss_for(scope, Some(id));
+                let overflow = self.hold_for_key(&mut waiting, id, value);
+                drop(waiting);
+                if let Some(line) = overflow {
+                    self.log(&line);
+                }
+                if first {
+                    self.log(&format!(
+                        "[cadre:relay] holding a {kind} command for machine={machine} \
+                         session={id}: this client holds no session key yet. Re-fetching grants; \
+                         it is sent when the key arrives.",
+                        kind = value
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown"),
+                        machine = self.inner.machine_id,
+                    ));
+                }
+                self.refetch_once();
+                return true;
+            }
             // **Said out loud, and issue #177 is why.** The `true` below is pre-§7.13 behaviour and
             // is kept — a key still in flight is a race, not a refusal, and a caller with a text
             // fallback would only send the fallback into the same missing key. What is *not* kept is
@@ -989,7 +1064,129 @@ impl RelayTransportClient {
             self.refetch_once();
             return true;
         };
+        drop(awaiting);
         self.emit_sealed(&client, value, &key)
+    }
+
+    /// Queue one session-scoped frame behind its session's missing key. The caller holds the lock,
+    /// and is handed back the overflow line to log **after** releasing it, because a log sink runs
+    /// arbitrary code and must never run under one of this client's locks.
+    ///
+    /// Bounded like the join gate, and for its reason: the wait is one grant fetch, so a caller that
+    /// produced [`MAX_HELD_FRAMES`] commands inside it is not the case this exists for. Unlike the
+    /// join gate the overflow is dropped rather than sent — there is no key to seal it with.
+    #[must_use]
+    fn hold_for_key(
+        &self,
+        awaiting: &mut HashMap<String, AwaitingKey>,
+        session_id: &str,
+        value: &Value,
+    ) -> Option<String> {
+        let held_at = self.inner.grant_clock.load(Ordering::SeqCst);
+        let entry = awaiting
+            .entry(session_id.to_owned())
+            .or_insert_with(|| AwaitingKey {
+                frames: Vec::new(),
+                held_at,
+                overflowed: false,
+            });
+        if entry.frames.len() < MAX_HELD_FRAMES {
+            // Only for a frame actually kept: an overflow that is discarded must not make the
+            // entry look younger than the fetch that will settle it, or a steady overflow would keep
+            // owing fetches and never settle what is held.
+            entry.held_at = held_at;
+            entry.frames.push(value.clone());
+            return None;
+        }
+        (!std::mem::replace(&mut entry.overflowed, true)).then(|| {
+            format!(
+                "[cadre:relay] {MAX_HELD_FRAMES} commands for session={session_id} are already \
+                 waiting on its key; this one and any that follow before it arrives are dropped. \
+                 Further overflow on this session is not repeated."
+            )
+        })
+    }
+
+    /// Send every frame waiting on a key this client now holds, and settle the rest against the grant
+    /// fetch that `started` at that tick (`None` for a pushed grant, which settles nothing).
+    ///
+    /// A session still without a key after a fetch that began **after** its newest frame was held is
+    /// a key the relay does not have for this client: those frames are dropped, and said so. One
+    /// whose newest frame is younger than the fetch has not been answered yet, and the result is
+    /// `true` — another fetch is owed.
+    ///
+    /// **The lock is held across the sends**, as [`Self::flush_joined`] holds its own: a frame sent
+    /// concurrently finds the entry and queues behind it rather than overtaking. Nothing under it
+    /// awaits.
+    fn release_awaiting(&self, started: Option<u64>) -> bool {
+        let mut awaiting = self
+            .inner
+            .awaiting_key
+            .lock()
+            .expect("awaiting-key mutex poisoned");
+        if awaiting.is_empty() {
+            return false;
+        }
+        let client = self.client();
+        let mut owed = false;
+        let mut unsent = 0usize;
+        let mut unkeyed: Vec<(String, usize)> = Vec::new();
+        let sessions: Vec<String> = awaiting.keys().cloned().collect();
+        for session_id in sessions {
+            if let Some(key) = self.key_for(FrameScope::Session, Some(&session_id)) {
+                let Some(entry) = awaiting.remove(&session_id) else {
+                    continue;
+                };
+                for value in &entry.frames {
+                    let sent = client
+                        .as_ref()
+                        .is_some_and(|client| self.emit_sealed(client, value, &key));
+                    if !sent {
+                        unsent += 1;
+                    }
+                }
+                continue;
+            }
+            match started {
+                Some(started) if awaiting[&session_id].held_at < started => {
+                    if let Some(entry) = awaiting.remove(&session_id) {
+                        unkeyed.push((session_id, entry.frames.len()));
+                    }
+                }
+                Some(_) => owed = true,
+                None => {}
+            }
+        }
+        drop(awaiting);
+        if unsent > 0 {
+            self.log(&format!(
+                "[cadre:relay] {unsent} command(s) held for a session key did not leave: the relay \
+                 connection went away while the key was being fetched. They are lost, and whatever \
+                 was typed has to be sent again."
+            ));
+        }
+        for (session_id, count) in unkeyed {
+            self.log(&format!(
+                "[cadre:relay] dropped {count} command(s) for machine={machine} \
+                 session={session_id}: a re-fetch of the key grants found no key for that session. \
+                 If this repeats, the grants the machine published cannot be opened by this \
+                 device's identity, or the session is not one this user may reach.",
+                machine = self.inner.machine_id,
+            ));
+        }
+        owed
+    }
+
+    /// How many commands are waiting on a session key, across every session.
+    #[must_use]
+    pub fn awaiting_key_count(&self) -> usize {
+        self.inner
+            .awaiting_key
+            .lock()
+            .expect("awaiting-key mutex poisoned")
+            .values()
+            .map(|entry| entry.frames.len())
+            .sum()
     }
 
     /// Seal and send one frame under a key the caller has already resolved.
@@ -1602,7 +1799,11 @@ impl RelayTransportClient {
     }
 
     /// `GET /machines/:id/keys`, and accept everything that unwraps.
-    async fn fetch_grants(&self) {
+    ///
+    /// Settles the commands waiting on a session key against what it found, and answers whether
+    /// one of them was held after this fetch began — in which case another fetch is owed. See
+    /// [`Self::release_awaiting`].
+    async fn fetch_grants(&self) -> bool {
         let started = self.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
         // No token here: `RelayRest` presents its shared one, replaced before it expires and once on
         // a `401`. A re-fetch on a key miss can run long after the connect that minted the last one.
@@ -1614,7 +1815,9 @@ impl RelayTransportClient {
                 // refusing this principal after a fresh one — each worth a line, because the
                 // connection it was made beside is up.
                 self.log(&format!("[cadre:relay] could not fetch key grants: {err}"));
-                return;
+                // Settled as a fetch that found nothing. Treating a failure as "not answered yet"
+                // would re-fetch at once, and against a relay that keeps failing that is a loop.
+                return self.release_awaiting(Some(started));
             }
         };
         // **Per scope, over the whole batch.** A user signed in on two machines is served both
@@ -1650,6 +1853,7 @@ impl RelayTransportClient {
             }
         }
         self.report_batch_verdict(&grants, &opened, &failed);
+        self.release_awaiting(Some(started))
     }
 
     /// What one fetch is worth saying: **at most one line per scope kind**, and nothing at all
@@ -1735,9 +1939,16 @@ impl RelayTransportClient {
         }
         let me = self.clone();
         tokio::spawn(async move {
-            me.fetch_grants().await;
+            // Again while a command waiting on a key was held after the last fetch began: that fetch
+            // cannot have seen a grant published after it, and its "no key" is not an answer.
+            while me.fetch_grants().await {}
             // Allow another re-fetch once this one settles.
             me.inner.refetching.store(false, Ordering::SeqCst);
+            // A command held between the last fetch settling and the flag clearing found a fetch
+            // "in flight" and started none; without this it would wait for an unrelated one.
+            if me.awaiting_key_count() > 0 {
+                me.refetch_once();
+            }
         });
     }
 
@@ -1751,7 +1962,11 @@ impl RelayTransportClient {
                 // The room replay for a *later* connection has finished. Room membership is the
                 // relay client's to restore; the grants are this layer's, and a machine that
                 // rotated a session key while this client was away has published a new one.
-                RelayEvent::Reconnected { .. } => self.fetch_grants().await,
+                RelayEvent::Reconnected { .. } => {
+                    if self.fetch_grants().await {
+                        self.refetch_once();
+                    }
+                }
                 RelayEvent::Closed(cause) => {
                     self.on_closed(&cause);
                     return;
@@ -1824,6 +2039,10 @@ impl RelayTransportClient {
                 };
                 if !accepted && grant.grantee_device_id.is_none() {
                     self.report_unopenable(&grant);
+                }
+                if accepted && grant.scope == FrameScope::Session {
+                    // What was typed before this key arrived goes out now, in order.
+                    self.release_awaiting(None);
                 }
             }
             _ => {
@@ -2011,7 +2230,9 @@ impl SessionTransport for RelayTransportClient {
                 return Err(refused("machine.join denied".to_owned()));
             }
 
-            self.fetch_grants().await;
+            if self.fetch_grants().await {
+                self.refetch_once();
+            }
             if !self.has_machine_key() {
                 // The connection is up, the room was joined, and this client still cannot seal a
                 // single machine-scoped command — which is every command a fresh `spawn` sends.

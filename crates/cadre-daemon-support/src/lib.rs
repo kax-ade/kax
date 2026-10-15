@@ -46,6 +46,7 @@ pub mod claude_commands;
 pub mod conversation;
 pub mod home;
 pub mod liveness;
+pub mod loopback_peer;
 pub mod mirror;
 pub mod mirror_entry;
 pub mod mirror_title;

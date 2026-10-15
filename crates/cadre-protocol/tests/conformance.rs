@@ -20,8 +20,8 @@
 //! `cargo test` turns red. There is no `-count=1` equivalent to remember.
 //!
 //! **The transform-dependent vectors are executed here, not skipped.** `stateFromLegacyClass`
-//! (`src/events.ts:209`) is a `z.preprocess` transform no JSON Schema construct can express, so
-//! the Go runner skips its 15 vectors, counts the skip and logs it. This crate hand-ports the
+//! (`src/events.ts:219`) is a `z.preprocess` transform no JSON Schema construct can express, so
+//! a runner that only validates cannot decide its 15 vectors. This crate hand-ports the
 //! transform ([`cadre_protocol::legacy`]) and runs them: the input is migrated first, then
 //! validated, then deserialised — which is the order `schema/README.md` gap 1 spells out, and
 //! getting it wrong reproduces the bug the transform exists to prevent. Two pinned label sets
@@ -51,10 +51,10 @@ use serde_json::Value;
 
 /// Schemas whose corpus verdict depends on the `stateFromLegacyClass` preprocess transform.
 ///
-/// The same two sites `conformance_test.go` lists — `SessionSummary` (`src/events.ts:226`) and
-/// `RegistrySession` (`src/relay.ts:69`) — and for the same reason: only the first has vectors
+/// The same two sites `conformance_test.go` lists — `SessionSummary` (`src/events.ts:278`) and
+/// `RegistrySession` (`src/relay.ts:127`) — and for the same reason: only the first has vectors
 /// today, and the second is named so that adding vectors for it cannot silently start asserting
-/// a verdict through the wrong path. Where Go skips these, this runner migrates them first. The
+/// a verdict through the wrong path. Both this runner and Go's migrate them first. The
 /// classification is still by schema *name*, so a rename on both sides moves vectors across the
 /// boundary and the pinned sets below say which ones.
 const TRANSFORM_DEPENDENT: &[&str] = &["RegistrySession", "SessionSummary"];
@@ -168,7 +168,7 @@ const WANT_REJECTED: &[&str] = &[
     "PtyOutput/a repeated key is last-wins to zod and to a validator, and a refusal to serde",
 ];
 
-/// Every vector this runner migrates before validating — the 15 the Go runner skips.
+/// Every vector this runner migrates before validating — the same 15 the Go runner migrates.
 ///
 /// A vector moving between this list and [`WANT_DIRECT`] is a change in what the artifact alone
 /// can decide, and has to be an explicit edit in the same commit.
@@ -238,8 +238,8 @@ const WANT_ARTIFACT_REJECTS: &[&str] = &[
 /// turned all three into `false`, leaving the vector asserting a verdict nobody wrote.
 /// [`collect_vectors`] rejects `None`.
 ///
-/// `output`/`absent` are the post-transform assertions. Go declares them and ignores them,
-/// because it does not model the transform; this runner checks them.
+/// `output`/`absent` are the post-transform assertions. Go checks them only for the migrated
+/// vectors, after a strip and the artifact's defaults; this runner checks them everywhere.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Vector {
@@ -627,8 +627,9 @@ fn conformance_vectors() {
             continue;
         }
 
-        // Deserialise into the generated type and serialise back. This is what Go's runner
-        // cannot do and what makes the `output`/`absent` assertions reachable: defaults are
+        // Deserialise into the generated type and serialise back. Go's runner has no generated
+        // type and rebuilds strip and defaults from the artifact instead; here it is what makes
+        // the `output`/`absent` assertions reachable: defaults are
         // applied by the type, so the round-tripped value is the post-parse shape zod produces.
         match round_trip(&vector.schema, subject_of(vector, &instance)) {
             Ok(parsed) => {
@@ -666,7 +667,7 @@ fn conformance_vectors() {
 
     // The floors, and then the pinned sets. `direct > 0` catches a runner that has stopped
     // validating; `transformed > 0` catches a classification list gone stale — the mirror of
-    // Go's `skipped == 0` check, and the less obvious one, because renaming `SessionSummary` on
+    // Go's `migrated == 0` check, and the less obvious one, because renaming `SessionSummary` on
     // both sides would send its 15 vectors down the direct path where the permissive artifact
     // accepts the legacy rows it cannot interpret and every one of them reports green.
     assert!(!direct.is_empty(), "no vectors were validated directly");
@@ -1049,7 +1050,7 @@ fn assert_same_set(what: &str, got: &[String], want: &[&str]) {
 /// migration the closed artifact accepts the row" — is false for three of the fifteen vectors,
 /// and finding out why is worth more than the assertion was. `schema/README.md` gap 1 describes
 /// the transform as mapping `class` onto `state` *and dropping `class`*, but the transform bails
-/// out early when `state` is already present (`events.ts:209`), so for a row carrying **both**
+/// out early when `state` is already present (`events.ts:232`), so for a row carrying **both**
 /// an explicit `state` and a legacy `class` it drops nothing at all. Those rows still satisfy
 /// `absent: ["class"]` in the corpus — because it is zod's ordinary *strip*, at the object parse
 /// after validation, that removes the key. So the pipeline that reconciles the two artifacts is

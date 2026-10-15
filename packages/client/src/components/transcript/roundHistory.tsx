@@ -23,6 +23,12 @@ export interface RoundHistoryState {
   hasLater: boolean;
   advance(): void;
   reveal(index: number): void;
+  /**
+   * Back to the newest rounds, **and stay there** as the index grows. Unlike `reveal`, which pins
+   * the page to a position, this clears the pin, so a round added after it (the message just sent,
+   * the reply to it) is still on the page.
+   */
+  followLatest(): void;
   extend(): void;
   expand(id: string): void;
   retry(id: string): void;
@@ -274,6 +280,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
       hasLater: begin + ROUND_PREVIEW_WINDOW < rounds.length,
       advance: () => setStart(Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)),
       reveal: (position: number) => setStart(Math.max(0, Math.min(position, rounds.length - ROUND_PREVIEW_WINDOW))),
+      followLatest: () => setStart(undefined),
       extend: () => setStart(Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)),
     };
   }, [current, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry, loadMore]);

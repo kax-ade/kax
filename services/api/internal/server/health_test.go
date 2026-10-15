@@ -16,7 +16,7 @@ import (
 func healthHandler(t *testing.T, probes HealthProbes) http.Handler {
 	t.Helper()
 	_, signer := testHandler(t)
-	return New(Config{Signer: signer, Health: probes})
+	return mustNew(t, Config{Signer: signer, Health: probes})
 }
 
 func healthBody(t *testing.T, handler http.Handler) (int, HealthReport, string) {

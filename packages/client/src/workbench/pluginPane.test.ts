@@ -14,10 +14,12 @@ import {
   PLUGIN_FRAME_REBUILD_BUDGET,
   PLUGIN_PANE_SCHEME,
   PluginFrameController,
+  confirmPluginCall,
   pluginPaneRefFromResource,
   pluginPaneResource,
   serializePluginEditor,
   deserializePluginEditor,
+  frameKindOf,
   type PluginFrameTarget,
 } from "./pluginPane.js";
 import {
@@ -27,6 +29,8 @@ import {
   setMachinePlugins,
 } from "./pluginRegistry.js";
 import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
+import { PLUGIN_VIEW_INPUT_MAX } from "../plugins/pluginBridgeOpen.js";
+import { pluginConfirmPending, resetPluginConfirm } from "../plugins/pluginConfirm.js";
 
 /** The loader document this build ships, as the boot fetch would have resolved it. */
 const LOADER_DOC = "<!doctype html><title>plugin frame loader fixture</title>";
@@ -85,6 +89,29 @@ function packageSource(): PluginAssetSource & { reads: string[] } {
   };
 }
 
+describe("the pane's confirmation surface", () => {
+  const request = {
+    nonce: "q", pluginId: "cadre.example", contributionId: "cadre.example.section", instanceId: "i", sessionId: "s-1",
+    method: "cadre-plugin-bridge.openExternal", params: { url: "https://example.com/" },
+  };
+
+  afterEach(() => { resetPluginConfirm(); resetPluginHostRuntime(); });
+
+  it("lets the Settings bypass answer an ordinary confirm, and never a gesture (#1103)", async () => {
+    setPluginHostRuntime({
+      canWrite: () => true, call: async () => undefined, upload: async () => undefined as never, download: async () => undefined as never,
+      sendInput: () => false, pluginConfirmationsOff: () => true,
+    } as PluginHostRuntime);
+    expect(confirmPluginCall({ ...request, effect: "confirm" }, new AbortController().signal)).toBe(true);
+    // With the bypass on, an address is still asked about: the question is open, not answered.
+    const answer = confirmPluginCall({ ...request, effect: "gesture" }, new AbortController().signal);
+    expect(answer).not.toBe(true);
+    expect(pluginConfirmPending()?.method).toBe("cadre-plugin-bridge.openExternal");
+    pluginConfirmPending()!.finish(false);
+    await expect(answer).resolves.toBe(false);
+  });
+});
+
 describe("plugin editor serializer", () => {
   const base = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", title: "2D Asset Studio" };
 
@@ -129,6 +156,16 @@ describe("plugin editor serializer", () => {
     const flat = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.help", machineId: "m-1", title: "Zero 房间协助", contextId: "local" };
     expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: flat }))).toEqual({ pluginId: "cadre.gear-zero-help",
       contributionId: "cadre.gear-zero-help.editor", machineId: "m-1", contextId: "local", title: "Gear Zero Assistant" });
+  });
+
+  it("persists a panel view's input beside the anchors, and refuses one the bridge would not accept", () => {
+    // #1103 / spec §3.1: a view re-opened on a commit must come back on that commit.
+    const ref = { ...base, sessionId: "s-1", input: "commit:abc1234" };
+    expect(deserializePluginEditor(serializePluginEditor(ref))).toEqual(ref);
+    // An empty input is a deliberate value, not an absent one.
+    expect(deserializePluginEditor(serializePluginEditor({ ...base, input: "" }))).toEqual({ ...base, input: "" });
+    expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: { ...base, input: 7 } }))).toBeUndefined();
+    expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: { ...base, input: "x".repeat(PLUGIN_VIEW_INPUT_MAX + 1) } }))).toBeUndefined();
   });
 
   it("carries nothing but the ref: a dirty flag or an instance id never lands in the memento", () => {
@@ -550,6 +587,32 @@ describe("PluginFrameController", () => {
     expect(posted).toHaveLength(1);
     expect(posted[0]).toMatchObject({ type: "cadre-plugin-bridge.init", pluginId: "cadre.asset-studio" });
     expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
+    controller.dispose();
+  });
+
+  it("hands a panel view its input in init, beside the identity, and a re-pointed tab a fresh frame", async () => {
+    // #1103 / spec §3.1: the input selects what the view shows and is the plugin's own string --
+    // it is posted next to the identity fields, which it never replaces.
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    const { controller, frames } = mountInDocument();
+    controller.setTarget({ ...TARGET, input: "commit:abc1234" });
+    await settle();
+    const first = await loadFrame(frames()[0]!);
+    expect(first.init).toMatchObject({ type: "cadre-plugin-bridge.init", input: "commit:abc1234", pluginId: TARGET.pluginId, sessionId: TARGET.sessionId });
+    // A call matches on the identity alone: the input is not part of what the bridge checks.
+    expect(await call(first, "n-in-1")).toMatchObject({ type: "cadre-plugin-bridge.result" });
+
+    controller.setTarget({ ...TARGET, input: "commit:def5678" });
+    await settle();
+    const second = await loadFrame(frames()[0]!);
+    expect(second.init).toMatchObject({ input: "commit:def5678" });
+    expect(second.init.instanceId).not.toBe(first.init.instanceId);
+
+    controller.setTarget({ ...TARGET });
+    await settle();
+    const third = await loadFrame(frames()[0]!);
+    expect("input" in third.init).toBe(false);
     controller.dispose();
   });
 
@@ -1348,5 +1411,43 @@ describe("PluginFrameController against the plugin frame loader", () => {
     expect(host.querySelectorAll("iframe")).toHaveLength(0);
     expect(shown.at(-1)).toEqual({ kind: "gone", reason: "no-document" });
     controller.dispose();
+  });
+});
+
+/*
+  #1121: `native` is a *lifetime*, not a look. The pane retains a native frame across tab switches --
+  hidden, its port and bridge session still live -- which is an allowance for Godot Play's
+  host-managed native view, an editor. A panel view must never get it: a tab the reader switched away
+  from must not keep a live channel to its plugin. The roster is written raw (as an older daemon that
+  still reports `frame` on a view would), so this pins the pane's own check, not the schema's strip.
+*/
+describe("frameKindOf", () => {
+  afterEach(() => {
+    resetPluginRegistry();
+  });
+
+  const roster = (contribution: Record<string, unknown>): MachinePluginStateMsg => ({
+    manifest: {
+      id: "acme.native", name: "Native", version: "1.0.0", engines: { cadre: "*" }, permissions: [],
+      contributions: [{ id: "acme.native.c", title: "C", entry: "frame/c.html", scope: { min: "app", max: "session" }, ...contribution }],
+    },
+    enabled: true,
+    installed: { version: "1.0.0", source: "bundled", installedAt: "2026-09-01T00:00:00Z", platform: "any" },
+  } as unknown as MachinePluginStateMsg);
+  const target = { machineId: "m-1", pluginId: "acme.native", contributionId: "acme.native.c" };
+
+  it("retains an editor that declares `native`", () => {
+    setMachinePlugins("m-1", [roster({ kind: "editor", frame: "native" })]);
+    expect(frameKindOf(target)).toBe("native");
+  });
+
+  it("never retains a panel view, even one whose roster entry still says `native`", () => {
+    setMachinePlugins("m-1", [roster({ kind: "panelView", frame: "native" })]);
+    expect(frameKindOf(target)).toBe("iframe");
+  });
+
+  it("never retains a panel section, whatever its roster entry says", () => {
+    setMachinePlugins("m-1", [roster({ kind: "panelSection", panel: "summary", frame: "native" })]);
+    expect(frameKindOf(target)).toBe("iframe");
   });
 });

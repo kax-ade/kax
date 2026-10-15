@@ -130,6 +130,13 @@ describe("vcs summary / diff / remote", () => {
     expect(withPrs.github?.owner).toBe("AlayaGear");
     expect(withPrs.prs?.[0].number).toBe(1063);
 
+    // A pull request's or an issue's `url` becomes a link, so only a web address is one (#1103).
+    for (const url of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "/relative"]) {
+      const base = { type: "vcs.remote.result", requestId: "r1", sessionId: "s1" };
+      expect(VcsRemoteResult.safeParse({ ...base, prs: [{ number: 1, title: "t", url }] }).success, url).toBe(false);
+      expect(VcsRemoteResult.safeParse({ ...base, issues: [{ number: 1, title: "t", url }] }).success, url).toBe(false);
+    }
+
     // A non-GitHub remote, and a missing or unauthenticated `gh`: neither is an error.
     const plain = VcsRemoteResult.parse({
       type: "vcs.remote.result", requestId: "r1", sessionId: "s1",

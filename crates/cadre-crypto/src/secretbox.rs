@@ -1,22 +1,25 @@
-//! `nacl.secretbox` → the `xsalsa20poly1305` crate (XSalsa20-Poly1305).
+//! `nacl.secretbox` → the `crypto_secretbox` crate (XSalsa20-Poly1305; formerly published as
+//! `xsalsa20poly1305`, renamed upstream — RUSTSEC-2023-0037).
 //!
 //! # THE tag is FIRST. This is the single most dangerous line in the port.
 //!
 //! NaCl's `crypto_secretbox` emits **`tag ‖ ciphertext`** — the 16-byte Poly1305 tag *prefixed*
-//! to the ciphertext. Every RustCrypto AEAD, including this one, implements the `aead::Aead`
-//! trait whose `encrypt()` **appends** the tag: `ciphertext ‖ tag`.
-//!
-//! Both framings are the same length and both round-trip perfectly against themselves. So the
-//! obvious port —
+//! to the ciphertext. Almost every RustCrypto AEAD implements the `aead::Aead` trait so that
+//! `encrypt()` **appends** the tag: `ciphertext ‖ tag`. `crypto_secretbox` is the exception: it
+//! overrides `encrypt_in_place` (which `Aead::encrypt` calls) to prepend, as `xsalsa20poly1305`
+//! did before the rename. So with *this* crate the ergonomic one-liner
 //!
 //! ```ignore
-//! let ciphertext = XSalsa20Poly1305::new(key).encrypt(nonce, plaintext)?;   // WRONG
+//! let framed = XSalsa20Poly1305::new(key).encrypt(nonce, plaintext)?;
 //! ```
 //!
-//! — compiles, passes any test that seals and opens with the same code, and cannot read a
-//! single archive chunk anyone has ever written. That is why this module uses the *detached*
-//! API (`encrypt_in_place_detached`, which hands back the tag separately) and assembles the
-//! NaCl framing by hand, instead of the ergonomic one-liner.
+//! happens to produce the right bytes — but only because of a per-crate override of a trait
+//! default. Swap the cipher crate for one that keeps the default and the same line still
+//! compiles, still passes any test that seals and opens with the same code, and can no longer
+//! read a single archive chunk anyone has ever written: both framings are the same length and
+//! both round-trip against themselves. That is why this module uses the *detached* API
+//! (`encrypt_in_place_detached`, which hands back the tag separately) and assembles the NaCl
+//! framing by hand, so the byte order is written here rather than inherited.
 //!
 //! The golden vector pins it from the other side too: `ciphertextB64` decodes to
 //! `plaintext.len() + 16` bytes and must match byte-for-byte, which no postfix-tag
@@ -29,9 +32,9 @@
 //! seal. The deterministic `*_with_nonce` entry points exist so tests can pin one without
 //! faking a global RNG.
 
+use crypto_secretbox::aead::generic_array::GenericArray;
+use crypto_secretbox::{AeadInPlace as _, KeyInit as _, XSalsa20Poly1305};
 use rand_core::{OsRng, RngCore as _};
-use xsalsa20poly1305::aead::generic_array::GenericArray;
-use xsalsa20poly1305::{AeadInPlace as _, KeyInit as _, XSalsa20Poly1305};
 
 use crate::codec::{b64_decode, b64_decode_exact, b64_encode, bytes_to_utf8};
 use crate::Result;

@@ -32,6 +32,7 @@ use cadre_protocol::generated::{
     DaemonShutdownCmd,
 };
 use cadre_transport::{TransportClient, TransportClientOptions};
+use cadred::lock::LockRecord;
 
 use crate::errors::{DaemonControlErrorKind, DaemonErrorKind, Failure, PortConflict};
 use crate::probe::{
@@ -154,6 +155,32 @@ pub fn resolve_target(target: &DaemonTarget) -> Result<ResolvedTarget, String> {
         url: format!("ws://127.0.0.1:{port}"),
         port,
     })
+}
+
+/// The caller named a daemon **by its state directory** — `--state-dir` and neither `--port` nor
+/// `--url` — and so means *the daemon that state directory's `daemon.lock` records*, not whatever
+/// happens to answer on the default port (issue #994 §1).
+fn names_a_state_dir(target: &DaemonTarget) -> bool {
+    target.state_dir.is_some() && target.port.is_none() && target.url.is_none()
+}
+
+/// The port a state-directory-named target means: the one its `daemon.lock` records.
+///
+/// Unchanged for any target that is not [`names_a_state_dir`], and for a lock that has not bound a
+/// port yet (`0`), which the caller has to treat as "nothing to probe" rather than as the default
+/// port. Used by `stop`, and by `restart`, which brings the replacement up where the daemon it
+/// replaces was. `start` keeps the default port on purpose: any lock it could find belongs to a
+/// daemon that is not running, and a dead daemon's port is history, not a choice anyone made for
+/// the next boot.
+#[must_use]
+pub fn target_from_lock(target: &DaemonTarget, lock: Option<&LockRecord>) -> DaemonTarget {
+    match lock {
+        Some(record) if names_a_state_dir(target) && record.port != 0 => DaemonTarget {
+            port: Some(record.port),
+            ..target.clone()
+        },
+        _ => target.clone(),
+    }
 }
 
 /// The §7.9 `--json` payload. `state` is the discriminant, exactly as the TypeScript union is.
@@ -802,22 +829,67 @@ pub struct StopResult {
 ///
 /// The port is held by something that is not a daemon, or this caller may not stop the one that is.
 pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
-    let target = resolve_target(&options.target).map_err(Failure::unknown)?;
+    let state_dir = resolve_target(&options.target)
+        .map_err(Failure::unknown)?
+        .state_dir;
     let timeout_ms = options.timeout_ms.unwrap_or(DEFAULT_STOP_TIMEOUT_MS);
-    let lock = cadred::lock::read_lock_record(&target.state_dir);
+    let lock = cadred::lock::read_lock_record(&state_dir);
+    // `--state-dir` alone names the daemon in that lock (issue #994 §1). Probing the default port
+    // instead stopped *another* state directory's daemon — the one on 7878 — and reported success.
+    let scoped = names_a_state_dir(&options.target);
+    if scoped
+        && !lock
+            .as_ref()
+            .is_some_and(|record| pid_alive(i64::from(record.pid)))
+    {
+        // No lock, or a lock whose process is gone: this state directory's daemon is not running.
+        // Whatever answers on the default port — or on the port a dead daemon used to hold — is
+        // somebody else's, which is exactly what must not be stopped here.
+        return Ok(not_running());
+    }
+    let probe_target = target_from_lock(&options.target, lock.as_ref());
+    let target = resolve_target(&probe_target).map_err(Failure::unknown)?;
+    // A lock that has not bound a port yet has nothing to probe — the default port is not where it
+    // is — so only the pid fallback below applies.
+    let unbound = scoped && lock.as_ref().is_some_and(|record| record.port == 0);
     // Conflict resolution costs a subprocess, but only on the branch that is already an error — and
     // "port 7914 is in use by pid 135164 (node)" is the whole value of that branch (§7.7).
-    let status = daemon_status(&StatusOptions {
-        target: options.target.clone(),
-        gate: options.gate.clone(),
-        info_timeout_ms: options.info_timeout_ms,
-        ..Default::default()
-    })
-    .await?;
+    let status = if unbound {
+        DaemonStatus::Stopped {
+            url: target.url.clone(),
+            can_start: false,
+        }
+    } else {
+        daemon_status(&StatusOptions {
+            target: probe_target.clone(),
+            gate: options.gate.clone(),
+            info_timeout_ms: options.info_timeout_ms,
+            ..Default::default()
+        })
+        .await?
+    };
 
     // Something that is not a CADRE daemon holds the port. Killing it is not ours to do (§7.7).
     if let Some(failure) = status.as_failure() {
         return Err(failure);
+    }
+
+    if let DaemonStatus::Running {
+        info,
+        nonce_matches_lock: false,
+        ..
+    } = &status
+    {
+        if scoped {
+            // The lock's port is held by a different boot than the one the lock records — its pid
+            // is alive but is not the daemon answering there (a recycled pid, typically). Not the
+            // daemon the caller named, so not ours to stop.
+            return Err(foreign_daemon_on_lock_port(
+                &state_dir,
+                target.port,
+                info.pid,
+            ));
+        }
     }
 
     if let DaemonStatus::Running { info, token, .. } = &status {
@@ -871,12 +943,30 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
         }
     }
 
-    Ok(StopResult {
+    Ok(not_running())
+}
+
+fn not_running() -> StopResult {
+    StopResult {
         stopped: false,
         method: StopMethod::None,
         reason: Some("not-running".to_string()),
         pid: None,
-    })
+    }
+}
+
+fn foreign_daemon_on_lock_port(state_dir: &Path, port: u16, pid: i64) -> Failure {
+    Failure::control(
+        DaemonControlErrorKind::NotRunning,
+        format!(
+            "the daemon on port {port} (pid {pid}) is not the one recorded in {}; not stopping it",
+            cadred::paths::lock_path(state_dir).display()
+        ),
+        format!(
+            "That state directory's daemon is no longer running. Pass `--port {port}` to stop the \
+             daemon that is."
+        ),
+    )
 }
 
 /// Best-effort: the ack is a courtesy, and the port going quiet is the actual proof.
@@ -995,16 +1085,50 @@ pub struct RestartOptions {
     pub force: bool,
 }
 
-/// §7.5: stop → wait for the port to stop accepting → start. Mainly for the version-skew case.
+/// §7.5: stop → wait for the old daemon's **process** to exit and its port to stop accepting →
+/// start. Mainly for the version-skew case.
+///
+/// `--state-dir` alone restarts the daemon that state directory's lock records, on the port it
+/// recorded (issue #994 §1) — the stop half resolves the same way, see [`stop_daemon`].
 ///
 /// # Errors
 ///
 /// Whatever the stop or the start reports. A stop that finds nothing running is **not** an error:
 /// `cadre daemon restart` on a stopped machine starts one.
 pub async fn restart_daemon(options: &RestartOptions) -> Result<StartResult, Failure> {
-    let target = resolve_target(&options.start.target).map_err(Failure::unknown)?;
+    restart_with(
+        options,
+        |stop| async move { stop_daemon(&stop).await },
+        |start| async move { start_daemon_detached(&start).await },
+    )
+    .await
+}
+
+/// [`restart_daemon`] with its two halves supplied, so the ordering between them is testable
+/// without a daemon that is slow to exit on demand.
+async fn restart_with<Stop, StopFut, Start, StartFut>(
+    options: &RestartOptions,
+    stop: Stop,
+    start: Start,
+) -> Result<StartResult, Failure>
+where
+    Stop: FnOnce(StopOptions) -> StopFut,
+    StopFut: std::future::Future<Output = Result<StopResult, Failure>>,
+    Start: FnOnce(StartOptions) -> StartFut,
+    StartFut: std::future::Future<Output = Result<StartResult, Failure>>,
+{
+    let state_dir = resolve_target(&options.start.target)
+        .map_err(Failure::unknown)?
+        .state_dir;
+    // Read before the stop, which is what removes it.
+    let lock = cadred::lock::read_lock_record(&state_dir);
+    let start_target = target_from_lock(&options.start.target, lock.as_ref());
+    let target = resolve_target(&start_target).map_err(Failure::unknown)?;
     let (host, port) = parse_daemon_url(&target.url).map_err(Failure::unknown)?;
-    stop_daemon(&StopOptions {
+    let timeout_ms = options.timeout_ms.unwrap_or(DEFAULT_STOP_TIMEOUT_MS);
+    let stopped = stop(StopOptions {
+        // The caller's own target, not `start_target`: an explicit port would switch off the
+        // stop's check that the daemon on that port is the one the lock records.
         target: options.start.target.clone(),
         timeout_ms: options.timeout_ms,
         force: options.force,
@@ -1012,13 +1136,42 @@ pub async fn restart_daemon(options: &RestartOptions) -> Result<StartResult, Fai
         info_timeout_ms: options.start.info_timeout_ms,
     })
     .await?;
-    wait_for_port_free(
-        &host,
-        port,
-        options.timeout_ms.unwrap_or(DEFAULT_STOP_TIMEOUT_MS),
-    )
-    .await;
-    start_daemon_detached(&options.start).await
+    // **The process, not only the port** (issue #994 §2). A daemon that has stopped answering is not
+    // yet a daemon that has exited: it can still hold the socket, and the lock, while it shuts
+    // down, so a start fired the moment the port goes quiet met its own predecessor and reported
+    // "port … is in use by pid … (cadre), which is not a CADRE daemon". Seen in the macOS nightly.
+    //
+    // Bounded, and **never** followed by a kill. A number is all that identifies the old process
+    // here, and once it has exited that number can belong to anything — so a pid still alive at the
+    // deadline is either a daemon wedged in shutdown or a recycled pid, and only the first would be
+    // ours to kill. The start below diagnoses a wedged predecessor on its own (its port or its lock
+    // is still held), which is the honest answer; killing a stranger is not.
+    if let Some(pid) = stopped.pid {
+        wait_for_exit(pid, timeout_ms).await;
+    }
+    wait_for_port_free(&host, port, timeout_ms).await;
+    start(StartOptions {
+        target: start_target,
+        ..options.start.clone()
+    })
+    .await
+}
+
+/// Whether `pid` exited within `timeout_ms`.
+async fn wait_for_exit(pid: i64, timeout_ms: u64) -> bool {
+    if pid <= 0 {
+        return true;
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        if !pid_alive(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// §8.3. An absent log is empty, not an error: a daemon that never started has nothing to say.
@@ -1299,5 +1452,193 @@ mod tests {
         assert!(!result.stopped);
         assert_eq!(result.method, StopMethod::None);
         assert_eq!(result.reason.as_deref(), Some("not-running"));
+    }
+
+    fn lock_on(port: u16) -> LockRecord {
+        LockRecord {
+            schema: cadred::lock::LOCK_SCHEMA,
+            pid: 1,
+            port,
+            nonce: "n".into(),
+            started_at: "2026-10-16T00:00:00.000Z".into(),
+            started_by: DaemonInfoResultStartedBy::Cli,
+            token: "t".into(),
+        }
+    }
+
+    #[test]
+    fn a_state_dir_alone_means_the_port_its_lock_records() {
+        let by_dir = DaemonTarget {
+            state_dir: Some(PathBuf::from("/s")),
+            ..Default::default()
+        };
+        // Issue #994 §1: the default port is somebody else's daemon.
+        assert_eq!(
+            target_from_lock(&by_dir, Some(&lock_on(7993))).port,
+            Some(7993)
+        );
+        // A lock that has not bound yet names no port, and neither does a missing one.
+        assert_eq!(target_from_lock(&by_dir, Some(&lock_on(0))).port, None);
+        assert_eq!(target_from_lock(&by_dir, None).port, None);
+        // An explicit port or URL is an explicit choice and wins over the lock.
+        let by_port = DaemonTarget {
+            port: Some(8001),
+            ..by_dir.clone()
+        };
+        assert_eq!(
+            target_from_lock(&by_port, Some(&lock_on(7993))).port,
+            Some(8001)
+        );
+        let by_url = DaemonTarget {
+            url: Some("ws://127.0.0.1:8123".into()),
+            ..by_dir.clone()
+        };
+        assert_eq!(target_from_lock(&by_url, Some(&lock_on(7993))).port, None);
+        // No `--state-dir` at all keeps the historical default-port meaning.
+        assert_eq!(
+            target_from_lock(&DaemonTarget::default(), Some(&lock_on(7993))).port,
+            None
+        );
+    }
+
+    fn write_lock(dir: &Path, record: &LockRecord) {
+        std::fs::create_dir_all(dir).expect("state dir");
+        std::fs::write(
+            cadred::paths::lock_path(dir),
+            serde_json::to_string(record).expect("lock json"),
+        )
+        .expect("write lock");
+    }
+
+    fn stopped_nothing() -> StopResult {
+        StopResult {
+            stopped: false,
+            method: StopMethod::None,
+            reason: Some("not-running".into()),
+            pid: None,
+        }
+    }
+
+    fn started() -> StartResult {
+        StartResult {
+            status: DaemonStatus::Stopped {
+                url: "ws://x".into(),
+                can_start: true,
+            },
+            pid: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn restart_by_state_dir_starts_on_the_port_its_lock_records() {
+        let dir = temp_dir("restart-scoped");
+        write_lock(&dir, &lock_on(7993));
+        let options = RestartOptions {
+            start: StartOptions {
+                target: DaemonTarget {
+                    state_dir: Some(dir.clone()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            timeout_ms: Some(1_000),
+            ..Default::default()
+        };
+        let stop_target = Mutex::new(None);
+        let start_target = Mutex::new(None);
+        restart_with(
+            &options,
+            |stop| {
+                *stop_target.lock().expect("stop") = Some(stop.target);
+                async { Ok(stopped_nothing()) }
+            },
+            |start| {
+                *start_target.lock().expect("start") = Some(start.target);
+                async { Ok(started()) }
+            },
+        )
+        .await
+        .expect("restart");
+        // The stop keeps the caller's target, so it can still refuse a foreign daemon on that port.
+        assert_eq!(
+            stop_target.lock().expect("stop").as_ref().map(|t| t.port),
+            Some(None)
+        );
+        assert_eq!(
+            start_target.lock().expect("start").as_ref().map(|t| t.port),
+            Some(Some(7993))
+        );
+    }
+
+    /// A process that lives until it is killed, standing in for a daemon that has stopped answering
+    /// but not yet exited.
+    fn lingering_process() -> std::process::Child {
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("ping");
+            command.args(["-n", "60", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("60");
+            command
+        };
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn a lingering process")
+    }
+
+    #[tokio::test]
+    async fn restart_waits_for_the_old_daemon_to_exit_not_only_for_its_port() {
+        // Issue #994 §2. The port is free from the outset — nothing listens on port 1 — so the only
+        // thing that can hold the start back is the old pid.
+        let dir = temp_dir("restart-wait-pid");
+        let mut old = lingering_process();
+        let pid = i64::from(old.id());
+        let reaper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = old.kill();
+            // Reaped, so a Unix zombie does not read as alive.
+            let _ = old.wait();
+        });
+        let options = RestartOptions {
+            start: StartOptions {
+                target: DaemonTarget {
+                    state_dir: Some(dir),
+                    port: Some(1),
+                    url: None,
+                },
+                ..Default::default()
+            },
+            timeout_ms: Some(10_000),
+            ..Default::default()
+        };
+        // Recorded at the moment the start runs: whether the old process was still alive then.
+        let old_alive_at_start = Mutex::new(None);
+        restart_with(
+            &options,
+            |_| async move {
+                Ok(StopResult {
+                    stopped: true,
+                    method: StopMethod::Shutdown,
+                    reason: None,
+                    pid: Some(pid),
+                })
+            },
+            |_| {
+                *old_alive_at_start.lock().expect("start") = Some(pid_alive(pid));
+                async { Ok(started()) }
+            },
+        )
+        .await
+        .expect("restart");
+        reaper.join().expect("reaper");
+        assert_eq!(
+            *old_alive_at_start.lock().expect("start"),
+            Some(false),
+            "the new daemon was started while the old one's process was still alive"
+        );
     }
 }

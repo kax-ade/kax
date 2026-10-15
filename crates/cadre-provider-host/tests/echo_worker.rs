@@ -445,12 +445,53 @@ async fn stderr_noise_never_reaches_the_protocol_stream() {
 }
 
 /// Replace `path` the way a careless in-place update would: new bytes, renamed over the old name.
-fn replace_in_place(path: &Path) {
+///
+/// `Err` with the staged path when the OS refused in [`os_refuses_a_running_executable`]'s way: the
+/// replacement under test cannot happen there. The caller must then show the *running* worker was
+/// the cause, through [`succeeds_once_stopped`].
+fn replace_in_place(path: &Path) -> Result<(), PathBuf> {
     let mut bytes = std::fs::read(path).expect("read");
     bytes.extend_from_slice(b"a different generation");
     let staging = path.with_extension("new");
     std::fs::write(&staging, bytes).expect("write");
-    std::fs::rename(&staging, path).expect("rename over");
+    match std::fs::rename(&staging, path) {
+        Ok(()) => Ok(()),
+        Err(err) if os_refuses_a_running_executable(&err) => Err(staging),
+        Err(err) => panic!("rename over: {err}"),
+    }
+}
+
+/// After a refusal and a stopped session, require the very operation that was refused to succeed.
+///
+/// That is what makes a refusal a *pass* rather than a hole: Windows reports 5 and 32 for causes
+/// other than a running image (permissions, a stray handle), and those would refuse again here.
+/// Retried briefly because the child's exit can trail `stop`; a refusal that outlives that is real.
+async fn succeeds_once_stopped(what: &str, attempt: impl Fn() -> std::io::Result<()>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match attempt() {
+            Ok(()) => return,
+            Err(err) if std::time::Instant::now() >= deadline => {
+                panic!("{what} still refused after the worker stopped: {err}")
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
+
+/// The OS refused to change a file because a process is running it.
+///
+/// Linux refuses a *write* to a running executable (ETXTBSY) but allows a rename over it. Windows
+/// refuses both: the write is a sharing violation (`ERROR_SHARING_VIOLATION`, 32) and the rename
+/// over the image is `ERROR_ACCESS_DENIED` (5), seen in the nightly. Either way the in-place
+/// replacement these tests model cannot happen — a stronger guarantee than the check under test —
+/// so the refusal is the passing outcome. The Windows codes are gated to Windows because 5 is EIO
+/// on Unix, which must still fail the test.
+fn os_refuses_a_running_executable(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::ExecutableFileBusy {
+        return true;
+    }
+    cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32))
 }
 
 fn private_copy(dir: &Path) -> PathBuf {
@@ -496,7 +537,12 @@ async fn an_executable_replaced_in_place_is_refused_for_the_live_session_and_its
     session.send("before").await.expect("accepted");
     until(&mut events, |e| phase(e) == Some("result")).await;
 
-    replace_in_place(&worker);
+    if let Err(staging) = replace_in_place(&worker) {
+        // Windows: the running worker cannot be renamed over, so nothing was replaced to refuse.
+        session.stop().await.expect("stopped");
+        succeeds_once_stopped("rename over", || std::fs::rename(&staging, &worker)).await;
+        return;
+    }
     let err = session.send("after").await.expect_err("refused");
     assert!(err.to_string().contains("replaced in place"), "{err}");
     let seen = until(&mut events, is_error).await;
@@ -566,11 +612,16 @@ async fn a_same_size_replacement_with_its_mtime_restored_is_still_caught() {
     bytes[last] ^= 0xff;
     match std::fs::write(&worker, &bytes) {
         Ok(()) => {}
-        // Linux refuses to write an executable while it runs (ETXTBSY). The in-place replacement
-        // this test models cannot happen there at all - a stronger guarantee than the check under
-        // test - so that refusal is the passing outcome, and the rest only runs where the OS
-        // allows the rewrite (macOS). Without this the test could never pass on the Linux CI leg.
-        Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => return,
+        // Linux (ETXTBSY) and Windows (a sharing violation) refuse to write an executable while it
+        // runs. The in-place replacement this test models cannot happen there at all - a stronger
+        // guarantee than the check under test - so that refusal is the passing outcome, and the
+        // rest only runs where the OS allows the rewrite (macOS). Without this the test could never
+        // pass on the Linux or Windows legs.
+        Err(err) if os_refuses_a_running_executable(&err) => {
+            session.stop().await.expect("stopped");
+            succeeds_once_stopped("rewrite", || std::fs::write(&worker, &bytes)).await;
+            return;
+        }
         Err(err) => panic!("rewrite: {err}"),
     }
     std::fs::File::options()

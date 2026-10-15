@@ -332,7 +332,7 @@ const ARM_ENUM_SITES: Readonly<Record<string, readonly EnumSite[]>> = {
   ],
   panelView: [
     [["icon", "glyph"], PluginIconGlyph], [["icon", "tone"], PluginIconTone],
-    [["scope", "min"], PluginScopeLevel], [["scope", "max"], PluginScopeLevel, "session"], [["frame"], PluginFrameKind],
+    [["scope", "min"], PluginScopeLevel], [["scope", "max"], PluginScopeLevel, "session"],
   ],
 };
 

@@ -463,6 +463,13 @@ export const VcsRemoteCmd = z.object({
 });
 export type VcsRemoteCmdMsg = z.infer<typeof VcsRemoteCmd>;
 
+/**
+ * A forge page's address, as `gh` reports a pull request's or an issue's: `http`/`https` only, and
+ * length-capped. `z.string().url()` alone admits `javascript:`, `file:` and `data:`; this is the same
+ * guard `PrData.url` (`events.ts`) puts on the other pull-request surface.
+ */
+const ForgeWebUrl = z.string().url().max(2048).regex(/^https?:\/\//);
+
 export const VcsRemoteResult = z.object({
   type: z.literal("vcs.remote.result"),
   requestId: RequestId,
@@ -488,7 +495,12 @@ export const VcsRemoteResult = z.object({
         number: z.number().int(),
         title: z.string(),
         branch: z.string().optional(),
-        url: z.string(),
+        /**
+         * A web address and only that, because a client turns it into a link (#1103) — checked
+         * here so every consumer gets it rather than each re-checking the scheme. The daemon drops
+         * a row whose `gh` answer is anything else, so one odd row does not fail the whole reply.
+         */
+        url: ForgeWebUrl,
       }),
     )
     .optional(),
@@ -518,7 +530,8 @@ export const VcsRemoteResult = z.object({
       z.object({
         number: z.number().int(),
         title: z.string(),
-        url: z.string(),
+        /** A web address, checked for the reason the pull requests' `url` gives. */
+        url: ForgeWebUrl,
         /**
          * `OPEN` / `CLOSED`, as the forge spells it. Absent when the forge answered without a
          * state — a client then says nothing about it rather than guessing.

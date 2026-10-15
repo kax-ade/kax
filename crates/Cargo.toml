@@ -65,7 +65,8 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 ed25519-dalek = { version = "3", features = ["rand_core"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 crypto_box = "0.9"
-xsalsa20poly1305 = "0.9"
+# `xsalsa20poly1305` was renamed to this by RustCrypto (RUSTSEC-2023-0037, #767); same cipher.
+crypto_secretbox = "0.1"
 blake3 = "1"
 sha2 = "0.11"
 rand_core = "0.6"

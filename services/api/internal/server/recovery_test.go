@@ -120,7 +120,7 @@ func newHarness(t *testing.T, name string, configureWrites bool) *recoveryHarnes
 	if configureWrites {
 		writes = recovery.NewWriter(database.Writer)
 	}
-	handler := New(Config{
+	handler := mustNew(t, Config{
 		Signer: signer,
 		// Turned up for the reason accounts_test.go's harness gives: every request here comes from
 		// `httptest`'s single address, and a table-driven case with more than a hundred of them
@@ -790,7 +790,7 @@ func TestRecoveryRoutesAreAbsentWhenNotConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatalf("signer: %v", err)
 	}
-	handler := New(Config{Signer: signer})
+	handler := mustNew(t, Config{Signer: signer})
 
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/auth/recovery/status", nil))

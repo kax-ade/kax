@@ -882,6 +882,8 @@ export function SessionPanel({
    * taken over is one they typed before the takeover, and their name is a better heading for it than
    * a role noun. See `humanSpeaker` for why `you` is the narrower answer.
    */
+  // "Send now" presses on the queue strip, so the transcript scrolls to the end as for a composer send.
+  const [queueFlushes, setQueueFlushes] = useState(0);
   // No relay, so no other people: every human turn here is the reader's ("You").
   const localContext = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
   const ownerUserId = machine?.ownerUserId;
@@ -1858,6 +1860,7 @@ export function SessionPanel({
         unattributedAuthor={unattributedAuthor}
         ownsLocalInstallTurns={onThisMachine}
         onlyHumanIsReader={localContext}
+        externalSends={queueFlushes}
         onReachedStart={() => { loadOlder(); }}
         logLevel={logLevel}
       >
@@ -2184,7 +2187,7 @@ export function SessionPanel({
             busy={turnRunning}
             onRemove={(queuedId) => controller.removeQueued(sessionId, queuedId)}
             onClear={() => controller.clearQueued(sessionId)}
-            onFlush={() => controller.flushQueued(sessionId)}
+            onFlush={() => { controller.flushQueued(sessionId); setQueueFlushes((n) => n + 1); }}
           />
           {/*
             The composer's disabled state used to be conveyed by `disabled:opacity-50` and nothing

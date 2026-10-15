@@ -2,6 +2,7 @@ import { CARD_DELAY_MS as PROJECT_CARD_DELAY_MS } from "../components/SessionGro
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
+import { openPanelViewForFrame } from "../components/openPlugin.js";
 import { pluginExtensionRegistration } from "../plugins/pluginExtensions.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
@@ -285,6 +286,11 @@ declare global {
        * needs a way to trigger one mid-session regardless.
        */
       setMachinePluginEnabled(pluginId: string, enabled: boolean): void;
+      /**
+       * Test hook: rewrite one contribution of one plugin on this scenario's machine, as a roster
+       * from an updated package would report it -- merged over the old fields, written raw.
+       */
+      patchMachinePluginContribution(pluginId: string, contributionId: string, patch: Record<string, unknown>): void;
       /** Test hook: take this scenario's machine offline or bring it back, as a `machine.list` refresh would. */
       setMachineOnline(online: boolean): void;
       /** Test hook: the app-wide layer -- what the Plugin Store's Install/Uninstall records. */
@@ -3373,6 +3379,18 @@ function WorkbenchBoot({
           // roster is first seeded in `workbenchScenario`.
           mirrorMachinePlugins(machineId, next);
         },
+        patchMachinePluginContribution(pluginId: string, contributionId: string, patch: Record<string, unknown>) {
+          const row = store.getState().machines.get(machineId);
+          const next = (row?.plugins ?? []).map((plugin) => (plugin.manifest.id !== pluginId ? plugin : {
+            ...plugin,
+            manifest: {
+              ...plugin.manifest,
+              contributions: plugin.manifest.contributions.map((c) => (c.id === contributionId ? { ...c, ...patch } : c)),
+            } as MachinePluginStateMsg["manifest"],
+          }));
+          store.getState().setMachinePlugins(machineId, next, { supportsProjectContext: row?.supportsProjectContext, supportedLevels: row?.supportedLevels });
+          mirrorMachinePlugins(machineId, next);
+        },
         setPluginInstalled(pluginId: string, installed: boolean) {
           store.getState().setPluginInstalled(pluginId, installed);
         },
@@ -3681,6 +3699,12 @@ function workbenchScenario(
     fileLinkTranscript?: boolean;
     /** A round that produced images, and the files behind them. See `chatImagesTranscript`. */
     imageTranscript?: boolean;
+    /**
+     * A conversation long enough to scroll, with `window.__cadreStreamEvent` installed on it, so a
+     * spec can stream into the chat **inside the real shell** (either layout) rather than into a bare
+     * pane. `transcript-send-and-follow.spec.ts` uses it.
+     */
+    streamHook?: boolean;
     dirty?: boolean;
     /** Open the fixture `.md`, which resolves to the rendered preview editor. */
     openMarkdown?: boolean;
@@ -3876,6 +3900,8 @@ function workbenchScenario(
      * `plugins/` is a submodule and the host half of those kinds is what it exists to test.
      */
     panelFixtureEnabled?: boolean;
+    /** With `panelFixtureEnabled`, the fixture's view declares `frame: "native"` (see `panelFixture`). */
+    panelFixtureNativeView?: boolean;
     /**
      * With `pluginEnabled`, turn `cadre.core` on too, and install the `plugin.data.*` seam over this
      * scenario's store.
@@ -3965,7 +3991,7 @@ function workbenchScenario(
     // `BUNDLED_PLUGIN_ROSTER` -- which parses every entry with the wire schema and must keep
     // describing exactly what the app ships.
     const roster = options.panelFixtureEnabled === true
-      ? [...BUNDLED_PLUGIN_ROSTER, panelFixture()]
+      ? [...BUNDLED_PLUGIN_ROSTER, panelFixture(true, { nativeView: options.panelFixtureNativeView === true })]
       : BUNDLED_PLUGIN_ROSTER;
     const enabled = roster.map((plugin) => ({
       ...plugin,
@@ -4054,6 +4080,24 @@ function workbenchScenario(
             }),
           }
         : {}),
+      /*
+        **The open family for the panel fixture** (#1103): its own panel view, and a web address.
+
+        Both are the production openers, not fakes: `openPanelViewForFrame` is what `main.tsx`
+        wires, over this scenario's store, and the address goes to this page's `Platform`, whose
+        `openExternal` records it on `window.__cadreOpenExternal` -- the only way a test outside the
+        page can see which address, if any, reached the browser hop. The confirmation in between is
+        the real one too: the bridge raises it, `PluginConfirmDialog` draws it.
+      */
+      ...(options.panelFixtureEnabled === true && options.gitPanelEnabled !== true
+        ? {
+            openRegistration: (request: PluginBridgeCallRequest) => pluginBridgeOpenRegistration(request, {
+              openReviewDiff: () => Promise.reject(new Error("the panel fixture opens no review")),
+              openPanelView: (identity, contributionId, input) => openPanelViewForFrame({ store }, identity, contributionId, input),
+              openExternal: (url) => scenarioPlatform().openExternal(url),
+            }),
+          }
+        : {}),
     });
   }
   // The project is what the workspace roots come from now, so every workbench
@@ -4103,6 +4147,12 @@ function workbenchScenario(
         join them to the child sessions seeded below by those ids.
       */
       ...(options.imageTranscript ? chatImagesTranscript().slice(1) : []),
+      ...(options.streamHook
+        ? Array.from({ length: 30 }, (_, i) => [
+            { kind: "user_message" as const, data: { text: `Earlier question ${i}: what does step ${i} of the build do?` } },
+            { kind: "assistant_text" as const, data: { text: `Step ${i} compiles one package and checks its types. `.repeat(5) } },
+          ]).flat()
+        : []),
       ...(options.fileLinkTranscript
         ? [
             {
@@ -4158,6 +4208,7 @@ function workbenchScenario(
       ...(options.codexEdits ? codexEditsTranscript(EDITOR_CWD) : []),
     ],
   );
+  if (options.streamHook) installStreamHook(store, "session-editor");
   if (options.shells) answerTaskOutput(mock, "session-editor", SHELL_RUNNING_TASK);
   }
   if (options.presence) {
@@ -13888,6 +13939,9 @@ export const SCENARIOS: Scenario[] = [
       // Light on purpose: every other transcript scenario defaults to dark, and the three bubble
       // treatments have to be told apart under both palettes.
       const { store, controller } = createScenarioContext({ themeMode: "light" });
+      // On a relay: other people only exist there. In a local context every human turn is the
+      // reader's ("You"), which would make this a picture of one person talking to themselves.
+      activateServer(store);
       const sessionId = "session-two-humans";
       seedMachines(store, [MACHINES[0]]);
       seedSession(
@@ -13909,6 +13963,9 @@ export const SCENARIOS: Scenario[] = [
     description: "The two-human conversation under the dark theme tokens.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      // On a relay: other people only exist there. In a local context every human turn is the
+      // reader's ("You"), which would make this a picture of one person talking to themselves.
+      activateServer(store);
       const sessionId = "session-two-humans-dark";
       seedMachines(store, [MACHINES[0]]);
       seedSession(
@@ -15167,6 +15224,16 @@ export const SCENARIOS: Scenario[] = [
       return workbenchScenario({ themeId: "alaya-lab", themeMode: "dark", layoutMode: "buddy", fonts: { ...DEFAULT_FONTS, display: "Geologica", body: "Geologica" } });
     },
   },
+  ...(["workbench", "buddy"] as const).map((layoutMode) => ({
+    /**
+     * A long chat in the **real shell**, with the stream hook: what `transcript-send-and-follow`
+     * sends into and streams into, in the layout a person actually uses.
+     */
+    id: `chat-follow-${layoutMode}`,
+    title: `Chat follows its end (${layoutMode})`,
+    description: "A chat long enough to scroll, in the real shell, that a spec can stream into.",
+    render() { return workbenchScenario({ themeMode: "light", layoutMode, streamHook: true }); },
+  })),
   {
     id: "provider-fork-workbench",
     title: "Provider fork draft",
@@ -15858,6 +15925,24 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         pluginEnabled: true,
         panelFixtureEnabled: true,
+      });
+    },
+  },
+  {
+    id: "panel-view-native",
+    title: "Plugin panel view declaring a native frame",
+    description:
+      "The panel fixture with its view declaring `frame: \"native\"`, as a roster from a daemon "
+      + "older than #1121 may still say. A native frame is retained across tab switches, which is an "
+      + "editor's allowance; a panel view must not get it, so this view is torn down like any iframe "
+      + "the moment another tab takes its place.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pluginEnabled: true,
+        panelFixtureEnabled: true,
+        panelFixtureNativeView: true,
       });
     },
   },

@@ -55,8 +55,28 @@ const FRAME_DOCUMENT = `<!doctype html>
   [data-cadre-fixture-data] { display: block; margin-top: 4px; }
 </style>
 <div data-cadre-fixture id="fixture">panel fixture</div>
+<!--
+  The open family (#1103), driven by a click inside the frame -- which is all a frame's click can do:
+  ask. The host answers on the port; the answer is written to [data-cadre-fixture-open-status] so a
+  test reads what the host said, and the view's input to [data-cadre-fixture-input].
+-->
+<div data-cadre-fixture-controls>
+  <button type="button" data-cadre-fixture-open="link">Open link</button>
+  <button type="button" data-cadre-fixture-open="bad-link">Open bad link</button>
+  <button type="button" data-cadre-fixture-open="view">Open commit view</button>
+  <small data-cadre-fixture-open-status></small>
+  <small data-cadre-fixture-input></small>
+</div>
 <script type="module">
   const root = document.querySelector("[data-cadre-fixture]");
+  const openStatus = document.querySelector("[data-cadre-fixture-open-status]");
+  /* What each control asks the host, verbatim -- the request is the frame's, the answer the host's. */
+  const OPEN_REQUESTS = {
+    link: { method: "cadre-plugin-bridge.openExternal", params: { url: "https://example.com/pulls/7?tab=files" } },
+    "bad-link": { method: "cadre-plugin-bridge.openExternal", params: { url: "javascript:alert(1)" } },
+    view: { method: "cadre-plugin-bridge.open", params: { contributionId: "cadre.panel-fixture.commit", input: "commit:abc1234" } },
+  };
+  let openCount = 0;
   /*
     What the host answered the fixture's one data call, kept so the render below can draw it.
 
@@ -100,11 +120,20 @@ const FRAME_DOCUMENT = `<!doctype html>
     root.dataset.cadreFixtureContribution = value.contributionId;
     root.dataset.cadreFixtureInstance = value.instanceId;
     root.dataset.cadreFixtureLocale = value.locale ?? "";
+    // The view input the host round-tripped, beside the identity; absent for a tab with none.
+    const inputNode = document.querySelector("[data-cadre-fixture-input]");
+    inputNode.dataset.value = typeof value.input === "string" ? value.input : "";
+    inputNode.textContent = typeof value.input === "string" ? "input: " + value.input : "";
     apply(value.tokens);
     const port = event.ports[0];
     port.onmessage = (reply) => {
       const message = reply.data;
       if (!message || typeof message.type !== "string") return;
+      if (typeof message.nonce === "string" && message.nonce.startsWith("fixture-open-")) {
+        openStatus.textContent = message.type === "cadre-plugin-bridge.error" ? "refused: " + message.message : "ok";
+        openStatus.dataset.outcome = message.type === "cadre-plugin-bridge.error" ? "refused" : "ok";
+        return;
+      }
       if (message.type === "cadre-plugin-bridge.tokens") apply(message.tokens);
       else if (message.type === "cadre-plugin-bridge.error") {
         dataNote = message.message;
@@ -126,6 +155,20 @@ const FRAME_DOCUMENT = `<!doctype html>
       type: "cadre-plugin-bridge.call", nonce: "fixture-data-read", ts: Date.now(),
       method: "plugin.data.sessions.list", params: {},
     });
+    for (const button of document.querySelectorAll("[data-cadre-fixture-open]")) {
+      button.addEventListener("click", () => {
+        const ask = OPEN_REQUESTS[button.dataset.cadreFixtureOpen];
+        openStatus.textContent = "asking";
+        openStatus.dataset.outcome = "pending";
+        openCount += 1;
+        port.postMessage({
+          pluginId: value.pluginId, contributionId: value.contributionId, instanceId: value.instanceId,
+          machineId: value.machineId, sessionId: value.sessionId, workspacePath: value.workspacePath, contextId: value.contextId,
+          type: "cadre-plugin-bridge.call", nonce: "fixture-open-" + openCount, ts: Date.now(),
+          method: ask.method, params: ask.params,
+        });
+      });
+    }
     root.dataset.cadreFixtureReady = "true";
   });
 </script>
@@ -171,10 +214,23 @@ export const PANEL_FIXTURE_MANIFEST: PluginManifestMsg = {
   ],
 } as unknown as PluginManifestMsg;
 
-/** The fixture as a daemon would report it, with `enabled` the machine's answer. */
-export function panelFixture(enabled = true): MachinePluginStateMsg {
+/**
+ * The fixture as a daemon would report it, with `enabled` the machine's answer.
+ *
+ * `nativeView` makes the view declare `frame: "native"`, as an older daemon's roster still may
+ * (the field left the `panelView` schema in #1121). The roster is handed over raw, never parsed, so
+ * the field reaches the pane exactly as it would over the wire from such a daemon -- which is what
+ * lets the e2e spec assert that the pane, not only the schema, refuses a panel view that lifetime.
+ */
+export function panelFixture(enabled = true, { nativeView = false }: { nativeView?: boolean } = {}): MachinePluginStateMsg {
   return {
-    manifest: PANEL_FIXTURE_MANIFEST,
+    manifest: nativeView
+      ? {
+        ...PANEL_FIXTURE_MANIFEST,
+        contributions: PANEL_FIXTURE_MANIFEST.contributions.map((contribution) =>
+          contribution.kind === "panelView" ? { ...contribution, frame: "native" } : contribution),
+      } as PluginManifestMsg
+      : PANEL_FIXTURE_MANIFEST,
     enabled,
     installed: { version: "1.0.0", source: "bundled", installedAt: "2026-09-01T00:00:00Z", platform: "any" },
   };
