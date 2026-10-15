@@ -23,6 +23,8 @@ import { pluginFrameEntry } from "../workbench/pluginFrames.js";
 import { contributionScope, isPluginInstalled } from "../workbench/pluginScope.js";
 import { registerPluginEditor, type PluginPaneRef } from "../workbench/pluginPane.js";
 import { choosePluginTarget, type PluginTargetOption } from "./pluginTarget.js";
+import { PluginBridgeRefusal } from "../workbench/pluginBridge.js";
+import { PLUGIN_OPEN_REFUSED } from "../plugins/pluginBridgeOpen.js";
 
 /** Why a contribution cannot be opened for some anchors, as one closed vocabulary. */
 export type PluginUnavailableReason =
@@ -52,7 +54,11 @@ export interface PluginProjectCandidate {
 /** Injected so the resolver is testable without the VS Code service graph or the dialog. */
 export interface OpenPluginDeps {
   store: { getState(): SessionState };
-  open?(ref: PluginPaneRef & { title: string }, machineId: string): Promise<void>;
+  /**
+   * `input` is a `panelView`'s opaque, plugin-defined view input — carried beside the anchors, never
+   * among them (spec §3.1/§3.2). Absent for every host entry point, which opens the default view.
+   */
+  open?(ref: PluginPaneRef & { title: string; input?: string }, machineId: string): Promise<void>;
   choose?: typeof choosePluginTarget;
 }
 
@@ -127,7 +133,7 @@ export async function openPlugin(
   deps: OpenPluginDeps,
   action: PluginOpenAction,
   known: PluginAnchors,
-  opts: { contextId?: string; projects?: PluginProjectCandidate[]; stillWanted?: (state: SessionState) => boolean } = {},
+  opts: { contextId?: string; projects?: PluginProjectCandidate[]; stillWanted?: (state: SessionState) => boolean; input?: string } = {},
 ): Promise<OpenOutcome> {
   if (action.pluginId === "cadre.gear-zero-sync" && action.contributionId === "cadre.gear-zero-sync.help") {
     action = { ...action, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", title: "Gear Zero Assistant" };
@@ -174,6 +180,8 @@ export async function openPlugin(
     const api = await registerPluginEditor();
     return (ref, machineId) => api.open(ref, machineId, ref.title);
   })();
+  // `input` is kept out of `anchors` on purpose: it selects content and may not widen reach.
+  const input = opts.input === undefined ? {} : { input: opts.input };
   // Everything below runs after an `await` may have happened: read the store again.
   const state = deps.store.getState();
   if (state.active.contextId !== contextId || opts.stillWanted?.(state) === false) return "cancelled";
@@ -192,6 +200,65 @@ export async function openPlugin(
   if (pluginLevelOf(anchors) === "project" && !projectStillKnown(state, machineId, anchors.workspacePath!)) return "cancelled";
   const machine = state.machines.get(machineId);
   const scopeLabel = anchors.workspacePath ? `${machine?.name || machineId} · ${anchors.workspacePath}` : undefined;
-  await open({ pluginId: action.pluginId, contributionId: action.contributionId, ...anchors, contextId, scopeLabel, title: action.title }, machineId);
+  await open({ pluginId: action.pluginId, contributionId: action.contributionId, ...anchors, contextId, scopeLabel, title: action.title, ...input }, machineId);
   return "opened";
+}
+
+/** The anchors and plugin a frame's bridge identity names: the only source a frame's open reads. */
+export interface PluginFrameOpener {
+  pluginId: string;
+  machineId?: string;
+  workspacePath?: string;
+  sessionId?: string;
+  contextId?: string;
+}
+
+/**
+ * `cadre-plugin-bridge.open` with `{ contributionId, input? }`: open one of the **calling plugin's
+ * own** `panelView`s, as spec §3.1 specifies, or throw a {@link PluginBridgeRefusal} naming why not.
+ *
+ * Every fact that decides *what* opens comes from `frame` — the bridge's validated identity — and
+ * from the roster, never from the frame's params:
+ *
+ * - **the plugin is the caller's.** `action.pluginId` is `frame.pluginId`; there is no parameter
+ *   through which a frame could name another plugin, so "a panelView in another plugin" is not a
+ *   case to check but one that cannot be expressed;
+ * - **the contribution is a `panelView`** in that plugin's manifest *as the calling frame's machine
+ *   reports it*. An `editor`, a section or a widget is refused: they have their own entry points,
+ *   and §3.1 named this method for views only;
+ * - **the anchors are the identity's, never widened.** The view's scope must be reachable from what
+ *   the frame is bound to (`min` at or above the frame's level); a shallower frame is refused here
+ *   rather than handed to `openPlugin`'s project picker, because a picker raised by a frame is a
+ *   frame steering host UI. Deeper anchors are truncated to the view's `max` by `openPlugin`, the
+ *   same rule every other open follows;
+ * - **`input` rides beside the anchors**, as `openPlugin`'s `opts.input`, so it may select content
+ *   and cannot change where the tab is bound;
+ * - **the title is the contribution's**, never one the frame supplied.
+ *
+ * No confirmation, on the spec's own reasoning ("Deferred": opening one's own tab is not typing,
+ * writing or sending off the machine), and the same tab is reused for the same anchors — so a frame
+ * that calls this in a loop refocuses one tab rather than opening many.
+ */
+export async function openPanelViewForFrame(
+  deps: OpenPluginDeps,
+  frame: PluginFrameOpener,
+  contributionId: string,
+  input: string | undefined,
+): Promise<void> {
+  const state = deps.store.getState();
+  const known: PluginAnchors = { machineId: frame.machineId, workspacePath: frame.workspacePath, sessionId: frame.sessionId };
+  const level = pluginLevelOf(known);
+  if (frame.machineId === undefined || level === undefined) throw new PluginBridgeRefusal(PLUGIN_OPEN_REFUSED.outOfScope);
+  const plugin = pluginOn(state.machines.get(frame.machineId), frame.pluginId);
+  const contribution = plugin?.manifest.contributions.find((candidate) => candidate.id === contributionId);
+  if (plugin === undefined || contribution?.kind !== "panelView") throw new PluginBridgeRefusal(PLUGIN_OPEN_REFUSED.notOwnView);
+  const scope = contributionScope(plugin.manifest, contributionId);
+  if (scope === undefined || !pluginLevelAtLeast(level, scope.min)) throw new PluginBridgeRefusal(PLUGIN_OPEN_REFUSED.outOfScope);
+  const outcome = await openPlugin(
+    deps,
+    { pluginId: frame.pluginId, contributionId, title: contribution.title },
+    known,
+    { ...(frame.contextId === undefined ? {} : { contextId: frame.contextId }), ...(input === undefined ? {} : { input }) },
+  );
+  if (outcome !== "opened") throw new PluginBridgeRefusal(PLUGIN_OPEN_REFUSED.notOpened);
 }

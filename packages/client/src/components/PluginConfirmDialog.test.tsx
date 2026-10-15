@@ -1,0 +1,111 @@
+/**
+ * The host's confirmation for a plugin asking to open a web address (`cadre-plugin-bridge.openExternal`,
+ * #1103), and the two exemptions it must not inherit from the ordinary confirm.
+ *
+ * What a person must be able to read before saying yes is the destination, so the cases here pin
+ * that the dialog shows the **exact** address the bridge will open (host first, then the whole URL,
+ * as text), that it offers no "allow for this chat", and that neither a standing grant nor the
+ * Settings bypass answers it in their place.
+ */
+
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+import { AppProvider } from "../react/context.js";
+import type { Controller } from "../store/controller.js";
+import { createSessionStore } from "../store/store.js";
+import { confirmPluginAction, grantStandingConsent, pluginConfirmPending, resetPluginConfirm } from "../plugins/pluginConfirm.js";
+import { PLUGIN_BRIDGE_OPEN_EXTERNAL_METHOD } from "../plugins/pluginBridgeOpen.js";
+import type { PluginConfirmRequest } from "../workbench/pluginBridge.js";
+import { PluginConfirmDialog, destinationOf } from "./PluginConfirmDialog.js";
+
+const URL = "https://example.com/pulls/7?tab=files";
+
+function question(over: Partial<PluginConfirmRequest> = {}): PluginConfirmRequest {
+  return {
+    nonce: "q-1", pluginId: "cadre.example", contributionId: "cadre.example.section", instanceId: "i-1",
+    machineId: "m-1", sessionId: "s-1", method: PLUGIN_BRIDGE_OPEN_EXTERNAL_METHOD, params: { url: URL }, effect: "gesture",
+    ...over,
+  };
+}
+
+const OPEN_URL_LABEL = { pluginName: "Example", effectLabel: "plugin.confirm.effectOpenUrl" };
+
+function mount() {
+  const store = createSessionStore();
+  // The dialog refuses a question about a machine that is not here, so the one it names must be.
+  store.getState().setMachines([{ machineId: "m-1", name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]);
+  render(<AppProvider value={{ store, controller: {} as unknown as Controller }}><PluginConfirmDialog /></AppProvider>);
+}
+
+afterEach(() => { resetPluginConfirm(); });
+
+describe("the open-a-web-address confirmation", () => {
+  it("shows the exact destination, host first, and opens only on the host's own button", async () => {
+    mount();
+    let answer: Promise<boolean> | undefined;
+    act(() => { answer = confirmPluginAction(question(), OPEN_URL_LABEL); });
+    expect(screen.getByTestId("plugin-confirm-destination-host").textContent).toBe("example.com");
+    expect(screen.getByTestId("plugin-confirm-destination-url").textContent).toBe(URL);
+    expect(screen.getByText("Example wants to open a web address")).toBeTruthy();
+    // No standing grant is offered: a "yes" is about this address, not about the next one.
+    expect(screen.queryByRole("button", { name: "Allow for this chat" })).toBeNull();
+    // The ordinary limit sentence says Settings can turn confirmations off -- untrue here.
+    expect(screen.getByRole("note").textContent).toMatch(/every time/);
+    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    await expect(answer).resolves.toBe(true);
+  });
+
+  it("refuses when the person declines", async () => {
+    mount();
+    let answer: Promise<boolean> | undefined;
+    act(() => { answer = confirmPluginAction(question(), OPEN_URL_LABEL); });
+    await userEvent.click(screen.getByRole("button", { name: "Don't allow" }));
+    await expect(answer).resolves.toBe(false);
+  });
+
+  it("will not offer to open an address it cannot describe", () => {
+    mount();
+    act(() => { void confirmPluginAction(question({ params: { url: "javascript:alert(1)" } }), OPEN_URL_LABEL); });
+    expect(screen.queryByTestId("plugin-confirm-destination")).toBeNull();
+    expect((screen.getByRole("button", { name: "Open in browser" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("keeps the ordinary dialog's standing grant for an ordinary confirm", () => {
+    mount();
+    act(() => { void confirmPluginAction(question({ method: "host.sendAgent", params: { text: "hi" }, effect: "confirm" }), { pluginName: "Example", effectLabel: "plugin.confirm.effectSendInput" }); });
+    expect(screen.getByRole("button", { name: "Allow for this chat" })).toBeTruthy();
+    expect(screen.queryByTestId("plugin-confirm-destination")).toBeNull();
+  });
+});
+
+describe("a gesture is never answered on a person's behalf", () => {
+  it("is asked even when the plugin holds a standing grant for this chat", () => {
+    grantStandingConsent("cadre.example", "s-1");
+    // The ordinary confirm is answered by the grant without a dialog ...
+    void confirmPluginAction(question({ effect: "confirm", method: "host.sendAgent" }), OPEN_URL_LABEL);
+    expect(pluginConfirmPending()).toBeUndefined();
+    // ... the gesture is not.
+    void confirmPluginAction(question(), OPEN_URL_LABEL);
+    expect(pluginConfirmPending()?.method).toBe(PLUGIN_BRIDGE_OPEN_EXTERNAL_METHOD);
+  });
+
+  it("never records a standing grant, whatever the surface passes", async () => {
+    const answer = confirmPluginAction(question(), OPEN_URL_LABEL);
+    pluginConfirmPending()!.finish(true, true);
+    await expect(answer).resolves.toBe(true);
+    // A second address is asked again.
+    void confirmPluginAction(question({ nonce: "q-2" }), OPEN_URL_LABEL);
+    expect(pluginConfirmPending()?.nonce).toBe("q-2");
+  });
+});
+
+describe("destinationOf", () => {
+  it("splits a normalised address for display, and refuses anything the bridge would refuse", () => {
+    expect(destinationOf({ url: URL })).toEqual({ host: "example.com", url: URL });
+    expect(destinationOf({ url: "https://example.com:8443/x" })).toEqual({ host: "example.com:8443", url: "https://example.com:8443/x" });
+    expect(destinationOf({ url: "file:///etc/passwd" })).toBeUndefined();
+    expect(destinationOf({ url: "https://github.com@evil.example/" })).toBeUndefined();
+    expect(destinationOf(undefined)).toBeUndefined();
+  });
+});
