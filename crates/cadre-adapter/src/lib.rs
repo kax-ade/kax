@@ -67,6 +67,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+pub mod atif;
 pub mod availability;
 pub mod branch;
 pub mod claude;

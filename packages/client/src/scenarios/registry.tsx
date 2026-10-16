@@ -6344,22 +6344,80 @@ function archivedScenarioFixture(rawJsonl?: string, options: ArchivedScenarioOpt
   };
 }
 
-/** The portable transcript `archived-session-portable` seals: the reconstructed thread, plus one event no build knows. */
+/**
+ * The portable transcript `archived-session-portable` seals — version 2, the ATIF trajectory a daemon
+ * writes: the reconstructed thread, plus one event no build knows. Each text lives in its ATIF
+ * `message`, lifted out of the CADRE record that names it.
+ */
 const PORTABLE_SCENARIO_PROJECTION = {
-  format: "cadre.portable-transcript",
-  version: 1,
-  provider: "claude",
-  revision: 1,
-  sessionId: "session-archived",
-  producedAt: "2026-06-26T00:00:00.000Z",
-  producer: { name: "cadred scenario", reader: "cadre-adapter/history.read_full" },
-  coverage: { complete: true, sourceBytes: 4096, omittedEvents: 0 },
-  events: [
-    { seq: 0, ts: "2026-06-16T09:12:04.120Z", event: { kind: "user_message", data: { userId: "u", name: "Liu", text: "Ship the portable archive." } }, sourceId: "u-1" },
-    { seq: 120, ts: "2026-06-16T09:12:09.000Z", event: { kind: "assistant_text", data: { text: "Rendered from the portable CADRE transcript." } }, sourceId: "a-1" },
-    { seq: 260, ts: "2026-06-16T09:12:11.000Z", event: { kind: "acme.deploy", data: { target: "staging", ok: true } } },
+  schema_version: "ATIF-v1.7",
+  session_id: "session-archived",
+  agent: { name: "claude-code", version: "unknown" },
+  steps: [
+    {
+      step_id: 1,
+      timestamp: "2026-06-16T09:12:04.120Z",
+      source: "user",
+      message: "Ship the portable archive.",
+      extra: {
+        cadre: {
+          events: [
+            {
+              seq: 0,
+              ts: "2026-06-16T09:12:04.120Z",
+              kind: "user_message",
+              sourceId: "u-1",
+              data: { userId: "u", name: "Liu" },
+              lift: { to: "message", key: "text", index: 0 },
+            },
+          ],
+        },
+      },
+    },
+    {
+      step_id: 2,
+      timestamp: "2026-06-16T09:12:09.000Z",
+      source: "agent",
+      message: "Rendered from the portable CADRE transcript.",
+      extra: {
+        cadre: {
+          events: [
+            {
+              seq: 120,
+              ts: "2026-06-16T09:12:09.000Z",
+              kind: "assistant_text",
+              sourceId: "a-1",
+              data: {},
+              lift: { to: "message", key: "text", index: 0 },
+            },
+          ],
+        },
+      },
+    },
+    {
+      step_id: 3,
+      timestamp: "2026-06-16T09:12:11.000Z",
+      source: "system",
+      message: "cadre:acme.deploy",
+      extra: {
+        cadre: {
+          events: [{ seq: 260, ts: "2026-06-16T09:12:11.000Z", kind: "acme.deploy", data: { target: "staging", ok: true } }],
+        },
+      },
+    },
   ],
-  evidence: [],
+  extra: {
+    cadre: {
+      format: "cadre.portable-transcript",
+      version: 2,
+      provider: "claude",
+      revision: 1,
+      producedAt: "2026-06-26T00:00:00.000Z",
+      producer: { name: "cadred scenario", reader: "cadre-adapter/history.read_full" },
+      coverage: { complete: true, sourceBytes: 4096, omittedEvents: 0 },
+      evidence: [],
+    },
+  },
 };
 
 /** Mount an archive fixture behind a fetch that serves its manifest, its chunk and its projection. */

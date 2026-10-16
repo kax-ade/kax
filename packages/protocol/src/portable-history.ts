@@ -21,6 +21,10 @@ import { SessionId, Timestamp } from "./primitives.js";
  *
  * ## Versioning
  *
+ * **This document is version 1, and a daemon no longer writes it.** Version 2 is an ATIF trajectory
+ * carrying the same events and the same envelope facts under `extra.cadre` (`atif.ts`). Readers
+ * read both, because archives sealed before version 2 keep this one.
+ *
  * - `format` names the document; a reader refuses anything else.
  * - `version` is the **major** version of this shape. A reader that sees a larger one than it
  *   knows must not guess: it falls back to a raw reader, or says the archive cannot be displayed.
