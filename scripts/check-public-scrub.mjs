@@ -74,6 +74,8 @@ const RANGE_BOUNDS = [
  */
 const NOT_ADDRESSES = [
   ["services/api/internal/registry/store_test.go", "1.0.0.0", "a four-component version string the registry's semver check must refuse"],
+  ["crates/cadred/src/plugins/packages.rs", "1.0.0.0", "`^1.0.0.0`, a four-component agentProvider range the daemon's grammar must refuse"],
+  ["packages/protocol/src/plugins.test.ts", "1.0.0.0", "`^1.0.0.0`, the same refused range, held in parity with the daemon's list"],
 ];
 
 /** Public addresses fixtures use as stand-ins. `address -> why`. */
