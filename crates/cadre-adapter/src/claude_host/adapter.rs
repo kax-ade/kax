@@ -497,6 +497,9 @@ fn start_frame(
           twice. Absent for every session the daemon gave no such server.
         */
         "daemonToolServer": opts.daemon_tool_server,
+        // Plugin skills (`SpawnOptions::skills_dir`), which the host hands the SDK as a local plugin.
+        // `null` for a session given none.
+        "skillsDir": opts.skills_dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()),
         /*
           The takeover trio, read from the untyped passthrough exactly as `claude_options` read
           them: a resume wins over a pin, and a fork is a resume that says so.
@@ -800,6 +803,17 @@ mod tests {
         opts.daemon_tool_server = Some("cadre".into());
         let gated = start_frame(&opts, "claude", serde_json::Map::new(), None);
         assert_eq!(gated["daemonToolServer"], "cadre");
+    }
+
+    /// Plugin skills reach the host as a directory, and a session given none sends `null`.
+    #[test]
+    fn the_skills_dir_reaches_the_start_frame() {
+        let mut opts = SpawnOptions::new(".");
+        let plain = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(plain["skillsDir"], serde_json::Value::Null);
+        opts.skills_dir = Some(std::path::PathBuf::from("/state/agent-skills/abc"));
+        let given = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(given["skillsDir"], "/state/agent-skills/abc");
     }
 
     /// `cliArgs` reaches the start frame as the SDK's `extraArgs` record.

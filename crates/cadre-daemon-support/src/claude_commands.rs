@@ -111,6 +111,7 @@ fn vendor(name: &str, argument_hint: Option<String>, description: Option<String>
         argument_hint,
         // Never refused by CADRE: it is text, and what the agent does with text is its business.
         refusal: None,
+        plugin: None,
     }
 }
 

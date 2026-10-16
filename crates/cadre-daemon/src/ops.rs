@@ -1753,6 +1753,30 @@ impl SessionManager {
         awakened: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
+            /*
+              **A plugin prompt becomes its text here, before anything else reads it** -- the
+              `user_message` logged below, a queue that holds it, the turn that delivers it. See
+              `crate::plugin_prompts`. Not on the retry an awakening makes: that carries this same,
+              already expanded, command.
+
+              Nor on two kinds of message the expansion would break. One carrying **mentions**: their
+              offsets point into the text as typed, and a moved `@Bob` stops being a mention, which
+              would send a message meant for Bob to the agent instead of holding it. And one for a
+              **terminal** session, where text is typed into the CLI as keystrokes and a template's
+              line breaks would submit it a paragraph at a time.
+            */
+            let mut command = command;
+            if !awakened && command.mentions.is_empty() && !self.has_terminal(&command.session_id) {
+                if let Some(expanded) = self
+                    .inner
+                    .deps
+                    .plugin_prompts
+                    .as_ref()
+                    .and_then(|prompts| prompts.expand(&command.text))
+                {
+                    command.text = expanded;
+                }
+            }
             let session_id = command.session_id.clone();
             let msg_id = command.client_msg_id.clone();
             enum Next {

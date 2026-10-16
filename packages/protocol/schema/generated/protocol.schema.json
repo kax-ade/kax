@@ -6382,6 +6382,51 @@
         "completed"
       ]
     },
+    "PluginAgentName": {
+      "type": "string",
+      "maxLength": 40,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "PluginAgentPrompt": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/PluginAgentName"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "argumentHint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "additionalProperties": true
+    },
+    "PluginAgentSkill": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/PluginAgentName"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": true
+    },
     "PluginAgentTool": {
       "type": "object",
       "properties": {
@@ -7346,6 +7391,20 @@
             "minLength": 1,
             "maxLength": 64
           }
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginAgentSkill"
+          },
+          "maxItems": 16
+        },
+        "prompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginAgentPrompt"
+          },
+          "maxItems": 32
         }
       },
       "required": [
@@ -12593,11 +12652,32 @@
         },
         "refusal": {
           "$ref": "#/$defs/SlashCommandRefusal"
+        },
+        "plugin": {
+          "$ref": "#/$defs/SlashCommandPlugin"
         }
       },
       "required": [
         "name",
         "source"
+      ],
+      "additionalProperties": true
+    },
+    "SlashCommandPlugin": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "name"
       ],
       "additionalProperties": true
     },

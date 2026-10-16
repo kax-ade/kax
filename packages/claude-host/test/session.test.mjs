@@ -215,6 +215,21 @@ describe("the permission bridge", () => {
     expect(frames).toHaveLength(2);
   });
 
+  it("hands plugin skills to the SDK as one local plugin, beside settingSources: []", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(collector().emit, query);
+    await session.start({ executable: "/usr/bin/claude", skillsDir: "/state/agent-skills/abc" });
+    expect(state.options.plugins).toEqual([
+      { type: "local", path: "/state/agent-skills/abc", skipMcpDiscovery: true },
+    ]);
+    expect(state.options.settingSources).toEqual([]);
+
+    // A session given no skills loads no plugin at all.
+    const plain = fakeQuery();
+    await new Session(collector().emit, plain.query).start({ executable: "/usr/bin/claude" });
+    expect(plain.state.options.plugins).toBeUndefined();
+  });
+
   it("emits a request frame and leaves the promise pending", async () => {
     const { frames, ask } = await started();
     let settled;

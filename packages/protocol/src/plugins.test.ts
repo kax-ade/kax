@@ -774,3 +774,39 @@ describe("agent tools on a service", () => {
     }
   });
 });
+
+describe("agent skills and prompts", () => {
+  const manifest = (extra: Record<string, unknown>) =>
+    PluginManifest.safeParse({ id: "acme.p", name: "P", version: "1.0.0", engines: { cadre: ">=0.2.0" }, permissions: [], contributions: [], ...extra });
+
+  it("accepts skills and prompts named by convention, with no path to escape the package by", () => {
+    const parsed = manifest({
+      skills: [{ name: "game-art" }],
+      prompts: [{ name: "sprite", title: "Make a sprite", description: "Generate a sprite.", argumentHint: "<what>" }],
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(validatePluginManifest(parsed.data)).toEqual([]);
+  });
+
+  it("holds a name to lowercase words joined by single dashes, at most 40 characters", () => {
+    expect(manifest({ skills: [{ name: "a".repeat(40) }] }).success).toBe(true);
+    for (const bad of ["Art", "game_art", "-art", "art-", "game--art", "../x", "a/b", "", "a".repeat(41)]) {
+      expect(manifest({ skills: [{ name: bad }] }).success, bad).toBe(false);
+      expect(manifest({ prompts: [{ name: bad, description: "d" }] }).success, bad).toBe(false);
+    }
+  });
+
+  it("refuses a name used twice among skills, and separately among prompts", () => {
+    const parsed = manifest({
+      skills: [{ name: "art" }, { name: "art" }],
+      prompts: [{ name: "art", description: "d" }, { name: "go", description: "d" }, { name: "go", description: "d" }],
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(validatePluginManifest(parsed.data)).toEqual([
+        "skills art: a name is used twice in this package",
+        "prompts go: a name is used twice in this package",
+      ]);
+    }
+  });
+});

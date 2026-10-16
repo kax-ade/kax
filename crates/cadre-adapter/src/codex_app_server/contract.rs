@@ -368,6 +368,22 @@ pub const CONTRACT: &[MethodSpec] = &[
                that the method still exists.",
     },
     MethodSpec {
+        method: "skills/extraRoots/set",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[Claim::writes(
+            At::Params,
+            "extraRoots",
+            Shape::Array,
+            "adapter.rs::init",
+        )],
+        note: "Plugin skills (spec 2026-10-16 \"Plugin skills and prompts\"): the `skills/` of the \
+               directory the daemon wrote, set once before `thread/start` on the session's own \
+               app-server. Recorded on codex-cli 0.162.1 on 2026-10-16: the root appeared in \
+               `skills/list` and the model used its skill unprompted. The answer is not read, and a \
+               refusal is logged and survived -- an older Codex runs the chat without the skills.",
+    },
+    MethodSpec {
         method: "thread/start",
         role: Role::ClientRequest,
         provenance: Provenance::Recorded,

@@ -240,6 +240,8 @@ pub struct HarnessOptions {
     /// The home directory the daemon reads a vendor's on-disk commands from. `None` is a fresh empty
     /// one, so a suite never sees the developer's `~/.claude`.
     pub vendor_home: Option<std::path::PathBuf>,
+    /// Plugin prompts for every session. `None`, as in a daemon with no plugins wired.
+    pub plugin_prompts: Option<Arc<dyn cadre_daemon::PluginPrompts>>,
 }
 
 impl Default for HarnessOptions {
@@ -266,6 +268,7 @@ impl Default for HarnessOptions {
             session_meta_cap: None,
             mirror_title_cap: None,
             vendor_home: None,
+            plugin_prompts: None,
         }
     }
 }
@@ -303,6 +306,7 @@ impl Harness {
         deps.contact_channel = options.contact_channel.clone();
         deps.liveness = options.liveness.clone();
         deps.max_live_mirrors = options.max_live_mirrors;
+        deps.plugin_prompts = options.plugin_prompts.clone();
         deps.session_meta_store = options.session_meta_store.clone();
         deps.mirror_title_store = options.mirror_title_store.clone();
         if let Some(cap) = options.session_meta_cap {

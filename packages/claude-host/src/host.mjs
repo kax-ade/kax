@@ -97,6 +97,8 @@ async function main() {
             extraArgs: params.extraArgs,
             // The MCP server whose calls CADRE's daemon gates itself; see `Session#onPermission`.
             daemonToolServer: params.daemonToolServer,
+            // Plugin skills, a directory the daemon wrote; see `Session#start`.
+            skillsDir: params.skillsDir,
           });
           reply(id, { ok: true, init });
         } catch (err) {
