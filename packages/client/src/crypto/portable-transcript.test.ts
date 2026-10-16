@@ -57,6 +57,27 @@ describe("an ATIF projection", () => {
     expect(read.events).toHaveLength(input.length - 1);
   });
 
+  it("restores a tool input that has an own __proto__ member", () => {
+    // `z.record` rebuilds the object it validates and drops this key, so the arguments must come
+    // back from the document as parsed, not from the validated copy.
+    const text = golden.replace('"command": "cargo build"', '"__proto__": { "key": 1 },\n                "command": "cargo build"');
+    expect(text).not.toBe(golden);
+    const call = readPortableTranscript(text).events.find(
+      (e) => e.kind === "tool_call" && (e.data as { toolCallId?: string }).toolCallId === "t1",
+    );
+    const input = (call?.data as { input: Record<string, unknown> }).input;
+    expect(Object.keys(input)).toEqual(["__proto__", "command"]);
+    expect(Object.getOwnPropertyDescriptor(input, "__proto__")?.value).toEqual({ key: 1 });
+  });
+
+  it("reads a step holding more records than a call's argument list can", () => {
+    const records = Array.from({ length: 150_000 }, (_, i) => ({ seq: i, ts: "2026-10-01T00:00:00.000Z", kind: "assistant_text" }));
+    const text = mutate((doc) => {
+      doc.steps = [{ step_id: 1, source: "agent", message: "", extra: { cadre: { events: records } } }];
+    });
+    expect(readPortableTranscript(text).events).toHaveLength(150_000);
+  });
+
   it("refuses a newer major version rather than guessing", () => {
     const newer = mutate((doc) => {
       doc.extra.cadre.version = 3;

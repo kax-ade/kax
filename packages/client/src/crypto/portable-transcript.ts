@@ -161,7 +161,9 @@ function readAtif(parsed: object): PortableTranscriptRead {
   for (const raw of envelope.data.steps) {
     const step = AtifStep.safeParse(raw);
     if (!step.success) continue;
-    events.push(...stepEvents(step.data));
+    // Appended one at a time: a spread passes every record as an argument, and one step holding
+    // enough of them overflows the stack and loses the whole projection.
+    for (const event of stepEvents(step.data, raw)) events.push(event);
   }
   // The step grouping is ATIF's; the order is `session.history`'s. A stable sort keeps any tie as
   // written.
@@ -177,8 +179,15 @@ function readAtif(parsed: object): PortableTranscriptRead {
   };
 }
 
-/** Every event one step carries: on the step, on its tool calls, and on its observation results. */
-function stepEvents(step: AtifStep): ProjectedEvent[] {
+/**
+ * Every event one step carries: on the step, on its tool calls, and on its observation results.
+ *
+ * `raw` is the step as parsed from JSON, before validation. A tool call's `arguments` are restored
+ * from it rather than from the validated copy, because `z.record` rebuilds the object and drops an
+ * own `__proto__` member, which a tool input can legitimately contain.
+ */
+function stepEvents(step: AtifStep, raw: unknown): ProjectedEvent[] {
+  const rawCalls = (raw as { tool_calls?: unknown }).tool_calls;
   const out: ProjectedEvent[] = [];
   const take = (records: unknown[] | undefined, restore: (data: Record<string, unknown>, record: AtifCadreEvent) => void) => {
     for (const raw of records ?? []) {
@@ -197,12 +206,15 @@ function stepEvents(step: AtifStep): ProjectedEvent[] {
       data[lift.key] = step.reasoning_content;
     }
   });
-  for (const call of step.tool_calls ?? []) {
+  for (const [index, call] of (step.tool_calls ?? []).entries()) {
+    const rawArguments = Array.isArray(rawCalls)
+      ? (rawCalls[index] as { arguments?: unknown } | undefined)?.arguments
+      : undefined;
     take(call.extra?.cadre?.events, (data, record) => {
       if (record.lift?.to !== "tool_call") return;
       data.toolCallId = call.tool_call_id;
       data.name = call.function_name;
-      if (record.lift.key === "input") data.input = call.arguments;
+      if (record.lift.key === "input") data.input = rawArguments ?? call.arguments;
     });
   }
   for (const result of step.observation?.results ?? []) {

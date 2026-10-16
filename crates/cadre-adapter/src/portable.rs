@@ -134,10 +134,15 @@ fn assemble(
         }
         let document = document(events[from..].to_vec(), provider, source_bytes, from, req);
         let measured = serde_json::to_vec(&document).map_or(usize::MAX, |bytes| bytes.len());
-        // `from == 0` ends the loop whatever the measurement says: nothing is left to give up, and a
-        // document whose envelope alone exceeds the ceiling is the one case this cannot satisfy.
-        // `finalize` does not care — the raw transcript is the archive either way.
-        if measured <= max || from == 0 {
+        // Keeping **no** event ends the loop whatever the measurement says: nothing is left to give
+        // up, and a document whose envelope alone exceeds the ceiling is the one case this cannot
+        // satisfy. `finalize` does not care — the raw transcript is the archive either way.
+        //
+        // That is `from == events.len()`, not `from == 0`. `from == 0` is the opposite — every event
+        // kept — and an earlier version stopped there, returning an oversized document whenever the
+        // events-only estimate fitted but the whole document did not. ATIF made that common: each
+        // event becomes a step, and a step costs more than the event's own bytes.
+        if measured <= max || from == events.len() {
             return document;
         }
         budget -= (budget / 8).max(1);
@@ -583,6 +588,31 @@ mod tests {
             3990,
             "the newest event is kept"
         );
+    }
+
+    /// **The bound holds when the events fit and the steps around them do not.** Sixty data-less
+    /// status events weigh about half the bound as events, but each becomes a system step, and the
+    /// whole document is well over it. Keeping every event must not end the loop.
+    #[test]
+    fn step_overhead_is_inside_the_size_bound() {
+        let events: Vec<PortableTranscriptEvent> = (0..60)
+            .map(|i| PortableTranscriptEvent {
+                seq: i,
+                ts: "2026-10-01T00:00:00.000Z".to_owned(),
+                event: PortableTranscriptEventEvent {
+                    kind: "status".to_owned(),
+                    data: None,
+                },
+                source_id: None,
+            })
+            .collect();
+        let mut small = req(1);
+        small.max_bytes = Some(8 * 1024);
+        let doc = assemble(events, "claude", 1, &small);
+        let measured = serde_json::to_vec(&doc).expect("json").len();
+        assert!(measured <= 8 * 1024, "measured {measured} bytes");
+        assert!(!doc.extra.cadre.coverage.complete);
+        assert_eq!(super::tests::events(&doc).last().expect("newest").seq, 59);
     }
 
     /// A probe over real transcripts, run by hand: every file named in `CADRE_ATIF_PROBE`
