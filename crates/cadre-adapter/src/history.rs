@@ -291,10 +291,10 @@ pub fn read_window(
 
 /// One line of a transcript and where it sits in the file.
 #[derive(Clone, Debug)]
-struct WindowLine {
+pub(crate) struct WindowLine {
     /// Absolute byte offset of this line's first byte.
-    offset: u64,
-    text: String,
+    pub(crate) offset: u64,
+    pub(crate) text: String,
 }
 
 /// `buf` split on newlines, each piece carrying its absolute offset.
@@ -694,6 +694,37 @@ pub struct FullTranscript {
 /// [`HistoryError`] as [`read_window`], and [`HistoryError::Unreadable`] past
 /// [`FULL_READ_MAX_BYTES`].
 pub fn read_full(path: &Path, vendor: Vendor) -> Result<FullTranscript, HistoryError> {
+    read_full_lines(path, vendor).map(|(full, _)| full)
+}
+
+/// [`read_full`], and the images and files the transcript carries that its events do not.
+///
+/// The normalizers drop a pasted image, replace a tool's image output with a marker, and forward a
+/// generated image's path rather than its bytes — all correctly, for a live transcript. The
+/// portable transcript is the one reader that wants the bytes, so it collects them here from the
+/// same lines, in the same read, keyed to the records the events came from. See [`crate::media`].
+///
+/// # Errors
+///
+/// As [`read_full`].
+pub fn read_full_with_media(
+    path: &Path,
+    vendor: Vendor,
+) -> Result<(FullTranscript, Vec<crate::media::RecordMedia>), HistoryError> {
+    let (full, lines) = read_full_lines(path, vendor)?;
+    let base = path.parent();
+    let media = match vendor {
+        Vendor::Claude => crate::media::claude(&lines),
+        Vendor::Codex => crate::media::codex(&lines, base),
+        Vendor::Gemini => Vec::new(),
+    };
+    Ok((full, media))
+}
+
+fn read_full_lines(
+    path: &Path,
+    vendor: Vendor,
+) -> Result<(FullTranscript, Vec<WindowLine>), HistoryError> {
     if vendor == Vendor::Gemini {
         return Err(HistoryError::UnsupportedVendor(vendor));
     }
@@ -753,7 +784,7 @@ pub fn read_full(path: &Path, vendor: Vendor) -> Result<FullTranscript, HistoryE
             .collect(),
         Vendor::Gemini => Vec::new(),
     };
-    Ok(FullTranscript { entries, thread_id })
+    Ok((FullTranscript { entries, thread_id }, lines))
 }
 
 /// A normalized event as it goes on the wire.

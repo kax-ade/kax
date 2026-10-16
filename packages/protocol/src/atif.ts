@@ -82,6 +82,38 @@ export const AtifLift = z.object({
 });
 export type AtifLift = z.infer<typeof AtifLift>;
 
+/**
+ * One image or file an event carries, by reference into the bundle ({@link AtifCadreAsset}).
+ *
+ * `asset` names the bytes' address whenever they were seen; they are in `extra.cadre.assets` under
+ * it unless `missing` says why not (`over-budget`, for one). An attachment whose bytes did not make
+ * it is still listed, so a reader can say *an image was here* instead of presenting the turn as if
+ * nothing had been pasted.
+ */
+export const AtifCadreAttachment = z.object({
+  mediaType: z.string().min(1),
+  /** A name to show: a document's title, a file's base name. Images usually have none. */
+  name: z.string().optional(),
+  /** Decoded size in bytes, when the bytes were seen at all. */
+  size: z.number().int().nonnegative().optional(),
+  /** The bundle address: lowercase hex SHA-256 of the bytes. */
+  asset: z.string().min(1).optional(),
+  /**
+   * Why the bytes are not in the bundle: `too-large`, `over-budget`, `unreadable`, `remote`,
+   * `malformed`. Open: a newer producer may name a reason this build has not heard of.
+   */
+  missing: z.string().min(1).optional(),
+  /**
+   * **In band**: the bytes were inside the event itself — a Claude tool result stringifies its image
+   * blocks into `output` — and were moved to the bundle by replacing each quoted base64 string with
+   * the quoted token `cadre-asset:sha256:<asset>`. A reader swaps the token back, so the event comes
+   * out exactly as `session.history` serves it. When the asset is missing, the token becomes the
+   * empty string, which no image renderer draws.
+   */
+  inband: z.boolean().optional(),
+});
+export type AtifCadreAttachment = z.infer<typeof AtifCadreAttachment>;
+
 /** One CADRE event, minus whatever its {@link AtifLift} moved into an ATIF field. */
 export const AtifCadreEvent = z.object({
   /** The `session.history` seq, as in version 1. Events are ordered by it, not by step. */
@@ -93,8 +125,31 @@ export const AtifCadreEvent = z.object({
   sourceId: z.string().optional(),
   data: z.unknown(),
   lift: AtifLift.optional(),
+  /** The images and files this event carries. A reader adds the out-of-band ones to `data.attachments`. */
+  attachments: z.array(AtifCadreAttachment).optional(),
+  /**
+   * The event is not in `session.history`: the bundle made it to carry media no event did — a
+   * user record that was nothing but a pasted image. Always a `user_message` with empty text.
+   */
+  synthetic: z.boolean().optional(),
 });
 export type AtifCadreEvent = z.infer<typeof AtifCadreEvent>;
+
+/**
+ * One blob in the bundle, under its SHA-256 in `extra.cadre.assets`.
+ *
+ * The bundle is the sealed projection itself, so an asset is end-to-end encrypted exactly as the
+ * history around it is, and the relay sees neither the bytes nor their hash. An ATIF image content
+ * part names it as `images/<sha256>.<ext>`; exporting the bundle writes it to that path, which is
+ * what makes the path resolve for an ATIF consumer.
+ */
+export const AtifCadreAsset = z.object({
+  mediaType: z.string().min(1),
+  size: z.number().int().nonnegative(),
+  /** Standard base64 of the bytes. */
+  data: z.string(),
+});
+export type AtifCadreAsset = z.infer<typeof AtifCadreAsset>;
 
 /** `extra.cadre` on a step, tool call or observation result. */
 export const AtifCadreEvents = z.object({
@@ -115,6 +170,8 @@ export const AtifCadreRoot = z.object({
   }),
   coverage: PortableTranscriptCoverage,
   evidence: z.array(PortableExecutionEvidence),
+  /** The bundle's blobs, by SHA-256. Absent when the history carries no media. */
+  assets: z.record(AtifCadreAsset).optional(),
 });
 export type AtifCadreRoot = z.infer<typeof AtifCadreRoot>;
 

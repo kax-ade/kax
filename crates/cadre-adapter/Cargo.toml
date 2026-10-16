@@ -76,6 +76,11 @@ regex = "1"
 # `CommandBuilder` environment block, and the resize ioctl. Nothing else in the ecosystem covers
 # Windows ConPTY and Unix in one API.
 portable-pty = "0.9"
+# The portable transcript's media (`media.rs`): images and attached files arrive base64-encoded in
+# the vendor transcript, and are addressed in the archive bundle by their SHA-256. Both are already
+# in the workspace graph through `cadre-archive` and `cadre-crypto`.
+base64 = { workspace = true }
+sha2 = { workspace = true }
 
 [dev-dependencies]
 # `start_paused = true` for the deadline tests: `SessionApprovals` refuses after 600 s, and a test

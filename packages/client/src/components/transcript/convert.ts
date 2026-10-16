@@ -431,6 +431,48 @@ export type CadreSentPayload = { fullText: string; injected: { kind: string; cha
  */
 export type CadreMentions = MentionRef[];
 
+/**
+ * An image or file a turn or a tool result carried that its event did not: what an archive's
+ * portable transcript adds (`crypto/portable-transcript.ts`, `PortableAttachment`) — a pasted
+ * image, a tool's screenshot, a generated picture. Exactly one of `base64` and `missing` is set:
+ * the bytes, or why the archive does not hold them.
+ *
+ * A named shape like the rest of this file's, read through {@link attachmentsOf}, so a malformed
+ * entry is dropped here rather than reaching a renderer.
+ */
+export type CadreAttachment = {
+  /** The bytes' SHA-256 when the archive saw them: stable, so it is what a renderer keys on. */
+  readonly id?: string;
+  readonly mediaType: string;
+  readonly name?: string;
+  readonly size?: number;
+  readonly base64?: string;
+  readonly missing?: string;
+};
+
+/** `data.attachments`, keeping only well-formed entries; `undefined` when none are. */
+export function attachmentsOf(d: Record<string, unknown>): readonly CadreAttachment[] | undefined {
+  const raw = d["attachments"];
+  if (!Array.isArray(raw)) return undefined;
+  const out: CadreAttachment[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const a = entry as Record<string, unknown>;
+    if (typeof a["mediaType"] !== "string" || a["mediaType"].length === 0) continue;
+    const base64 = typeof a["base64"] === "string" ? a["base64"] : undefined;
+    const missing = typeof a["missing"] === "string" && a["missing"].length > 0 ? a["missing"].slice(0, 32) : undefined;
+    if ((base64 === undefined) === (missing === undefined)) continue;
+    out.push({
+      ...(typeof a["id"] === "string" && /^[0-9a-f]{64}$/.test(a["id"]) ? { id: a["id"] } : {}),
+      mediaType: a["mediaType"].slice(0, 100),
+      ...(typeof a["name"] === "string" && a["name"].length > 0 ? { name: a["name"].slice(0, 200) } : {}),
+      ...(typeof a["size"] === "number" && Number.isFinite(a["size"]) && a["size"] >= 0 ? { size: a["size"] } : {}),
+      ...(base64 === undefined ? { missing: missing as string } : { base64 }),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /** `toolName` for a tool result whose `tool_call` never arrived - the name is genuinely unknown. */
 export const UNKNOWN_TOOL_NAME = "unknown";
 
@@ -444,7 +486,9 @@ type ToolCallPartDraft = {
   argsText: string;
   result?: unknown;
   isError?: boolean;
-  providerMetadata?: { readonly [provider: string]: { readonly [key: string]: boolean | number | readonly CodexCommand[] } };
+  providerMetadata?: {
+    readonly [provider: string]: { readonly [key: string]: boolean | number | readonly CodexCommand[] | readonly CadreAttachment[] };
+  };
 };
 
 /**
@@ -456,8 +500,13 @@ type ToolCallPartDraft = {
  * negative — a result inserted ahead of its call — is not a duration and is dropped.
  */
 function stampOutcome(part: ToolCallPartDraft, d: Record<string, unknown>, callTs: string | undefined, resultTs: string): void {
-  const meta: Record<string, boolean | number | readonly CodexCommand[]> = { ...(part.providerMetadata?.["cadre"] ?? {}) };
+  const meta: Record<string, boolean | number | readonly CodexCommand[] | readonly CadreAttachment[]> = {
+    ...(part.providerMetadata?.["cadre"] ?? {}),
+  };
   if (typeof d["exitCode"] === "number" && Number.isInteger(d["exitCode"])) meta["exitCode"] = d["exitCode"];
+  // A screenshot or generated picture an archive carried beside the result; `turnImages` draws it.
+  const attachments = attachmentsOf(d);
+  if (attachments !== undefined) meta["attachments"] = attachments;
   const wire = d["durationMs"];
   if (typeof wire === "number" && Number.isFinite(wire) && wire >= 0) meta["durationMs"] = wire;
   // The stamp gap is kept apart from the vendor's own figure: it is an estimate (it includes delivery),
@@ -1522,6 +1571,9 @@ export function eventsToMessages(
         if (Array.isArray(d.mentions) && d.mentions.length > 0) {
           custom["mentions"] = d.mentions as CadreMentions;
         }
+        // What the person pasted or attached, when an archive carried it (live turns have none).
+        const attachments = attachmentsOf(d);
+        if (attachments !== undefined) custom["attachments"] = attachments;
         /*
           **Who composed this turn, when nobody typed it.**
 

@@ -80,6 +80,7 @@ pub mod commands;
 pub mod contract;
 pub mod history;
 pub mod jsonrpc;
+pub mod media;
 pub mod mirror;
 pub mod models;
 pub mod path_search;
