@@ -1,8 +1,12 @@
 //! The portable CADRE transcript: a session's reconstructed history as a provider-independent
 //! document, sealed into its archive beside the vendor's own transcript.
 //!
-//! The schema is `packages/protocol/src/portable-history.ts` (generated here as
-//! [`PortableTranscript`]); this module is the one producer. It deliberately adds **no** reader of
+//! Since version 2 the document is an **ATIF trajectory** (`packages/protocol/src/atif.ts`,
+//! generated here as [`AtifTrajectory`]): [`crate::atif`] maps the events onto steps, and this
+//! module reads the events and bounds the result. Version 1 (`packages/protocol/src/portable-history.ts`)
+//! is what archives sealed before it carry; the reader still reads it, and nothing writes it.
+//!
+//! This module is the one producer. It deliberately adds **no** reader of
 //! its own: the events are [`read_full`]'s — the same normalizers, the same Claude DAG/rewind
 //! reconstruction and the same `seq` a `session.history` page carries — so a browser rendering the
 //! projection shows what a live client paging that session would have shown, and the
@@ -20,16 +24,17 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use cadre_protocol::generated::{
-    PortableExecutionEvidence, PortableTranscript, PortableTranscriptCoverage,
-    PortableTranscriptEvent, PortableTranscriptEventEvent, PortableTranscriptProducer,
-    SessionHistoryEvent, Vendor,
+    AtifCadreRoot, AtifCadreRootProducer, AtifTrajectory, PortableExecutionEvidence,
+    PortableTranscript, PortableTranscriptCoverage, PortableTranscriptEvent,
+    PortableTranscriptEventEvent, SessionHistoryEvent, Vendor,
 };
 use serde_json::Value;
 
 use crate::history::{read_full, HistoryError};
 
-/// The major version this build writes. Mirrors `PORTABLE_TRANSCRIPT_VERSION`.
-pub const PORTABLE_TRANSCRIPT_VERSION: i64 = 1;
+/// The major version this build writes: 2, the ATIF trajectory. Mirrors
+/// `PORTABLE_TRANSCRIPT_ATIF_VERSION`.
+pub const PORTABLE_TRANSCRIPT_VERSION: i64 = 2;
 
 /// Serialized size a projection is held under: 24 MiB, below the browser reader's 32 MB plaintext
 /// ceiling (`MAX_ARCHIVE_PLAINTEXT_BYTES` in `packages/client/src/crypto/archive-reader.ts`), so a
@@ -63,7 +68,7 @@ pub fn build_portable_transcript(
     path: &Path,
     vendor: Vendor,
     req: &PortableRequest<'_>,
-) -> Result<PortableTranscript, HistoryError> {
+) -> Result<AtifTrajectory, HistoryError> {
     let source_bytes = std::fs::metadata(path)
         .map_err(|_| HistoryError::Unreadable)?
         .len();
@@ -104,7 +109,7 @@ fn assemble(
     provider: &str,
     source_bytes: i64,
     req: &PortableRequest<'_>,
-) -> PortableTranscript {
+) -> AtifTrajectory {
     let max = req.max_bytes.unwrap_or(PORTABLE_MAX_BYTES);
     let weights: Vec<usize> = events
         .iter()
@@ -153,16 +158,15 @@ fn document(
     source_bytes: i64,
     omitted: usize,
     req: &PortableRequest<'_>,
-) -> PortableTranscript {
+) -> AtifTrajectory {
     let evidence = execution_evidence(&events);
-    PortableTranscript {
+    let root = AtifCadreRoot {
         format: PortableTranscript::FORMAT.to_owned(),
         version: PORTABLE_TRANSCRIPT_VERSION,
         provider: provider.to_owned(),
         revision: req.revision,
-        session_id: req.session_id.to_owned(),
         produced_at: req.produced_at.clone(),
-        producer: PortableTranscriptProducer {
+        producer: AtifCadreRootProducer {
             name: req.producer.to_owned(),
             reader: READER.to_owned(),
         },
@@ -171,9 +175,9 @@ fn document(
             source_bytes,
             omitted_events: i64::try_from(omitted).unwrap_or(i64::MAX),
         },
-        events,
         evidence,
-    }
+    };
+    crate::atif::trajectory(events, root, req.session_id)
 }
 
 fn portable_event(
@@ -298,6 +302,7 @@ fn succeeded(data: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadre_protocol::generated::AtifStepSource;
     use serde_json::json;
     use std::io::Write as _;
 
@@ -320,8 +325,13 @@ mod tests {
         path
     }
 
-    fn texts(doc: &PortableTranscript, kind: &str) -> Vec<String> {
-        doc.events
+    /// The events a reader recovers from the trajectory.
+    fn events(doc: &AtifTrajectory) -> Vec<PortableTranscriptEvent> {
+        crate::atif::recover(doc)
+    }
+
+    fn texts(events: &[PortableTranscriptEvent], kind: &str) -> Vec<String> {
+        events
             .iter()
             .filter(|e| e.event.kind == kind)
             .filter_map(|e| {
@@ -364,31 +374,61 @@ mod tests {
             ],
         );
         let doc = build_portable_transcript(&path, Vendor::Claude, &req(1)).expect("a projection");
-        assert_eq!(doc.format, "cadre.portable-transcript");
-        assert_eq!(doc.version, 1);
-        assert_eq!(doc.provider, "claude");
-        assert_eq!(doc.revision, 1);
-        assert_eq!(texts(&doc, "user_message"), vec!["second try"]);
-        assert!(doc.coverage.complete);
-        assert_eq!(doc.coverage.omitted_events, 0);
+        assert_eq!(doc.schema_version, "ATIF-v1.7");
+        assert_eq!(doc.session_id.as_deref(), Some("s-1"));
+        assert_eq!(doc.agent.name, "claude-code");
+        let root = &doc.extra.cadre;
+        assert_eq!(root.format, "cadre.portable-transcript");
+        assert_eq!(root.version, 2);
+        assert_eq!(root.provider, "claude");
+        assert_eq!(root.revision, 1);
+        let recovered = events(&doc);
+        assert_eq!(texts(&recovered, "user_message"), vec!["second try"]);
+        assert!(root.coverage.complete);
+        assert_eq!(root.coverage.omitted_events, 0);
+        assert_eq!(
+            doc.notes, None,
+            "a complete projection has nothing to explain"
+        );
         // Stable source identity rides along: the Claude record uuid.
-        let user = doc
-            .events
+        let user = recovered
             .iter()
             .find(|e| e.event.kind == "user_message")
             .expect("the sent prompt");
         assert_eq!(user.source_id.as_deref(), Some("sent"));
         // The tool call and its result are one execution, with a verdict.
-        assert_eq!(doc.evidence.len(), 1, "{:?}", doc.evidence);
-        let execution = &doc.evidence[0];
+        assert_eq!(root.evidence.len(), 1, "{:?}", root.evidence);
+        let execution = &root.evidence[0];
         assert_eq!(execution.execution_id, "t1");
         assert_eq!(execution.source, "tool");
         assert!(execution.call_seq.is_some() && execution.result_seq.is_some());
         assert_eq!(execution.succeeded, Some(true));
-        // Its `seq`s are `session.history`'s: the same numbers a live page carries.
+        // In ATIF terms: the prompt is a user step, and the call and its result one agent step.
+        assert_eq!(
+            doc.steps.iter().map(|s| s.source).collect::<Vec<_>>(),
+            vec![AtifStepSource::User, AtifStepSource::Agent]
+        );
+        assert_eq!(doc.steps[0].message, Some(json!("second try")));
+        let call = &doc.steps[1].tool_calls.as_ref().expect("calls")[0];
+        assert_eq!(call.tool_call_id, "t1");
+        assert_eq!(call.function_name, "Bash");
+        assert_eq!(call.arguments["command"], json!("git commit -m x"));
+        let result = &doc.steps[1]
+            .observation
+            .as_ref()
+            .expect("observation")
+            .results[0];
+        assert_eq!(result.source_call_id.as_deref(), Some("t1"));
+        assert_eq!(result.content, Some(json!("[main abc1234] x")));
+        // And losslessly: the events a reader recovers are exactly `session.history`'s, `seq`s and
+        // all — the same numbers a live page carries.
         let full = read_full(&path, Vendor::Claude).expect("full");
-        let seqs: Vec<i64> = full.entries.iter().map(|e| e.event.seq).collect();
-        assert_eq!(doc.events.iter().map(|e| e.seq).collect::<Vec<_>>(), seqs);
+        let expected: Vec<PortableTranscriptEvent> = full
+            .entries
+            .into_iter()
+            .map(|entry| portable_event(entry.event, entry.record_id.or(entry.turn_id)))
+            .collect();
+        assert_eq!(recovered, expected);
     }
 
     /// A Codex native command completion survives as the tool call and result it is drawn as, **and**
@@ -420,10 +460,12 @@ mod tests {
             ],
         );
         let doc = build_portable_transcript(&path, Vendor::Codex, &req(3)).expect("a projection");
-        assert_eq!(doc.provider, "codex");
-        assert_eq!(doc.revision, 3);
-        let results: Vec<&PortableTranscriptEvent> = doc
-            .events
+        let root = &doc.extra.cadre;
+        assert_eq!(root.provider, "codex");
+        assert_eq!(doc.agent.name, "codex");
+        assert_eq!(root.revision, 3);
+        let recovered = events(&doc);
+        let results: Vec<&PortableTranscriptEvent> = recovered
             .iter()
             .filter(|e| e.event.kind == "tool_result")
             .collect();
@@ -432,7 +474,7 @@ mod tests {
             results[0].event.data.as_ref().expect("data")["output"],
             json!("[main abc1234] x\n")
         );
-        let verdicts: Vec<(&str, &str, Option<bool>)> = doc
+        let verdicts: Vec<(&str, &str, Option<bool>)> = root
             .evidence
             .iter()
             .map(|e| (e.execution_id.as_str(), e.source.as_str(), e.succeeded))
@@ -464,17 +506,24 @@ mod tests {
         let mut small = req(1);
         small.max_bytes = Some(8 * 1024);
         let doc = assemble(events, "claude", 123, &small);
-        assert!(!doc.coverage.complete);
-        assert!(doc.coverage.omitted_events > 0);
+        let coverage = &doc.extra.cadre.coverage;
+        let recovered = super::tests::events(&doc);
+        assert!(!coverage.complete);
+        assert!(coverage.omitted_events > 0);
         assert_eq!(
-            doc.coverage.omitted_events + i64::try_from(doc.events.len()).expect("len"),
+            coverage.omitted_events + i64::try_from(recovered.len()).expect("len"),
             100
         );
         assert_eq!(
-            doc.events.last().expect("newest").seq,
+            recovered.last().expect("newest").seq,
             9900,
             "the newest event is kept"
         );
+        // An ATIF-only reader is told too, in the one member it has for it.
+        assert!(doc
+            .notes
+            .as_deref()
+            .is_some_and(|notes| notes.contains(&coverage.omitted_events.to_string())));
         assert!(serde_json::to_vec(&doc).expect("json").len() <= 8 * 1024);
     }
 
@@ -510,25 +559,64 @@ mod tests {
         let mut small = req(1);
         small.max_bytes = Some(32 * 1024);
         let doc = assemble(events, "claude", 999, &small);
+        let root = &doc.extra.cadre;
+        let recovered = super::tests::events(&doc);
 
         let measured = serde_json::to_vec(&doc).expect("json").len();
         assert!(
             measured <= 32 * 1024,
             "the document measured {measured} bytes against a 32 KiB bound, with {} events and \
              {} evidence records",
-            doc.events.len(),
-            doc.evidence.len()
+            recovered.len(),
+            root.evidence.len()
         );
-        assert!(!doc.coverage.complete, "a bounded document dropped history");
         assert!(
-            !doc.evidence.is_empty(),
+            !root.coverage.complete,
+            "a bounded document dropped history"
+        );
+        assert!(
+            !root.evidence.is_empty(),
             "the case is vacuous unless evidence was actually produced"
         );
         assert_eq!(
-            doc.events.last().expect("newest").seq,
+            recovered.last().expect("newest").seq,
             3990,
             "the newest event is kept"
         );
+    }
+
+    /// A probe over real transcripts, run by hand: every file named in `CADRE_ATIF_PROBE`
+    /// (`vendor:path`, comma-separated) must round-trip exactly, and its trajectory is written to
+    /// `CADRE_ATIF_PROBE_OUT` (a directory) for Harbor's validator to check.
+    #[test]
+    #[ignore = "reads real transcripts named in CADRE_ATIF_PROBE"]
+    fn real_transcripts_round_trip() {
+        let probe = std::env::var("CADRE_ATIF_PROBE").expect("CADRE_ATIF_PROBE");
+        let out = std::env::var("CADRE_ATIF_PROBE_OUT").expect("CADRE_ATIF_PROBE_OUT");
+        for (index, item) in probe.split(',').enumerate() {
+            let (vendor, path) = item.split_once(':').expect("vendor:path");
+            let vendor = match vendor {
+                "claude" => Vendor::Claude,
+                "codex" => Vendor::Codex,
+                other => panic!("vendor {other}"),
+            };
+            let path = Path::new(path);
+            let doc = build_portable_transcript(path, vendor, &req(1)).expect("a projection");
+            let expected: Vec<PortableTranscriptEvent> = read_full(path, vendor)
+                .expect("full")
+                .entries
+                .into_iter()
+                .map(|entry| portable_event(entry.event, entry.record_id.or(entry.turn_id)))
+                .collect();
+            if doc.extra.cadre.coverage.complete {
+                assert_eq!(events(&doc), expected, "{}", path.display());
+            }
+            std::fs::write(
+                Path::new(&out).join(format!("{index}.json")),
+                serde_json::to_vec(&doc).expect("json"),
+            )
+            .expect("write");
+        }
     }
 
     /// Gemini has no transcript reader in this crate, so it gets no projection rather than one
