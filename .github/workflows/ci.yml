@@ -185,6 +185,46 @@ jobs:
             exit 1
           fi
 
+  atif-harbor:
+    name: ATIF (Harbor's validator accepts what we write)
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 10
+    steps:
+      # Undo a sparse checkout left in this runner's working copy: see the first job in this file.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      # Harbor's models are the reference implementation of the format the portable transcript is
+      # written in, so they are the only check that can catch the producer and this repository's own
+      # reader sharing a misreading. Pinned: it is pre-1.0 and its models change with the RFC.
+      #
+      # **Into a venv under `$RUNNER_TEMP`, never a bare `pip install`.** The reasoning is
+      # `agent-context`'s, and applies here for the same reason: this fleet's interpreters are a
+      # tool cache shared with every later job on the machine and with every other repository it
+      # serves. See that job for the measured failure that made `--clear`/`ensurepip`/`python -m pip`
+      # the shape. Nothing here needs to be on `PATH` afterwards, so the venv is invoked directly.
+      - name: Install Harbor
+        run: |
+          python -m venv --clear "$RUNNER_TEMP/harbor-venv"
+          "$RUNNER_TEMP/harbor-venv/bin/python" -m ensurepip --upgrade --default-pip || echo "::warning::ensurepip unavailable; relying on the venv's own pip"
+          "$RUNNER_TEMP/harbor-venv/bin/python" -m pip install --disable-pip-version-check harbor==0.24.0
+
+      # Every golden the Rust producer writes, validated whole. Image paths are deliberately not
+      # checked: the goldens carry their blobs in `extra.cadre.assets`, as the sealed archive does,
+      # and the `images/` a consumer reads exist only in an export. `atif-bundle.test.ts` asserts
+      # that every path a part names is a file the export writes, which is the same property.
+      - name: Validate the golden trajectories
+        env:
+          CADRE_ATIF_PYTHON: ${{ runner.temp }}/harbor-venv/bin/python
+        run: node scripts/check-atif-harbor.mjs
+
   node:
     name: node (build, typecheck, test)
     runs-on: [self-hosted, Linux, X64, build]

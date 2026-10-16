@@ -816,6 +816,24 @@
           "additionalProperties": {
             "$ref": "#/$defs/AtifCadreAsset"
           }
+        },
+        "subagents": {
+          "type": "object",
+          "properties": {
+            "embedded": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "omitted": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "embedded",
+            "omitted"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -828,6 +846,28 @@
         "coverage",
         "evidence"
       ],
+      "additionalProperties": false
+    },
+    "AtifFinalMetrics": {
+      "type": "object",
+      "properties": {
+        "total_prompt_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_completion_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_cached_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_steps": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
       "additionalProperties": false
     },
     "AtifLift": {
@@ -859,6 +899,38 @@
         "observation"
       ]
     },
+    "AtifMetrics": {
+      "type": "object",
+      "properties": {
+        "prompt_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completion_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cached_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "extra": {
+          "type": "object",
+          "properties": {
+            "cache_creation_input_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reasoning_output_tokens": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "AtifObservationResult": {
       "type": "object",
       "properties": {
@@ -866,6 +938,12 @@
           "type": "string"
         },
         "content": {},
+        "subagent_trajectory_ref": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AtifSubagentTrajectoryRef"
+          }
+        },
         "extra": {
           "type": "object",
           "properties": {
@@ -922,6 +1000,13 @@
           ],
           "additionalProperties": false
         },
+        "metrics": {
+          "$ref": "#/$defs/AtifMetrics"
+        },
+        "llm_call_count": {
+          "type": "integer",
+          "minimum": 0
+        },
         "extra": {
           "type": "object",
           "properties": {
@@ -961,6 +1046,22 @@
         "user",
         "agent"
       ]
+    },
+    "AtifSubagentTrajectoryRef": {
+      "type": "object",
+      "properties": {
+        "trajectory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "trajectory_id"
+      ],
+      "additionalProperties": false
     },
     "AtifToolCall": {
       "type": "object",
@@ -1017,6 +1118,13 @@
         },
         "notes": {
           "type": "string"
+        },
+        "final_metrics": {
+          "$ref": "#/$defs/AtifFinalMetrics"
+        },
+        "subagent_trajectories": {
+          "type": "array",
+          "items": {}
         },
         "extra": {
           "type": "object",

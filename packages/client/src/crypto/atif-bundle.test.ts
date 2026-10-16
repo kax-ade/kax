@@ -44,6 +44,23 @@ describe("the ATIF bundle export", () => {
     }
   });
 
+  it("writes one file per path when a subagent stores the same bytes under another type", () => {
+    // The same bytes, an opaque file in the parent and a PNG in its subagent: two paths, both
+    // written, and each trajectory's `assetFiles` naming its own.
+    const sha = "a".repeat(64);
+    const asset = (mediaType: string) => ({ [sha]: { mediaType, data: "iVBORw0KGgo=", size: 8 } });
+    const doc = {
+      extra: { cadre: { assets: asset("application/octet-stream") } },
+      subagent_trajectories: [{ extra: { cadre: { assets: asset("image/png") } } }],
+    };
+    const out = atifBundleEntries(JSON.stringify(doc));
+    const paths = out.map((entry) => entry.path).sort();
+    expect(paths).toEqual([`files/${sha}.bin`, `images/${sha}.png`, "trajectory.json"]);
+    const written = JSON.parse(new TextDecoder().decode(out[0]!.bytes));
+    expect(written.extra.cadre.assetFiles).toEqual({ [sha]: `files/${sha}.bin` });
+    expect(written.subagent_trajectories[0].extra.cadre.assetFiles).toEqual({ [sha]: `images/${sha}.png` });
+  });
+
   it("is a zip whose stored entries carry the right checksums", () => {
     const zip = atifBundleZip(golden);
     const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);

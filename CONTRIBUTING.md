@@ -239,6 +239,7 @@ minimal subset. Skip only the e2e run when your change cannot reach the GUI.
 | Go alone | `cd services/api && go test ./...` |
 | Playwright e2e (the slow one) | `pnpm --filter @cadre/client test:e2e` |
 | Repo checks: links, scrub, notices | `pnpm test:scripts && pnpm check:doc-links && pnpm check:public-scrub` |
+| ATIF goldens against Harbor's validator (needs `pip install harbor==0.24.0`; set `CADRE_ATIF_PYTHON` to that Python) | `pnpm check:atif-harbor` |
 | Lint, TypeScript (ESLint) | `pnpm lint` |
 | Lint, Go (`gofmt` + `staticcheck`) | `pnpm lint:go` |
 | Lint, Rust (`rustfmt` + `clippy -D warnings`) | `pnpm lint:rust` |
