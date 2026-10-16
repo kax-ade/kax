@@ -630,6 +630,8 @@ pub struct AtifCadreRoot {
     pub producer: AtifCadreRootProducer,
     pub provider: String,
     pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub subagents: Option<AtifCadreRootSubagents>,
     pub version: i64,
 }
 
@@ -645,6 +647,30 @@ impl AtifCadreRoot {
 pub struct AtifCadreRootProducer {
     pub name: String,
     pub reader: String,
+}
+
+/// `AtifCadreRoot.subagents`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreRootSubagents {
+    pub embedded: i64,
+    pub omitted: i64,
+}
+
+/// `#/$defs/AtifFinalMetrics`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifFinalMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub total_cached_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub total_completion_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub total_prompt_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub total_steps: Option<i64>,
 }
 
 /// `#/$defs/AtifLift`
@@ -672,6 +698,32 @@ pub enum AtifLiftTarget {
     Observation,
 }
 
+/// `#/$defs/AtifMetrics`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cached_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub completion_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub extra: Option<AtifMetricsExtra>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub prompt_tokens: Option<i64>,
+}
+
+/// `AtifMetrics.extra`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifMetricsExtra {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cache_creation_input_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reasoning_output_tokens: Option<i64>,
+}
+
 /// `#/$defs/AtifObservationResult`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -683,6 +735,8 @@ pub struct AtifObservationResult {
     pub extra: Option<AtifObservationResultExtra>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub source_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub subagent_trajectory_ref: Option<Vec<AtifSubagentTrajectoryRef>>,
 }
 
 /// `AtifObservationResult.extra`
@@ -702,7 +756,11 @@ pub struct AtifStep {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub extra: Option<AtifStepExtra>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub llm_call_count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub message: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub metrics: Option<AtifMetrics>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -758,6 +816,16 @@ pub enum AtifStepSource {
     Agent,
 }
 
+/// `#/$defs/AtifSubagentTrajectoryRef`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifSubagentTrajectoryRef {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub session_id: Option<String>,
+    pub trajectory_id: String,
+}
+
 /// `#/$defs/AtifToolCall`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -787,11 +855,15 @@ pub struct AtifTrajectory {
     pub agent: AtifAgent,
     pub extra: AtifTrajectoryExtra,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub final_metrics: Option<AtifFinalMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub notes: Option<String>,
     pub schema_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub session_id: Option<SessionId>,
     pub steps: Vec<AtifStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub subagent_trajectories: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub trajectory_id: Option<String>,
 }

@@ -20,7 +20,7 @@
 //! reader opens at the bottom) and says what it dropped in `coverage`; it never presents a tail as
 //! the whole conversation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -32,10 +32,10 @@ use cadre_protocol::generated::{
 };
 use serde_json::{json, Value};
 
-use crate::atif::{Attachment, EventMedia};
+use crate::atif::{Attachment, EventFacts, EventMedia};
 #[cfg(test)]
 use crate::history::read_full;
-use crate::history::{read_full_with_media, HistoryError};
+use crate::history::{read_portable_source, HistoryError};
 use crate::media::{MediaRole, RecordMedia};
 
 /// The major version this build writes: 2, the ATIF trajectory. Mirrors
@@ -82,11 +82,30 @@ pub fn build_portable_transcript(
     vendor: Vendor,
     req: &PortableRequest<'_>,
 ) -> Result<AtifTrajectory, HistoryError> {
+    build_bounded(path, vendor, req, 0)
+}
+
+/// The subagents' share of a document: one third of its size and of its asset budget, divided among
+/// them, so the parent's history always keeps at least two thirds of the bound.
+const SUBAGENT_SHARE: usize = 3;
+
+/// How deep subagent trajectories are embedded: the parent's children (`1`), and no further.
+/// A subagent that spawns its own is embedded by the parent's child only if it is a child itself,
+/// which keeps one document from unfolding an unbounded tree.
+const SUBAGENT_DEPTH_MAX: u8 = 1;
+
+fn build_bounded(
+    path: &Path,
+    vendor: Vendor,
+    req: &PortableRequest<'_>,
+    depth: u8,
+) -> Result<AtifTrajectory, HistoryError> {
     let source_bytes = std::fs::metadata(path)
         .map_err(|_| HistoryError::Unreadable)?
         .len();
-    let (full, records) = read_full_with_media(path, vendor)?;
-    let mut events: Vec<PortableTranscriptEvent> = full
+    let source = read_portable_source(path, vendor)?;
+    let mut events: Vec<PortableTranscriptEvent> = source
+        .full
         .entries
         .into_iter()
         .map(|entry| {
@@ -94,14 +113,79 @@ pub fn build_portable_transcript(
             portable_event(entry.event, source_id)
         })
         .collect();
-    let media = gather_media(&mut events, records);
+    let media = gather_media(&mut events, source.media);
+
+    // The subagents, each its own trajectory of the same shape, embedded by the parent.
+    //
+    // **All of them together get a fixed share** — [`SUBAGENT_SHARE`] of the document's size and
+    // asset budgets — divided evenly among them. The parent's own history is what the reader
+    // opens, so the children must never be able to crowd it out: an earlier version gave each child
+    // `1/(n+1)`, which is `n/(n+1)` for all of them together, and a real session with 124 spawned
+    // subagents spent 15 MB of a 19 MB document on them and cut its own history short.
+    let mut trajectories = HashMap::new();
+    if depth < SUBAGENT_DEPTH_MAX {
+        let children = source
+            .facts
+            .subagents
+            .iter()
+            .filter(|link| link.path.is_some())
+            .count();
+        if children > 0 {
+            let share = |budget: usize| budget / SUBAGENT_SHARE / children;
+            let mut child_req = req.clone();
+            child_req.max_bytes = Some(share(req.max_bytes.unwrap_or(PORTABLE_MAX_BYTES)));
+            child_req.asset_budget = Some(share(
+                req.asset_budget.unwrap_or(PORTABLE_ASSET_BUDGET_BYTES),
+            ));
+            for link in &source.facts.subagents {
+                let Some(child) = link.path.as_deref() else {
+                    continue;
+                };
+                if let Ok(mut trajectory) = build_bounded(child, vendor, &child_req, depth + 1) {
+                    // ATIF requires an embedded subagent to carry the `trajectory_id` its delegating
+                    // result resolves against, and for it to be unique among its siblings — which
+                    // the link's own id is, since it is the vendor's id for the child.
+                    trajectory.trajectory_id = Some(link.id.clone());
+                    trajectories.insert(link.id.clone(), trajectory);
+                }
+            }
+        }
+    }
+    let facts = EventFacts {
+        version: source.facts.version,
+        usage: source.facts.usage,
+        subagents: source.facts.subagents,
+        trajectories,
+    };
+
     Ok(assemble(
         events,
         &media,
+        &facts,
         vendor_id(vendor),
         i64::try_from(source_bytes).unwrap_or(i64::MAX),
         req,
     ))
+}
+
+/// The decoded bytes of every asset a trajectory stores, its own subagents' included.
+fn asset_bytes(trajectory: &AtifTrajectory) -> usize {
+    let own: usize = trajectory
+        .extra
+        .cadre
+        .assets
+        .iter()
+        .flat_map(|assets| assets.values())
+        .map(|asset| usize::try_from(asset.size).unwrap_or(0))
+        .sum();
+    let nested: usize = trajectory
+        .subagent_trajectories
+        .iter()
+        .flatten()
+        .filter_map(|child| serde_json::from_value::<AtifTrajectory>(child.clone()).ok())
+        .map(|child| asset_bytes(&child))
+        .sum();
+    own + nested
 }
 
 /// Put every image and file the transcript carries on the event it belongs to.
@@ -113,6 +197,15 @@ pub fn build_portable_transcript(
 /// - **Out of band** goes on the record's `user_message` or `tool_result`. A user record that has
 ///   media and no message — a pasted image sent alone — gets a `user_message` of its own, with
 ///   empty text, marked synthetic, at the record's offset.
+/// - **An echo** ([`RecordMedia::echo`]) has no message of its own either, but is not a turn: it
+///   repeats the media of the turn beside it. Echoes are placed **after** every other record, so
+///   that turn already holds its own attachments, and each echo item goes to the adjacent
+///   `user_message` (next, then previous) holding its **twin** — the same blob, or failing that a
+///   file that was not readable, whose bytes the echo carries. With no twin on either side it goes
+///   on the next turn, which is where Codex writes the turn an echo precedes; with no turn beside it
+///   at all, it makes one, as a lone image does. Each item takes the place of one twin: an identical
+///   blob is not added again, an unreadable one is replaced. So one image is one attachment, and
+///   two identical images are two, and a missing file the echo does not account for stays listed.
 fn gather_media(
     events: &mut Vec<PortableTranscriptEvent>,
     records: Vec<RecordMedia>,
@@ -164,7 +257,12 @@ fn gather_media(
                 .extend(attachments);
         }
     }
-    for mut record in records {
+    // Echoes last: an echo is placed against its twin, which must be in place first.
+    let (echoes, records): (Vec<RecordMedia>, Vec<RecordMedia>) =
+        records.into_iter().partition(|record| record.echo);
+    // Per event, the attachments an echo item already stands for, by index.
+    let mut taken: HashMap<i64, HashSet<usize>> = HashMap::new();
+    for mut record in records.into_iter().chain(echoes) {
         let items = std::mem::take(&mut record.items);
         for item in items {
             let wanted = match item.role {
@@ -178,6 +276,26 @@ fn gather_media(
                 .take_while(|e| record.holds(e.seq))
                 .find(|e| e.event.kind == wanted)
                 .map(|e| e.seq);
+            if let (None, MediaRole::User, true) = (target, item.role, record.echo) {
+                if let Some(seq) = place_echo(events, from, &item, &media, &taken) {
+                    let attachments = media.by_seq.entry(seq).or_default();
+                    let taken = taken.entry(seq).or_default();
+                    match twin(attachments, &item, taken) {
+                        Some(Twin::Same(at)) => {
+                            taken.insert(at);
+                        }
+                        Some(Twin::Unreadable(at)) => {
+                            taken.insert(at);
+                            attachments[at] = out_of_band(item);
+                        }
+                        None => {
+                            taken.insert(attachments.len());
+                            attachments.push(out_of_band(item));
+                        }
+                    }
+                    continue;
+                }
+            }
             let seq = match (target, item.role) {
                 (Some(seq), _) => seq,
                 (None, MediaRole::User) => {
@@ -219,16 +337,85 @@ fn gather_media(
                 // no call id): there is no row to draw it on.
                 (None, MediaRole::ToolOutput) => continue,
             };
-            media.by_seq.entry(seq).or_default().push(Attachment {
-                media_type: item.media_type,
-                name: item.name,
-                content: item.content,
-                inband: false,
-                address: None,
-            });
+            let attachments = media.by_seq.entry(seq).or_default();
+            if record.echo {
+                // An echo with no turn beside it made one; what it put there is an echo's own, not
+                // a twin a later echo of the same image may stand in for.
+                taken.entry(seq).or_default().insert(attachments.len());
+            }
+            attachments.push(out_of_band(item));
         }
     }
     media
+}
+
+fn out_of_band(item: crate::media::MediaItem) -> Attachment {
+    Attachment {
+        media_type: item.media_type,
+        name: item.name,
+        content: item.content,
+        inband: false,
+        address: None,
+    }
+}
+
+/// What an echo item stands for on an event: an attachment of the same bytes, or a file that was
+/// not readable. By index, among those no other echo item has taken.
+enum Twin {
+    Same(usize),
+    Unreadable(usize),
+}
+
+fn twin(
+    attachments: &[Attachment],
+    item: &crate::media::MediaItem,
+    taken: &HashSet<usize>,
+) -> Option<Twin> {
+    let free = |at: &usize| !taken.contains(at) && !attachments[*at].inband;
+    let sha = item.content.as_ref().ok().map(|blob| &blob.sha256);
+    let same = (0..attachments.len()).filter(free).find(|&at| {
+        matches!((&attachments[at].content, sha), (Ok(blob), Some(sha)) if &blob.sha256 == sha)
+    });
+    same.map(Twin::Same).or_else(|| {
+        (0..attachments.len())
+            .filter(free)
+            .find(|&at| attachments[at].content == Err(crate::media::MissingReason::Unreadable))
+            .map(Twin::Unreadable)
+    })
+}
+
+/// The turn an echo item belongs on: of the `user_message`s right after and right before the echo
+/// (at `from`; a `status` between them does not separate them), the one holding the **same blob**,
+/// else the one holding an unreadable file, else the one after. `None` when neither is a turn.
+fn place_echo(
+    events: &[PortableTranscriptEvent],
+    from: usize,
+    item: &crate::media::MediaItem,
+    media: &EventMedia,
+    taken: &HashMap<i64, HashSet<usize>>,
+) -> Option<i64> {
+    let user = |e: &PortableTranscriptEvent| (e.event.kind == "user_message").then_some(e.seq);
+    let next = events[from..]
+        .iter()
+        .find(|e| e.event.kind != "status")
+        .and_then(user);
+    let previous = events[..from]
+        .iter()
+        .rev()
+        .find(|e| e.event.kind != "status")
+        .and_then(user);
+    let empty = HashSet::new();
+    let twin_on = |seq: i64| {
+        media
+            .by_seq
+            .get(&seq)
+            .and_then(|attachments| twin(attachments, item, taken.get(&seq).unwrap_or(&empty)))
+    };
+    let candidates = || [next, previous].into_iter().flatten();
+    candidates()
+        .find(|&seq| matches!(twin_on(seq), Some(Twin::Same(_))))
+        .or_else(|| candidates().find(|&seq| twin_on(seq).is_some()))
+        .or(next)
 }
 
 /// The bounding and evidence half, separated from the file read so it can be tested on events.
@@ -249,6 +436,7 @@ fn gather_media(
 fn assemble(
     events: Vec<PortableTranscriptEvent>,
     media: &EventMedia,
+    facts: &EventFacts,
     provider: &str,
     source_bytes: i64,
     req: &PortableRequest<'_>,
@@ -295,6 +483,7 @@ fn assemble(
         let document = document(
             events[from..].to_vec(),
             media,
+            facts,
             provider,
             source_bytes,
             from,
@@ -327,6 +516,7 @@ fn assemble(
 fn document(
     events: Vec<PortableTranscriptEvent>,
     media: &EventMedia,
+    facts: &EventFacts,
     provider: &str,
     source_bytes: i64,
     omitted: usize,
@@ -350,13 +540,41 @@ fn document(
         },
         evidence,
         assets: None,
+        subagents: None,
     };
+    // The asset budget is the **whole document's**: what the embedded children store comes off the
+    // parent's, so the parent keeps whatever share they did not use and the total never passes the
+    // budget. Only the children these events still reference count — one whose delegation the
+    // history bound trimmed is not in the document, and must not cost the parent anything.
+    // A child is referenced from a `tool_result` or `status` event of its link's record, as the
+    // builder does; any other event of that record surviving the cut does not embed it.
+    let kept: HashSet<&str> = facts
+        .subagents
+        .iter()
+        .filter(|link| {
+            let from =
+                events.partition_point(|e| u64::try_from(e.seq).is_ok_and(|seq| seq < link.offset));
+            events[from..]
+                .iter()
+                .take_while(|e| crate::atif::holds(link.offset, link.len, e.seq))
+                .any(|e| matches!(e.event.kind.as_str(), "tool_result" | "status"))
+        })
+        .map(|link| link.id.as_str())
+        .collect();
+    let children_spent: usize = kept
+        .into_iter()
+        .filter_map(|id| facts.trajectories.get(id))
+        .map(asset_bytes)
+        .sum();
     crate::atif::trajectory(
         events,
         root,
         req.session_id,
         media,
-        req.asset_budget.unwrap_or(PORTABLE_ASSET_BUDGET_BYTES),
+        facts,
+        req.asset_budget
+            .unwrap_or(PORTABLE_ASSET_BUDGET_BYTES)
+            .saturating_sub(children_spent),
     )
 }
 
@@ -687,7 +905,14 @@ mod tests {
             .collect();
         let mut small = req(1);
         small.max_bytes = Some(8 * 1024);
-        let doc = assemble(events, &EventMedia::default(), "claude", 123, &small);
+        let doc = assemble(
+            events,
+            &EventMedia::default(),
+            &EventFacts::default(),
+            "claude",
+            123,
+            &small,
+        );
         let coverage = &doc.extra.cadre.coverage;
         let recovered = super::tests::events(&doc);
         assert!(!coverage.complete);
@@ -740,7 +965,14 @@ mod tests {
             .collect();
         let mut small = req(1);
         small.max_bytes = Some(32 * 1024);
-        let doc = assemble(events, &EventMedia::default(), "claude", 999, &small);
+        let doc = assemble(
+            events,
+            &EventMedia::default(),
+            &EventFacts::default(),
+            "claude",
+            999,
+            &small,
+        );
         let root = &doc.extra.cadre;
         let recovered = super::tests::events(&doc);
 
@@ -785,7 +1017,14 @@ mod tests {
             .collect();
         let mut small = req(1);
         small.max_bytes = Some(8 * 1024);
-        let doc = assemble(events, &EventMedia::default(), "claude", 1, &small);
+        let doc = assemble(
+            events,
+            &EventMedia::default(),
+            &EventFacts::default(),
+            "claude",
+            1,
+            &small,
+        );
         let measured = serde_json::to_vec(&doc).expect("json").len();
         assert!(measured <= 8 * 1024, "measured {measured} bytes");
         assert!(!doc.extra.cadre.coverage.complete);
@@ -858,24 +1097,43 @@ mod tests {
             // Harbor's validator can check the image paths resolve too.
             let bundle = Path::new(&out).join(index.to_string());
             std::fs::create_dir_all(bundle.join("images")).expect("dir");
-            let mut doc = doc;
-            for (sha, asset) in doc.extra.cadre.assets.take().unwrap_or_default() {
-                let ext = match asset.media_type.as_str() {
-                    "image/png" => "png",
-                    "image/jpeg" => "jpg",
-                    "image/gif" => "gif",
-                    "image/webp" => "webp",
-                    _ => continue,
-                };
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(&asset.data)
-                    .expect("base64");
-                std::fs::write(bundle.join("images").join(format!("{sha}.{ext}")), bytes)
-                    .expect("image");
+            // As the export does: every level's blobs, the root's and each embedded subagent's, go
+            // to the one `images/` their parts name.
+            let mut value = serde_json::to_value(&doc).expect("json");
+            fn lift_assets(trajectory: &mut Value, images: &Path) {
+                if let Some(assets) = trajectory
+                    .pointer_mut("/extra/cadre")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|cadre| cadre.remove("assets"))
+                    .and_then(|assets| assets.as_object().cloned())
+                {
+                    for (sha, asset) in assets {
+                        let ext = match asset["mediaType"].as_str() {
+                            Some("image/png") => "png",
+                            Some("image/jpeg") => "jpg",
+                            Some("image/gif") => "gif",
+                            Some("image/webp") => "webp",
+                            _ => continue,
+                        };
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(asset["data"].as_str().expect("data"))
+                            .expect("base64");
+                        std::fs::write(images.join(format!("{sha}.{ext}")), bytes).expect("image");
+                    }
+                }
+                if let Some(children) = trajectory
+                    .get_mut("subagent_trajectories")
+                    .and_then(Value::as_array_mut)
+                {
+                    for child in children {
+                        lift_assets(child, images);
+                    }
+                }
             }
+            lift_assets(&mut value, &bundle.join("images"));
             std::fs::write(
                 bundle.join("trajectory.json"),
-                serde_json::to_vec(&doc).expect("json"),
+                serde_json::to_vec(&value).expect("json"),
             )
             .expect("write");
         }
@@ -1060,6 +1318,168 @@ mod tests {
         }
     }
 
+    /// The facts golden: the projection of [`subagent_fixture`], whose transcript names a subagent
+    /// that is on disk. `portable-transcript.test.ts` reads it with the production reader, and it is
+    /// what holds the two languages to one document for `agent.version`, the step metrics, the
+    /// totals and the embedded trajectory. Rewrite with `CADRE_UPDATE_GOLDEN=1`.
+    #[test]
+    fn the_facts_golden_is_what_the_builder_writes() {
+        let path = subagent_fixture();
+        let doc = build_portable_transcript(&path, Vendor::Claude, &req(1)).expect("a projection");
+        assert_eq!(doc.agent.version, "2.1.280");
+        assert!(
+            doc.subagent_trajectories.is_some(),
+            "the delegating call's subagent is on disk, so it is embedded"
+        );
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/atif");
+        let file = fixture.join("facts-trajectory.json");
+        let value = serde_json::to_value(&doc).expect("json");
+        if std::env::var_os("CADRE_UPDATE_GOLDEN").is_some() {
+            std::fs::write(
+                &file,
+                format!("{}\n", serde_json::to_string_pretty(&value).expect("json")),
+            )
+            .expect("write golden");
+        }
+        let golden: Value = serde_json::from_str(
+            &std::fs::read_to_string(&file).expect("golden; set CADRE_UPDATE_GOLDEN=1"),
+        )
+        .expect("golden is JSON");
+        assert_eq!(value, golden, "the mapping changed; see the doc comment");
+    }
+
+    /// A parent transcript whose delegating call names a subagent, and the subagent's own
+    /// transcript beside it — the layout Claude Code writes.
+    fn subagent_fixture() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/atif/subagents/s1.jsonl")
+    }
+
+    /// The asset budget is the whole document's, children included: what a subagent stores comes
+    /// off the parent's, so parent and children together never pass it.
+    #[test]
+    fn subagents_spend_the_parents_asset_budget_not_extra() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = claude_with_media(dir.path());
+        // The parent delegates once more, to a subagent whose transcript holds the same three images.
+        let delegate = [
+            json!({ "type": "assistant", "uuid": "d1", "parentUuid": "u2",
+                "timestamp": "2026-10-01T00:01:00.000Z",
+                "message": { "id": "msg_d", "role": "assistant",
+                    "content": [{ "type": "tool_use", "id": "td", "name": "Agent", "input": {} }] } }),
+            json!({ "type": "user", "uuid": "d2", "parentUuid": "d1",
+                "timestamp": "2026-10-01T00:01:01.000Z",
+                "toolUseResult": { "agentId": "kid" },
+                "message": { "role": "user", "content": [{ "type": "tool_result",
+                    "tool_use_id": "td", "content": "done", "is_error": false }] } }),
+        ];
+        let mut text = std::fs::read_to_string(&path).expect("parent");
+        for record in delegate {
+            text.push_str(&format!("{record}\n"));
+        }
+        std::fs::write(&path, text).expect("parent");
+        let subagents = dir.path().join("media/subagents");
+        std::fs::create_dir_all(&subagents).expect("dir");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/atif/media-claude.jsonl"),
+            subagents.join("agent-kid.jsonl"),
+        )
+        .expect("child");
+
+        // 21 bytes is all three images once: the child's share is 7, which holds "ALONE" (5).
+        let mut budgeted = req(1);
+        budgeted.asset_budget = Some(21);
+        let doc =
+            build_portable_transcript(&path, Vendor::Claude, &budgeted).expect("a projection");
+        let children = doc
+            .subagent_trajectories
+            .clone()
+            .expect("the child is embedded");
+        assert_eq!(children.len(), 1);
+        let child: AtifTrajectory = serde_json::from_value(children[0].clone()).expect("child");
+        let spent = |t: &AtifTrajectory| -> i64 {
+            t.extra
+                .cadre
+                .assets
+                .iter()
+                .flat_map(|a| a.values())
+                .map(|a| a.size)
+                .sum()
+        };
+        assert_eq!(spent(&child), 5);
+        assert!(
+            spent(&doc) + spent(&child) <= 21,
+            "parent {} + child {} is over the budget",
+            spent(&doc),
+            spent(&child)
+        );
+    }
+
+    /// A child counts against the parent's assets only while the event that embeds it — its link
+    /// record's tool result — is in the document: not once that event is trimmed, even if another
+    /// event of the same record survives.
+    #[test]
+    fn a_trimmed_childs_assets_do_not_cost_the_parent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = claude_with_media(dir.path());
+        let child = build_portable_transcript(&path, Vendor::Claude, &req(1)).expect("child");
+        let source = read_portable_source(&path, Vendor::Claude).expect("source");
+        let mut events: Vec<PortableTranscriptEvent> = source
+            .full
+            .entries
+            .into_iter()
+            .map(|entry| portable_event(entry.event, entry.record_id.or(entry.turn_id)))
+            .collect();
+        let media = gather_media(&mut events, source.media);
+        // The link is the tool result's record: from the record's start, two bytes past the result,
+        // so a stand-in for another event of the same record fits in it.
+        let result = events
+            .iter()
+            .position(|e| e.event.kind == "tool_result")
+            .expect("a tool result");
+        let at = u64::try_from(events[result].seq).expect("seq");
+        let facts = EventFacts {
+            subagents: vec![crate::facts::SubagentLink {
+                id: "kid".to_owned(),
+                offset: at,
+                len: 2,
+                path: None,
+            }],
+            trajectories: [("kid".to_owned(), child)].into_iter().collect(),
+            ..EventFacts::default()
+        };
+        // The child's 21 bytes are the whole budget.
+        let mut budgeted = req(1);
+        budgeted.asset_budget = Some(21);
+        let spent = |doc: &AtifTrajectory| -> i64 {
+            doc.extra
+                .cadre
+                .assets
+                .iter()
+                .flat_map(|a| a.values())
+                .map(|a| a.size)
+                .sum()
+        };
+        let doc = |events: Vec<PortableTranscriptEvent>| {
+            document(events, &media, &facts, "claude", 0, 0, &budgeted)
+        };
+        assert_eq!(spent(&doc(events.clone())), 0, "the child took it all");
+        // The result trimmed, and with it the reference: the parent has the budget back.
+        assert!(spent(&doc(events[result + 1..].to_vec())) > 0);
+        // The result gone but a text event of the same record kept: still not referenced.
+        let mut partly = events[result + 1..].to_vec();
+        let mut text = events[result].clone();
+        text.seq += 1;
+        text.event = PortableTranscriptEventEvent {
+            kind: "assistant_text".to_owned(),
+            data: Some(json!({ "text": "kept" })),
+        };
+        partly.insert(0, text);
+        assert!(
+            spent(&doc(partly)) > 0,
+            "a kept sibling event does not embed the child"
+        );
+    }
+
     /// Over the asset budget the **newest** media is kept, and what was not is still listed — with
     /// the reason, so a reader can say an image was here.
     #[test]
@@ -1123,6 +1543,232 @@ mod tests {
             .map(|entry| portable_event(entry.event, entry.record_id.or(entry.turn_id)))
             .collect();
         assert_eq!(events(&doc), expected);
+    }
+
+    /// One image a Codex turn attaches is written twice — in the model's `response_item` message
+    /// and as the `UserMessage` item's `local_image` — and must still be **one** turn holding **one**
+    /// image: whether the file is still on disk or not, since the echo carried the bytes. The
+    /// fixture is a real run's (`codex exec -i`, 2026-10-17).
+    #[test]
+    fn a_codex_image_written_twice_is_one_turn_with_one_image() {
+        for on_disk in [true, false] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let png = dir.path().join("swatch.png");
+            let text = std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/atif/codex-user-image.jsonl"),
+            )
+            .expect("fixture")
+            .replace("/tmp/codex-img-probe/swatch.png", &png.to_string_lossy());
+            // The bytes the run attached, from the echo's data URL.
+            let url = text
+                .split("data:image/png;base64,")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .expect("a data URL");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(url)
+                .expect("base64");
+            if on_disk {
+                std::fs::write(&png, &bytes).expect("png");
+            }
+            let path = dir.path().join("rollout.jsonl");
+            std::fs::write(&path, text).expect("rollout");
+            let doc =
+                build_portable_transcript(&path, Vendor::Codex, &req(1)).expect("a projection");
+            let users: Vec<&cadre_protocol::generated::AtifStep> = doc
+                .steps
+                .iter()
+                .filter(|s| s.source == AtifStepSource::User)
+                .collect();
+            assert_eq!(users.len(), 1, "one turn (on disk: {on_disk})");
+            let all = records(&doc);
+            assert!(all.iter().all(|r| r["synthetic"] != json!(true)));
+            let attached: Vec<Value> = all.iter().flat_map(attachments_of).collect();
+            assert_eq!(
+                attached.len(),
+                1,
+                "one image (on disk: {on_disk}): {attached:?}"
+            );
+            assert!(attached[0].get("missing").is_none());
+            assert_eq!(doc.extra.cadre.assets.as_ref().map(BTreeMap::len), Some(1));
+        }
+    }
+
+    fn user_at(seq: i64, text: &str) -> PortableTranscriptEvent {
+        PortableTranscriptEvent {
+            seq,
+            ts: "2026-10-01T00:00:00.000Z".to_owned(),
+            event: PortableTranscriptEventEvent {
+                kind: "user_message".to_owned(),
+                data: Some(json!({ "text": text })),
+            },
+            source_id: None,
+        }
+    }
+
+    fn image(bytes: &[u8]) -> crate::media::MediaItem {
+        crate::media::MediaItem {
+            role: MediaRole::User,
+            media_type: "image/png".to_owned(),
+            name: None,
+            content: Ok(Arc::new(crate::media::Blob::new(bytes.to_vec()))),
+        }
+    }
+
+    fn unreadable() -> crate::media::MediaItem {
+        crate::media::MediaItem {
+            role: MediaRole::User,
+            media_type: "image/png".to_owned(),
+            name: Some("gone.png".to_owned()),
+            content: Err(crate::media::MissingReason::Unreadable),
+        }
+    }
+
+    fn record_at(offset: u64, echo: bool, items: Vec<crate::media::MediaItem>) -> RecordMedia {
+        RecordMedia {
+            offset,
+            len: 50,
+            ts: Some("2026-10-01T00:00:00.000Z".to_owned()),
+            items,
+            echo,
+        }
+    }
+
+    /// What each event holds: its bytes, or the reason it has none.
+    fn held(media: &EventMedia, seq: i64) -> Vec<Result<Vec<u8>, crate::media::MissingReason>> {
+        media
+            .by_seq
+            .get(&seq)
+            .into_iter()
+            .flatten()
+            .map(|a| a.content.clone().map(|blob| blob.bytes.clone()))
+            .collect()
+    }
+
+    /// An echo goes on the turn holding its twin, even when that turn is the one **before** it and
+    /// an unrelated turn follows.
+    #[test]
+    fn an_echo_joins_the_turn_holding_its_twin_not_the_next_one() {
+        let mut events = vec![user_at(100, "inspect A"), user_at(300, "unrelated")];
+        let records = vec![
+            record_at(100, false, vec![image(b"A")]),
+            record_at(200, true, vec![image(b"A")]),
+        ];
+        let media = gather_media(&mut events, records);
+        assert_eq!(held(&media, 100), vec![Ok(b"A".to_vec())]);
+        assert!(held(&media, 300).is_empty());
+    }
+
+    /// Each echo item stands for one twin: two identical images stay two, and a missing file the
+    /// echo does not account for stays listed.
+    #[test]
+    fn an_echo_item_takes_the_place_of_one_twin() {
+        let mut events = vec![user_at(100, "two of the same")];
+        let media = gather_media(
+            &mut events,
+            vec![
+                record_at(0, true, vec![image(b"A"), image(b"A")]),
+                record_at(100, false, vec![image(b"A"), image(b"A")]),
+            ],
+        );
+        assert_eq!(
+            held(&media, 100),
+            vec![Ok(b"A".to_vec()), Ok(b"A".to_vec())]
+        );
+
+        let mut events = vec![user_at(100, "one and a missing one")];
+        let media = gather_media(
+            &mut events,
+            vec![
+                record_at(0, true, vec![image(b"A")]),
+                record_at(100, false, vec![image(b"A"), unreadable()]),
+            ],
+        );
+        assert_eq!(
+            held(&media, 100),
+            vec![
+                Ok(b"A".to_vec()),
+                Err(crate::media::MissingReason::Unreadable)
+            ]
+        );
+    }
+
+    /// The same blob on one side beats an unreadable file on the other: the echo of A, between A's
+    /// turn and a turn B whose own image could not be read, is A's, and B keeps its missing file.
+    #[test]
+    fn an_exact_twin_beats_an_unreadable_one_on_the_other_side() {
+        let mut events = vec![user_at(100, "A"), user_at(300, "B")];
+        let media = gather_media(
+            &mut events,
+            vec![
+                record_at(100, false, vec![image(b"A")]),
+                record_at(200, true, vec![image(b"A")]),
+                record_at(300, false, vec![unreadable()]),
+            ],
+        );
+        assert_eq!(held(&media, 100), vec![Ok(b"A".to_vec())]);
+        assert_eq!(
+            held(&media, 300),
+            vec![Err(crate::media::MissingReason::Unreadable)]
+        );
+    }
+
+    /// A status between an echo and its turn does not separate them.
+    #[test]
+    fn a_status_between_an_echo_and_its_turn_is_skipped() {
+        let status = PortableTranscriptEvent {
+            seq: 60,
+            ts: "2026-10-01T00:00:00.000Z".to_owned(),
+            event: PortableTranscriptEventEvent {
+                kind: "status".to_owned(),
+                data: Some(json!({ "phase": "task_started" })),
+            },
+            source_id: None,
+        };
+        let mut events = vec![status, user_at(100, "see")];
+        let media = gather_media(
+            &mut events,
+            vec![
+                record_at(0, true, vec![image(b"A")]),
+                record_at(100, false, vec![image(b"A")]),
+            ],
+        );
+        assert_eq!(events.len(), 2, "no turn made: {events:?}");
+        assert_eq!(held(&media, 100), vec![Ok(b"A".to_vec())]);
+    }
+
+    /// Two echoes with no turn beside either are two turns, even of the same image: what one echo
+    /// put on a turn it made is not a twin for the next.
+    #[test]
+    fn two_lone_echoes_of_one_image_are_two_turns() {
+        let mut events = vec![];
+        let media = gather_media(
+            &mut events,
+            vec![
+                record_at(0, true, vec![image(b"A")]),
+                record_at(200, true, vec![image(b"A")]),
+            ],
+        );
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(held(&media, 0), vec![Ok(b"A".to_vec())]);
+        assert_eq!(held(&media, 200), vec![Ok(b"A".to_vec())]);
+    }
+
+    /// An image-only turn: its record has no event, so it makes one, and the echo of it joins that
+    /// turn — supplying the bytes its unreadable file lacked — rather than making a second.
+    #[test]
+    fn an_image_only_turn_and_its_echo_are_one_turn() {
+        let mut events = vec![];
+        let media = gather_media(
+            &mut events,
+            vec![
+                record_at(0, true, vec![image(b"A")]),
+                record_at(100, false, vec![unreadable()]),
+            ],
+        );
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(held(&media, events[0].seq), vec![Ok(b"A".to_vec())]);
     }
 
     /// A tool result's event, for the in-band cases.
@@ -1218,7 +1864,14 @@ mod tests {
             .collect(),
             synthetic: std::collections::HashSet::new(),
         };
-        let doc = assemble(vec![user(1), user(2)], &media, "claude", 1, &req(1));
+        let doc = assemble(
+            vec![user(1), user(2)],
+            &media,
+            &EventFacts::default(),
+            "claude",
+            1,
+            &req(1),
+        );
         let stored = &doc.extra.cadre.assets.as_ref().expect("assets")[&blob.sha256];
         let text = serde_json::to_string(&doc.steps).expect("json");
         // Whichever type was stored, no part may name a path of the other.

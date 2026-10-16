@@ -694,37 +694,53 @@ pub struct FullTranscript {
 /// [`HistoryError`] as [`read_window`], and [`HistoryError::Unreadable`] past
 /// [`FULL_READ_MAX_BYTES`].
 pub fn read_full(path: &Path, vendor: Vendor) -> Result<FullTranscript, HistoryError> {
-    read_full_lines(path, vendor).map(|(full, _)| full)
+    read_full_lines(path, vendor).map(|(full, _, _)| full)
 }
 
-/// [`read_full`], and the images and files the transcript carries that its events do not.
+/// A whole transcript as the portable transcript reads it: the history, and what the vendor
+/// recorded beside it that its events do not carry.
+#[derive(Clone, Debug)]
+pub struct PortableSource {
+    pub full: FullTranscript,
+    /// Images and files. See [`crate::media`].
+    pub media: Vec<crate::media::RecordMedia>,
+    /// The CLI's version, each call's token usage, the subagents spawned. See [`crate::facts`].
+    pub facts: crate::facts::Facts,
+}
+
+/// [`read_full`], and everything the portable transcript carries beyond the events, collected
+/// from the same lines in the same read and keyed to the records the events came from.
 ///
-/// The normalizers drop a pasted image, replace a tool's image output with a marker, and forward a
-/// generated image's path rather than its bytes — all correctly, for a live transcript. The
-/// portable transcript is the one reader that wants the bytes, so it collects them here from the
-/// same lines, in the same read, keyed to the records the events came from. See [`crate::media`].
+/// The normalizers drop a pasted image, replace a tool's image output with a marker, forward a
+/// generated image's path rather than its bytes, and ignore usage and subagent bookkeeping — all
+/// correctly, for a live transcript. The portable transcript is the one reader that wants them.
 ///
 /// # Errors
 ///
 /// As [`read_full`].
-pub fn read_full_with_media(
-    path: &Path,
-    vendor: Vendor,
-) -> Result<(FullTranscript, Vec<crate::media::RecordMedia>), HistoryError> {
-    let (full, lines) = read_full_lines(path, vendor)?;
+pub fn read_portable_source(path: &Path, vendor: Vendor) -> Result<PortableSource, HistoryError> {
+    let (full, lines, meta) = read_full_lines(path, vendor)?;
     let base = path.parent();
-    let media = match vendor {
-        Vendor::Claude => crate::media::claude(&lines),
-        Vendor::Codex => crate::media::codex(&lines, base),
-        Vendor::Gemini => Vec::new(),
+    let (media, facts) = match vendor {
+        Vendor::Claude => (
+            crate::media::claude(&lines),
+            crate::facts::claude(&lines, path),
+        ),
+        Vendor::Codex => (
+            crate::media::codex(&lines, base),
+            crate::facts::codex(&lines, meta.as_ref(), path),
+        ),
+        Vendor::Gemini => (Vec::new(), crate::facts::Facts::default()),
     };
-    Ok((full, media))
+    Ok(PortableSource { full, media, facts })
 }
 
+/// The whole file, resolved, with the lines it was resolved from — and, for Codex, the
+/// `session_meta` record those lines no longer include.
 fn read_full_lines(
     path: &Path,
     vendor: Vendor,
-) -> Result<(FullTranscript, Vec<WindowLine>), HistoryError> {
+) -> Result<(FullTranscript, Vec<WindowLine>, Option<Value>), HistoryError> {
     if vendor == Vendor::Gemini {
         return Err(HistoryError::UnsupportedVendor(vendor));
     }
@@ -751,6 +767,7 @@ fn read_full_lines(
         lines.pop();
     }
     let mut thread_id = None;
+    let mut session_meta = None;
     if vendor == Vendor::Codex {
         let meta = lines
             .first()
@@ -762,6 +779,7 @@ fn read_full_lines(
             .and_then(|p| p.get("id"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        session_meta = Some(meta);
         // `read_window` never resolves line 0 (its floor), so neither does this.
         lines.remove(0);
     }
@@ -784,7 +802,7 @@ fn read_full_lines(
             .collect(),
         Vendor::Gemini => Vec::new(),
     };
-    Ok((FullTranscript { entries, thread_id }, lines))
+    Ok((FullTranscript { entries, thread_id }, lines, session_meta))
 }
 
 /// A normalized event as it goes on the wire.
