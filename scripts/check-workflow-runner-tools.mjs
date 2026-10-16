@@ -47,6 +47,25 @@
  * it runs no shell of its own, and the workflow it calls is checked on its own account when it
  * lives in this repository.
  *
+ * # Rule 2: a job that invokes `node` must set it up
+ *
+ * The second rule this file carries, and the one that would have caught `atif-harbor`, the job
+ * added by #1322. It ran `node scripts/check-atif-harbor.mjs` and declared nothing, which passed
+ * wherever `node` happened to be on the machine's `PATH` and died with `node: command not found`
+ * (exit 127) on the agent that had none — **the same job, in the same run, passing on one agent
+ * and failing on another** (run 38963117644). A job that is red or green by luck of scheduling is
+ * worse than one that is always red, which is why this is a rule rather than an entry in the
+ * missing-binary list: `node` *is* installed on part of the fleet, so that list's bar ("measured
+ * absent") cannot describe it.
+ *
+ * The fix it demands is `actions/setup-node`, not "whatever `node` the machine has": the pin is
+ * the point, and `engines.node` and CONTRIBUTING.md both declare the floor as Node >= 22.
+ *
+ * Only a `node` at **command position** counts, so `echo node`, a comment, a step `name:` and an
+ * `env:` value are not invocations. A job whose steps include `actions/setup-node@...` is
+ * satisfied — the same action at any pinned SHA or tag, since what this rule fixes is that Node is
+ * set up at all.
+ *
  * # Exactly what it checks, and exactly what it does not
  *
  * Within a scanned job, only the text of `run:` blocks is read — a tool named in a step `name:`,
@@ -315,19 +334,20 @@ function commandsIn(text) {
  * repository root has no YAML dependency and this check must not acquire one to run in the
  * `node` job. It keys on three things — `jobs:` at column 0 opens the job map, a key at the
  * first indent inside it begins a job, and a `run:` key opens a scalar whose body is every
- * following line indented past it.
+ * following line indented past it. It also notes each job's `uses:` steps, for the `node`
+ * rule below.
  *
  * @param {string} source
- * @returns {{ name: string, runsOn: string, callsWorkflow: boolean, runs: string[] }[]}
+ * @returns {{ name: string, runsOn: string, callsWorkflow: boolean, runs: { body: string, line: number }[], uses: { action: string, line: number }[] }[]}
  */
 function jobsOf(source) {
   const lines = source.split(/\r?\n/);
-  /** @type {{ name: string, runsOn: string, callsWorkflow: boolean, runs: string[] }[]} */
+  /** @type {{ name: string, runsOn: string, callsWorkflow: boolean, runs: { body: string, line: number }[], uses: { action: string, line: number }[] }[]} */
   const jobs = [];
   let inJobs = false;
   /** Indent of a job key, fixed by the first one seen. */
   let jobIndent = -1;
-  /** @type {{ name: string, runsOn: string, callsWorkflow: boolean, runs: string[] } | null} */
+  /** @type {{ name: string, runsOn: string, callsWorkflow: boolean, runs: { body: string, line: number }[], uses: { action: string, line: number }[] } | null} */
   let current = null;
 
   const indentOf = (line) => line.length - line.trimStart().length;
@@ -348,11 +368,23 @@ function jobsOf(source) {
     const key = /^(\s+)([A-Za-z0-9_.-]+):\s*(.*)$/.exec(line);
     if (key !== null && (jobIndent === -1 || indent === jobIndent) && key[3] === "") {
       if (jobIndent === -1) jobIndent = indent;
-      current = { name: key[2], runsOn: "", callsWorkflow: false, runs: [] };
+      current = { name: key[2], runsOn: "", callsWorkflow: false, runs: [], uses: [] };
       jobs.push(current);
       continue;
     }
     if (current === null) continue;
+
+    // Every `uses:` deeper than a job key, for the `node` rule: the tool-setup actions are steps.
+    // The reusable-workflow call immediately below is a job key and is not one of them. A step
+    // spells it `- uses:`; a job key does not. The action is unquoted here, because a quoted
+    // scalar is legal YAML and must compare equal to an unquoted one (`uses: 'actions/x@ref'`).
+    const stepUses = /^\s+(?:-\s+)?uses:\s*(.+)$/.exec(line);
+    if (stepUses !== null) {
+      current.uses.push({
+        action: withoutComment(stepUses[1]).trim().replace(/^["']|["']$/g, ""),
+        line: index,
+      });
+    }
 
     // A job's own keys sit one level in from the job key. `uses:` there is a reusable-workflow
     // call, which is a different thing from a step's `uses:` further in.
@@ -383,7 +415,7 @@ function jobsOf(source) {
     const keyColumn = line.indexOf("run:");
     const head = withoutComment(run[2]).trim();
     if (!/^[|>][-+]?$/.test(head)) {
-      current.runs.push(head);
+      current.runs.push({ body: head, line: index });
       continue;
     }
     /** @type {string[]} */
@@ -395,14 +427,14 @@ function jobsOf(source) {
       index += 1;
     }
     if (head.startsWith("|")) {
-      current.runs.push(body.join("\n"));
+      current.runs.push({ body: body.join("\n"), line: index });
       continue;
     }
     // A folded scalar joins each *paragraph* with spaces and keeps the blank line between two
     // paragraphs as a newline. Folding those away as well would hide `echo a` / blank /
     // `gh api`, where the shell really is given two commands.
-    current.runs.push(
-      body
+    current.runs.push({
+      body: body
         .join("\n")
         .split(/\n\s*\n/)
         .map((paragraph) =>
@@ -412,10 +444,24 @@ function jobsOf(source) {
             .join(" "),
         )
         .join("\n"),
-    );
+      line: index,
+    });
   }
 
   return jobs;
+}
+
+/**
+ * The line of the first `run:` body that invokes the `node` binary, if any.
+ *
+ * The **line**, not a boolean: `node` before its `actions/setup-node` step is still the failure
+ * this rule exists to prevent, so the caller compares positions rather than presence.
+ */
+function firstNodeRun(runs) {
+  return runs
+    .filter((run) => commandsIn(run.body).has("node"))
+    .map((run) => run.line)
+    .sort((a, b) => a - b)[0];
 }
 
 /** The labels a `runs-on` value names, whatever spelling it is written in. */
@@ -464,7 +510,33 @@ for (const file of files) {
     if (labelsOf(job.runsOn).some((label) => HOSTED_IMAGE.test(label))) continue;
 
     scannedJobs += 1;
-    for (const body of job.runs) {
+    // Rule 2: a job that invokes `node` must set it up. `node` is the one case the missing-binary
+    // list above cannot cover, because it *is* present on some of the fleet and absent on the rest
+    // — so the same job passes or dies depending on which agent picks it up, which is worse than
+    // failing every time. Measured: run 38963117644 job `ATIF ...`, `node: command not found`
+    // (exit 127) on one agent, the identical job passing on another in the same run.
+    //
+    // A job that does not invoke `node` in a `run:` block is left alone: `npm`/`pnpm` inside a
+    // `run:` that the job's own setup provides, or a `node` mention in a comment or a step name,
+    // is not an invocation. `actions/setup-node` is the only fix worth accepting, because the
+    // pin is the point — a job on whatever `node` the machine happens to have is the defect.
+    const firstNode = firstNodeRun(job.runs);
+    const setup = job.uses
+      .filter((use) => use.action.startsWith("actions/setup-node@"))
+      .map((use) => use.line)
+      .sort((a, b) => a - b)[0];
+    if (firstNode !== undefined && (setup === undefined || setup > firstNode)) {
+      problems.push(
+        `${where}: job \`${job.name}\` runs on \`${job.runsOn}\`, invokes \`node\` in a \`run:\` ` +
+          `block, and never sets Node up.\n` +
+          `    Measured: run 38963117644, job "ATIF (Harbor's validator accepts what we write)" — ` +
+          `\`node: command not found\` (exit 127) on one agent of the fleet, the same job passing ` +
+          `on another.\n` +
+          `    Add \`actions/setup-node\` with \`node-version: '22'\` (the floor \`engines.node\` ` +
+          `and CONTRIBUTING.md declare), like every other job here that runs Node.`,
+      );
+    }
+    for (const { body } of job.runs) {
       runBlocks += 1;
       const commands = commandsIn(body);
       for (const entry of HOSTED_ONLY) {
