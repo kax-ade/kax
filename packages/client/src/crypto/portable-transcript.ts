@@ -127,7 +127,17 @@ function assetLookup(assets: Record<string, unknown> | undefined): AssetLookup {
 /** What restoring one record found out about its media, for the projection's count. */
 interface MediaTally {
   missing: number;
+  /** Characters of base64 swapped back into outputs so far; see {@link MAX_RESTORED_CHARS}. */
+  restored: number;
 }
+
+/**
+ * How much base64 one projection may swap back into its outputs, in characters. A daemon writes one
+ * token per image occurrence, so an honest document restores about what it carries; a crafted one
+ * could name one large asset thousands of times and turn a 2 MB document into gigabytes on read.
+ * Past this, a token is blanked and counted as missing, as an image over the budget would be.
+ */
+export const MAX_RESTORED_CHARS = 64 * 1024 * 1024;
 
 /** One event as the decoder holds it before it is checked against {@link EventKind}. */
 interface ProjectedEvent {
@@ -209,7 +219,7 @@ function readAtif(parsed: object, text: string): PortableTranscriptRead {
     throw new PortableTranscriptError("not-a-projection", "the document is not a portable CADRE transcript");
   }
   const root = envelope.data.extra.cadre;
-  const media: Media = { assets: assetLookup(root.assets), tally: { missing: 0 } };
+  const media: Media = { assets: assetLookup(root.assets), tally: { missing: 0, restored: 0 } };
   const events: ProjectedEvent[] = [];
   for (const raw of envelope.data.steps) {
     const step = AtifStep.safeParse(raw);
@@ -321,15 +331,22 @@ function restored(
 function attachMedia(data: Record<string, unknown>, attachments: AtifCadreAttachment[], media: Media): void {
   const listed: PortableAttachment[] = [];
   for (const attachment of attachments) {
-    const asset = attachment.missing === undefined ? media.assets(attachment.asset) : undefined;
-    const missing = asset === undefined ? (attachment.missing ?? "unreadable") : undefined;
-    if (missing !== undefined) media.tally.missing += 1;
-    if (attachment.inband === true) {
-      if (attachment.asset !== undefined && typeof data.output === "string") {
-        data.output = data.output.split(assetToken(attachment.asset)).join(`"${asset?.data ?? ""}"`);
+    let asset = attachment.missing === undefined ? media.assets(attachment.asset) : undefined;
+    let missing = asset === undefined ? (attachment.missing ?? "unreadable") : undefined;
+    if (attachment.inband === true && attachment.asset !== undefined && typeof data.output === "string") {
+      const pieces = data.output.split(assetToken(attachment.asset));
+      const cost = (pieces.length - 1) * (asset?.data.length ?? 0);
+      if (asset !== undefined && media.tally.restored + cost > MAX_RESTORED_CHARS) {
+        asset = undefined;
+        missing = "over-budget";
       }
-      continue;
+      if (asset !== undefined) media.tally.restored += cost;
+      data.output = pieces.join(`"${asset?.data ?? ""}"`);
     }
+    if (missing !== undefined) media.tally.missing += 1;
+    // An in-band image that came back is in `output`, where the renderer finds it; one that did not
+    // is listed, so its row can say what was there and why it is gone.
+    if (attachment.inband === true && missing === undefined) continue;
     listed.push({
       ...(attachment.asset === undefined ? {} : { id: attachment.asset }),
       mediaType: asset?.mediaType ?? attachment.mediaType,

@@ -774,6 +774,7 @@ export const session = {
       + "{{omitted}} events are not in it.",
     exportAtif: "Export as ATIF",
     exportAtifNote: "Saves a decrypted copy of this history and its images, readable by ATIF tools.",
+    exportAtifFailed: "Could not export this archive as ATIF.",
     mediaMissing_one:
       "{{count}} image or file from this session is not in the archive. Its place in the conversation is marked.",
     mediaMissing_other:

@@ -23,6 +23,10 @@
 //! For Claude the out-of-band pass runs the records through the same `ClaudeThread` reconstruction
 //! the history read does, so a rewind's abandoned draft contributes no media either.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use base64::Engine as _;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -78,7 +82,8 @@ pub struct MediaItem {
     pub media_type: String,
     /// A name to show for it: a document's title, a file's base name. Images usually have none.
     pub name: Option<String>,
-    pub content: Result<Blob, MissingReason>,
+    /// Shared: the same file named twice, or one blob attached to two events, is held once.
+    pub content: Result<Arc<Blob>, MissingReason>,
 }
 
 /// Bytes, and the address they are stored under in the bundle.
@@ -152,7 +157,11 @@ pub(crate) fn claude(lines: &[WindowLine]) -> Vec<RecordMedia> {
         };
         cursor += 1;
         let Some(record) = record else { continue };
+        // `isMeta` records are content Claude Code injected under the user role — a skill's body, a
+        // command's expansion — which the normalizer does not draw as a human turn. Their media is not
+        // the person's either, and must not become a turn of its own.
         if record.get("type").and_then(Value::as_str) != Some("user")
+            || record.get("isMeta") == Some(&Value::Bool(true))
             || !might_hold_user_media(&line)
         {
             continue;
@@ -247,21 +256,23 @@ fn claude_block(block: &Value) -> Option<MediaItem> {
 ///
 /// `base` is the rollout's directory, against which a relative `saved_path` is resolved.
 #[must_use]
-pub(crate) fn codex(lines: &[WindowLine], base: Option<&std::path::Path>) -> Vec<RecordMedia> {
+pub(crate) fn codex(lines: &[WindowLine], base: Option<&Path>) -> Vec<RecordMedia> {
+    let mut files = Files::new(base);
     let mut out = Vec::new();
     for line in lines {
         let text = &line.text;
         if !(text.contains("input_image")
             || text.contains("image_generation_end")
             || text.contains("\"images\"")
-            || text.contains("local_images"))
+            || text.contains("local_images")
+            || (text.contains("UserMessage") && text.contains("mage")))
         {
             continue;
         }
         let Ok(record) = serde_json::from_str::<Value>(text.trim()) else {
             continue;
         };
-        let items = codex_record(&record, base);
+        let items = codex_record(&record, &mut files);
         if !items.is_empty() {
             out.push(RecordMedia {
                 offset: line.offset,
@@ -277,7 +288,7 @@ pub(crate) fn codex(lines: &[WindowLine], base: Option<&std::path::Path>) -> Vec
     out
 }
 
-fn codex_record(record: &Value, base: Option<&std::path::Path>) -> Vec<MediaItem> {
+fn codex_record(record: &Value, files: &mut Files) -> Vec<MediaItem> {
     let Some(payload) = record.get("payload") else {
         return Vec::new();
     };
@@ -313,7 +324,7 @@ fn codex_record(record: &Value, base: Option<&std::path::Path>) -> Vec<MediaItem
             let name = saved.map(base_name);
             let content = match (result, saved) {
                 (Some(result), _) => decode_base64(result),
-                (None, Some(path)) => read_file(path, base),
+                (None, Some(path)) => files.read(path),
                 (None, None) => return Vec::new(),
             };
             vec![MediaItem {
@@ -334,23 +345,57 @@ fn codex_record(record: &Value, base: Option<&std::path::Path>) -> Vec<MediaItem
                 .into_iter()
                 .flatten()
                 .map(|url| data_url_item(MediaRole::User, url.as_str()));
-            let files = payload
+            let local = payload
                 .get("local_images")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .map(|path| MediaItem {
-                    role: MediaRole::User,
-                    media_type: media_type_of_path(path)
-                        .unwrap_or("application/octet-stream")
-                        .to_owned(),
-                    name: Some(base_name(path)),
-                    content: read_file(path, base),
-                });
-            urls.chain(files).collect()
+                .map(|path| local_image_item(path, files))
+                .collect::<Vec<_>>();
+            urls.chain(local).collect()
+        }
+        // Current Codex: the human turn is an item (see `codex_tail::normalize`'s
+        // `item_completed`), and its attachments are the `UserInput` variants in `content` beside the
+        // text — `{type:"image", image_url | url}` and `{type:"localImage" | "local_image", path}`.
+        (Some("event_msg"), Some("item_completed")) => {
+            let Some(item) = payload
+                .get("item")
+                .filter(|i| i.get("type").and_then(Value::as_str) == Some("UserMessage"))
+            else {
+                return Vec::new();
+            };
+            item.get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|part| match part.get("type").and_then(Value::as_str) {
+                    Some("image") => Some(data_url_item(
+                        MediaRole::User,
+                        part.get("image_url")
+                            .or_else(|| part.get("url"))
+                            .and_then(Value::as_str),
+                    )),
+                    Some("localImage" | "local_image") => part
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(|path| local_image_item(path, files)),
+                    _ => None,
+                })
+                .collect()
         }
         _ => Vec::new(),
+    }
+}
+
+fn local_image_item(path: &str, files: &mut Files) -> MediaItem {
+    MediaItem {
+        role: MediaRole::User,
+        media_type: media_type_of_path(path)
+            .unwrap_or("application/octet-stream")
+            .to_owned(),
+        name: Some(base_name(path)),
+        content: files.read(path),
     }
 }
 
@@ -403,6 +448,9 @@ pub struct InbandImage {
     pub media_type: String,
     /// The base64 exactly as it appears in `output`, between its quotes.
     pub base64: String,
+    /// Decoded whatever its size: the bytes are already in the transcript, so this costs no more
+    /// than the input, and an image over [`MEDIA_ITEM_MAX_BYTES`] still needs its address to be
+    /// swapped out and recorded as `too-large` rather than left in the history.
     pub content: Result<Blob, MissingReason>,
 }
 
@@ -433,7 +481,7 @@ pub fn inband(output: &str) -> Vec<InbandImage> {
     found
         .into_iter()
         .map(|(media_type, data)| InbandImage {
-            content: decode_base64(&data),
+            content: decode_unbounded(&data),
             media_type,
             base64: data,
         })
@@ -487,41 +535,121 @@ pub fn tokenize(output: &str, images: &[(String, String)]) -> String {
  * Helpers
  * ------------------------------------------------------------------ */
 
-fn decode_base64(data: &str) -> Result<Blob, MissingReason> {
+fn decode_base64(data: &str) -> Result<Arc<Blob>, MissingReason> {
     // Checked before decoding: base64 is 4/3 of what it encodes.
     if data.len() / 4 * 3 > MEDIA_ITEM_MAX_BYTES {
         return Err(MissingReason::TooLarge);
     }
+    decode_unbounded(data).and_then(|blob| sized(blob.bytes))
+}
+
+/// Decode base64 with no ceiling of its own — for bytes already in the transcript, whose size the
+/// input bounds.
+fn decode_unbounded(data: &str) -> Result<Blob, MissingReason> {
     let compact: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     base64::engine::general_purpose::STANDARD
         .decode(compact.as_bytes())
+        .map(Blob::new)
         .map_err(|_| MissingReason::Malformed)
-        .and_then(sized)
 }
 
-fn sized(bytes: Vec<u8>) -> Result<Blob, MissingReason> {
+fn sized(bytes: Vec<u8>) -> Result<Arc<Blob>, MissingReason> {
     if bytes.len() > MEDIA_ITEM_MAX_BYTES {
         Err(MissingReason::TooLarge)
     } else {
-        Ok(Blob::new(bytes))
+        Ok(Arc::new(Blob::new(bytes)))
     }
 }
 
-fn read_file(path: &str, base: Option<&std::path::Path>) -> Result<Blob, MissingReason> {
-    let path = std::path::Path::new(path);
-    let path = match (path.is_absolute(), base) {
-        (false, Some(base)) => base.join(path),
-        _ => path.to_path_buf(),
-    };
-    let size = std::fs::metadata(&path)
-        .map_err(|_| MissingReason::Unreadable)?
-        .len();
-    if size > MEDIA_ITEM_MAX_BYTES as u64 {
-        return Err(MissingReason::TooLarge);
+/// Total bytes read **from disk** for one projection. Media that arrives in the transcript is
+/// bounded by the transcript; a path is not — a rollout can name the same large file a thousand
+/// times, or a thousand files — so the reads are bounded here, before any budget sees them.
+pub const MEDIA_FILE_READ_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The images a record names by path, read into the archive at seal time.
+///
+/// # Only an image, and only one that is really there
+///
+/// The path is whatever the record says, and sealing it puts the file's bytes into an archive other
+/// people may be granted: a `local_images` entry naming `~/.ssh/id_ed25519` must not become an
+/// attachment. So, in order:
+///
+/// - a path whose **extension** is not an image type is refused unopened (`Remote`, as for any
+///   reference this does not fetch);
+/// - a **symbolic link** is refused, so `leak.png -> ~/.ssh/id_ed25519` is not followed;
+/// - anything that is not a **regular file** is refused — a FIFO would block the seal;
+/// - and the bytes must **begin with that image type's signature**, which is what refuses a hard
+///   link named `leak.png` to a key file: a link is a regular file, and only the content can say
+///   it is not an image.
+///
+/// # Read once
+///
+/// Each resolved path is read at most once, and every mention of it shares the bytes.
+struct Files<'a> {
+    base: Option<&'a Path>,
+    seen: HashMap<PathBuf, Result<Arc<Blob>, MissingReason>>,
+    spent: u64,
+}
+
+impl<'a> Files<'a> {
+    fn new(base: Option<&'a Path>) -> Self {
+        Self {
+            base,
+            seen: HashMap::new(),
+            spent: 0,
+        }
     }
-    std::fs::read(&path)
-        .map_err(|_| MissingReason::Unreadable)
-        .and_then(sized)
+
+    fn read(&mut self, path: &str) -> Result<Arc<Blob>, MissingReason> {
+        let Some(media_type) = media_type_of_path(path) else {
+            return Err(MissingReason::Remote);
+        };
+        let raw = Path::new(path);
+        let resolved = match (raw.is_absolute(), self.base) {
+            (false, Some(base)) => base.join(raw),
+            _ => raw.to_path_buf(),
+        };
+        if let Some(done) = self.seen.get(&resolved) {
+            return done.clone();
+        }
+        let result = self.read_new(&resolved, media_type);
+        self.seen.insert(resolved, result.clone());
+        result
+    }
+
+    fn read_new(&mut self, path: &Path, media_type: &str) -> Result<Arc<Blob>, MissingReason> {
+        let meta = std::fs::symlink_metadata(path).map_err(|_| MissingReason::Unreadable)?;
+        if !meta.file_type().is_file() {
+            return Err(MissingReason::Unreadable);
+        }
+        let size = meta.len();
+        if size > MEDIA_ITEM_MAX_BYTES as u64 {
+            return Err(MissingReason::TooLarge);
+        }
+        if self.spent + size > MEDIA_FILE_READ_MAX_BYTES {
+            return Err(MissingReason::OverBudget);
+        }
+        self.spent += size;
+        let bytes = std::fs::read(path).map_err(|_| MissingReason::Unreadable)?;
+        if !has_image_signature(&bytes, media_type) {
+            return Err(MissingReason::Malformed);
+        }
+        sized(bytes)
+    }
+}
+
+/// Whether `bytes` open with the signature of `media_type`. SVG is text with no signature, so a
+/// path naming one is not read at all (`media_type_of_path` maps no `svg` for that reason).
+fn has_image_signature(bytes: &[u8], media_type: &str) -> bool {
+    match media_type {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "image/bmp" => bytes.starts_with(b"BM"),
+        "image/avif" => bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && &bytes[8..12] == b"avif",
+        _ => false,
+    }
 }
 
 fn base_name(path: &str) -> String {
@@ -539,7 +667,6 @@ fn media_type_of_path(path: &str) -> Option<&'static str> {
         "webp" => "image/webp",
         "avif" => "image/avif",
         "bmp" => "image/bmp",
-        "svg" => "image/svg+xml",
         _ => return None,
     })
 }
@@ -655,6 +782,126 @@ mod tests {
         assert_eq!(user[0].media_type, "image/jpeg");
         assert_eq!(user[1].content, Err(MissingReason::Remote));
         assert_eq!(user[2].content, Err(MissingReason::Unreadable));
+    }
+
+    /// A path a record names is sealed into an archive other people may read, so only an image is
+    /// read: a key file named in `local_images` is refused unopened, and so is a directory that
+    /// happens to end in `.png`.
+    #[test]
+    fn a_path_that_is_not_an_image_is_never_read_into_the_archive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret = dir.path().join("id_ed25519");
+        std::fs::write(&secret, b"-----BEGIN OPENSSH PRIVATE KEY-----").expect("file");
+        std::fs::create_dir(dir.path().join("trap.png")).expect("dir");
+        let records = [
+            json!({ "type": "event_msg", "payload": { "type": "user_message", "message": "see",
+                "local_images": [secret.to_string_lossy(), "trap.png"] } }),
+            json!({ "type": "event_msg", "payload": { "type": "image_generation_end", "call_id": "g1",
+                "saved_path": secret.to_string_lossy() } }),
+        ];
+        let media = codex(&lines(&records), Some(dir.path()));
+        let items: Vec<&MediaItem> = media.iter().flat_map(|r| &r.items).collect();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].content, Err(MissingReason::Remote), "the key file");
+        assert_eq!(
+            items[1].content,
+            Err(MissingReason::Unreadable),
+            "the directory"
+        );
+        assert_eq!(
+            items[2].content,
+            Err(MissingReason::Remote),
+            "a generation naming the key"
+        );
+    }
+
+    /// A link is not followed into the archive: a symlink named `.png` is refused, and a hard link —
+    /// a regular file, indistinguishable by its metadata — is refused by its content.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_secret_is_not_read_into_the_archive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret = dir.path().join("id_ed25519");
+        std::fs::write(&secret, b"-----BEGIN OPENSSH PRIVATE KEY-----").expect("file");
+        std::os::unix::fs::symlink(&secret, dir.path().join("soft.png")).expect("symlink");
+        std::fs::hard_link(&secret, dir.path().join("hard.png")).expect("hard link");
+        std::fs::write(dir.path().join("real.png"), PNG).expect("png");
+        let records = [
+            json!({ "type": "event_msg", "payload": { "type": "user_message",
+            "message": "see", "local_images": ["soft.png", "hard.png", "real.png"] } }),
+        ];
+        let media = codex(&lines(&records), Some(dir.path()));
+        let items = &media[0].items;
+        assert_eq!(
+            items[0].content,
+            Err(MissingReason::Unreadable),
+            "the symlink"
+        );
+        assert_eq!(
+            items[1].content,
+            Err(MissingReason::Malformed),
+            "the hard link"
+        );
+        assert_eq!(
+            items[2].content.as_ref().expect("bytes").bytes,
+            PNG,
+            "a real image still is"
+        );
+    }
+
+    /// A rollout that names one file over and over reads it once and shares it; one that names more
+    /// than the read budget stops reading, and says so.
+    #[test]
+    fn files_are_read_once_and_within_a_budget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.png"), PNG).expect("png");
+        let records = [
+            json!({ "type": "event_msg", "payload": { "type": "user_message",
+            "message": "see", "local_images": ["a.png", "a.png", "a.png"] } }),
+        ];
+        let media = codex(&lines(&records), Some(dir.path()));
+        let items = &media[0].items;
+        let first = items[0].content.as_ref().expect("bytes");
+        assert!(items[1..]
+            .iter()
+            .all(|item| Arc::ptr_eq(first, item.content.as_ref().expect("bytes"))));
+
+        let mut files = Files::new(Some(dir.path()));
+        files.spent = MEDIA_FILE_READ_MAX_BYTES;
+        assert_eq!(files.read("a.png"), Err(MissingReason::OverBudget));
+    }
+
+    /// Media in an `isMeta` record — content Claude Code injected under the user role — is not the
+    /// person's, and is not collected.
+    #[test]
+    fn injected_claude_media_is_not_the_persons() {
+        let image = json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64(PNG) } });
+        let records = [
+            json!({ "type": "user", "uuid": "m1", "parentUuid": null, "isMeta": true,
+            "message": { "role": "user", "content": [image, { "type": "text", "text": "skill body" }] } }),
+        ];
+        assert!(claude(&lines(&records)).is_empty());
+    }
+
+    /// Current Codex carries the human turn as a `UserMessage` item; its images are the `UserInput`
+    /// variants beside the text.
+    #[test]
+    fn a_current_codex_user_message_items_images_are_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("b.png"), PNG).expect("png");
+        let records = [
+            json!({ "type": "event_msg", "payload": { "type": "item_completed", "item": {
+            "type": "UserMessage", "content": [
+                { "type": "text", "text": "look" },
+                { "type": "image", "image_url": format!("data:image/png;base64,{}", b64(PNG)) },
+                { "type": "localImage", "path": "b.png" } ] } } }),
+        ];
+        let media = codex(&lines(&records), Some(dir.path()));
+        let items = &media[0].items;
+        assert_eq!(items.len(), 2);
+        assert!(items
+            .iter()
+            .all(|item| item.role == MediaRole::User && item.content.is_ok()));
     }
 
     #[test]

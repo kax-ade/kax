@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { atifBundleEntries, atifBundleZip } from "./atif-bundle.js";
-import { crc32 } from "../lib/zip.js";
+import { crc32, storeZip } from "../lib/zip.js";
 
 /**
  * The ATIF export, over the Rust builder's own media golden: every image an ATIF part names is a
@@ -56,6 +56,11 @@ describe("the ATIF bundle export", () => {
     // The first local header: the trajectory, stored, with its CRC.
     expect(view.getUint32(0, true)).toBe(0x04034b50);
     expect(view.getUint32(14, true)).toBe(crc32(files.get("trajectory.json") as Uint8Array));
+  });
+
+  it("refuses more files than a zip without zip64 can count, rather than wrapping the count", () => {
+    const many = Array.from({ length: 65_536 }, (_, i) => ({ path: `f/${i}`, bytes: new Uint8Array(0) }));
+    expect(() => storeZip(many)).toThrow(RangeError);
   });
 
   /*
