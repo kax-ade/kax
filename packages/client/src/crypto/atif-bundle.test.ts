@@ -1,8 +1,5 @@
 // @vitest-environment node
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { atifBundleEntries, atifBundleZip } from "./atif-bundle.js";
 import { crc32, storeZip } from "../lib/zip.js";
@@ -62,22 +59,16 @@ describe("the ATIF bundle export", () => {
     const many = Array.from({ length: 65_536 }, (_, i) => ({ path: `f/${i}`, bytes: new Uint8Array(0) }));
     expect(() => storeZip(many)).toThrow(RangeError);
   });
-
-  /*
-    Harbor's own validator, when one is installed: the only check that an ATIF consumer — not this
-    repository's idea of one — accepts the bundle, image paths included. Point `CADRE_ATIF_VALIDATOR`
-    at a Python that has `harbor` installed; without it this says so and checks nothing.
-  */
-  const python = process.env["CADRE_ATIF_VALIDATOR"];
-  it.skipIf(python === undefined || !existsSync(python))("is a bundle Harbor's validator accepts, images and all", () => {
-    const dir = mkdtempSync(join(tmpdir(), "atif-bundle-"));
-    for (const entry of entries) {
-      mkdirSync(dirname(join(dir, entry.path)), { recursive: true });
-      writeFileSync(join(dir, entry.path), entry.bytes);
-    }
-    const out = execFileSync(python as string, ["-m", "harbor.utils.trajectory_validator", join(dir, "trajectory.json")], {
-      encoding: "utf8",
-    });
-    expect(out).toContain("Trajectory is valid");
-  });
 });
+
+/*
+  Harbor's own validator is the only check that an ATIF consumer — not this repository's idea of
+  one — accepts the bundle. It is a **manual** step, not a test: no workflow installs Harbor, and a
+  test gated on a variable nothing sets is the silent skip `scripts/check-test-env-gates.mjs`
+  exists to refuse. After a change to the mapping or the export, unzip an export of
+  `media-trajectory.json` and run `python -m harbor.utils.trajectory_validator trajectory.json`
+  from the unzipped directory (`pip install harbor`; measured working under Python 3.12 with
+  harbor 0.24.0). The image paths are checked unless
+  `--no-validate-images` is passed. What CI does check, above, is the property that validator
+  checks for images: every path a part names is a file in the bundle.
+*/
