@@ -108,6 +108,40 @@ describe("an ATIF projection's media", () => {
   });
 });
 
+describe("an ATIF projection's facts", () => {
+  // The Rust builder's projection of `tests/fixtures/atif/subagents/s1.jsonl`: a session whose
+  // transcript names a subagent, with the CLI version, two calls' usage and the embedded
+  // trajectory. The reader renders the parent's history and must not choke on any of it.
+  const facts = JSON.parse(readFileSync(new URL("facts-trajectory.json", FIXTURE), "utf8")) as {
+    agent: { version: string };
+    extra: { cadre: { subagents?: { embedded: number; omitted: number } } };
+    subagent_trajectories: unknown[];
+  };
+
+  it("renders the delegated history like any other, ignoring the facts beside it", () => {
+    const read = readPortableTranscript(JSON.stringify(facts));
+    const texts = read.events
+      .filter((e) => e.kind === "assistant_text")
+      .map((e) => (e.data as { text: string }).text);
+    expect(texts).toEqual(["working", "finished"]);
+    expect(read.events.some((e) => e.kind === "user_message")).toBe(true);
+    // The subagent's own turns are not the parent's history; they belong to its trajectory.
+    expect(texts).not.toContain("the work is done");
+  });
+
+  it("reads a document whose agent version and metrics it does not surface", () => {
+    expect(facts.agent.version).toBe("2.1.280");
+    expect(facts.extra.cadre.subagents).toEqual({ embedded: 1, omitted: 0 });
+    expect(facts.subagent_trajectories).toHaveLength(1);
+    // Nothing in the reader's output depends on them: the same events, whatever they say.
+    const withFacts = readPortableTranscript(JSON.stringify(facts)).events;
+    const stripped = JSON.parse(JSON.stringify(facts)) as Record<string, any>;
+    delete stripped.subagent_trajectories;
+    delete stripped.extra.cadre.subagents;
+    expect(readPortableTranscript(JSON.stringify(stripped)).events).toEqual(withFacts);
+  });
+});
+
 describe("an ATIF projection", () => {
   it("recovers exactly the events the daemon mapped, in order", () => {
     const read = readPortableTranscript(golden);

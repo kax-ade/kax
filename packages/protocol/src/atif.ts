@@ -172,8 +172,60 @@ export const AtifCadreRoot = z.object({
   evidence: z.array(PortableExecutionEvidence),
   /** The bundle's blobs, by SHA-256. Absent when the history carries no media. */
   assets: z.record(AtifCadreAsset).optional(),
+  /**
+   * The subagents the session spawned, and how many of them the bundle holds. The ones it holds are
+   * the trajectory's `subagent_trajectories`; the rest did not fit beside the history (the history
+   * is never cut to make room for them) or their transcript was not on this machine at seal time.
+   */
+  subagents: z
+    .object({
+      embedded: z.number().int().nonnegative(),
+      omitted: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 export type AtifCadreRoot = z.infer<typeof AtifCadreRoot>;
+
+/**
+ * ATIF `metrics` on an agent step: what the model calls behind the step consumed, as the vendor's
+ * transcript recorded it. Token counts only: **no transcript records a cost**, and a cost computed
+ * here from a price table would be a number CADRE made up, so `cost_usd` is never written.
+ *
+ * `prompt_tokens` includes the cached ones, as ATIF defines it — for Claude that is
+ * `input + cache_creation_input + cache_read_input`, for Codex `input_tokens`, which already
+ * includes `cached_input_tokens`. `completion_tokens` includes reasoning tokens.
+ */
+export const AtifMetrics = z.object({
+  prompt_tokens: z.number().int().nonnegative().optional(),
+  completion_tokens: z.number().int().nonnegative().optional(),
+  cached_tokens: z.number().int().nonnegative().optional(),
+  extra: z
+    .object({
+      /** Claude: the part of the prompt written to the cache by this call. */
+      cache_creation_input_tokens: z.number().int().nonnegative().optional(),
+      /** Codex: the part of the completion spent reasoning. */
+      reasoning_output_tokens: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
+});
+export type AtifMetrics = z.infer<typeof AtifMetrics>;
+
+/** ATIF `final_metrics`: the steps' metrics summed, over the steps this document holds. */
+export const AtifFinalMetrics = z.object({
+  total_prompt_tokens: z.number().int().nonnegative().optional(),
+  total_completion_tokens: z.number().int().nonnegative().optional(),
+  total_cached_tokens: z.number().int().nonnegative().optional(),
+  total_steps: z.number().int().nonnegative().optional(),
+});
+export type AtifFinalMetrics = z.infer<typeof AtifFinalMetrics>;
+
+/** ATIF's link from the call that delegated to the subagent trajectory that did the work. */
+export const AtifSubagentTrajectoryRef = z.object({
+  /** Resolves against the root's `subagent_trajectories`. */
+  trajectory_id: z.string().min(1),
+  session_id: z.string().optional(),
+});
+export type AtifSubagentTrajectoryRef = z.infer<typeof AtifSubagentTrajectoryRef>;
 
 export const AtifToolCall = z.object({
   tool_call_id: z.string(),
@@ -188,6 +240,8 @@ export const AtifObservationResult = z.object({
   source_call_id: z.string().optional(),
   /** `string | ContentPart[]`. */
   content: z.unknown().optional(),
+  /** The subagent this call delegated to, when the bundle holds its trajectory. */
+  subagent_trajectory_ref: z.array(AtifSubagentTrajectoryRef).optional(),
   extra: z.object({ cadre: AtifCadreEvents.optional() }).optional(),
 });
 export type AtifObservationResult = z.infer<typeof AtifObservationResult>;
@@ -211,6 +265,14 @@ export const AtifStep = z.object({
   /** Agent steps only. */
   tool_calls: z.array(AtifToolCall).optional(),
   observation: z.object({ results: z.array(AtifObservationResult) }).optional(),
+  /** Agent steps only, and only when the transcript recorded the calls' usage. */
+  metrics: AtifMetrics.optional(),
+  /**
+   * How many model calls this step stands for, when the transcript says: an agent step is one call
+   * whenever the vendor names its calls (Claude's message id, Codex's token count), so this is 1
+   * unless two calls' output could not be told apart.
+   */
+  llm_call_count: z.number().int().nonnegative().optional(),
   extra: z
     .object({
       cadre: AtifCadreEvents.optional(),
@@ -238,6 +300,15 @@ export const AtifTrajectory = z.object({
   steps: z.array(AtifStep).min(1),
   /** Says in prose what `extra.cadre.coverage` says in numbers, for a reader that knows only ATIF. */
   notes: z.string().optional(),
+  final_metrics: AtifFinalMetrics.optional(),
+  /**
+   * The subagents' own trajectories, each a complete trajectory of this same shape with a
+   * `trajectory_id` its delegating call's `subagent_trajectory_ref` names. Typed loosely because the
+   * shape is recursive, which the Rust and JSON Schema generators do not express; a reader checks
+   * each one as a trajectory. CADRE's own reader renders the parent's history and does not read
+   * these — they are for an ATIF consumer, and an export.
+   */
+  subagent_trajectories: z.array(z.unknown()).optional(),
   extra: z.object({ cadre: AtifCadreRoot }),
 });
 export type AtifTrajectory = z.infer<typeof AtifTrajectory>;

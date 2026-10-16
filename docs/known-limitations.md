@@ -50,6 +50,16 @@ When archival is switched on, what an archive can show has these limits:
   history as a zip of `trajectory.json` plus the `images/` it refers to, which ATIF tools can open.
   The saved file is not encrypted. Attached files other than images are saved under `files/`,
   which ATIF does not define, and `extra.cadre.assetFiles` lists where each one is.
+- **The portable transcript records token counts, but no cost.** Each agent step carries the
+  tokens its model calls used, and the trajectory carries the totals, as Claude Code and Codex
+  recorded them. Neither records a price, so ATIF's cost fields are left empty. Calls in events
+  that were left out of a partial transcript are not counted in the totals.
+- **Subagents are included only while they fit, and only one level deep.** A subagent's own
+  conversation is embedded in the portable transcript if its transcript is still on the machine
+  that ran the session. All subagents together get at most a third of the 24 MB and of the 8 MB
+  of images, shared equally, so each one may be partial. A subagent's own subagents are not
+  embedded. The archive view does not show subagent conversations yet; they are in the exported
+  ATIF file, where `extra.cadre.subagents` counts how many were left out.
 
 Related:
 
