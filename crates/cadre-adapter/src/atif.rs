@@ -441,8 +441,8 @@ impl Builder {
             None => None,
         };
         let parts = self.attach(&mut record);
-        // With images, `content` is a part array whose **first** part is the lifted text â the
-        // rule a reader applies to find it â followed by the image parts.
+        // With images, `content` is a part array whose **first** part is the lifted text — the
+        // rule a reader applies to find it — followed by the image parts.
         let content = match (content, parts.is_empty()) {
             (content, true) => content.map(Value::String),
             (Some(text), false) => Some(Value::Array(
@@ -521,11 +521,11 @@ impl Builder {
     }
 
     /// The agent step new output joins, opening one when there is none, when the open one has
-    /// been answered (the model was called again), or â for reasoning â when it already has output.
+    /// been answered (the model was called again), or — for reasoning — when it already has output.
     fn agent_step(&mut self, ts: &str, reasoning: bool) -> usize {
         if let Some(at) = self.open_agent {
             let draft = &self.steps[at];
-            if !draft.answered && !(reasoning && draft.has_output()) {
+            if !(draft.answered || (reasoning && draft.has_output())) {
                 return at;
             }
         }
@@ -573,7 +573,7 @@ fn empty_step_extra() -> AtifStepExtra {
     }
 }
 
-/// A system step's message: what happened, for an ATIF reader. Never content â a CADRE reader
+/// A system step's message: what happened, for an ATIF reader. Never content — a CADRE reader
 /// ignores it unless a record's lift points at it.
 fn label(event: &PortableTranscriptEvent) -> String {
     match phase(event.event.data.as_ref()) {
@@ -796,7 +796,7 @@ mod tests {
         }
     }
 
-    /// **The contract**: whatever the mapping does to the events, a reader recovers them exactly â
+    /// **The contract**: whatever the mapping does to the events, a reader recovers them exactly —
     /// every kind, every edge (a call with no id, a duplicate id, a result whose call was cut, a
     /// second result, non-string text and output, an event with no data, a kind nobody has heard
     /// of).
@@ -814,7 +814,7 @@ mod tests {
     }
 
     /// The golden document, which `packages/client/src/crypto/portable-transcript.test.ts` reads
-    /// back with the production reader â so the two languages are held to one document. Rewrite it
+    /// back with the production reader — so the two languages are held to one document. Rewrite it
     /// with `CADRE_UPDATE_GOLDEN=1` after a deliberate change, and re-run Harbor's validator on it
     /// (`python -m harbor.utils.trajectory_validator`).
     #[test]
@@ -872,7 +872,7 @@ mod tests {
             .iter()
             .filter(|s| s.source == AtifStepSource::Agent)
             .collect();
-        // The first inference: reasoning, text and a call, answered by its (failed) result â even
+        // The first inference: reasoning, text and a call, answered by its (failed) result — even
         // though a plan, a permission request and an approval came between.
         let first = agents[0];
         assert_eq!(
