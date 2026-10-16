@@ -546,6 +546,228 @@ pub enum ArchiveVendorSchema {
     Gemini,
 }
 
+/// `#/$defs/AtifAgent`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifAgent {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model_name: Option<String>,
+    pub name: String,
+    pub version: String,
+}
+
+/// `#/$defs/AtifCadreEvent`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub data: Option<serde_json::Value>,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub lift: Option<AtifLift>,
+    pub seq: i64,
+    #[serde(rename = "sourceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub source_id: Option<String>,
+    pub ts: Timestamp,
+}
+
+/// `#/$defs/AtifCadreEvents`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreEvents {
+    pub events: Vec<serde_json::Value>,
+}
+
+/// `#/$defs/AtifCadreRoot`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreRoot {
+    pub coverage: PortableTranscriptCoverage,
+    pub evidence: Vec<PortableExecutionEvidence>,
+    pub format: String,
+    #[serde(rename = "producedAt")]
+    pub produced_at: Timestamp,
+    pub producer: AtifCadreRootProducer,
+    pub provider: String,
+    pub revision: i64,
+    pub version: i64,
+}
+
+impl AtifCadreRoot {
+    /// The value the artifact pins `format` to.
+    pub const FORMAT: &'static str = "cadre.portable-transcript";
+}
+
+/// `AtifCadreRoot.producer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreRootProducer {
+    pub name: String,
+    pub reader: String,
+}
+
+/// `#/$defs/AtifLift`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifLift {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub index: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub key: Option<String>,
+    pub to: AtifLiftTarget,
+}
+
+/// `#/$defs/AtifLiftTarget`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum AtifLiftTarget {
+    #[serde(rename = "message")]
+    Message,
+    #[serde(rename = "reasoning")]
+    Reasoning,
+    #[serde(rename = "tool_call")]
+    ToolCall,
+    #[serde(rename = "observation")]
+    Observation,
+}
+
+/// `#/$defs/AtifObservationResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifObservationResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub content: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub extra: Option<AtifObservationResultExtra>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub source_call_id: Option<String>,
+}
+
+/// `AtifObservationResult.extra`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifObservationResultExtra {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cadre: Option<AtifCadreEvents>,
+}
+
+/// `#/$defs/AtifStep`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifStep {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub extra: Option<AtifStepExtra>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub message: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub observation: Option<AtifStepObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reasoning_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reasoning_effort: Option<String>,
+    pub source: AtifStepSource,
+    pub step_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub timestamp: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub tool_calls: Option<Vec<AtifToolCall>>,
+}
+
+/// `AtifStep.extra`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifStepExtra {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cadre: Option<AtifCadreEvents>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub context_management: Option<AtifStepExtraContextManagement>,
+}
+
+/// `AtifStep.extra.context_management`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifStepExtraContextManagement {
+    pub boundary: String,
+    pub r#type: String,
+}
+
+/// `AtifStep.observation`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifStepObservation {
+    pub results: Vec<AtifObservationResult>,
+}
+
+/// `#/$defs/AtifStepSource`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum AtifStepSource {
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "agent")]
+    Agent,
+}
+
+/// `#/$defs/AtifToolCall`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifToolCall {
+    pub arguments: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub extra: Option<AtifToolCallExtra>,
+    pub function_name: String,
+    pub tool_call_id: String,
+}
+
+/// `AtifToolCall.extra`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifToolCallExtra {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cadre: Option<AtifCadreEvents>,
+}
+
+/// `#/$defs/AtifTrajectory`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifTrajectory {
+    pub agent: AtifAgent,
+    pub extra: AtifTrajectoryExtra,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub notes: Option<String>,
+    pub schema_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub session_id: Option<SessionId>,
+    pub steps: Vec<AtifStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub trajectory_id: Option<String>,
+}
+
+/// `AtifTrajectory.extra`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifTrajectoryExtra {
+    pub cadre: AtifCadreRoot,
+}
+
 /// `#/$defs/AttributionOrigin`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum AttributionOrigin {

@@ -637,6 +637,340 @@
         "gemini"
       ]
     },
+    "AtifAgent": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "additionalProperties": true
+    },
+    "AtifCadreEvent": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ts": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "data": {},
+        "lift": {
+          "$ref": "#/$defs/AtifLift"
+        }
+      },
+      "required": [
+        "seq",
+        "ts",
+        "kind"
+      ],
+      "additionalProperties": true
+    },
+    "AtifCadreEvents": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {}
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "additionalProperties": true
+    },
+    "AtifCadreRoot": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "string",
+          "const": "cadre.portable-transcript"
+        },
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "producedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "producer": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reader": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "name",
+            "reader"
+          ],
+          "additionalProperties": true
+        },
+        "coverage": {
+          "$ref": "#/$defs/PortableTranscriptCoverage"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortableExecutionEvidence"
+          }
+        }
+      },
+      "required": [
+        "format",
+        "version",
+        "provider",
+        "revision",
+        "producedAt",
+        "producer",
+        "coverage",
+        "evidence"
+      ],
+      "additionalProperties": true
+    },
+    "AtifLift": {
+      "type": "object",
+      "properties": {
+        "to": {
+          "$ref": "#/$defs/AtifLiftTarget"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "additionalProperties": true
+    },
+    "AtifLiftTarget": {
+      "type": "string",
+      "enum": [
+        "message",
+        "reasoning",
+        "tool_call",
+        "observation"
+      ]
+    },
+    "AtifObservationResult": {
+      "type": "object",
+      "properties": {
+        "source_call_id": {
+          "type": "string"
+        },
+        "content": {},
+        "extra": {
+          "type": "object",
+          "properties": {
+            "cadre": {
+              "$ref": "#/$defs/AtifCadreEvents"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "AtifStep": {
+      "type": "object",
+      "properties": {
+        "step_id": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "timestamp": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "source": {
+          "$ref": "#/$defs/AtifStepSource"
+        },
+        "model_name": {
+          "type": "string"
+        },
+        "reasoning_effort": {
+          "type": "string"
+        },
+        "message": {},
+        "reasoning_content": {
+          "type": "string"
+        },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AtifToolCall"
+          }
+        },
+        "observation": {
+          "type": "object",
+          "properties": {
+            "results": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AtifObservationResult"
+              }
+            }
+          },
+          "required": [
+            "results"
+          ],
+          "additionalProperties": true
+        },
+        "extra": {
+          "type": "object",
+          "properties": {
+            "cadre": {
+              "$ref": "#/$defs/AtifCadreEvents"
+            },
+            "context_management": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "boundary": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "boundary"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "step_id",
+        "source"
+      ],
+      "additionalProperties": true
+    },
+    "AtifStepSource": {
+      "type": "string",
+      "enum": [
+        "system",
+        "user",
+        "agent"
+      ]
+    },
+    "AtifToolCall": {
+      "type": "object",
+      "properties": {
+        "tool_call_id": {
+          "type": "string"
+        },
+        "function_name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "extra": {
+          "type": "object",
+          "properties": {
+            "cadre": {
+              "$ref": "#/$defs/AtifCadreEvents"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "tool_call_id",
+        "function_name",
+        "arguments"
+      ],
+      "additionalProperties": true
+    },
+    "AtifTrajectory": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "trajectory_id": {
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/$defs/AtifAgent"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AtifStep"
+          },
+          "minItems": 1
+        },
+        "notes": {
+          "type": "string"
+        },
+        "extra": {
+          "type": "object",
+          "properties": {
+            "cadre": {
+              "$ref": "#/$defs/AtifCadreRoot"
+            }
+          },
+          "required": [
+            "cadre"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "schema_version",
+        "agent",
+        "steps",
+        "extra"
+      ],
+      "additionalProperties": true
+    },
     "AttributionOrigin": {
       "type": "string",
       "enum": [

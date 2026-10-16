@@ -41,6 +41,7 @@ export * from "./fs.js";
 export * from "./search.js";
 export * from "./history.js";
 export * from "./portable-history.js";
+export * from "./atif.js";
 export * from "./round-history.js";
 export * from "./branch.js";
 export * from "./task-output.js";
