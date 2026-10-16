@@ -118,6 +118,7 @@ pub fn claude_commands_from_initialize(response: &Value) -> Vec<SlashCommand> {
                 // A vendor command is never refused by CADRE: it is text, and what the agent does
                 // with text is the agent's business.
                 refusal: None,
+                plugin: None,
             })
         })
         .collect()
@@ -198,6 +199,7 @@ mod tests {
             description: None,
             argument_hint: None,
             refusal: None,
+            plugin: None,
         }];
         memo.set(one.clone());
         assert_eq!(memo.revision(), 1);

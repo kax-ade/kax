@@ -60,6 +60,7 @@ pub(crate) fn cadre_commands(can_set_model: bool) -> Vec<SlashCommand> {
             } else {
                 None
             },
+            plugin: None,
         })
         .collect()
 }
@@ -87,6 +88,22 @@ pub(crate) fn merge(cadre: Vec<SlashCommand>, vendor: Vec<SlashCommand>) -> Vec<
     out
 }
 
+/// Everything a session's menu offers: CADRE's commands, then the plugins' prompts, then the
+/// vendor's.
+///
+/// A prompt shadows a vendor command of its name for the reason CADRE's own do: the daemon expands it
+/// before the agent could see it, so the vendor's entry would be a completion that never runs. No
+/// prompt can shadow one of CADRE's, since a prompt's name always holds a `:`.
+pub(crate) fn offered(
+    can_set_model: bool,
+    prompts: Vec<SlashCommand>,
+    vendor: Vec<SlashCommand>,
+) -> Vec<SlashCommand> {
+    let mut ours = cadre_commands(can_set_model);
+    ours.extend(prompts);
+    merge(ours, vendor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +115,7 @@ mod tests {
             description: Some(format!("the vendor's {name}")),
             argument_hint: None,
             refusal: None,
+            plugin: None,
         }
     }
 
@@ -241,5 +259,29 @@ mod tests {
         for absent in ["status", "usage", "cost", "context", "compact", "new"] {
             assert!(!names.contains(&absent), "{absent} is advertised");
         }
+    }
+
+    /// A plugin's prompt sits after CADRE's commands and before the vendor's, and shadows a vendor
+    /// command of its own name: the daemon expands it, so the vendor's would never run.
+    #[test]
+    fn a_plugin_prompt_follows_cadres_commands_and_shadows_the_vendors() {
+        let prompt = SlashCommand {
+            plugin: Some(cadre_protocol::generated::SlashCommandPlugin {
+                id: "cadre.asset-studio".into(),
+                name: "Asset Studio".into(),
+            }),
+            ..vendor("asset-studio:sprite")
+        };
+        let offered = offered(
+            true,
+            vec![prompt],
+            vec![vendor("asset-studio:sprite"), vendor("compact")],
+        );
+        let tail: Vec<&str> = names(&offered)[IMPLEMENTED.len()..].to_vec();
+        assert_eq!(tail, vec!["asset-studio:sprite", "compact"]);
+        assert!(
+            offered[IMPLEMENTED.len()].plugin.is_some(),
+            "the prompt, not the vendor's"
+        );
     }
 }

@@ -189,6 +189,7 @@ export class Session {
     mcpServers,
     extraArgs,
     daemonToolServer,
+    skillsDir,
   }) {
     if (this.#closed) throw new Error("this session has already closed");
     /*
@@ -247,6 +248,16 @@ export class Session {
         once dropped that field.
       */
       ...(extraArgs === undefined || extraArgs === null ? {} : { extraArgs }),
+      /*
+        **Plugin skills, as a local plugin, and nothing else from it.** The daemon wrote this
+        directory: `.claude-plugin/plugin.json` and `skills/`, each `SKILL.md` already held to
+        descriptive front matter. Loaded beside `settingSources: []`, which governs settings files
+        and not this. `skipMcpDiscovery` because the daemon owns the session's MCP roster; the
+        directory holds no `.mcp.json`, and the flag makes that a rule rather than a coincidence.
+      */
+      ...(typeof skillsDir === "string" && skillsDir !== ""
+        ? { plugins: [{ type: "local", path: skillsDir, skipMcpDiscovery: true }] }
+        : {}),
       canUseTool: (toolName, input, options) => this.#onPermission(toolName, input, options),
     };
     this.lastOptions = options;

@@ -443,7 +443,16 @@ fn check_package(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRef
             ));
         }
     }
-    Ok(())
+    // Skills and prompts name their files by convention, and the rules are about what the files hold
+    // -- so they are read here, which is the one place that has them. See `crate::agent_skills`.
+    crate::agent_skills::check_package(dir, manifest).map_err(|refusal| {
+        let category = if refusal.missing {
+            PluginUnreadableReason::MissingFile
+        } else {
+            PluginUnreadableReason::MalformedManifest
+        };
+        PackageRefusal::new(category, refusal.reason)
+    })
 }
 
 /// The agent-tool rules, in the words `validatePluginManifest` (`plugins.ts`) uses: a name used once

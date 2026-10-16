@@ -8903,6 +8903,38 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * **Plugin prompts, each plugin under its own name**, between CADRE's commands and the
+     * vendor's. They travel as `vendor` rows carrying `plugin` (spec 2026-10-16 "Plugin skills and
+     * prompts"); a short advertisement so every section and its heading fit in one shot.
+     */
+    id: "composer-slash-menu-plugin-prompts",
+    title: "Composer - plugin prompts in the / menu",
+    description:
+      "A plugin's prompts are listed as `/<plugin>:<name>` under the plugin's name, after CADRE's "
+      + "own commands and before the agent's. Choosing one and finishing the line sends the "
+      + "plugin's full request with your words in it.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", mentionTranscriptSample());
+      const prompt = (name: string, description: string, id: string, plugin: string): SlashCommand => ({
+        name, source: "vendor", description, argumentHint: "<what to draw>", plugin: { id, name: plugin },
+      });
+      store.getState().setCommands(sessionId, [
+        { name: "goal", source: "cadre" },
+        prompt("asset-studio:sprite", "Generate a 2D game sprite with Asset Studio.", "cadre.asset-studio", "2D Asset Studio"),
+        prompt("asset-studio:tileset", "Generate a seamless tileset.", "cadre.asset-studio", "2D Asset Studio"),
+        { name: "github:triage", source: "vendor", description: "Triage this branch's pull request.", plugin: { id: "cadre.github", name: "GitHub" } },
+        { name: "compact", source: "vendor", description: "Clear history but keep a summary" },
+      ]);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTypeaheadMenu sessionId={sessionId} text="/" />,
+      );
+    },
+  },
+  {
+    /**
      * **A command the vendor cannot run, shown and greyed rather than left out.**
      *
      * The session is Codex, where `can_set_model` is not registered, so the daemon advertises

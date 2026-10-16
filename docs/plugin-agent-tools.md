@@ -1,4 +1,4 @@
-# Plugin tools for agents
+# Plugin tools, skills and prompts for agents
 
 A plugin can let the agent in a chat use its service, the way an MCP server gives Claude Code or
 Codex tools. You declare `tools` on your `service` contribution. CADRE serves them to each chat over
@@ -77,3 +77,83 @@ as Asset Studio's `generate_image` and `operation_status` do.
 
 `tools` is optional on the existing `service` kind. A CADRE older than this feature drops the field
 and loads your plugin without tools, so you need no new `engines` range for it.
+
+## Skills: know-how the agent picks up by itself
+
+Tools say what the agent *can* call. A skill says *how* to use them well: which order, what makes a
+good request, when to wait. Declare it at the top of your manifest and ship it as a directory:
+
+```json
+{ "id": "acme.sprites", "skills": [{ "name": "game-art" }] }
+```
+
+```text
+skills/game-art/SKILL.md
+skills/game-art/reference/palettes.md   (optional files the skill points to)
+```
+
+`SKILL.md` is the open Agent Skills format that Claude Code and Codex both read: front matter with
+a `description` that says when to use the skill, then instructions.
+
+```markdown
+---
+name: game-art
+description: Use when the user wants 2D game art made or changed and the Sprites tools are available.
+---
+
+# Making game art
+
+1. Call `list_projects` first and reuse a project that fits ...
+```
+
+- CADRE hands each chat a checked copy of every enabled plugin's skills, and the agent decides when
+  to use one from its `description`, as it would a skill the user installed. Both Claude and Codex
+  list it as `cadre:<plugin>-<name>` (`<plugin>` is your id without `cadre.`, `.` made `-`).
+- **A skill is instructions, not code.** The front matter may hold only `name`, `description`,
+  `license`, `compatibility` and `metadata`, and `SKILL.md` may not contain `` !` ``. Claude's
+  `hooks`, `allowed-tools` and shell lines would run commands or approve tools around CADRE, so a
+  package carrying one is refused. Files beside `SKILL.md` are fine; the agent can read them, and
+  can run a script only through its own shell tool, which asks as usual.
+- `SKILL.md` is UTF-8 with LF or CRLF line endings; the front matter opens with a `---` line and
+  closes with a line that is exactly `---`.
+- A skill holds at most 64 files and 1 MiB, and no links. Names are lowercase words joined by `-`,
+  at most 40 characters.
+- Skills reach chats the machine's owner started, like tools. A chat picks up the skills that were
+  on when it started; turning a plugin on or off applies to the next chat.
+
+## Prompts: a workflow a person starts from the `/` menu
+
+A prompt is a message template. It appears in the chat's `/` menu as `/<plugin>:<name>`, grouped
+under your plugin's name, and CADRE sends the agent the template with what the person typed after
+the command in place of `$ARGUMENTS` (or after the template, when it has no `$ARGUMENTS`).
+
+```json
+{
+  "id": "acme.sprites",
+  "prompts": [{
+    "name": "sprite",
+    "title": "Make a sprite",
+    "description": "Generate a 2D game sprite.",
+    "argumentHint": "<what to draw>"
+  }]
+}
+```
+
+```markdown
+<!-- prompts/sprite.md -->
+Make a 2D game sprite with Sprites: $ARGUMENTS
+
+Reuse a project that fits, generate with a transparent background, and tell me what you made.
+```
+
+- The file is `prompts/<name>.md`: UTF-8 text with no control characters (tabs and line breaks are
+  fine), not empty, at most 32 KiB.
+- CADRE expands the prompt itself, so it works the same on every agent, Gemini included, and from
+  the `cadre` command line. The chat shows the expanded message, which is what the agent was told.
+  A chat running in a terminal, and a message that also @-mentions someone, get the command as typed.
+- Prompts are offered in every chat, a collaborator's included: a prompt is only text someone chose
+  to send.
+
+`skills` and `prompts` are top-level fields, so a CADRE older than them loads your plugin without
+them. The registry and the daemon refuse a package whose skill or prompt breaks a rule above, with
+the reason.

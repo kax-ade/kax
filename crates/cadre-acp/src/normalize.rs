@@ -192,6 +192,7 @@ pub fn available_commands(
             // A vendor command is never refused by CADRE: it is text, and what the agent does with
             // text is the agent's business.
             refusal: None,
+            plugin: None,
         })
         .collect()
 }

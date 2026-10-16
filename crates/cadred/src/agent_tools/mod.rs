@@ -310,6 +310,19 @@ impl AgentTools {
         catalog(&roster, &enabled, &blocked)
     }
 
+    /// The plugin skills on offer now, copied into the directory a session's agent is handed
+    /// (`crate::agent_skills::materialize`), or `None` when there are none. Here beside the tools
+    /// because the two share their reach to the plugins and their rule about who gets them.
+    #[must_use]
+    pub fn skills_dir(&self) -> Option<std::path::PathBuf> {
+        let shared = self.shared()?;
+        let roster = shared.roster();
+        let enabled = crate::paths::read_enabled_plugins(shared.state_dir());
+        let blocked = crate::plugins::extensions::blocked_reasons(&roster, &enabled);
+        let skills = crate::agent_skills::skill_catalog(&roster, &enabled, &blocked);
+        crate::agent_skills::materialize(shared.state_dir(), &skills)
+    }
+
     /// Run the tool `name` for `session` with `arguments`, as an MCP `tools/call` result.
     pub async fn call_tool(&self, session: &SessionTools, name: &str, arguments: Value) -> Value {
         let Some(tool) = self

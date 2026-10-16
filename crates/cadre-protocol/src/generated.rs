@@ -6091,6 +6091,30 @@ impl<'de> serde::Deserialize<'de> for PlanEntryStatus {
 }
 
 
+/// `#/$defs/PluginAgentName`
+pub type PluginAgentName = String;
+
+/// `#/$defs/PluginAgentPrompt`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginAgentPrompt {
+    #[serde(rename = "argumentHint", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub argument_hint: Option<String>,
+    pub description: String,
+    pub name: PluginAgentName,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub title: Option<String>,
+}
+
+/// `#/$defs/PluginAgentSkill`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginAgentSkill {
+    pub name: PluginAgentName,
+}
+
 /// `#/$defs/PluginAgentTool`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -6767,9 +6791,13 @@ pub struct PluginManifest {
     pub name: String,
     pub permissions: Vec<PluginPermission>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub prompts: Option<Vec<PluginAgentPrompt>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub requires: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub settings: Option<Vec<PluginSettingField>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub skills: Option<Vec<PluginAgentSkill>>,
     pub version: PluginVersion,
 }
 
@@ -11355,8 +11383,19 @@ pub struct SlashCommand {
     pub description: Option<String>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plugin: Option<SlashCommandPlugin>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub refusal: Option<SlashCommandRefusal>,
     pub source: SlashCommandSource,
+}
+
+/// `#/$defs/SlashCommandPlugin`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SlashCommandPlugin {
+    pub id: String,
+    pub name: String,
 }
 
 /// `#/$defs/SlashCommandRefusal`
