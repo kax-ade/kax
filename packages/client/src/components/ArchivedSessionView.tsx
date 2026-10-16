@@ -469,6 +469,20 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
           })}
         </div>
       ) : null}
+      {state.window.projection !== undefined && state.window.projection.missingMedia > 0 ? (
+        // Media the session carried whose bytes the archive does not hold — over its budget, too
+        // large, or never on this machine. Each one is marked where it was; this says how many.
+        <div
+          data-archive-media-missing
+          role="status"
+          className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+        >
+          {tr("session.archivedSessionView.mediaMissing", { count: state.window.projection.missingMedia })}
+        </div>
+      ) : null}
+      {state.window.atifDocument !== undefined ? (
+        <ExportAtif document={state.window.atifDocument} sessionId={sessionId} />
+      ) : null}
       <ReadOnlyTranscript
         responseIdentity={{ vendor: state.window.vendor }}
         events={state.events}
@@ -476,6 +490,40 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
         viewerUserId={server?.userId}
         logLevel={logLevel}
       />
+    </div>
+  );
+}
+
+/**
+ * **Export as ATIF**: the archive's portable transcript as the bundle an ATIF consumer reads —
+ * `trajectory.json` beside the `images/` its parts name (`crypto/atif-bundle.ts`) — zipped and
+ * saved through the same export path an image uses. Built on click, not before: it re-encodes every
+ * image, and most readers never ask for it.
+ *
+ * It saves the **decrypted** history. That is the point of the action, and it is said on the button
+ * so it is never a surprise: the file is no longer end-to-end encrypted once it is on disk.
+ */
+function ExportAtif({ document, sessionId }: { document: string; sessionId: string }) {
+  const tr = useT();
+  const [busy, setBusy] = useState(false);
+  const exportBundle = async () => {
+    setBusy(true);
+    try {
+      const [{ atifBundleZip }, { saveStudioExport }] = await Promise.all([
+        import("../crypto/atif-bundle.js"),
+        import("../platform/studio-export.js"),
+      ]);
+      await saveStudioExport(`${sessionId}.atif.zip`, "application/zip", atifBundleZip(document));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div data-archive-export className="flex items-center justify-end gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+      <span>{tr("session.archivedSessionView.exportAtifNote")}</span>
+      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void exportBundle()}>
+        {tr("session.archivedSessionView.exportAtif")}
+      </Button>
     </div>
   );
 }

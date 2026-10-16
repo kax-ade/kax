@@ -1,5 +1,7 @@
 import {
   ATIF_SCHEMA_VERSION_PREFIX,
+  AtifCadreAsset,
+  type AtifCadreAttachment,
   AtifCadreEvent,
   AtifCadreRoot,
   AtifStep,
@@ -47,11 +49,30 @@ export interface PortableTranscriptInfo {
   /** False when the daemon dropped the oldest events to keep the projection within its bound. */
   complete: boolean;
   omittedEvents: number;
+  /** Images and files the history carried whose bytes are not in the bundle. */
+  missingMedia: number;
+}
+
+/**
+ * An image or file a projected event carries that `session.history` never did — a pasted image, a
+ * tool's screenshot, a generated picture — as the reader adds it to the event's `data.attachments`.
+ * Exactly one of `base64` (the bytes) and `missing` (why there are none) is set.
+ */
+export interface PortableAttachment {
+  /** The bytes' SHA-256, when the archive saw them. */
+  id?: string;
+  mediaType: string;
+  name?: string;
+  size?: number;
+  base64?: string;
+  missing?: string;
 }
 
 export interface PortableTranscriptRead {
   events: NormalizedEvent[];
   info: PortableTranscriptInfo;
+  /** Version 2 only: the decrypted ATIF document itself, which `atif-bundle.ts` exports. */
+  document?: string;
 }
 
 /** Why a decrypted projection could not be used. Every one of these falls back to a raw reader. */
@@ -72,12 +93,41 @@ const Envelope = PortableTranscript.omit({ events: true, evidence: true }).exten
   events: z.array(z.unknown()),
 });
 
-/** The version-2 envelope, with `steps` left unvalidated for the same reason. */
+/** The version-2 envelope, with `steps` and the assets left unvalidated for the same reason. */
 const AtifEnvelope = z.object({
   schema_version: z.string(),
   steps: z.array(z.unknown()),
-  extra: z.object({ cadre: AtifCadreRoot.omit({ evidence: true }) }),
+  extra: z.object({
+    cadre: AtifCadreRoot.omit({ evidence: true, assets: true }).extend({
+      assets: z.record(z.unknown()).optional(),
+    }),
+  }),
 });
+
+/** The quoted token an in-band image's base64 was replaced by (`crates/cadre-adapter/src/media.rs`). */
+function assetToken(sha256: string): string {
+  return `"cadre-asset:sha256:${sha256}"`;
+}
+
+/** The bundle's blobs, each checked when it is first asked for: one bad asset costs that image. */
+type AssetLookup = (sha256: string | undefined) => AtifCadreAsset | undefined;
+
+function assetLookup(assets: Record<string, unknown> | undefined): AssetLookup {
+  const checked = new Map<string, AtifCadreAsset | undefined>();
+  return (sha256) => {
+    if (sha256 === undefined || assets === undefined || !Object.hasOwn(assets, sha256)) return undefined;
+    if (!checked.has(sha256)) {
+      const asset = AtifCadreAsset.safeParse(assets[sha256]);
+      checked.set(sha256, asset.success ? asset.data : undefined);
+    }
+    return checked.get(sha256);
+  };
+}
+
+/** What restoring one record found out about its media, for the projection's count. */
+interface MediaTally {
+  missing: number;
+}
 
 /** One event as the decoder holds it before it is checked against {@link EventKind}. */
 interface ProjectedEvent {
@@ -102,7 +152,7 @@ export function readPortableTranscript(text: string): PortableTranscriptRead {
     throw new PortableTranscriptError("not-json", "the portable transcript is not JSON");
   }
   if (typeof parsed === "object" && parsed !== null && "schema_version" in parsed) {
-    return readAtif(parsed);
+    return readAtif(parsed, text);
   }
   return readVersion1(parsed);
 }
@@ -135,11 +185,13 @@ function readVersion1(parsed: unknown): PortableTranscriptRead {
       revision: doc.revision,
       complete: doc.coverage.complete,
       omittedEvents: doc.coverage.omittedEvents,
+      // Version 1 carried no media at all, so nothing in it is *known* to be missing.
+      missingMedia: 0,
     },
   };
 }
 
-function readAtif(parsed: object): PortableTranscriptRead {
+function readAtif(parsed: object, text: string): PortableTranscriptRead {
   const schemaVersion = (parsed as { schema_version: unknown }).schema_version;
   if (typeof schemaVersion === "string" && !schemaVersion.startsWith(ATIF_SCHEMA_VERSION_PREFIX)) {
     throw new PortableTranscriptError("newer-version", `${schemaVersion} is not an ATIF version this build reads`);
@@ -157,26 +209,34 @@ function readAtif(parsed: object): PortableTranscriptRead {
     throw new PortableTranscriptError("not-a-projection", "the document is not a portable CADRE transcript");
   }
   const root = envelope.data.extra.cadre;
+  const media: Media = { assets: assetLookup(root.assets), tally: { missing: 0 } };
   const events: ProjectedEvent[] = [];
   for (const raw of envelope.data.steps) {
     const step = AtifStep.safeParse(raw);
     if (!step.success) continue;
     // Appended one at a time: a spread passes every record as an argument, and one step holding
     // enough of them overflows the stack and loses the whole projection.
-    for (const event of stepEvents(step.data, raw)) events.push(event);
+    for (const event of stepEvents(step.data, raw, media)) events.push(event);
   }
   // The step grouping is ATIF's; the order is `session.history`'s. A stable sort keeps any tie as
   // written.
   events.sort((a, b) => a.seq - b.seq);
   return {
+    document: text,
     events: events.map((event) => toNormalized(event, root.provider)),
     info: {
       provider: root.provider,
       revision: root.revision,
       complete: root.coverage.complete,
       omittedEvents: root.coverage.omittedEvents,
+      missingMedia: media.tally.missing,
     },
   };
+}
+
+interface Media {
+  assets: AssetLookup;
+  tally: MediaTally;
 }
 
 /**
@@ -186,14 +246,14 @@ function readAtif(parsed: object): PortableTranscriptRead {
  * from it rather than from the validated copy, because `z.record` rebuilds the object and drops an
  * own `__proto__` member, which a tool input can legitimately contain.
  */
-function stepEvents(step: AtifStep, raw: unknown): ProjectedEvent[] {
+function stepEvents(step: AtifStep, raw: unknown, media: Media): ProjectedEvent[] {
   const rawCalls = (raw as { tool_calls?: unknown }).tool_calls;
   const out: ProjectedEvent[] = [];
   const take = (records: unknown[] | undefined, restore: (data: Record<string, unknown>, record: AtifCadreEvent) => void) => {
     for (const raw of records ?? []) {
       const record = AtifCadreEvent.safeParse(raw);
       if (!record.success) continue;
-      out.push(restored(record.data, restore));
+      out.push(restored(record.data, restore, media));
     }
   };
   take(step.extra?.cadre?.events, (data, record) => {
@@ -221,30 +281,64 @@ function stepEvents(step: AtifStep, raw: unknown): ProjectedEvent[] {
     take(result.extra?.cadre?.events, (data, record) => {
       if (record.lift?.to !== "observation") return;
       if (result.source_call_id !== undefined) data.toolCallId = result.source_call_id;
-      if (record.lift.key !== undefined && result.content !== undefined) data[record.lift.key] = result.content;
+      if (record.lift.key === undefined || result.content === undefined) return;
+      // With images, `content` is a part array whose first part is the lifted text.
+      const content = Array.isArray(result.content) ? messageText(result.content, 0) : result.content;
+      if (content !== undefined) data[record.lift.key] = content;
     });
   }
   return out;
 }
 
 /**
- * Put a record's lifted member back. A lifted record's `data` is an object — the producer only lifts
- * out of one — so a record whose `data` is anything else is returned as it stands.
+ * Put a record's lifted member back, then its media. A lifted record's `data` is an object — the
+ * producer only lifts out of one, and only attaches to one — so a record whose `data` is anything
+ * else is returned as it stands.
  */
 function restored(
   record: AtifCadreEvent,
   restore: (data: Record<string, unknown>, record: AtifCadreEvent) => void,
+  media: Media,
 ): ProjectedEvent {
   let data = record.data;
-  if (record.lift !== undefined) {
+  if (record.lift !== undefined || record.attachments !== undefined) {
     const base = data ?? {};
     if (typeof base === "object" && base !== null && !Array.isArray(base)) {
       const copy = { ...(base as Record<string, unknown>) };
-      restore(copy, record);
+      if (record.lift !== undefined) restore(copy, record);
+      if (record.attachments !== undefined) attachMedia(copy, record.attachments, media);
       data = copy;
     }
   }
   return { seq: record.seq, ts: record.ts, kind: record.kind, data };
+}
+
+/**
+ * An in-band image's token goes back to its base64 — or to the empty string, which no renderer
+ * draws, when the bytes did not make it into the bundle. Every other attachment is listed in
+ * `data.attachments` with its bytes or the reason it has none.
+ */
+function attachMedia(data: Record<string, unknown>, attachments: AtifCadreAttachment[], media: Media): void {
+  const listed: PortableAttachment[] = [];
+  for (const attachment of attachments) {
+    const asset = attachment.missing === undefined ? media.assets(attachment.asset) : undefined;
+    const missing = asset === undefined ? (attachment.missing ?? "unreadable") : undefined;
+    if (missing !== undefined) media.tally.missing += 1;
+    if (attachment.inband === true) {
+      if (attachment.asset !== undefined && typeof data.output === "string") {
+        data.output = data.output.split(assetToken(attachment.asset)).join(`"${asset?.data ?? ""}"`);
+      }
+      continue;
+    }
+    listed.push({
+      ...(attachment.asset === undefined ? {} : { id: attachment.asset }),
+      mediaType: asset?.mediaType ?? attachment.mediaType,
+      ...(attachment.name === undefined ? {} : { name: attachment.name }),
+      ...(attachment.size === undefined ? {} : { size: attachment.size }),
+      ...(asset === undefined ? { missing } : { base64: asset.data }),
+    });
+  }
+  if (listed.length > 0) data.attachments = listed;
 }
 
 /** The text a `message` lift names: the string itself, or part `index` of a content-part array. */

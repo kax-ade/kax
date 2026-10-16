@@ -15,11 +15,13 @@ import { CappedBlock, TranscriptToolCall } from "./ToolCall.js";
 import { useFileLinkHost } from "./fileLinks.js";
 import { ImageStrip } from "../chatImages/ChatImages.js";
 import { useGalleryImages } from "./TurnSummary.js";
-import { baseName, splitAttachmentImages, type TurnImage } from "./turnImages.js";
+import { attachmentImages, baseName, isDrawnImage, splitAttachmentImages, type TurnImage } from "./turnImages.js";
+import { AttachedFiles } from "../chatImages/AttachedFiles.js";
 import { useViewer, isLocalInstallId, type ViewerIdentity } from "./viewer.js";
 import {
   DATA_PART,
   UNKNOWN_TOOL_NAME,
+  type CadreAttachment,
   type CadreAuthor,
   type CadrePluginOrigin,
   type CadreLogData,
@@ -522,6 +524,33 @@ const selectMentionsJson = (state: TurnState): string => {
   return Array.isArray(mentions) && mentions.length > 0 ? JSON.stringify(mentions) : "";
 };
 
+/*
+  The attachments on this turn, by a **key** rather than as the array, for the reason above
+  `selectMentionsJson` — but not by serialising them, which for an image is megabytes of base64 on
+  every tick. Each attachment's key is its SHA-256 (or, for one never seen, what it is and why it is
+  missing), and the arrays are kept in a small table under that key for the bubble to look up.
+  Bounded, so a long archive scrolled end to end does not keep every image it ever showed.
+*/
+const ATTACHMENTS_BY_KEY = new Map<string, readonly CadreAttachment[]>();
+const ATTACHMENTS_KEPT = 256;
+
+const selectAttachmentsKey = (state: TurnState): string => {
+  const raw = (state.message as MessageLike | undefined)?.metadata?.custom?.["attachments"];
+  if (!Array.isArray(raw) || raw.length === 0) return "";
+  const attachments = raw as readonly CadreAttachment[];
+  const key = attachments
+    .map((a) => a.id ?? `${a.mediaType}|${a.size ?? ""}|${a.missing ?? ""}|${a.base64?.length ?? 0}`)
+    .join(",");
+  if (!ATTACHMENTS_BY_KEY.has(key)) {
+    ATTACHMENTS_BY_KEY.set(key, attachments);
+    if (ATTACHMENTS_BY_KEY.size > ATTACHMENTS_KEPT) {
+      const oldest = ATTACHMENTS_BY_KEY.keys().next().value;
+      if (oldest !== undefined) ATTACHMENTS_BY_KEY.delete(oldest);
+    }
+  }
+  return key;
+};
+
 const selectSentFullText = (state: TurnState): string => sentOf(state.message)?.fullText ?? "";
 const selectSentInjectedChars = (state: TurnState): number =>
   (sentOf(state.message)?.injected ?? []).reduce((n, span) => n + span.chars, 0);
@@ -591,14 +620,26 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
     [host, held, sent],
   );
   const text = split.text;
+  /*
+    What an archive carried of the turn: a pasted image is drawn with the staged ones, and
+    everything else — a document, or anything the archive did not keep — is listed under them, so a
+    turn that had something attached never reads as one that had nothing.
+  */
+  const attachmentsKey = useAuiState(selectAttachmentsKey);
+  const carried = useMemo(() => (attachmentsKey === "" ? [] : (ATTACHMENTS_BY_KEY.get(attachmentsKey) ?? [])), [attachmentsKey]);
+  const carriedImages = useMemo(() => attachmentImages(carried, `carried:${attachmentsKey}`, t("session.images.attachments")), [carried, attachmentsKey, t]);
+  const carriedFiles = useMemo(() => carried.filter((attachment) => !isDrawnImage(attachment)), [carried]);
   const attached = useMemo<TurnImage[]>(
-    () => split.paths.map((path) => ({ kind: "file", key: `attachment:${path}`, path, name: baseName(path) })),
-    [split.paths],
+    () => [
+      ...split.paths.map((path): TurnImage => ({ kind: "file", key: `attachment:${path}`, path, name: baseName(path) })),
+      ...carriedImages,
+    ],
+    [split.paths, carriedImages],
   );
   const attachedImages = useGalleryImages(attached);
   return (
     <>
-    {text.length > 0 || attachedImages.length === 0 ? (
+    {text.length > 0 || (attachedImages.length === 0 && carriedFiles.length === 0) ? (
     <div
       data-turn="user"
       /*
@@ -650,6 +691,7 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
           className={cn(MEASURE, "justify-end")}
         />
       ) : null}
+      {carriedFiles.length > 0 ? <AttachedFiles attachments={carriedFiles} className={cn(MEASURE, "justify-end")} /> : null}
       {/* The fact that matters is not "this mentions somebody" - the `@` says so - but "the model
           has not been told this", which is invisible and changes how the rest of the conversation
           should be read. */}

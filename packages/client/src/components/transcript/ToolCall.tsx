@@ -33,6 +33,7 @@ import { codexExecCalls, codexExecResults } from "./codexExec.js";
 import { codexExecOperations, commandMetadata } from "./codexCommands.js";
 import { useToolRowExtensions, type ToolCallView } from "./toolRowSlots.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
+import { partAttachments } from "./turnImages.js";
 
 /**
  * One tool call: a quiet header line, and a card underneath it when opened (#1029).
@@ -133,6 +134,7 @@ function ToolCallRow({
   );
   const { running, failed, exitCode, durationMs, output } = outcome;
 
+  const attachments = useMemo(() => partAttachments(providerMetadata), [providerMetadata]);
   const view: ToolCallView = useMemo(
     () => ({
       ...(toolCallId ? { toolCallId } : {}),
@@ -144,8 +146,9 @@ function ToolCallRow({
       running,
       failed,
       ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
     }),
-    [toolCallId, toolName, description, args, output, running, failed, exitCode],
+    [toolCallId, toolName, description, args, output, running, failed, exitCode, attachments],
   );
   const extensions = useToolRowExtensions(view);
   // A link only where the vendor's schema says the value is a path; `trustedFileRef` refuses one it
