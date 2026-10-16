@@ -1712,6 +1712,13 @@ export type SlashCommandSource = z.infer<typeof SlashCommandSource>;
 export const SlashCommandRefusal = openEnum(["vendorLacksCapability"]);
 export type SlashCommandRefusal = z.infer<typeof SlashCommandRefusal>;
 
+/** The plugin a prompt command came from: its id, and its display name for the menu's heading. */
+export const SlashCommandPlugin = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+});
+export type SlashCommandPlugin = z.infer<typeof SlashCommandPlugin>;
+
 /**
  * One command the composer's `/` menu can offer.
  *
@@ -1735,6 +1742,16 @@ export const SlashCommand = z.object({
   argumentHint: z.string().optional(),
   /** Present when the command exists but cannot be run on this session. */
   refusal: SlashCommandRefusal.optional(),
+  /**
+   * Present on a plugin's prompt (`/<plugin>:<name>`, spec 2026-10-16 "Plugin skills and prompts"),
+   * naming the plugin it came from so the menu can group it under that name.
+   *
+   * Its `source` is `vendor`, and that is accurate for what a client does with it: it sends the
+   * command as text, and the daemon expands it before the agent sees it. A new source would have
+   * been a value an older client's closed {@link SlashCommandSource} rejects, losing the whole list;
+   * as `vendor`, an older client offers it among the agent's commands and sends it correctly.
+   */
+  plugin: SlashCommandPlugin.optional(),
 });
 export type SlashCommand = z.infer<typeof SlashCommand>;
 

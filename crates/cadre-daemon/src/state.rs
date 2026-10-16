@@ -1877,6 +1877,8 @@ impl State {
         event: crate::adapter::NormalizedEvent,
     ) {
         let now = self.now();
+        // Before the session is borrowed: the check below needs it, and it is a read of `deps`.
+        let prompts_revision = self.prompts_revision();
         let Some(session) = self.sessions.get_mut(session_id) else {
             return;
         };
@@ -1909,7 +1911,7 @@ impl State {
           list. The emit itself is rare — once per session for claude, once per re-advertisement for
           ACP — so the cost is the load, not the broadcast.
         */
-        let pending = session.commands_pending();
+        let pending = session.commands_pending(prompts_revision);
         self.on_emitted(session_id, emitted);
         if pending {
             // No disk fallback on this path, and none is needed: `pending` means the agent's
@@ -2407,6 +2409,17 @@ impl State {
         } else {
             live
         };
+        // The prompts' revision is read **before** their list, so a change landing between the two
+        // leaves the recorded revision behind the list and the next check sends it again, rather
+        // than recording a revision that claims a list nobody was sent.
+        let prompts_revision = self.prompts_revision();
+        let prompts = self
+            .deps
+            .plugin_prompts
+            .as_ref()
+            .map(|prompts| prompts.commands())
+            .unwrap_or_default();
+        let revision = revision.wrapping_add(prompts_revision);
         Some((
             SessionCommands {
                 r#type: SessionCommands::TYPE.to_string(),
@@ -2420,13 +2433,24 @@ impl State {
                   an agent that advertises none — and the merge then yields CADRE's own, which are the
                   ones this daemon can promise the behaviour of anyway.
                 */
-                commands: crate::commands_registry::merge(
-                    crate::commands_registry::cadre_commands(session.agent.can_set_model()),
+                commands: crate::commands_registry::offered(
+                    session.agent.can_set_model(),
+                    prompts,
                     vendor,
                 ),
             },
             revision,
         ))
+    }
+
+    /// The plugin prompts' revision, `0` with none wired. Added to the vendor's in what a session
+    /// records as published, so turning a plugin on or off re-sends the menu at the agent's next
+    /// event, exactly as a vendor re-advertising does.
+    pub(crate) fn prompts_revision(&self) -> u64 {
+        self.deps
+            .plugin_prompts
+            .as_ref()
+            .map_or(0, |prompts| prompts.revision())
     }
 
     /// Whichever session object owns the stream now, matching [`Self::emit_in_stream`]'s order.

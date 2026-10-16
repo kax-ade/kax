@@ -167,6 +167,18 @@ had any of them keeps them.
 - A tool that changes something waits up to ten minutes for your answer, then is refused.
 - The Gemini (experimental) agent does not receive plugin tools.
 
+**Plugin skills and prompts have these limits.**
+
+- Skills reach Claude and Codex chats run by CADRE's own drivers. A Claude chat running in a
+  terminal (`cadre run`), the Gemini (experimental) agent and a chat a collaborator started get
+  none.
+- A chat keeps the skills it started with. Turning a plugin on or off changes the skills of the next
+  chat, not of one already running.
+- A prompt arrives in the chat as the full expanded message, not as the short `/` command you typed.
+- A prompt is sent as typed, not expanded, in a chat running in a terminal, and in a message that
+  also @-mentions someone.
+- A prompt takes everything after the command as one `$ARGUMENTS`; it has no named arguments.
+
 **Agents are plugins, but only the three built in can run.** Claude, Codex and Gemini are listed in
 the Store as plugins and can be turned off there. A plugin package describing any other agent is
 refused when it loads (it appears under *Not loaded*) and cannot be published to the registry,

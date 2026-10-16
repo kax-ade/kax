@@ -130,17 +130,32 @@ export function SlashCommandMenu({
   const menu = useComposerTypeahead<SlashCommand, SlashRow>({ spec, items: commands, disabled });
 
   /*
-    Where the vendor's half starts, so one heading can be drawn above it.
+    Where each section after CADRE's own starts, and the heading drawn above it: one per plugin
+    whose prompts are listed (under the plugin's name), then the vendor's.
 
-    Computed from the *matched* rows rather than from the advertisement: filtering can leave the
-    vendor section empty, or leave it the only thing on screen, and a heading over nothing (or a
-    missing one over everything) is worse than none. `-1` means "no vendor rows here" — which is
-    also every argument stage, where there are no command rows at all.
+    Computed from the *matched* rows rather than from the advertisement: filtering can leave a
+    section empty, or leave it the only thing on screen, and a heading over nothing (or a missing one
+    over everything) is worse than none. An argument stage has no command rows, so no headings.
   */
-  const vendorFrom = useMemo(
-    () => menu.matches.findIndex((row) => row.kind === "command" && row.command.source === "vendor"),
-    [menu.matches],
-  );
+  const headings = useMemo(() => {
+    const at = new Map<number, string>();
+    let previous = "cadre";
+    menu.matches.forEach((row, index) => {
+      if (row.kind !== "command") return;
+      const { command } = row;
+      const section = command.plugin === undefined ? command.source : `plugin:${command.plugin.id}`;
+      if (section !== previous && section !== "cadre") {
+        at.set(
+          index,
+          command.plugin === undefined
+            ? t("session.commands.vendorSection", { vendor: vendorName })
+            : command.plugin.name,
+        );
+      }
+      previous = section;
+    });
+    return at;
+  }, [menu.matches, t, vendorName]);
 
   return (
     <div ref={menu.anchor} className="contents">
@@ -211,16 +226,17 @@ export function SlashCommandMenu({
                 className={rowClass}
               >
                 {/*
-                  The heading rides *inside* the first vendor row rather than being a sibling `li`.
-                  A listbox's children are its options — a bare `li` between them would be an
+                  A heading rides *inside* the first row of its section rather than being a sibling
+                  `li`. A listbox's children are its options — a bare `li` between them would be an
                   option with no name that the arrows would land on and Enter would try to run.
+                  A plugin's name is the manifest's, so it is rendered as text like a description.
                 */}
-                {index === vendorFrom ? (
+                {headings.has(index) ? (
                   <span
                     aria-hidden
                     className={`${EYEBROW} mb-1 mt-1 block border-t border-border pt-1`}
                   >
-                    {t("session.commands.vendorSection", { vendor: vendorName })}
+                    {headings.get(index)}
                   </span>
                 ) : null}
                 <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">

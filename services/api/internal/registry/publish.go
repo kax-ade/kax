@@ -644,6 +644,12 @@ type publishedManifest struct {
 		Version *string `json:"version"`
 	} `json:"contributions"`
 	Requires map[string]string `json:"requires"`
+	Skills   []struct {
+		Name string `json:"name"`
+	} `json:"skills"`
+	Prompts []struct {
+		Name string `json:"name"`
+	} `json:"prompts"`
 }
 
 func readManifest(raw []byte) (publishedManifest, error) {
@@ -708,7 +714,120 @@ func checkNamedFiles(manifest publishedManifest, files map[string][]byte) error 
 			return refuse("%s is missing from the package", relative)
 		}
 	}
+	return checkAgentFiles(manifest, files)
+}
+
+// The bounds `crates/cadred/src/plugins/packages.rs::check_agent_skills` holds a skill and a prompt
+// to, held here too so the catalog never carries a package a daemon refuses.
+const (
+	skillFileLimit  = 64
+	skillByteLimit  = 1 << 20
+	promptByteLimit = 32 << 10
+)
+
+// checkAgentFiles holds `skills` and `prompts` to the daemon's load rules, sentence for sentence.
+// Their files are fixed by convention (`skills/<name>/SKILL.md`, `prompts/<name>.md`), and the
+// schema already pinned each name to lowercase words joined by `-`, so nothing here can name a path
+// outside the package.
+func checkAgentFiles(manifest publishedManifest, files map[string][]byte) error {
+	seen := map[string]bool{}
+	for _, skill := range manifest.Skills {
+		if seen[skill.Name] {
+			return refuse("skills %s: a name is used twice in this package", skill.Name)
+		}
+		seen[skill.Name] = true
+		dir := "skills/" + skill.Name + "/"
+		count, size := 0, 0
+		for path, body := range files {
+			if strings.HasPrefix(path, dir) {
+				count++
+				size += len(body)
+			}
+		}
+		if count > skillFileLimit || size > skillByteLimit {
+			return refuse("skills %s: a skill holds at most %d files and %d bytes", skill.Name,
+				skillFileLimit, skillByteLimit)
+		}
+		body, ok := files[dir+"SKILL.md"]
+		if !ok {
+			return refuse("%sSKILL.md is missing from the package", dir)
+		}
+		if !utf8.Valid(body) {
+			return refuse("%sSKILL.md is not UTF-8 text", dir)
+		}
+		if problem := skillProblem(string(body)); problem != "" {
+			return refuse("%sSKILL.md %s", dir, problem)
+		}
+	}
+	seen = map[string]bool{}
+	for _, prompt := range manifest.Prompts {
+		if seen[prompt.Name] {
+			return refuse("prompts %s: a name is used twice in this package", prompt.Name)
+		}
+		seen[prompt.Name] = true
+		path := "prompts/" + prompt.Name + ".md"
+		body, ok := files[path]
+		if !ok {
+			return refuse("%s is missing from the package", path)
+		}
+		if len(body) > promptByteLimit || !utf8.Valid(body) || strings.TrimSpace(string(body)) == "" {
+			return refuse("%s must be UTF-8 text, not empty, at most %d bytes", path, promptByteLimit)
+		}
+		// Rust's `char::is_control`: the C0 and C1 ranges and DEL, less the three a text keeps.
+		if strings.ContainsFunc(string(body), func(r rune) bool {
+			return (r < 0x20 || (r >= 0x7f && r <= 0x9f)) && r != '\n' && r != '\t' && r != '\r'
+		}) {
+			return refuse("%s may not hold control characters", path)
+		}
+	}
 	return nil
+}
+
+// skillFields is the front matter a plugin skill may carry: the Agent Skills standard's descriptive
+// fields. Anything else -- `hooks`, `allowed-tools` and the rest of Claude's extensions -- can run a
+// command or approve a tool around CADRE, so it is refused rather than passed on.
+var skillFields = []string{"name", "description", "license", "compatibility", "metadata"}
+
+// skillProblem is `packages.rs::skill_problem`, sentence for sentence: what is wrong with a
+// `SKILL.md`, or "" when nothing is. Front matter is a `---` line, top-level `key:` lines (an
+// indented line belongs to the key above it), and a closing `---` line.
+//
+// Stricter than a YAML reader where the two could differ, as the Rust side explains: LF and CRLF
+// are the only line breaks, and the closing line is exactly `---`.
+func skillProblem(text string) string {
+	if strings.Contains(text, "!`") {
+		return "may not run a shell command (!`)"
+	}
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if strings.ContainsAny(text, "\r\u0085\u2028\u2029") {
+		return "may break lines only with LF or CRLF"
+	}
+	lines := strings.Split(text, "\n")
+	if lines[0] != "---" {
+		return "must open with front matter carrying a description"
+	}
+	described := false
+	for _, line := range lines[1:] {
+		if line == "---" {
+			if !described {
+				return "must open with front matter carrying a description"
+			}
+			return ""
+		}
+		if line == "" || line[0] == ' ' || line[0] == '\t' || line[0] == '#' {
+			continue
+		}
+		key, value, _ := strings.Cut(line, ":")
+		key = strings.TrimSpace(key)
+		if !slices.Contains(skillFields, key) {
+			return fmt.Sprintf("front matter may hold only %s, not %s",
+				strings.Join(skillFields, ", "), key)
+		}
+		if key == "description" && strings.TrimSpace(value) != "" {
+			described = true
+		}
+	}
+	return "must open with front matter carrying a description"
 }
 
 // ownedBy is the daemon's `extensions::owned_by`: a point is `<plugin id>.<one segment>`.

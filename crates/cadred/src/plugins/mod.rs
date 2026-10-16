@@ -1323,6 +1323,17 @@ impl PluginsShared {
         self.settle_provider_gate();
     }
 
+    /// The roster's revision as it stands: moved by every enable, disable, install and uninstall.
+    /// What tells a session's `/` menu that the plugin prompts on offer may have changed.
+    #[must_use]
+    pub fn roster_revision(&self) -> u64 {
+        let revision = *self
+            .revision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        u64::try_from(revision).unwrap_or_default()
+    }
+
     /// Answer one `machine.plugins.*` command under `may_write`, or `None` when it is not one.
     ///
     /// One critical section owns the file write, its snapshot and the revision stamped on it, so
@@ -2135,6 +2146,32 @@ pub(crate) mod test_support {
                         .expect("entry dir");
                     std::fs::write(path, "").expect("entry file");
                 }
+            }
+            // Skills and prompts are copied **as they are**, not stood in for: the loader reads what
+            // they hold (`crate::agent_skills::check_package`), so an empty file would be refused.
+            for skill in manifest.skills.iter().flatten() {
+                let files = crate::agent_skills::read_skill(&entry.path(), &skill.name)
+                    .unwrap_or_else(|refusal| panic!("{}: {}", manifest.id, refusal.reason));
+                for (path, body) in files {
+                    let target = path
+                        .split('/')
+                        .fold(out.join("skills").join(&skill.name), |at, part| {
+                            at.join(part)
+                        });
+                    std::fs::create_dir_all(target.parent().expect("skill file parent"))
+                        .expect("skill dir");
+                    std::fs::write(target, body).expect("skill file");
+                }
+            }
+            for prompt in manifest.prompts.iter().flatten() {
+                let template = crate::agent_skills::read_prompt(&entry.path(), &prompt.name)
+                    .unwrap_or_else(|refusal| panic!("{}: {}", manifest.id, refusal.reason));
+                std::fs::create_dir_all(out.join("prompts")).expect("prompts dir");
+                std::fs::write(
+                    out.join("prompts").join(format!("{}.md", prompt.name)),
+                    template,
+                )
+                .expect("prompt file");
             }
         }
         let state = dir.join("state");

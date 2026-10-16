@@ -474,8 +474,15 @@ impl Session {
     /// the revision that came *with the list that was sent* — recording here would remember a
     /// revision describing something else if a write landed in between, and the next broadcast
     /// would then either repeat a list or skip one. Raised by an independent review.
-    pub fn commands_pending(&self) -> bool {
-        self.agent.vendor_commands_revision() != self.commands_revision
+    ///
+    /// `prompts_revision` is the plugin prompts' (`State::prompts_revision`), added the way
+    /// `State::session_commands` adds it to what it publishes, so a plugin turned on or off is a
+    /// change here too.
+    pub fn commands_pending(&self, prompts_revision: u64) -> bool {
+        self.agent
+            .vendor_commands_revision()
+            .wrapping_add(prompts_revision)
+            != self.commands_revision
     }
 
     /// Remember what was just broadcast, by the revision the list came with.

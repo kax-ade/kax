@@ -527,6 +527,39 @@ export const PluginSettingField = z.object({
 });
 export type PluginSettingFieldMsg = z.infer<typeof PluginSettingField>;
 
+/**
+ * A skill or prompt name: lowercase words joined by `-`, at most 40 characters. The file it names is
+ * fixed by convention -- `skills/<name>/SKILL.md`, `prompts/<name>.md` -- so a manifest never carries
+ * a path, and so never one that escapes its package.
+ */
+export const PluginAgentName = z.string().max(40).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+
+/**
+ * Know-how for the agent (spec 2026-10-16 "Plugin skills and prompts"): the directory
+ * `skills/<name>/`, whose `SKILL.md` opens with front matter carrying a `description`. The daemon
+ * hands a copy to the vendor's own skill loader, so the model decides when to use it.
+ */
+export const PluginAgentSkill = z.object({
+  name: PluginAgentName,
+});
+export type PluginAgentSkillMsg = z.infer<typeof PluginAgentSkill>;
+
+/**
+ * A message template a person starts from the composer's `/` menu, as `/<plugin>:<name>`: the file
+ * `prompts/<name>.md`, in which `$ARGUMENTS` stands for what follows the command. The daemon expands
+ * it, so it is the same on every vendor.
+ */
+export const PluginAgentPrompt = z.object({
+  name: PluginAgentName,
+  /** A short label for people. */
+  title: z.string().min(1).max(120).optional(),
+  /** What the prompt does, shown beside it in the menu. */
+  description: z.string().min(1).max(500),
+  /** What to type after the command, e.g. `<what to draw>`. */
+  argumentHint: z.string().min(1).max(120).optional(),
+});
+export type PluginAgentPromptMsg = z.infer<typeof PluginAgentPrompt>;
+
 
 export const PluginManifest = z.object({
   id: PluginId,
@@ -549,6 +582,13 @@ export const PluginManifest = z.object({
    * Rust generator does not carry. The daemon holds each key to the plugin-id grammar on load.
    */
   requires: z.record(z.string(), z.string().min(1).max(64)).optional(),
+  /**
+   * Skills and prompts for the agent. Top-level fields rather than contribution kinds for the reason
+   * `tools` is a field: an older daemon refuses a kind it does not know but drops a field, so a
+   * plugin that adds these still loads, without them, there.
+   */
+  skills: z.array(PluginAgentSkill).max(16).optional(),
+  prompts: z.array(PluginAgentPrompt).max(32).optional(),
 });
 export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 
@@ -570,6 +610,7 @@ export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 export const validatePluginManifest = (manifest: PluginManifestMsg): string[] => {
   const problems: string[] = agentProviderProblems(manifest);
   problems.push(...agentToolProblems(manifest));
+  problems.push(...agentNameProblems(manifest));
   manifest.contributions.forEach((contribution, index) => {
     if (contribution.kind !== "service" || (contribution.runtime ?? "node") !== "node") return;
     const where = `contributions[${index}] (${contribution.id})`;
@@ -607,6 +648,23 @@ const agentToolProblems = (manifest: PluginManifestMsg): string[] => {
       }
     }
   });
+  return problems;
+};
+
+/**
+ * Skill names unique among the package's skills, prompt names among its prompts -- in the words the
+ * daemon's loader (`check_agent_skills` in `packages.rs`) uses. The files they name are the daemon's
+ * to check: only it holds them.
+ */
+const agentNameProblems = (manifest: PluginManifestMsg): string[] => {
+  const problems: string[] = [];
+  for (const [field, entries] of [["skills", manifest.skills], ["prompts", manifest.prompts]] as const) {
+    const seen = new Set<string>();
+    for (const entry of entries ?? []) {
+      if (seen.has(entry.name)) problems.push(`${field} ${entry.name}: a name is used twice in this package`);
+      seen.add(entry.name);
+    }
+  }
   return problems;
 };
 
