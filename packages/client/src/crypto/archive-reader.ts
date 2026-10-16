@@ -127,6 +127,11 @@ export interface ArchiveReadResult {
   /** Present exactly when `source` is `"projection"`. */
   projection?: PortableTranscriptInfo;
   /**
+   * The decrypted ATIF document, when the projection is one (version 2): what "Export as ATIF"
+   * writes out, with its media, as a bundle a consumer outside CADRE reads (`atif-bundle.ts`).
+   */
+  atifDocument?: string;
+  /**
    * Load one more step of older history and return the **whole** accumulated window, re-normalized.
    *
    * Absent exactly when there is nothing more this page will read: either the window already starts
@@ -214,6 +219,7 @@ export async function readArchive(contents: ArchiveContentsResponse, inputs: Dec
         vendor: contents.archive.vendor,
         source: "projection",
         projection: projected.info,
+        ...(projected.document === undefined ? {} : { atifDocument: projected.document }),
       };
     }
   }
@@ -300,7 +306,7 @@ async function readProjection(
   keys: Map<number, string>,
   fetchImpl: typeof fetch,
   ceiling: number,
-): Promise<{ events: NormalizedEvent[]; info: PortableTranscriptInfo } | undefined> {
+): Promise<{ events: NormalizedEvent[]; info: PortableTranscriptInfo; document?: string } | undefined> {
   const sessionKey = keys.get(entry.keyId);
   if (sessionKey === undefined || !(entry.size <= ceiling)) return undefined;
   let res: Response;

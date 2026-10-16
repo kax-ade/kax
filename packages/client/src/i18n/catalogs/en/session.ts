@@ -772,6 +772,13 @@ export const session = {
     failureProjectionPartial:
       "The archive's own portable transcript was rebuilt from part of the session: the oldest "
       + "{{omitted}} events are not in it.",
+    exportAtif: "Export as ATIF",
+    exportAtifNote: "Saves a decrypted copy of this history and its images, readable by ATIF tools.",
+    exportAtifFailed: "Could not export this archive as ATIF.",
+    mediaMissing_one:
+      "{{count}} image or file from this session is not in the archive. Its place in the conversation is marked.",
+    mediaMissing_other:
+      "{{count}} images or files from this session are not in the archive. Their places in the conversation are marked.",
     seamNote:
       "Earlier history is above this line and is not loaded: this page holds the last {{size}} of {{total}}.",
     seamRewindCaveat:
@@ -1708,6 +1715,18 @@ export const session = {
     stripHeading_one: "{{count}} image",
     stripHeading_other: "{{count}} images",
     attachments: "Attached images",
+    files: "Attached files",
+    fileFallback: "attachment",
+    imageFallback: "image",
+    saveFile: "Save {{name}}",
+    notKept: {
+      tooLarge: "too large to keep in the archive",
+      overBudget: "not kept: the archive's space for images was full",
+      unreadable: "not kept: the file could not be read",
+      remote: "not kept: stored outside this session",
+      malformed: "not kept: the data was not readable",
+      other: "not kept in the archive",
+    },
     lightboxPosition: "{{index}} of {{count}}",
     previous: "Previous image",
     next: "Next image",

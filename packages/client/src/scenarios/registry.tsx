@@ -6420,6 +6420,131 @@ const PORTABLE_SCENARIO_PROJECTION = {
   },
 };
 
+/* The media `archived-session-media` carries: two 96x64 PNGs (blue, orange) and a tiny PDF. */
+const MEDIA_PASTED_SHA = "24c09e3bc84f5f023a4411fdae6fb924bfcd3ccaac53cb0d45635438dda94367";
+const MEDIA_PASTED_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAeklEQVR4nO3QMQ0AIADAMOQgEbGIwQEPBzuaTMDSMdfWpfH9IB4gQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQG8d0/KiDo46MBsAAAAASUVORK5CYII=";
+const MEDIA_SHOT_SHA = "71a0b845423485fd737a3e57a2b15061a3e86acf82e5caac1253c96a96c221b4";
+const MEDIA_SHOT_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAeklEQVR4nO3QMQ0AIADAMOQgEcXowAEPBzuaTMDSsdfUpfH9IB4gQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQG8dgh+SHQKwThIAAAAASUVORK5CYII=";
+const MEDIA_PDF_SHA = "94cfc193f4c69cfea7dbb96c501ddf2e508e5001a4d8768b0425aaba6ec4dae2";
+const MEDIA_PDF = "JVBERi0xLjQKJSBDQURSRSBzY2VuYXJpbwo=";
+const MEDIA_LOST_SHA = "0".repeat(64);
+
+/**
+ * `archived-session-media`: what a version-2 projection carries of a session's media, as the Rust
+ * builder lays it out (`crates/cadre-adapter/src/atif.rs`). A prompt with a pasted image, an
+ * attached PDF and an image the archive's budget did not keep; and a tool whose output says only
+ * `[input_image]`, with its screenshot carried beside the result.
+ */
+const MEDIA_SCENARIO_PROJECTION = {
+  schema_version: "ATIF-v1.7",
+  session_id: "session-archived",
+  agent: { name: "claude-code", version: "unknown" },
+  steps: [
+    {
+      step_id: 1,
+      timestamp: "2026-06-16T09:12:04.120Z",
+      source: "user",
+      message: [
+        { type: "text", text: "Here is the mockup and the spec." },
+        { type: "image", source: { media_type: "image/png", path: `images/${MEDIA_PASTED_SHA}.png` } },
+      ],
+      extra: {
+        cadre: {
+          events: [
+            {
+              seq: 0,
+              ts: "2026-06-16T09:12:04.120Z",
+              kind: "user_message",
+              data: { userId: "u", name: "Liu" },
+              lift: { to: "message", key: "text", index: 0 },
+              attachments: [
+                { mediaType: "image/png", size: 179, asset: MEDIA_PASTED_SHA },
+                { mediaType: "application/pdf", name: "spec.pdf", size: 26, asset: MEDIA_PDF_SHA },
+                { mediaType: "image/png", size: 2_400_000, asset: MEDIA_LOST_SHA, missing: "over-budget" },
+              ],
+            },
+          ],
+        },
+      },
+    },
+    {
+      step_id: 2,
+      timestamp: "2026-06-16T09:12:09.000Z",
+      source: "agent",
+      message: "I will look at the running page.",
+      tool_calls: [
+        {
+          tool_call_id: "t1",
+          function_name: "browser_screenshot",
+          arguments: {},
+          extra: {
+            cadre: {
+              events: [{ seq: 110, ts: "2026-06-16T09:12:09.100Z", kind: "tool_call", data: {}, lift: { to: "tool_call", key: "input" } }],
+            },
+          },
+        },
+      ],
+      observation: {
+        results: [
+          {
+            source_call_id: "t1",
+            content: [
+              { type: "text", text: "[input_image]" },
+              { type: "image", source: { media_type: "image/png", path: `images/${MEDIA_SHOT_SHA}.png` } },
+            ],
+            extra: {
+              cadre: {
+                events: [
+                  {
+                    seq: 140,
+                    ts: "2026-06-16T09:12:10.000Z",
+                    kind: "tool_result",
+                    data: { isError: false },
+                    lift: { to: "observation", key: "output" },
+                    attachments: [{ mediaType: "image/png", size: 179, asset: MEDIA_SHOT_SHA }],
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      },
+      extra: {
+        cadre: {
+          events: [
+            {
+              seq: 100,
+              ts: "2026-06-16T09:12:09.000Z",
+              kind: "assistant_text",
+              data: {},
+              lift: { to: "message", key: "text", index: 0 },
+            },
+          ],
+        },
+      },
+    },
+  ],
+  extra: {
+    cadre: {
+      format: "cadre.portable-transcript",
+      version: 2,
+      provider: "claude",
+      revision: 1,
+      producedAt: "2026-06-26T00:00:00.000Z",
+      producer: { name: "cadred scenario", reader: "cadre-adapter/history.read_full" },
+      coverage: { complete: true, sourceBytes: 4096, omittedEvents: 0 },
+      evidence: [],
+      assets: {
+        [MEDIA_PASTED_SHA]: { mediaType: "image/png", size: 179, data: MEDIA_PASTED_PNG },
+        [MEDIA_SHOT_SHA]: { mediaType: "image/png", size: 179, data: MEDIA_SHOT_PNG },
+        [MEDIA_PDF_SHA]: { mediaType: "application/pdf", size: 26, data: MEDIA_PDF },
+      },
+    },
+  },
+};
+
 /** Mount an archive fixture behind a fetch that serves its manifest, its chunk and its projection. */
 function archivedScenario(fixture: ArchivedScenarioFixture): ReactElement {
   const { store, controller } = createScenarioContext({ themeMode: "light" });
@@ -11390,6 +11515,25 @@ export const SCENARIOS: Scenario[] = [
       return archivedScenario(archivedScenarioFixture(
         `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Raw transcript, not rendered." }] } })}\n`,
         { projection: PORTABLE_SCENARIO_PROJECTION },
+      ));
+    },
+  },
+  {
+    /**
+     * **Media in an archive**: the images and files the portable transcript carries in its bundle —
+     * a pasted image beside its prompt, an attached PDF to save, an image the archive did not keep
+     * (marked, and counted above the transcript), and a tool screenshot carried beside a result
+     * whose output says only `[input_image]`.
+     */
+    id: "archived-session-media",
+    title: "Archived Session - images and files",
+    description:
+      "A portable transcript's bundle draws a pasted image and a tool's screenshot without a daemon, "
+      + "offers an attached PDF to save, and marks the one image the archive did not keep.",
+    render() {
+      return archivedScenario(archivedScenarioFixture(
+        `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Raw transcript, not rendered." }] } })}\n`,
+        { projection: MEDIA_SCENARIO_PROJECTION },
       ));
     },
   },

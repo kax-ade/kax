@@ -1,0 +1,4 @@
+{"message":{"content":[{"source":{"data":"UEFTVEVE","media_type":"image/png","type":"base64"},"type":"image"},{"text":"what is this?","type":"text"}],"role":"user"},"parentUuid":null,"timestamp":"2026-10-01T00:00:00.000Z","type":"user","uuid":"u1"}
+{"message":{"content":[{"id":"t1","input":{},"name":"screenshot","type":"tool_use"}],"role":"assistant"},"parentUuid":"u1","timestamp":"2026-10-01T00:00:01.000Z","type":"assistant","uuid":"a1"}
+{"message":{"content":[{"content":[{"text":"the page","type":"text"},{"source":{"data":"U0NSRUVOU0hPVA==","media_type":"image/png","type":"base64"},"type":"image"}],"tool_use_id":"t1","type":"tool_result"}],"role":"user"},"parentUuid":"a1","timestamp":"2026-10-01T00:00:02.000Z","type":"user","uuid":"r1"}
+{"message":{"content":[{"source":{"data":"QUxPTkU=","media_type":"image/png","type":"base64"},"type":"image"}],"role":"user"},"parentUuid":"r1","timestamp":"2026-10-01T00:00:03.000Z","type":"user","uuid":"u2"}

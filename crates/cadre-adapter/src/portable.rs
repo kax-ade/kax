@@ -22,15 +22,21 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
+use base64::Engine as _;
 use cadre_protocol::generated::{
     AtifCadreRoot, AtifCadreRootProducer, AtifTrajectory, PortableExecutionEvidence,
     PortableTranscript, PortableTranscriptCoverage, PortableTranscriptEvent,
     PortableTranscriptEventEvent, SessionHistoryEvent, Vendor,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::history::{read_full, HistoryError};
+use crate::atif::{Attachment, EventMedia};
+#[cfg(test)]
+use crate::history::read_full;
+use crate::history::{read_full_with_media, HistoryError};
+use crate::media::{MediaRole, RecordMedia};
 
 /// The major version this build writes: 2, the ATIF trajectory. Mirrors
 /// `PORTABLE_TRANSCRIPT_ATIF_VERSION`.
@@ -40,6 +46,11 @@ pub const PORTABLE_TRANSCRIPT_VERSION: i64 = 2;
 /// ceiling (`MAX_ARCHIVE_PLAINTEXT_BYTES` in `packages/client/src/crypto/archive-reader.ts`), so a
 /// projection this module writes is one that page will open.
 pub const PORTABLE_MAX_BYTES: usize = 24 * 1024 * 1024;
+
+/// Decoded bytes of images and files a projection carries, inside [`PORTABLE_MAX_BYTES`]: 8 MiB,
+/// about 11 MB once base64-encoded, so the history keeps more than half of the document. Media is
+/// spent newest first; what does not fit is listed as `over-budget` rather than dropped silently.
+pub const PORTABLE_ASSET_BUDGET_BYTES: usize = 8 * 1024 * 1024;
 
 /// Which reader produced the events, recorded in `producer.reader`.
 const READER: &str = "cadre-adapter/history.read_full";
@@ -55,6 +66,8 @@ pub struct PortableRequest<'a> {
     pub producer: &'a str,
     /// Override of [`PORTABLE_MAX_BYTES`], for tests.
     pub max_bytes: Option<usize>,
+    /// Override of [`PORTABLE_ASSET_BUDGET_BYTES`], for tests.
+    pub asset_budget: Option<usize>,
 }
 
 /// Build the projection of the transcript at `path`.
@@ -72,8 +85,8 @@ pub fn build_portable_transcript(
     let source_bytes = std::fs::metadata(path)
         .map_err(|_| HistoryError::Unreadable)?
         .len();
-    let full = read_full(path, vendor)?;
-    let events: Vec<PortableTranscriptEvent> = full
+    let (full, records) = read_full_with_media(path, vendor)?;
+    let mut events: Vec<PortableTranscriptEvent> = full
         .entries
         .into_iter()
         .map(|entry| {
@@ -81,12 +94,141 @@ pub fn build_portable_transcript(
             portable_event(entry.event, source_id)
         })
         .collect();
+    let media = gather_media(&mut events, records);
     Ok(assemble(
         events,
+        &media,
         vendor_id(vendor),
         i64::try_from(source_bytes).unwrap_or(i64::MAX),
         req,
     ))
+}
+
+/// Put every image and file the transcript carries on the event it belongs to.
+///
+/// - **In band** — an image inside a tool result's `output` — is swapped for its token, so the
+///   bytes travel once, in the bundle, and the event is restored exactly on read. Only base64 that
+///   re-encodes to itself is swapped: anything else could not come back byte for byte, so it stays
+///   where it is, which costs size and nothing else.
+/// - **Out of band** goes on the record's `user_message` or `tool_result`. A user record that has
+///   media and no message — a pasted image sent alone — gets a `user_message` of its own, with
+///   empty text, marked synthetic, at the record's offset.
+fn gather_media(
+    events: &mut Vec<PortableTranscriptEvent>,
+    records: Vec<RecordMedia>,
+) -> EventMedia {
+    let mut media = EventMedia::default();
+    for event in events.iter_mut() {
+        if event.event.kind != "tool_result" {
+            continue;
+        }
+        let Some(Value::String(output)) =
+            event.event.data.as_mut().and_then(|d| d.get_mut("output"))
+        else {
+            continue;
+        };
+        let mut swaps = Vec::new();
+        let mut attachments = Vec::new();
+        for image in crate::media::inband(output) {
+            let Ok(blob) = image.content else { continue };
+            if base64::engine::general_purpose::STANDARD.encode(&blob.bytes) != image.base64 {
+                continue;
+            }
+            // An `output` that already holds this image's token, as text of its own, would have that
+            // text "restored" into base64 on read. Leaving the image in band costs only its size.
+            if output.contains(&crate::media::token(&blob.sha256)) {
+                continue;
+            }
+            swaps.push((image.base64, blob.sha256.clone()));
+            // Too large to keep is still swapped out: left in band it would be exactly the bytes the
+            // bundle's budget exists to bound, inside the history, uncounted.
+            let too_large = blob.bytes.len() > crate::media::MEDIA_ITEM_MAX_BYTES;
+            attachments.push(Attachment {
+                media_type: image.media_type,
+                name: None,
+                address: Some(blob.sha256.clone()),
+                content: if too_large {
+                    Err(crate::media::MissingReason::TooLarge)
+                } else {
+                    Ok(Arc::new(blob))
+                },
+                inband: true,
+            });
+        }
+        if !swaps.is_empty() {
+            *output = crate::media::tokenize(output, &swaps);
+            media
+                .by_seq
+                .entry(event.seq)
+                .or_default()
+                .extend(attachments);
+        }
+    }
+    for mut record in records {
+        let items = std::mem::take(&mut record.items);
+        for item in items {
+            let wanted = match item.role {
+                MediaRole::User => "user_message",
+                MediaRole::ToolOutput => "tool_result",
+            };
+            let from = events
+                .partition_point(|e| u64::try_from(e.seq).is_ok_and(|seq| seq < record.offset));
+            let target = events[from..]
+                .iter()
+                .take_while(|e| record.holds(e.seq))
+                .find(|e| e.event.kind == wanted)
+                .map(|e| e.seq);
+            let seq = match (target, item.role) {
+                (Some(seq), _) => seq,
+                (None, MediaRole::User) => {
+                    let Ok(seq) = i64::try_from(record.offset) else {
+                        continue;
+                    };
+                    if !media.synthetic.contains(&seq) {
+                        if events.get(from).is_some_and(|e| e.seq == seq) {
+                            // The offset is taken by an event of another kind; nothing to anchor on.
+                            continue;
+                        }
+                        let ts = record
+                            .ts
+                            .clone()
+                            .or_else(|| events.get(from).map(|e| e.ts.clone()))
+                            .or_else(|| {
+                                from.checked_sub(1)
+                                    .and_then(|at| events.get(at))
+                                    .map(|e| e.ts.clone())
+                            });
+                        let Some(ts) = ts else { continue };
+                        events.insert(
+                            from,
+                            PortableTranscriptEvent {
+                                seq,
+                                ts,
+                                event: PortableTranscriptEventEvent {
+                                    kind: "user_message".to_owned(),
+                                    data: Some(json!({ "text": "" })),
+                                },
+                                source_id: None,
+                            },
+                        );
+                        media.synthetic.insert(seq);
+                    }
+                    seq
+                }
+                // A tool's media on a record whose event is not a result (an image generation with
+                // no call id): there is no row to draw it on.
+                (None, MediaRole::ToolOutput) => continue,
+            };
+            media.by_seq.entry(seq).or_default().push(Attachment {
+                media_type: item.media_type,
+                name: item.name,
+                content: item.content,
+                inband: false,
+                address: None,
+            });
+        }
+    }
+    media
 }
 
 /// The bounding and evidence half, separated from the file read so it can be tested on events.
@@ -106,6 +248,7 @@ pub fn build_portable_transcript(
 /// — at finalize, once.
 fn assemble(
     events: Vec<PortableTranscriptEvent>,
+    media: &EventMedia,
     provider: &str,
     source_bytes: i64,
     req: &PortableRequest<'_>,
@@ -119,7 +262,24 @@ fn assemble(
     // is not one that fits by nothing. Each unsatisfied pass **shrinks the estimate** and recomputes
     // the cut from it, which is what converges: keeping fewer events cannot grow the evidence
     // derived from them, so the measurement is monotone in `budget` and the loop terminates.
-    let mut budget = max.saturating_sub(max / 64);
+    //
+    // The media the kept events carry is in the document too, and is not in `weights`: its estimate
+    // is taken off up front — at most the asset budget, base64-encoded — so the first cut is not one
+    // the loop then has to walk back eighth by eighth.
+    let asset_budget = req.asset_budget.unwrap_or(PORTABLE_ASSET_BUDGET_BYTES);
+    let media_bytes: usize = {
+        let mut seen = std::collections::HashSet::new();
+        media
+            .by_seq
+            .values()
+            .flatten()
+            .filter_map(|a| a.content.as_ref().ok())
+            .filter(|blob| seen.insert(blob.sha256.clone()))
+            .map(|blob| blob.bytes.len())
+            .sum()
+    };
+    let media_estimate = media_bytes.min(asset_budget) / 3 * 4;
+    let mut budget = max.saturating_sub(max / 64).saturating_sub(media_estimate);
     let mut shrinks = 0usize;
     loop {
         let mut used = 0usize;
@@ -132,7 +292,14 @@ fn assemble(
             used += weight;
             from -= 1;
         }
-        let document = document(events[from..].to_vec(), provider, source_bytes, from, req);
+        let document = document(
+            events[from..].to_vec(),
+            media,
+            provider,
+            source_bytes,
+            from,
+            req,
+        );
         let measured = serde_json::to_vec(&document).map_or(usize::MAX, |bytes| bytes.len());
         // Keeping **no** event ends the loop whatever the measurement says: nothing is left to give
         // up, and a document whose envelope alone exceeds the ceiling is the one case this cannot
@@ -159,6 +326,7 @@ fn assemble(
 /// The document as it is serialized, given the events that were kept.
 fn document(
     events: Vec<PortableTranscriptEvent>,
+    media: &EventMedia,
     provider: &str,
     source_bytes: i64,
     omitted: usize,
@@ -181,8 +349,15 @@ fn document(
             omitted_events: i64::try_from(omitted).unwrap_or(i64::MAX),
         },
         evidence,
+        assets: None,
     };
-    crate::atif::trajectory(events, root, req.session_id)
+    crate::atif::trajectory(
+        events,
+        root,
+        req.session_id,
+        media,
+        req.asset_budget.unwrap_or(PORTABLE_ASSET_BUDGET_BYTES),
+    )
 }
 
 fn portable_event(
@@ -309,6 +484,7 @@ mod tests {
     use super::*;
     use cadre_protocol::generated::AtifStepSource;
     use serde_json::json;
+    use std::collections::BTreeMap;
     use std::io::Write as _;
 
     fn req(revision: i64) -> PortableRequest<'static> {
@@ -318,6 +494,7 @@ mod tests {
             produced_at: "2026-10-13T00:00:00.000Z".to_owned(),
             producer: "cadred test",
             max_bytes: None,
+            asset_budget: None,
         }
     }
 
@@ -510,7 +687,7 @@ mod tests {
             .collect();
         let mut small = req(1);
         small.max_bytes = Some(8 * 1024);
-        let doc = assemble(events, "claude", 123, &small);
+        let doc = assemble(events, &EventMedia::default(), "claude", 123, &small);
         let coverage = &doc.extra.cadre.coverage;
         let recovered = super::tests::events(&doc);
         assert!(!coverage.complete);
@@ -563,7 +740,7 @@ mod tests {
             .collect();
         let mut small = req(1);
         small.max_bytes = Some(32 * 1024);
-        let doc = assemble(events, "claude", 999, &small);
+        let doc = assemble(events, &EventMedia::default(), "claude", 999, &small);
         let root = &doc.extra.cadre;
         let recovered = super::tests::events(&doc);
 
@@ -608,7 +785,7 @@ mod tests {
             .collect();
         let mut small = req(1);
         small.max_bytes = Some(8 * 1024);
-        let doc = assemble(events, "claude", 1, &small);
+        let doc = assemble(events, &EventMedia::default(), "claude", 1, &small);
         let measured = serde_json::to_vec(&doc).expect("json").len();
         assert!(measured <= 8 * 1024, "measured {measured} bytes");
         assert!(!doc.extra.cadre.coverage.complete);
@@ -639,13 +816,422 @@ mod tests {
                 .map(|entry| portable_event(entry.event, entry.record_id.or(entry.turn_id)))
                 .collect();
             if doc.extra.cadre.coverage.complete {
-                assert_eq!(events(&doc), expected, "{}", path.display());
+                // An event whose in-band image did not fit the asset budget comes back with that
+                // image blanked, by design and declared; every other event must be exact.
+                let blanked: std::collections::HashSet<i64> = records(&doc)
+                    .iter()
+                    .filter(|r| {
+                        attachments_of(r)
+                            .iter()
+                            .any(|a| a["inband"] == json!(true) && a.get("missing").is_some())
+                    })
+                    .filter_map(|r| r["seq"].as_i64())
+                    .collect();
+                let keep = |e: &&PortableTranscriptEvent| !blanked.contains(&e.seq);
+                let got: Vec<PortableTranscriptEvent> =
+                    events(&doc).iter().filter(keep).cloned().collect();
+                let expected: Vec<PortableTranscriptEvent> =
+                    expected.iter().filter(keep).cloned().collect();
+                eprintln!(
+                    "{}: {} events, {} assets, {} blanked by the budget",
+                    path.display(),
+                    expected.len(),
+                    doc.extra.cadre.assets.as_ref().map_or(0, BTreeMap::len),
+                    blanked.len()
+                );
+                let first = got.iter().zip(&expected).position(|(a, b)| a != b);
+                let excerpt = |e: &PortableTranscriptEvent| {
+                    let text = serde_json::to_string(e).unwrap_or_default();
+                    text.chars().take(600).collect::<String>()
+                };
+                if let Some(at) = first {
+                    panic!(
+                        "{}: event {at} differs\n got: {}\nwant: {}",
+                        path.display(),
+                        excerpt(&got[at]),
+                        excerpt(&expected[at])
+                    );
+                }
+                assert_eq!(got.len(), expected.len(), "{}", path.display());
+            }
+            // As a bundle on disk — `trajectory.json` and the `images/` its content parts name — so
+            // Harbor's validator can check the image paths resolve too.
+            let bundle = Path::new(&out).join(index.to_string());
+            std::fs::create_dir_all(bundle.join("images")).expect("dir");
+            let mut doc = doc;
+            for (sha, asset) in doc.extra.cadre.assets.take().unwrap_or_default() {
+                let ext = match asset.media_type.as_str() {
+                    "image/png" => "png",
+                    "image/jpeg" => "jpg",
+                    "image/gif" => "gif",
+                    "image/webp" => "webp",
+                    _ => continue,
+                };
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&asset.data)
+                    .expect("base64");
+                std::fs::write(bundle.join("images").join(format!("{sha}.{ext}")), bytes)
+                    .expect("image");
             }
             std::fs::write(
-                Path::new(&out).join(format!("{index}.json")),
+                bundle.join("trajectory.json"),
                 serde_json::to_vec(&doc).expect("json"),
             )
             .expect("write");
+        }
+    }
+
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn attachments_of(record: &Value) -> Vec<Value> {
+        record
+            .get("attachments")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Every CADRE record the document holds, wherever ATIF put it.
+    fn records(doc: &AtifTrajectory) -> Vec<Value> {
+        let doc = serde_json::to_value(doc).expect("json");
+        let mut out = Vec::new();
+        for step in doc["steps"].as_array().expect("steps") {
+            let mut take = |extra: &Value| {
+                out.extend(
+                    extra["cadre"]["events"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+            };
+            take(&step["extra"]);
+            for call in step["tool_calls"].as_array().into_iter().flatten() {
+                take(&call["extra"]);
+            }
+            for result in step["observation"]["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                take(&result["extra"]);
+            }
+        }
+        out
+    }
+
+    /// A Claude session with every kind of media it writes: a pasted image ("PASTED") beside a
+    /// prompt, a screenshot a tool returned ("SCREENSHOT"), and an image sent alone ("ALONE").
+    ///
+    /// Checked in as bytes (`tests/fixtures/atif/media-claude.jsonl`, keys sorted) rather than built
+    /// with `json!`: whether `serde_json` keeps insertion order depends on which crates the build
+    /// unifies its features with, so a transcript written by `json!` is a different file under
+    /// `-p cadre-adapter` than under `--workspace`, and the golden built from it differs too.
+    fn claude_with_media(dir: &Path) -> std::path::PathBuf {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/atif/media-claude.jsonl");
+        let path = dir.join("media.jsonl");
+        std::fs::copy(fixture, &path).expect("fixture");
+        path
+    }
+
+    /// The bundle carries the three images once each, ATIF draws them where they belong, and the
+    /// events a reader recovers are still exactly `session.history`'s — the screenshot's `output`
+    /// included, byte for byte, after its base64 went to the bundle and came back.
+    #[test]
+    fn claude_media_travels_in_the_bundle_and_the_history_is_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = claude_with_media(dir.path());
+        let doc = build_portable_transcript(&path, Vendor::Claude, &req(1)).expect("a projection");
+
+        let assets = doc.extra.cadre.assets.clone().expect("assets");
+        let mut stored: Vec<Vec<u8>> = assets
+            .values()
+            .map(|asset| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(&asset.data)
+                    .expect("base64")
+            })
+            .collect();
+        stored.sort();
+        assert_eq!(
+            stored,
+            vec![
+                b"ALONE".to_vec(),
+                b"PASTED".to_vec(),
+                b"SCREENSHOT".to_vec()
+            ]
+        );
+
+        // The tool result's base64 is not in the document twice: the event carries a token.
+        let text = serde_json::to_string(&doc).expect("json");
+        assert_eq!(text.matches(&b64(b"SCREENSHOT")).count(), 1);
+        assert!(text.contains("cadre-asset:sha256:"));
+
+        // ATIF draws each image: the pasted one after the prompt's text, the screenshot after the
+        // result's, the lone one as a user step of its own.
+        let users: Vec<&cadre_protocol::generated::AtifStep> = doc
+            .steps
+            .iter()
+            .filter(|s| s.source == AtifStepSource::User)
+            .collect();
+        assert_eq!(users.len(), 2);
+        let first = users[0].message.as_ref().expect("message");
+        assert_eq!(first[0], json!({ "type": "text", "text": "what is this?" }));
+        assert_eq!(first[1]["type"], json!("image"));
+        assert!(first[1]["source"]["path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("images/") && p.ends_with(".png")));
+        let alone = users[1].message.as_ref().expect("message");
+        assert_eq!(alone[1]["type"], json!("image"), "{alone}");
+        let result = &doc
+            .steps
+            .iter()
+            .find_map(|s| s.observation.as_ref())
+            .expect("an observation")
+            .results[0];
+        let content = result.content.as_ref().expect("content");
+        assert_eq!(content[1]["type"], json!("image"));
+
+        // Each record names its media; the lone image's turn is the bundle's own.
+        let all = records(&doc);
+        let lone = all
+            .iter()
+            .find(|r| r["synthetic"] == json!(true))
+            .expect("a synthetic turn");
+        assert_eq!(lone["kind"], json!("user_message"));
+        assert_eq!(attachments_of(lone)[0]["mediaType"], json!("image/png"));
+        let inband: Vec<&Value> = all
+            .iter()
+            .flat_map(|r| r["attachments"].as_array().into_iter().flatten())
+            .filter(|a| a["inband"] == json!(true))
+            .collect();
+        assert_eq!(inband.len(), 1);
+
+        // And the history, recovered: exactly `session.history`'s events.
+        let expected: Vec<PortableTranscriptEvent> = read_full(&path, Vendor::Claude)
+            .expect("full")
+            .entries
+            .into_iter()
+            .map(|entry| portable_event(entry.event, entry.record_id.or(entry.turn_id)))
+            .collect();
+        assert_eq!(events(&doc), expected);
+    }
+
+    /// The media golden: the projection of [`claude_with_media`] under a budget that keeps two of
+    /// its three images, and the history it must recover to. `portable-transcript.test.ts` reads
+    /// both with the production reader. Rewrite with `CADRE_UPDATE_GOLDEN=1`.
+    #[test]
+    fn the_media_golden_is_what_the_builder_writes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = claude_with_media(dir.path());
+        let mut budgeted = req(1);
+        budgeted.asset_budget = Some(15);
+        let doc =
+            build_portable_transcript(&path, Vendor::Claude, &budgeted).expect("a projection");
+        let history: Vec<PortableTranscriptEvent> = read_full(&path, Vendor::Claude)
+            .expect("full")
+            .entries
+            .into_iter()
+            .map(|entry| portable_event(entry.event, entry.record_id.or(entry.turn_id)))
+            .collect();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/atif");
+        for (name, value) in [
+            (
+                "media-trajectory.json",
+                serde_json::to_value(&doc).expect("json"),
+            ),
+            (
+                "media-history.json",
+                serde_json::to_value(&history).expect("json"),
+            ),
+        ] {
+            let file = fixture.join(name);
+            if std::env::var_os("CADRE_UPDATE_GOLDEN").is_some() {
+                let text = serde_json::to_string_pretty(&value).expect("json");
+                std::fs::write(&file, format!("{text}\n")).expect("write golden");
+            }
+            let golden: Value = serde_json::from_str(
+                &std::fs::read_to_string(&file).expect("golden; set CADRE_UPDATE_GOLDEN=1"),
+            )
+            .expect("golden is JSON");
+            assert_eq!(value, golden, "{name} changed; see the doc comment");
+        }
+    }
+
+    /// Over the asset budget the **newest** media is kept, and what was not is still listed — with
+    /// the reason, so a reader can say an image was here.
+    #[test]
+    fn media_over_the_budget_is_listed_not_dropped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = claude_with_media(dir.path());
+        let mut small = req(1);
+        // Room for the newest image ("ALONE", 5 bytes) and the screenshot (10), not for "PASTED".
+        small.asset_budget = Some(15);
+        let doc = build_portable_transcript(&path, Vendor::Claude, &small).expect("a projection");
+        let assets = doc.extra.cadre.assets.clone().expect("assets");
+        assert_eq!(assets.len(), 2);
+        let all = records(&doc);
+        let missing: Vec<Value> = all
+            .iter()
+            .flat_map(attachments_of)
+            .filter(|a| a.get("missing").is_some())
+            .collect();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0]["missing"], json!("over-budget"));
+        assert_eq!(missing[0]["size"], json!(6));
+        assert!(
+            missing[0]["asset"].is_string(),
+            "a missing blob still names its address"
+        );
+    }
+
+    /// Codex: a tool's screenshot goes on its result, a generated image on the generation's result.
+    #[test]
+    fn codex_tool_and_generated_images_go_on_their_results() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write(
+            dir.path(),
+            "rollout.jsonl",
+            &[
+                json!({ "timestamp": "2026-10-01T00:00:00.000Z", "type": "session_meta",
+                    "payload": { "id": "c-1", "cwd": "/repo", "originator": "cli" } }),
+                json!({ "timestamp": "2026-10-01T00:00:01.000Z", "type": "response_item",
+                    "payload": { "type": "custom_tool_call", "call_id": "c1", "name": "browser", "input": "{}" } }),
+                json!({ "timestamp": "2026-10-01T00:00:02.000Z", "type": "response_item",
+                    "payload": { "type": "custom_tool_call_output", "call_id": "c1",
+                        "output": [{ "type": "input_text", "text": "shot" },
+                                   { "type": "input_image", "image_url": format!("data:image/png;base64,{}", b64(b"SHOT")) }] } }),
+            ],
+        );
+        let doc = build_portable_transcript(&path, Vendor::Codex, &req(1)).expect("a projection");
+        let assets = doc.extra.cadre.assets.clone().expect("assets");
+        assert_eq!(assets.len(), 1);
+        let result_record = records(&doc)
+            .into_iter()
+            .find(|r| r["kind"] == json!("tool_result"))
+            .expect("the result");
+        let attachments = attachments_of(&result_record);
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0]["inband"], Value::Null, "out of band");
+        // The event itself is unchanged: its marker is what `session.history` serves.
+        let expected: Vec<PortableTranscriptEvent> = read_full(&path, Vendor::Codex)
+            .expect("full")
+            .entries
+            .into_iter()
+            .map(|entry| portable_event(entry.event, entry.record_id.or(entry.turn_id)))
+            .collect();
+        assert_eq!(events(&doc), expected);
+    }
+
+    /// A tool result's event, for the in-band cases.
+    fn result_event(output: &str) -> PortableTranscriptEvent {
+        PortableTranscriptEvent {
+            seq: 10,
+            ts: "2026-10-01T00:00:00.000Z".to_owned(),
+            event: PortableTranscriptEventEvent {
+                kind: "tool_result".to_owned(),
+                data: Some(json!({ "toolCallId": "t1", "output": output, "isError": false })),
+            },
+            source_id: None,
+        }
+    }
+
+    fn image_output(bytes: &[u8], text: &str) -> String {
+        serde_json::to_string(&json!([
+            { "type": "text", "text": text },
+            { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64(bytes) } }
+        ]))
+        .expect("json")
+    }
+
+    /// An in-band image over the item ceiling leaves the history all the same — kept in band it would
+    /// be the very bytes the budget bounds, uncounted — and is recorded `too-large`, with the address
+    /// its token names.
+    #[test]
+    fn an_oversized_in_band_image_is_swapped_out_and_recorded() {
+        let big = vec![7u8; crate::media::MEDIA_ITEM_MAX_BYTES + 1];
+        let mut events = vec![result_event(&image_output(&big, "huge"))];
+        let media = gather_media(&mut events, Vec::new());
+        let output = events[0].event.data.as_ref().expect("data")["output"]
+            .as_str()
+            .expect("output")
+            .to_owned();
+        assert!(output.len() < 1024, "the base64 left the history");
+        let attachment = &media.by_seq[&10][0];
+        assert_eq!(
+            attachment.content,
+            Err(crate::media::MissingReason::TooLarge)
+        );
+        let address = attachment.address.clone().expect("an address");
+        assert!(output.contains(&crate::media::token(&address)));
+    }
+
+    /// Text that already spells an image's token keeps the image in band: swapping it would make the
+    /// reader "restore" the text into base64.
+    #[test]
+    fn an_output_already_holding_the_token_is_left_in_band() {
+        let sha = crate::media::Blob::new(b"PIC".to_vec()).sha256;
+        let output = image_output(b"PIC", &crate::media::token(&sha));
+        let mut events = vec![result_event(&output)];
+        let media = gather_media(&mut events, Vec::new());
+        assert!(media.by_seq.is_empty());
+        assert_eq!(
+            events[0].event.data.as_ref().expect("data")["output"],
+            json!(output)
+        );
+    }
+
+    /// One blob mentioned under two types is stored once, under one, and every image part names that
+    /// one — or an export would write a file no part points at.
+    #[test]
+    fn every_part_names_the_type_its_blob_is_stored_under() {
+        let blob = Arc::new(crate::media::Blob::new(b"\x89PNG\r\n\x1a\nx".to_vec()));
+        let mention = |seq: i64, media_type: &str| {
+            (
+                seq,
+                vec![Attachment {
+                    media_type: media_type.to_owned(),
+                    name: None,
+                    content: Ok(blob.clone()),
+                    inband: false,
+                    address: None,
+                }],
+            )
+        };
+        let user = |seq: i64| PortableTranscriptEvent {
+            seq,
+            ts: "2026-10-01T00:00:00.000Z".to_owned(),
+            event: PortableTranscriptEventEvent {
+                kind: "user_message".to_owned(),
+                data: Some(json!({ "text": "t" })),
+            },
+            source_id: None,
+        };
+        let media = EventMedia {
+            by_seq: [
+                mention(1, "image/png"),
+                mention(2, "application/octet-stream"),
+            ]
+            .into_iter()
+            .collect(),
+            synthetic: std::collections::HashSet::new(),
+        };
+        let doc = assemble(vec![user(1), user(2)], &media, "claude", 1, &req(1));
+        let stored = &doc.extra.cadre.assets.as_ref().expect("assets")[&blob.sha256];
+        let text = serde_json::to_string(&doc.steps).expect("json");
+        // Whichever type was stored, no part may name a path of the other.
+        match atif_extension_for_test(&stored.media_type) {
+            Some(ext) => assert!(text.contains(&format!("images/{}.{ext}", blob.sha256))),
+            None => assert!(!text.contains("images/"), "{text}"),
+        }
+    }
+
+    fn atif_extension_for_test(media_type: &str) -> Option<&'static str> {
+        match media_type {
+            "image/png" => Some("png"),
+            _ => None,
         }
     }
 

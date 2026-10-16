@@ -2273,3 +2273,34 @@ describe("a subagent's events (#1033)", () => {
     expect(eventsToMessages(mixed, SESSION)).toEqual(eventsToMessages(own, SESSION));
   });
 });
+
+describe("media an archive carried", () => {
+  const id = "b".repeat(64);
+  const image = { id, mediaType: "image/png", size: 4, base64: "iVBO" };
+  const missing = { mediaType: "application/pdf", name: "spec.pdf", missing: "over-budget" };
+
+  it("puts a turn's attachments on its metadata, dropping a malformed entry", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "user_message", { text: "look", attachments: [image, missing, { mediaType: "" }, { mediaType: "x/y" }, "junk"] })],
+      SESSION,
+    );
+    expect((message as AnyMessage).metadata.custom.attachments).toEqual([image, missing]);
+  });
+
+  it("leaves a turn with none exactly as it was", () => {
+    const [message] = eventsToMessages([evt(0, "user_message", { text: "look" })], SESSION);
+    expect("attachments" in (message as AnyMessage).metadata.custom).toBe(false);
+  });
+
+  it("stamps a result's attachments on its call, where the image strip reads them", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "t1", name: "browser", input: {} }),
+        evt(1, "tool_result", { toolCallId: "t1", output: "[input_image]", attachments: [image] }),
+      ],
+      SESSION,
+    );
+    const call = parts(messages[0] as ConverterMessage)[0] as AnyPart;
+    expect(call.providerMetadata.cadre.attachments).toEqual([image]);
+  });
+});

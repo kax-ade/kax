@@ -55,6 +55,7 @@ fn build_document(
         produced_at,
         producer: &producer,
         max_bytes: None,
+        asset_budget: None,
     };
     match build_portable_transcript(path, vendor, &req) {
         Ok(document) => {

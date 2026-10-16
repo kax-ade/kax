@@ -658,6 +658,59 @@
       ],
       "additionalProperties": false
     },
+    "AtifCadreAsset": {
+      "type": "object",
+      "properties": {
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "data": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaType",
+        "size",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "AtifCadreAttachment": {
+      "type": "object",
+      "properties": {
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "asset": {
+          "type": "string",
+          "minLength": 1
+        },
+        "missing": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inband": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mediaType"
+      ],
+      "additionalProperties": false
+    },
     "AtifCadreEvent": {
       "type": "object",
       "properties": {
@@ -678,6 +731,15 @@
         "data": {},
         "lift": {
           "$ref": "#/$defs/AtifLift"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AtifCadreAttachment"
+          }
+        },
+        "synthetic": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -747,6 +809,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/PortableExecutionEvidence"
+          }
+        },
+        "assets": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/AtifCadreAsset"
           }
         }
       },
