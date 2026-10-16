@@ -20,6 +20,7 @@
  */
 
 import { imageMimeType, MAX_IMAGE_BYTES } from "../markdown/images.js";
+import type { CadreAttachment } from "./convert.js";
 
 /** One image a round produced. */
 export type TurnImage =
@@ -48,6 +49,45 @@ interface ToolCallLike {
   readonly argsText?: unknown;
   readonly result?: unknown;
   readonly isError?: unknown;
+  /** `cadre.attachments`: media an archive carried beside the result (`convert.ts`'s `stampOutcome`). */
+  readonly providerMetadata?: unknown;
+}
+
+/** The attachments a part's metadata carries, as `convert.ts` stamped them. */
+export function partAttachments(providerMetadata: unknown): readonly CadreAttachment[] {
+  if (typeof providerMetadata !== "object" || providerMetadata === null) return [];
+  const cadre = (providerMetadata as { cadre?: unknown }).cadre;
+  if (typeof cadre !== "object" || cadre === null) return [];
+  const attachments = (cadre as { attachments?: unknown }).attachments;
+  return Array.isArray(attachments) ? (attachments as readonly CadreAttachment[]) : [];
+}
+
+/**
+ * The attachments that are images this module can draw: bytes present, and a MIME in the same
+ * {@link INLINE_MIMES} an inline block may claim. A file of any other kind, and an image the
+ * archive did not keep, are the caller's to show some other way.
+ */
+export function attachmentImages(attachments: readonly CadreAttachment[], keyPrefix: string, label: string): TurnImage[] {
+  const out: TurnImage[] = [];
+  for (const attachment of attachments) {
+    const mime = attachment.mediaType.toLowerCase();
+    const base64 = attachment.base64;
+    if (base64 === undefined || !INLINE_MIMES.has(mime)) continue;
+    if (base64.length === 0 || base64.length > MAX_BASE64_CHARS) continue;
+    out.push({
+      kind: "inline",
+      key: `${keyPrefix}:${out.length + 1}`,
+      mime,
+      base64,
+      name: attachment.name ?? `${label} #${out.length + 1}`,
+    });
+  }
+  return out;
+}
+
+/** Whether {@link attachmentImages} would draw this attachment. */
+export function isDrawnImage(attachment: CadreAttachment): boolean {
+  return attachmentImages([attachment], "probe", "probe").length > 0;
 }
 
 /** Tools whose `file_path` / `path` argument is a file they wrote whole. */
@@ -182,6 +222,16 @@ function computeImagesOfPart(call: ToolCallLike): readonly TurnImage[] {
     }
     return out;
   }
+  // What an archive carried beside the result — a screenshot whose output says only
+  // `[input_image]`, a generated picture whose path names a machine this page cannot read. The
+  // bytes are here, so they win over the path: an archive has no daemon to read the path through.
+  const attached = attachmentImages(
+    partAttachments(call.providerMetadata),
+    `attached:${typeof call.toolCallId === "string" ? call.toolCallId : "tool"}`,
+    name || "tool",
+  );
+  for (const image of attached) push(image);
+  if (GENERATE_TOOLS.has(name) && attached.length > 0) return out;
   if (GENERATE_TOOLS.has(name)) {
     const path = typeof call.result === "string" ? call.result.trim() : "";
     if (path.length > 0 && imageMimeType(path) !== undefined) {
@@ -190,7 +240,7 @@ function computeImagesOfPart(call: ToolCallLike): readonly TurnImage[] {
     return out;
   }
   // Cheap refusal before a parse: a result with no `"image"` in it has no image block.
-  if (typeof call.result === "string" && !call.result.includes('"image"')) return NONE;
+  if (typeof call.result === "string" && !call.result.includes('"image"')) return out.length > 0 ? out : NONE;
   const id = typeof call.toolCallId === "string" ? call.toolCallId : "tool";
   let index = 0;
   for (const block of blocksOf(call.result)) {
@@ -245,6 +295,8 @@ export interface ToolCallImageSource {
   readonly output: string;
   readonly running: boolean;
   readonly failed: boolean;
+  /** Media an archive carried beside the result. */
+  readonly attachments?: readonly CadreAttachment[];
 }
 
 const VIEW_IMAGES = new WeakMap<object, readonly TurnImage[]>();
@@ -271,6 +323,7 @@ export function imagesOfToolCall(call: ToolCallImageSource): readonly TurnImage[
     argsText,
     result: call.output,
     isError: false,
+    ...(call.attachments === undefined ? {} : { providerMetadata: { cadre: { attachments: call.attachments } } }),
   });
   VIEW_IMAGES.set(call, found);
   return found;

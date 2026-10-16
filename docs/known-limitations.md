@@ -39,8 +39,17 @@ When archival is switched on, what an archive can show has these limits:
   the trajectory's `extra.cadre`. An older CADRE version opening one of these archives does not
   recognise the format and reads the raw transcript instead, if it has a reader for that agent.
   Archives written before this change are still read normally.
-- **Images and attached files are not yet in the portable transcript.** A pasted screenshot or PDF
-  is left out of the reconstructed history. The raw transcript in the archive still contains it.
+- **The portable transcript keeps at most 8 MB of images and files.** Pasted images, attached
+  documents, tool screenshots and generated pictures are kept, newest first, so a long session
+  may lose its oldest ones. Any single item over 8 MB is not kept. An image only linked by URL, or
+  a generated image whose file was deleted before the session finished, is not kept either. Each
+  one that is missing is marked where it appeared, with the reason, and a note above the
+  conversation gives the total. The raw transcript in the archive still has every image that was
+  embedded in it.
+- **Export as ATIF saves a decrypted copy.** The archive view's **Export as ATIF** button saves the
+  history as a zip of `trajectory.json` plus the `images/` it refers to, which ATIF tools can open.
+  The saved file is not encrypted. Attached files other than images are saved under `files/`,
+  which ATIF does not define, and `extra.cadre.assetFiles` lists where each one is.
 
 Related:
 

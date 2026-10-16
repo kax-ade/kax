@@ -1,0 +1,39 @@
+[
+  {
+    "event": {
+      "data": {
+        "text": "what is this?"
+      },
+      "kind": "user_message"
+    },
+    "seq": 0,
+    "sourceId": "u1",
+    "ts": "2026-10-01T00:00:00.000Z"
+  },
+  {
+    "event": {
+      "data": {
+        "input": {},
+        "name": "screenshot",
+        "toolCallId": "t1"
+      },
+      "kind": "tool_call"
+    },
+    "seq": 249,
+    "sourceId": "a1",
+    "ts": "2026-10-01T00:00:01.000Z"
+  },
+  {
+    "event": {
+      "data": {
+        "isError": false,
+        "output": "[{\"text\":\"the page\",\"type\":\"text\"},{\"source\":{\"data\":\"U0NSRUVOU0hPVA==\",\"media_type\":\"image/png\",\"type\":\"base64\"},\"type\":\"image\"}]",
+        "toolCallId": "t1"
+      },
+      "kind": "tool_result"
+    },
+    "seq": 443,
+    "sourceId": "r1",
+    "ts": "2026-10-01T00:00:02.000Z"
+  }
+]

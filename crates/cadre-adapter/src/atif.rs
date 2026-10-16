@@ -9,15 +9,19 @@
 //! `lift`, so the reader recovers the events exactly. The test at the bottom proves it by inverting
 //! the mapping and comparing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
+use base64::Engine as _;
 use cadre_protocol::generated::{
-    AtifAgent, AtifCadreEvent, AtifCadreEvents, AtifCadreRoot, AtifLift, AtifLiftTarget,
-    AtifObservationResult, AtifObservationResultExtra, AtifStep, AtifStepExtra,
-    AtifStepExtraContextManagement, AtifStepObservation, AtifStepSource, AtifToolCall,
-    AtifToolCallExtra, AtifTrajectory, AtifTrajectoryExtra, PortableTranscriptEvent,
+    AtifAgent, AtifCadreAsset, AtifCadreAttachment, AtifCadreEvent, AtifCadreEvents, AtifCadreRoot,
+    AtifLift, AtifLiftTarget, AtifObservationResult, AtifObservationResultExtra, AtifStep,
+    AtifStepExtra, AtifStepExtraContextManagement, AtifStepObservation, AtifStepSource,
+    AtifToolCall, AtifToolCallExtra, AtifTrajectory, AtifTrajectoryExtra, PortableTranscriptEvent,
 };
 use serde_json::{json, Value};
+
+use crate::media::{Blob, MissingReason};
 
 /// The ATIF version written. Mirrors `ATIF_SCHEMA_VERSION`.
 pub const ATIF_SCHEMA_VERSION: &str = "ATIF-v1.7";
@@ -25,16 +29,87 @@ pub const ATIF_SCHEMA_VERSION: &str = "ATIF-v1.7";
 /// The status phase a promoted reasoning block carries (`claude::normalize::THINKING_PHASE`).
 const THINKING_PHASE: &str = "thinking";
 
-/// Map `events` (oldest first) onto a trajectory carrying `root` as its `extra.cadre`.
+/// One image or file an event carries, before the bundle's budget decides whether its bytes go in.
+#[derive(Clone, Debug)]
+pub struct Attachment {
+    pub media_type: String,
+    pub name: Option<String>,
+    pub content: Result<Arc<Blob>, MissingReason>,
+    /// In band: the event's own `output` carries this blob's token (`crate::media::tokenize`).
+    pub inband: bool,
+    /// The bytes' SHA-256 when `content` is an error but they were seen: an in-band image too large
+    /// to keep still has a token in `output`, and a reader needs its address to blank it.
+    pub address: Option<String>,
+}
+
+/// The media of the events being mapped, by event `seq`.
+#[derive(Clone, Debug, Default)]
+pub struct EventMedia {
+    pub by_seq: HashMap<i64, Vec<Attachment>>,
+    /// Events the bundle made to carry media no event did (`AtifCadreEvent.synthetic`).
+    pub synthetic: HashSet<i64>,
+}
+
+/// The ATIF image content part types: RFC 0001 Â§ContentPart allows these four and no others.
+fn atif_image_extension(media_type: &str) -> Option<&'static str> {
+    match media_type {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+/// An attachment as the document carries it, and the ATIF content part that draws it, if ATIF can.
+struct Placed {
+    record: AtifCadreAttachment,
+    part: Option<Value>,
+}
+
+/// Map `events` (oldest first) onto a trajectory carrying `root` as its `extra.cadre`, with the
+/// media in `media` placed in the bundle up to `asset_budget` decoded bytes.
+///
+/// # The budget is spent newest first
+///
+/// As the history bound keeps the newest events, the asset budget keeps the newest media: walking
+/// back from the end, each blob not already in the bundle goes in while it fits, and the rest are
+/// listed as `over-budget`. A blob attached twice is stored once and costs once.
 #[must_use]
 pub fn trajectory(
     events: Vec<PortableTranscriptEvent>,
-    root: AtifCadreRoot,
+    mut root: AtifCadreRoot,
     session_id: &str,
+    media: &EventMedia,
+    asset_budget: usize,
 ) -> AtifTrajectory {
-    let mut builder = Builder::default();
+    let mut assets: BTreeMap<String, AtifCadreAsset> = BTreeMap::new();
+    let mut placed: HashMap<i64, Vec<Placed>> = HashMap::new();
+    let mut spent = 0usize;
+    for event in events.iter().rev() {
+        let Some(attachments) = media.by_seq.get(&event.seq) else {
+            continue;
+        };
+        // Placed newest first, then listed in the event's own order.
+        let mut out: Vec<Placed> = attachments
+            .iter()
+            .rev()
+            .map(|attachment| place(attachment, &mut assets, &mut spent, asset_budget))
+            .collect();
+        out.reverse();
+        placed.insert(event.seq, out);
+    }
+
+    let mut builder = Builder {
+        placed,
+        synthetic: media.synthetic.clone(),
+        ..Builder::default()
+    };
     for event in events {
         builder.push(event);
+    }
+    if !assets.is_empty() {
+        root.assets = Some(assets);
     }
     let first_model = builder.first_model.clone();
     let mut steps: Vec<AtifStep> = builder.steps.into_iter().map(Draft::finish).collect();
@@ -70,6 +145,69 @@ pub fn trajectory(
     }
 }
 
+/// Decide one attachment: into the bundle while the budget allows, `missing` otherwise.
+fn place(
+    attachment: &Attachment,
+    assets: &mut BTreeMap<String, AtifCadreAsset>,
+    spent: &mut usize,
+    budget: usize,
+) -> Placed {
+    let mut record = AtifCadreAttachment {
+        media_type: attachment.media_type.clone(),
+        name: attachment.name.clone(),
+        size: None,
+        asset: None,
+        missing: None,
+        inband: attachment.inband.then_some(true),
+    };
+    let blob = match &attachment.content {
+        Ok(blob) => blob,
+        Err(reason) => {
+            record.missing = Some(reason.as_str().to_owned());
+            record.asset.clone_from(&attachment.address);
+            return Placed { record, part: None };
+        }
+    };
+    record.size = Some(i64::try_from(blob.bytes.len()).unwrap_or(i64::MAX));
+    // The address is named even when the bytes do not fit: an in-band token is that address, and a
+    // reader has to find the token to blank it.
+    record.asset = Some(blob.sha256.clone());
+    let stored = assets.contains_key(&blob.sha256);
+    if !stored && *spent + blob.bytes.len() > budget {
+        record.missing = Some(MissingReason::OverBudget.as_str().to_owned());
+        return Placed { record, part: None };
+    }
+    if !stored {
+        *spent += blob.bytes.len();
+        assets.insert(
+            blob.sha256.clone(),
+            AtifCadreAsset {
+                media_type: attachment.media_type.clone(),
+                size: i64::try_from(blob.bytes.len()).unwrap_or(i64::MAX),
+                data: base64::engine::general_purpose::STANDARD.encode(&blob.bytes),
+            },
+        );
+    }
+    // The part names the type the blob is **stored** under, not this mention's: one blob attached
+    // once as `image/png` and once as something else is one file, and an export writes it once, under
+    // the stored type. A part that named another type would name a path the export never writes.
+    let stored_type = assets
+        .get(&blob.sha256)
+        .map_or(attachment.media_type.as_str(), |asset| {
+            asset.media_type.as_str()
+        });
+    let part = atif_image_extension(stored_type).map(|ext| {
+        json!({
+            "type": "image",
+            "source": {
+                "media_type": stored_type,
+                "path": format!("images/{}.{ext}", blob.sha256),
+            },
+        })
+    });
+    Placed { record, part }
+}
+
 /// The ATIF `agent.name` for a provider: Harbor's own names where it has one.
 fn agent_name(provider: &str) -> &str {
     match provider {
@@ -83,6 +221,8 @@ fn agent_name(provider: &str) -> &str {
 struct Draft {
     step: AtifStep,
     texts: Vec<String>,
+    /// Image content parts, after the text parts: a lifted text's `index` counts texts only.
+    parts: Vec<Value>,
     events: Vec<Value>,
     /// Results attached since the step opened: the model was called again after them.
     answered: bool,
@@ -90,13 +230,14 @@ struct Draft {
 
 impl Draft {
     fn finish(mut self) -> AtifStep {
-        self.step.message = Some(match self.texts.len() {
-            0 => self.step.message.take().unwrap_or_else(|| json!("")),
-            1 => Value::String(self.texts.remove(0)),
+        self.step.message = Some(match (self.texts.len(), self.parts.is_empty()) {
+            (0, true) => self.step.message.take().unwrap_or_else(|| json!("")),
+            (1, true) => Value::String(self.texts.remove(0)),
             _ => Value::Array(
                 self.texts
                     .into_iter()
                     .map(|text| json!({ "type": "text", "text": text }))
+                    .chain(self.parts)
                     .collect(),
             ),
         });
@@ -127,9 +268,30 @@ struct Builder {
     model: Option<String>,
     effort: Option<String>,
     first_model: Option<String>,
+    /// Each event's attachments, decided against the budget.
+    placed: HashMap<i64, Vec<Placed>>,
+    synthetic: HashSet<i64>,
 }
 
 impl Builder {
+    /// Attach the event's media to its record, returning the content parts that draw it.
+    fn attach(&mut self, record: &mut AtifCadreEvent) -> Vec<Value> {
+        if self.synthetic.contains(&record.seq) {
+            record.synthetic = Some(true);
+        }
+        let Some(placed) = self.placed.remove(&record.seq) else {
+            return Vec::new();
+        };
+        let mut parts = Vec::new();
+        let mut list = Vec::new();
+        for Placed { record, part } in placed {
+            list.push(record);
+            parts.extend(part);
+        }
+        record.attachments = Some(list);
+        parts
+    }
+
     fn push(&mut self, event: PortableTranscriptEvent) {
         let kind = event.event.kind.clone();
         let data = event.event.data.clone();
@@ -171,9 +333,13 @@ impl Builder {
 
     fn user(&mut self, event: PortableTranscriptEvent) {
         self.open_agent = None;
-        let (record, lifted) = lift(event, "text", AtifLiftTarget::Message, Some(0));
+        let (mut record, lifted) = lift(event, "text", AtifLiftTarget::Message, Some(0));
+        let parts = self.attach(&mut record);
         let mut draft = draft(AtifStepSource::User, Some(record.ts.clone()));
+        // An empty lifted text (a synthetic image-only turn) is still the first text part, so the
+        // lift's `index: 0` names it whatever follows.
         draft.texts.extend(lifted);
+        draft.parts = parts;
         draft.events.push(to_value(&record));
         self.steps.push(draft);
     }
@@ -274,9 +440,21 @@ impl Builder {
             }
             None => None,
         };
+        let parts = self.attach(&mut record);
+        // With images, `content` is a part array whose **first** part is the lifted text â the
+        // rule a reader applies to find it â followed by the image parts.
+        let content = match (content, parts.is_empty()) {
+            (content, true) => content.map(Value::String),
+            (Some(text), false) => Some(Value::Array(
+                std::iter::once(json!({ "type": "text", "text": text }))
+                    .chain(parts)
+                    .collect(),
+            )),
+            (None, false) => Some(Value::Array(parts)),
+        };
         let result = AtifObservationResult {
             source_call_id,
-            content: content.map(Value::String),
+            content,
             extra: Some(AtifObservationResultExtra {
                 cadre: Some(AtifCadreEvents {
                     events: vec![to_value(&record)],
@@ -305,7 +483,7 @@ impl Builder {
             .push(result);
     }
 
-    /// ATIF §VII: the boundary step's observation is the summary that replaced the context.
+    /// ATIF Â§VII: the boundary step's observation is the summary that replaced the context.
     fn compaction(&mut self, event: PortableTranscriptEvent) {
         self.open_agent = None;
         let label = label(&event);
@@ -343,7 +521,7 @@ impl Builder {
     }
 
     /// The agent step new output joins, opening one when there is none, when the open one has
-    /// been answered (the model was called again), or — for reasoning — when it already has output.
+    /// been answered (the model was called again), or â for reasoning â when it already has output.
     fn agent_step(&mut self, ts: &str, reasoning: bool) -> usize {
         if let Some(at) = self.open_agent {
             let draft = &self.steps[at];
@@ -376,6 +554,7 @@ fn draft(source: AtifStepSource, timestamp: Option<String>) -> Draft {
             extra: None,
         },
         texts: Vec::new(),
+        parts: Vec::new(),
         events: Vec::new(),
         answered: false,
     }
@@ -394,7 +573,7 @@ fn empty_step_extra() -> AtifStepExtra {
     }
 }
 
-/// A system step's message: what happened, for an ATIF reader. Never content — a CADRE reader
+/// A system step's message: what happened, for an ATIF reader. Never content â a CADRE reader
 /// ignores it unless a record's lift points at it.
 fn label(event: &PortableTranscriptEvent) -> String {
     match phase(event.event.data.as_ref()) {
@@ -411,6 +590,8 @@ fn record(event: PortableTranscriptEvent) -> AtifCadreEvent {
         source_id: event.source_id,
         data: event.event.data,
         lift: None,
+        attachments: None,
+        synthetic: None,
     }
 }
 
@@ -463,8 +644,13 @@ pub(crate) fn recover(doc: &AtifTrajectory) -> Vec<PortableTranscriptEvent> {
         step: &AtifStep,
         call: Option<&AtifToolCall>,
         result: Option<&AtifObservationResult>,
-    ) -> PortableTranscriptEvent {
+        assets: &BTreeMap<String, AtifCadreAsset>,
+    ) -> Option<PortableTranscriptEvent> {
         let record: AtifCadreEvent = serde_json::from_value(raw.clone()).expect("a record");
+        // Not a `session.history` event: the bundle made it to carry media.
+        if record.synthetic == Some(true) {
+            return None;
+        }
         let mut data = record.data.clone();
         if let Some(lift) = &record.lift {
             let map: &mut Map<String, Value> = match data.get_or_insert_with(|| json!({})) {
@@ -507,12 +693,35 @@ pub(crate) fn recover(doc: &AtifTrajectory) -> Vec<PortableTranscriptEvent> {
                         map.insert("toolCallId".into(), json!(id));
                     }
                     if let Some(key) = &lift.key {
-                        map.insert(key.clone(), result.content.clone().expect("content"));
+                        let content = match result.content.clone().expect("content") {
+                            Value::Array(parts) => parts[0]["text"].clone(),
+                            other => other,
+                        };
+                        map.insert(key.clone(), content);
                     }
                 }
             }
         }
-        PortableTranscriptEvent {
+        // In band: each token back to the base64 it replaced, or to nothing when it is missing.
+        for attachment in record.attachments.iter().flatten() {
+            if attachment.inband != Some(true) {
+                continue;
+            }
+            let Some(Value::String(output)) = data.as_mut().and_then(|d| d.get_mut("output"))
+            else {
+                continue;
+            };
+            let sha = attachment.asset.clone().unwrap_or_default();
+            let with = assets
+                .get(&sha)
+                .map(|asset| asset.data.clone())
+                .unwrap_or_default();
+            *output = output.replace(
+                &format!("\"{}\"", crate::media::token(&sha)),
+                &format!("\"{with}\""),
+            );
+        }
+        Some(PortableTranscriptEvent {
             seq: record.seq,
             ts: record.ts,
             event: PortableTranscriptEventEvent {
@@ -520,24 +729,25 @@ pub(crate) fn recover(doc: &AtifTrajectory) -> Vec<PortableTranscriptEvent> {
                 data,
             },
             source_id: record.source_id,
-        }
+        })
     }
 
+    let assets = doc.extra.cadre.assets.clone().unwrap_or_default();
     let mut out = Vec::new();
     for step in &doc.steps {
         let records =
             |extra: Option<&AtifCadreEvents>| extra.map(|e| e.events.clone()).unwrap_or_default();
         for raw in records(step.extra.as_ref().and_then(|e| e.cadre.as_ref())) {
-            out.push(restore(&raw, step, None, None));
+            out.extend(restore(&raw, step, None, None, &assets));
         }
         for call in step.tool_calls.iter().flatten() {
             for raw in records(call.extra.as_ref().and_then(|e| e.cadre.as_ref())) {
-                out.push(restore(&raw, step, Some(call), None));
+                out.extend(restore(&raw, step, Some(call), None, &assets));
             }
         }
         for result in step.observation.iter().flat_map(|o| &o.results) {
             for raw in records(result.extra.as_ref().and_then(|e| e.cadre.as_ref())) {
-                out.push(restore(&raw, step, None, Some(result)));
+                out.extend(restore(&raw, step, None, Some(result), &assets));
             }
         }
     }
@@ -582,27 +792,40 @@ mod tests {
                 result_seq: Some(40),
                 succeeded: Some(false),
             }],
+            assets: None,
         }
     }
 
-    /// **The contract**: whatever the mapping does to the events, a reader recovers them exactly —
+    /// **The contract**: whatever the mapping does to the events, a reader recovers them exactly â
     /// every kind, every edge (a call with no id, a duplicate id, a result whose call was cut, a
     /// second result, non-string text and output, an event with no data, a kind nobody has heard
     /// of).
     #[test]
     fn every_event_survives_the_round_trip() {
         let events = fixture_events();
-        let doc = trajectory(events.clone(), root(true), "s-1");
+        let doc = trajectory(
+            events.clone(),
+            root(true),
+            "s-1",
+            &EventMedia::default(),
+            usize::MAX,
+        );
         assert_eq!(recover(&doc), events);
     }
 
     /// The golden document, which `packages/client/src/crypto/portable-transcript.test.ts` reads
-    /// back with the production reader — so the two languages are held to one document. Rewrite it
+    /// back with the production reader â so the two languages are held to one document. Rewrite it
     /// with `CADRE_UPDATE_GOLDEN=1` after a deliberate change, and re-run Harbor's validator on it
     /// (`python -m harbor.utils.trajectory_validator`).
     #[test]
     fn the_golden_trajectory_is_what_the_mapping_writes() {
-        let doc = trajectory(fixture_events(), root(true), "s-1");
+        let doc = trajectory(
+            fixture_events(),
+            root(true),
+            "s-1",
+            &EventMedia::default(),
+            usize::MAX,
+        );
         let written = format!("{}\n", serde_json::to_string_pretty(&doc).expect("json"));
         let path = format!("{FIXTURE}/trajectory.json");
         if std::env::var_os("CADRE_UPDATE_GOLDEN").is_some() {
@@ -623,7 +846,13 @@ mod tests {
     /// The ATIF a CADRE-blind consumer sees: real content in the real members.
     #[test]
     fn the_steps_carry_the_content_in_atif_members() {
-        let doc = trajectory(fixture_events(), root(true), "s-1");
+        let doc = trajectory(
+            fixture_events(),
+            root(true),
+            "s-1",
+            &EventMedia::default(),
+            usize::MAX,
+        );
         let ids: Vec<i64> = doc.steps.iter().map(|s| s.step_id).collect();
         assert_eq!(
             ids,
@@ -643,7 +872,7 @@ mod tests {
             .iter()
             .filter(|s| s.source == AtifStepSource::Agent)
             .collect();
-        // The first inference: reasoning, text and a call, answered by its (failed) result — even
+        // The first inference: reasoning, text and a call, answered by its (failed) result â even
         // though a plan, a permission request and an approval came between.
         let first = agents[0];
         assert_eq!(
@@ -721,7 +950,13 @@ mod tests {
     /// ATIF requires one step, so an empty history is one system step that holds no events.
     #[test]
     fn an_empty_history_is_one_empty_system_step() {
-        let doc = trajectory(Vec::new(), root(true), "s-1");
+        let doc = trajectory(
+            Vec::new(),
+            root(true),
+            "s-1",
+            &EventMedia::default(),
+            usize::MAX,
+        );
         assert_eq!(doc.steps.len(), 1);
         assert_eq!(doc.steps[0].source, AtifStepSource::System);
         assert_eq!(doc.steps[0].message, Some(json!("")));
@@ -731,7 +966,13 @@ mod tests {
     /// A partial projection says so in `notes`, the member an ATIF-only reader has for it.
     #[test]
     fn a_partial_projection_says_so_in_notes() {
-        let doc = trajectory(fixture_events(), root(false), "s-1");
+        let doc = trajectory(
+            fixture_events(),
+            root(false),
+            "s-1",
+            &EventMedia::default(),
+            usize::MAX,
+        );
         assert!(doc
             .notes
             .as_deref()

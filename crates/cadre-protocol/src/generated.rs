@@ -557,11 +557,43 @@ pub struct AtifAgent {
     pub version: String,
 }
 
+/// `#/$defs/AtifCadreAsset`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreAsset {
+    pub data: String,
+    #[serde(rename = "mediaType")]
+    pub media_type: String,
+    pub size: i64,
+}
+
+/// `#/$defs/AtifCadreAttachment`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreAttachment {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub asset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub inband: Option<bool>,
+    #[serde(rename = "mediaType")]
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub missing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub size: Option<i64>,
+}
+
 /// `#/$defs/AtifCadreEvent`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AtifCadreEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub attachments: Option<Vec<AtifCadreAttachment>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub data: Option<serde_json::Value>,
     pub kind: String,
@@ -570,6 +602,8 @@ pub struct AtifCadreEvent {
     pub seq: i64,
     #[serde(rename = "sourceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub synthetic: Option<bool>,
     pub ts: Timestamp,
 }
 
@@ -586,6 +620,8 @@ pub struct AtifCadreEvents {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AtifCadreRoot {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub assets: Option<std::collections::BTreeMap<String, AtifCadreAsset>>,
     pub coverage: PortableTranscriptCoverage,
     pub evidence: Vec<PortableExecutionEvidence>,
     pub format: String,

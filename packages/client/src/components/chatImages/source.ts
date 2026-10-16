@@ -167,7 +167,7 @@ export function pinned(image: GalleryImage, loaded: LoadedImage | undefined): Ga
   return { ...image, source: { ...image.source, pin: loaded.version } };
 }
 
-function decodeBase64(base64: string): Uint8Array {
+export function decodeBase64(base64: string): Uint8Array {
   const binary = atob(base64.replace(/\s+/g, ""));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);

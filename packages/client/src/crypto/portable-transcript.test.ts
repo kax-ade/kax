@@ -19,11 +19,94 @@ const input = JSON.parse(readFileSync(new URL("events.json", FIXTURE), "utf8")) 
   event: { kind: string; data?: unknown };
 }>;
 
-function mutate(edit: (doc: Record<string, any>) => void): string {
-  const doc = JSON.parse(golden) as Record<string, any>;
+function mutate(edit: (doc: Record<string, any>) => void, source: string = golden): string {
+  const doc = JSON.parse(source) as Record<string, any>;
   edit(doc);
   return JSON.stringify(doc);
 }
+
+describe("an ATIF projection's media", () => {
+  // The Rust builder's projection of a Claude session holding a pasted image ("PASTED"), a tool's
+  // screenshot ("SCREENSHOT") and an image sent alone ("ALONE"), under a budget that fits the two
+  // newest — and the `session.history` events it must come back to.
+  const mediaGolden = readFileSync(new URL("media-trajectory.json", FIXTURE), "utf8");
+  const history = JSON.parse(readFileSync(new URL("media-history.json", FIXTURE), "utf8")) as Array<{
+    ts: string;
+    event: { kind: string; data?: unknown };
+  }>;
+  const b64 = (text: string) => Buffer.from(text).toString("base64");
+  const read = readPortableTranscript(mediaGolden);
+  const strip = (data: unknown) => {
+    const { attachments: _, ...rest } = data as Record<string, unknown>;
+    return rest;
+  };
+
+  it("restores the history exactly, the screenshot's base64 swapped back into its output", () => {
+    const real = read.events.filter((e) => (e.data as { text?: string }).text !== "");
+    expect(real.map((e) => ({ kind: e.kind, data: strip(e.data), occurredAt: e.occurredAt }))).toEqual(
+      history.map(({ ts, event }) => ({ kind: event.kind, data: event.data, occurredAt: ts })),
+    );
+    const result = read.events.find((e) => e.kind === "tool_result");
+    expect((result?.data as { output: string }).output).toContain(b64("SCREENSHOT"));
+  });
+
+  it("puts a pasted image on its turn — or says it was not archived", () => {
+    const prompt = read.events.find((e) => (e.data as { text?: string }).text === "what is this?");
+    expect((prompt?.data as { attachments: unknown }).attachments).toEqual([
+      { id: expect.stringMatching(/^[0-9a-f]{64}$/), mediaType: "image/png", size: 6, missing: "over-budget" },
+    ]);
+    const alone = read.events.find((e) => e.kind === "user_message" && (e.data as { text?: string }).text === "");
+    expect((alone?.data as { attachments: unknown }).attachments).toEqual([
+      { id: expect.stringMatching(/^[0-9a-f]{64}$/), mediaType: "image/png", size: 5, base64: b64("ALONE") },
+    ]);
+    expect(read.info.missingMedia).toBe(1);
+  });
+
+  it("blanks an in-band image whose bytes are not in the bundle, rather than leaving a token", () => {
+    const text = mutate((doc) => {
+      doc.extra.cadre.assets = {};
+    }, mediaGolden);
+    const result = readPortableTranscript(text).events.find((e) => e.kind === "tool_result");
+    const output = (result?.data as { output: string }).output;
+    expect(output).not.toContain("cadre-asset:");
+    expect(output).toContain('"data":""');
+    expect(readPortableTranscript(text).info.missingMedia).toBe(3);
+  });
+
+  it("lists a missing screenshot on its result, so its row can say what was there", () => {
+    const text = mutate((doc) => {
+      doc.extra.cadre.assets = {};
+    }, mediaGolden);
+    const result = readPortableTranscript(text).events.find((e) => e.kind === "tool_result");
+    expect((result?.data as { attachments: unknown }).attachments).toEqual([
+      expect.objectContaining({ mediaType: "image/png", missing: "unreadable" }),
+    ]);
+  });
+
+  it("will not let a crafted document swap one asset back into gigabytes", () => {
+    // One 1M-character asset named a hundred times: 100M characters restored, past the limit.
+    const text = mutate((doc) => {
+      const [sha] = Object.keys(doc.extra.cadre.assets).filter((key) =>
+        JSON.stringify(doc.steps).includes(`cadre-asset:sha256:${key}`),
+      );
+      doc.extra.cadre.assets[sha as string].data = "A".repeat(1024 * 1024);
+      const walk = (value: any): void => {
+        if (Array.isArray(value)) value.forEach(walk);
+        else if (value && typeof value === "object") {
+          if (value.type === "text" && typeof value.text === "string" && value.text.includes("cadre-asset:")) {
+            value.text = Array.from({ length: 100 }, () => `"cadre-asset:sha256:${sha as string}"`).join(",");
+          }
+          Object.values(value).forEach(walk);
+        }
+      };
+      walk(doc.steps);
+    }, mediaGolden);
+    const read = readPortableTranscript(text);
+    const output = (read.events.find((e) => e.kind === "tool_result")?.data as { output: string }).output;
+    expect(output.length).toBeLessThan(10_000);
+    expect(read.info.missingMedia).toBeGreaterThan(0);
+  });
+});
 
 describe("an ATIF projection", () => {
   it("recovers exactly the events the daemon mapped, in order", () => {
@@ -35,7 +118,7 @@ describe("an ATIF projection", () => {
         : { kind: event.kind, data: event.data, occurredAt: ts },
     );
     expect(read.events).toEqual(expected);
-    expect(read.info).toEqual({ provider: "claude", revision: 1, complete: true, omittedEvents: 0 });
+    expect(read.info).toEqual({ provider: "claude", revision: 1, complete: true, omittedEvents: 0, missingMedia: 0 });
   });
 
   it("draws an unknown kind as a generic row naming the provider", () => {

@@ -96,3 +96,33 @@ describe("splitAttachmentImages", () => {
     expect(splitAttachmentImages(text)).toEqual({ text, paths: [] });
   });
 });
+
+describe("media an archive carried beside a result", () => {
+  const withAttachments = (part: ReturnType<typeof call>, attachments: unknown[]) => ({
+    ...part,
+    providerMetadata: { cadre: { attachments } },
+  });
+  const png = { id: "a".repeat(64), mediaType: "image/png", size: 8, base64: PNG_B64 };
+
+  it("draws a screenshot whose output says only [input_image]", () => {
+    const part = withAttachments(call("browser", {}, "[input_image]"), [png]);
+    expect(imagesOfParts([part])).toEqual([
+      { kind: "inline", key: "attached:c-browser:1", mime: "image/png", base64: PNG_B64, name: "browser #1" },
+    ]);
+  });
+
+  it("prefers a generated picture's bytes to its path, which an archive cannot read", () => {
+    const part = withAttachments(call("image_generation", { prompt: "x" }, "/home/me/ig_1.png"), [png]);
+    const images = imagesOfParts([part]);
+    expect(images).toHaveLength(1);
+    expect(images[0]).toMatchObject({ kind: "inline", base64: PNG_B64 });
+  });
+
+  it.each([
+    ["an image the archive did not keep", { mediaType: "image/png", missing: "over-budget" }],
+    ["a document", { mediaType: "application/pdf", base64: "JVBERg==" }],
+    ["an image type no tile draws", { mediaType: "image/tiff", base64: PNG_B64 }],
+  ])("does not draw %s", (_label, attachment) => {
+    expect(imagesOfParts([withAttachments(call("browser", {}, "done"), [attachment])])).toEqual([]);
+  });
+});
