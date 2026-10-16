@@ -1,0 +1,186 @@
+import { z } from "zod";
+import {
+  PORTABLE_TRANSCRIPT_FORMAT,
+  PortableExecutionEvidence,
+  PortableTranscriptCoverage,
+} from "./portable-history.js";
+import { SessionId, Timestamp } from "./primitives.js";
+
+/**
+ * # The portable CADRE transcript, version 2: an ATIF trajectory
+ *
+ * Version 2 of the projection an archive seals beside the vendor's raw transcript
+ * (`portable-history.ts` describes the role; version 1 is the `cadre.portable-transcript` document
+ * defined there) is a document in the **Agent Trajectory Interchange Format**, Harbor's RFC 0001
+ * (<https://docs.harborframework.com/agents/atif>). A trajectory any ATIF consumer can read — the
+ * Harbor viewer, a dataset pipeline — instead of a format only CADRE understands.
+ *
+ * ## Everything CADRE knows that ATIF does not lives in `extra.cadre`
+ *
+ * ATIF has no field for a sender's identity, an approval, a plan, a goal, a stop reason, an MCP
+ * status, a history `seq` or a projection's coverage, and Harbor's models reject every undeclared
+ * key. So the document is valid ATIF, and every CADRE fact rides in the `extra` objects ATIF
+ * provides, under one `cadre` key:
+ *
+ * - **root** `extra.cadre` — {@link AtifCadreRoot}: the projection's identity, coverage and
+ *   execution evidence, i.e. everything a version-1 envelope carried.
+ * - **step**, **tool call** and **observation result** `extra.cadre` — {@link AtifCadreEvents}: the
+ *   CADRE events that object stands for.
+ *
+ * ## Lossless by construction: lift, never copy
+ *
+ * Every CADRE event appears in exactly one {@link AtifCadreEvent} record, carrying its `seq`, `ts`,
+ * `kind` and `data`. Where ATIF has a field for part of an event — an assistant's text is a step
+ * `message`, a tool call's name is `function_name`, a result's output is observation `content` —
+ * that part is **moved** there and removed from the record's `data`, and the record's
+ * {@link AtifLift} says where it went. A reader puts it back. So a fact is stored once, the ATIF
+ * fields carry the real content for a reader that knows nothing of CADRE, and a CADRE reader
+ * recovers exactly the events `session.history` serves — ordered by `seq`, because the ATIF step
+ * grouping is not the event order.
+ *
+ * ## Steps
+ *
+ * - a `user_message` is a `user` step;
+ * - an agent's output — text, reasoning, tool calls — is an `agent` step, opened anew after a user
+ *   step, after any tool result (the model was called again) and for reasoning that follows output;
+ *   a tool result is that step's observation, in whichever step holds its call;
+ * - every other event is a `system` step whose `message` is a label, never content.
+ *
+ * ## Typed loosely where ATIF is a union
+ *
+ * ATIF's `message` and `content` are `string | ContentPart[]`, an undiscriminated union the Rust
+ * generator cannot dispatch, so they are `unknown` here and the reader checks them. Unknown keys are
+ * stripped as everywhere in this package, which is also what lets a newer ATIF minor add members.
+ */
+
+/** The ATIF version this build writes. v1.7 is the first with `extra` on tool calls and results. */
+export const ATIF_SCHEMA_VERSION = "ATIF-v1.7";
+/** A reader accepts any ATIF 1.x: the RFC's minors are additive, except where noted. */
+export const ATIF_SCHEMA_VERSION_PREFIX = "ATIF-v1.";
+/** The portable-transcript major version an ATIF projection is. Version 1 is not ATIF. */
+export const PORTABLE_TRANSCRIPT_ATIF_VERSION = 2;
+
+/** Where a lifted field of an event's `data` went. */
+export const AtifLiftTarget = z.enum([
+  /** The step's `message` — the whole string, or `message[index].text` when it is an array. */
+  "message",
+  /** The step's `reasoning_content`. */
+  "reasoning",
+  /** The tool call: `toolCallId` → `tool_call_id`, `name` → `function_name`, and `input` → `arguments` when `key` is `input`. */
+  "tool_call",
+  /** The observation result: `toolCallId` → `source_call_id` when it has one, `key` → `content`. */
+  "observation",
+]);
+export type AtifLiftTarget = z.infer<typeof AtifLiftTarget>;
+
+export const AtifLift = z.object({
+  to: AtifLiftTarget,
+  /** The `data` member that moved. For `tool_call`, `input` when the arguments are the input, else absent. */
+  key: z.string().min(1).optional(),
+  /** For `message` as a content-part array: which part. */
+  index: z.number().int().nonnegative().optional(),
+});
+export type AtifLift = z.infer<typeof AtifLift>;
+
+/** One CADRE event, minus whatever its {@link AtifLift} moved into an ATIF field. */
+export const AtifCadreEvent = z.object({
+  /** The `session.history` seq, as in version 1. Events are ordered by it, not by step. */
+  seq: z.number().int().nonnegative(),
+  ts: Timestamp,
+  /** Open, as in version 1: a newer producer's kind is a generic row, not an unreadable archive. */
+  kind: z.string().min(1),
+  /** The vendor's own id for the source record, as version 1's `sourceId`. */
+  sourceId: z.string().optional(),
+  data: z.unknown(),
+  lift: AtifLift.optional(),
+});
+export type AtifCadreEvent = z.infer<typeof AtifCadreEvent>;
+
+/** `extra.cadre` on a step, tool call or observation result. */
+export const AtifCadreEvents = z.object({
+  events: z.array(z.unknown()),
+});
+export type AtifCadreEvents = z.infer<typeof AtifCadreEvents>;
+
+/** `extra.cadre` on the trajectory: what a version-1 envelope carried, beside the ATIF document. */
+export const AtifCadreRoot = z.object({
+  format: z.literal(PORTABLE_TRANSCRIPT_FORMAT),
+  version: z.number().int().positive(),
+  provider: z.string().min(1),
+  revision: z.number().int().positive(),
+  producedAt: Timestamp,
+  producer: z.object({
+    name: z.string().min(1),
+    reader: z.string().min(1),
+  }),
+  coverage: PortableTranscriptCoverage,
+  evidence: z.array(PortableExecutionEvidence),
+});
+export type AtifCadreRoot = z.infer<typeof AtifCadreRoot>;
+
+export const AtifToolCall = z.object({
+  tool_call_id: z.string(),
+  function_name: z.string(),
+  /** A JSON object; `{}` when the call's input was not one. */
+  arguments: z.record(z.unknown()),
+  extra: z.object({ cadre: AtifCadreEvents.optional() }).optional(),
+});
+export type AtifToolCall = z.infer<typeof AtifToolCall>;
+
+export const AtifObservationResult = z.object({
+  source_call_id: z.string().optional(),
+  /** `string | ContentPart[]`. */
+  content: z.unknown().optional(),
+  extra: z.object({ cadre: AtifCadreEvents.optional() }).optional(),
+});
+export type AtifObservationResult = z.infer<typeof AtifObservationResult>;
+
+export const AtifStepSource = z.enum(["system", "user", "agent"]);
+export type AtifStepSource = z.infer<typeof AtifStepSource>;
+
+export const AtifStep = z.object({
+  /** 1, 2, 3, … with no gaps. */
+  step_id: z.number().int().positive(),
+  timestamp: Timestamp.optional(),
+  source: AtifStepSource,
+  /** Agent steps only. */
+  model_name: z.string().optional(),
+  /** Agent steps only. ATIF allows a number too; CADRE only ever has a vendor's name for it. */
+  reasoning_effort: z.string().optional(),
+  /** `string | ContentPart[]`; required, and may be the empty string. */
+  message: z.unknown(),
+  /** Agent steps only. */
+  reasoning_content: z.string().optional(),
+  /** Agent steps only. */
+  tool_calls: z.array(AtifToolCall).optional(),
+  observation: z.object({ results: z.array(AtifObservationResult) }).optional(),
+  extra: z
+    .object({
+      cadre: AtifCadreEvents.optional(),
+      /** ATIF §VII: a compaction boundary. Its observation content is the summary that replaced the context. */
+      context_management: z.object({ type: z.string(), boundary: z.string() }).optional(),
+    })
+    .optional(),
+});
+export type AtifStep = z.infer<typeof AtifStep>;
+
+export const AtifAgent = z.object({
+  name: z.string().min(1),
+  version: z.string().min(1),
+  model_name: z.string().optional(),
+});
+export type AtifAgent = z.infer<typeof AtifAgent>;
+
+export const AtifTrajectory = z.object({
+  schema_version: z.string().min(1),
+  /** The CADRE session id. */
+  session_id: SessionId.optional(),
+  trajectory_id: z.string().optional(),
+  agent: AtifAgent,
+  /** At least one: ATIF requires it, so an empty history is one system step holding no events. */
+  steps: z.array(AtifStep).min(1),
+  /** Says in prose what `extra.cadre.coverage` says in numbers, for a reader that knows only ATIF. */
+  notes: z.string().optional(),
+  extra: z.object({ cadre: AtifCadreRoot }),
+});
+export type AtifTrajectory = z.infer<typeof AtifTrajectory>;

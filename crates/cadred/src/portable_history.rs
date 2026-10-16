@@ -61,7 +61,7 @@ fn build_document(
             // The coverage the builder measured, not one taken here: `read_full` reads the file to
             // the byte, so this is exactly the history the events were reconstructed from, and it is
             // what lets a reader see that a later resume appended turns this revision lacks.
-            let covers_bytes = document.coverage.source_bytes;
+            let covers_bytes = document.extra.cadre.coverage.source_bytes;
             serde_json::to_vec(&document)
                 .map(|bytes| {
                     Some(BuiltProjection {
@@ -83,13 +83,13 @@ fn build_document(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadre_protocol::generated::PortableTranscript;
+    use cadre_protocol::generated::{AtifStepSource, AtifTrajectory, PortableTranscript};
     use std::io::Write as _;
 
-    /// What the daemon seals parses as the protocol's `PortableTranscript`, end to end through the
-    /// trait the archiver calls.
+    /// What the daemon seals parses as the protocol's `AtifTrajectory` — the version-2 portable
+    /// transcript — end to end through the trait the archiver calls.
     #[tokio::test]
-    async fn the_sealed_document_is_a_portable_transcript() {
+    async fn the_sealed_document_is_an_atif_portable_transcript() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("s.jsonl");
         let mut file = std::fs::File::create(&path).expect("fixture");
@@ -114,14 +114,18 @@ mod tests {
             built.covers_bytes,
             i64::try_from(std::fs::metadata(&path).expect("meta").len()).expect("len")
         );
-        let document: PortableTranscript = serde_json::from_slice(&built.document).expect("schema");
-        assert_eq!(document.coverage.source_bytes, built.covers_bytes);
-        assert_eq!(document.format, PortableTranscript::FORMAT);
-        assert_eq!(document.provider, "claude");
-        assert_eq!(document.session_id, "s-1");
-        assert!(document.producer.name.starts_with("cadred "));
-        assert_eq!(document.events.len(), 1);
-        assert_eq!(document.events[0].event.kind, "user_message");
+        let document: AtifTrajectory = serde_json::from_slice(&built.document).expect("schema");
+        let root = &document.extra.cadre;
+        assert_eq!(root.coverage.source_bytes, built.covers_bytes);
+        assert_eq!(root.format, PortableTranscript::FORMAT);
+        assert_eq!(root.version, 2);
+        assert_eq!(root.provider, "claude");
+        assert_eq!(document.schema_version, "ATIF-v1.7");
+        assert_eq!(document.session_id.as_deref(), Some("s-1"));
+        assert!(root.producer.name.starts_with("cadred "));
+        assert_eq!(document.steps.len(), 1);
+        assert_eq!(document.steps[0].source, AtifStepSource::User);
+        assert_eq!(document.steps[0].message, Some(serde_json::json!("hello")));
     }
 
     #[tokio::test]

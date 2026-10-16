@@ -32,6 +32,15 @@ When archival is switched on, what an archive can show has these limits:
   oldest events of a longer session are left out, and the archive view says how many.
 - **An event the portable transcript records but this version cannot display** is shown as one
   row that names the agent and the event type, with a shortened preview of its contents.
+- **The portable transcript is an [ATIF](https://docs.harborframework.com/agents/atif) trajectory,
+  but older CADRE versions cannot read the new format.** Archives written by this version store it
+  as ATIF v1.7, so tools that read ATIF, such as Harbor's viewer, can open the decrypted document.
+  Everything specific to CADRE, such as who sent each message, approvals and plans, is kept under
+  the trajectory's `extra.cadre`. An older CADRE version opening one of these archives does not
+  recognise the format and reads the raw transcript instead, if it has a reader for that agent.
+  Archives written before this change are still read normally.
+- **Images and attached files are not yet in the portable transcript.** A pasted screenshot or PDF
+  is left out of the reconstructed history. The raw transcript in the archive still contains it.
 
 Related:
 
