@@ -506,21 +506,28 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
 function ExportAtif({ document, sessionId }: { document: string; sessionId: string }) {
   const tr = useT();
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const exportBundle = async () => {
     setBusy(true);
+    setFailed(false);
     try {
       const [{ atifBundleZip }, { saveStudioExport }] = await Promise.all([
         import("../crypto/atif-bundle.js"),
         import("../platform/studio-export.js"),
       ]);
       await saveStudioExport(`${sessionId}.atif.zip`, "application/zip", atifBundleZip(document));
+    } catch {
+      // A bundle past what a zip without zip64 can hold, or a save the platform refused.
+      setFailed(true);
     } finally {
       setBusy(false);
     }
   };
   return (
     <div data-archive-export className="flex items-center justify-end gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
-      <span>{tr("session.archivedSessionView.exportAtifNote")}</span>
+      <span role={failed ? "alert" : undefined}>
+        {tr(failed ? "session.archivedSessionView.exportAtifFailed" : "session.archivedSessionView.exportAtifNote")}
+      </span>
       <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void exportBundle()}>
         {tr("session.archivedSessionView.exportAtif")}
       </Button>

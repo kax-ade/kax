@@ -37,6 +37,9 @@ pub struct Attachment {
     pub content: Result<Arc<Blob>, MissingReason>,
     /// In band: the event's own `output` carries this blob's token (`crate::media::tokenize`).
     pub inband: bool,
+    /// The bytes' SHA-256 when `content` is an error but they were seen: an in-band image too large
+    /// to keep still has a token in `output`, and a reader needs its address to blank it.
+    pub address: Option<String>,
 }
 
 /// The media of the events being mapped, by event `seq`.
@@ -47,7 +50,7 @@ pub struct EventMedia {
     pub synthetic: HashSet<i64>,
 }
 
-/// The ATIF image content part types: RFC 0001 §ContentPart allows these four and no others.
+/// The ATIF image content part types: RFC 0001 Â§ContentPart allows these four and no others.
 fn atif_image_extension(media_type: &str) -> Option<&'static str> {
     match media_type {
         "image/png" => Some("png"),
@@ -161,6 +164,7 @@ fn place(
         Ok(blob) => blob,
         Err(reason) => {
             record.missing = Some(reason.as_str().to_owned());
+            record.asset.clone_from(&attachment.address);
             return Placed { record, part: None };
         }
     };
@@ -184,11 +188,19 @@ fn place(
             },
         );
     }
-    let part = atif_image_extension(&attachment.media_type).map(|ext| {
+    // The part names the type the blob is **stored** under, not this mention's: one blob attached
+    // once as `image/png` and once as something else is one file, and an export writes it once, under
+    // the stored type. A part that named another type would name a path the export never writes.
+    let stored_type = assets
+        .get(&blob.sha256)
+        .map_or(attachment.media_type.as_str(), |asset| {
+            asset.media_type.as_str()
+        });
+    let part = atif_image_extension(stored_type).map(|ext| {
         json!({
             "type": "image",
             "source": {
-                "media_type": attachment.media_type,
+                "media_type": stored_type,
                 "path": format!("images/{}.{ext}", blob.sha256),
             },
         })
@@ -429,8 +441,8 @@ impl Builder {
             None => None,
         };
         let parts = self.attach(&mut record);
-        // With images, `content` is a part array whose **first** part is the lifted text — the
-        // rule a reader applies to find it — followed by the image parts.
+        // With images, `content` is a part array whose **first** part is the lifted text â the
+        // rule a reader applies to find it â followed by the image parts.
         let content = match (content, parts.is_empty()) {
             (content, true) => content.map(Value::String),
             (Some(text), false) => Some(Value::Array(
@@ -471,7 +483,7 @@ impl Builder {
             .push(result);
     }
 
-    /// ATIF §VII: the boundary step's observation is the summary that replaced the context.
+    /// ATIF Â§VII: the boundary step's observation is the summary that replaced the context.
     fn compaction(&mut self, event: PortableTranscriptEvent) {
         self.open_agent = None;
         let label = label(&event);
@@ -509,7 +521,7 @@ impl Builder {
     }
 
     /// The agent step new output joins, opening one when there is none, when the open one has
-    /// been answered (the model was called again), or — for reasoning — when it already has output.
+    /// been answered (the model was called again), or â for reasoning â when it already has output.
     fn agent_step(&mut self, ts: &str, reasoning: bool) -> usize {
         if let Some(at) = self.open_agent {
             let draft = &self.steps[at];
@@ -561,7 +573,7 @@ fn empty_step_extra() -> AtifStepExtra {
     }
 }
 
-/// A system step's message: what happened, for an ATIF reader. Never content — a CADRE reader
+/// A system step's message: what happened, for an ATIF reader. Never content â a CADRE reader
 /// ignores it unless a record's lift points at it.
 fn label(event: &PortableTranscriptEvent) -> String {
     match phase(event.event.data.as_ref()) {
@@ -784,7 +796,7 @@ mod tests {
         }
     }
 
-    /// **The contract**: whatever the mapping does to the events, a reader recovers them exactly —
+    /// **The contract**: whatever the mapping does to the events, a reader recovers them exactly â
     /// every kind, every edge (a call with no id, a duplicate id, a result whose call was cut, a
     /// second result, non-string text and output, an event with no data, a kind nobody has heard
     /// of).
@@ -802,7 +814,7 @@ mod tests {
     }
 
     /// The golden document, which `packages/client/src/crypto/portable-transcript.test.ts` reads
-    /// back with the production reader — so the two languages are held to one document. Rewrite it
+    /// back with the production reader â so the two languages are held to one document. Rewrite it
     /// with `CADRE_UPDATE_GOLDEN=1` after a deliberate change, and re-run Harbor's validator on it
     /// (`python -m harbor.utils.trajectory_validator`).
     #[test]
@@ -860,7 +872,7 @@ mod tests {
             .iter()
             .filter(|s| s.source == AtifStepSource::Agent)
             .collect();
-        // The first inference: reasoning, text and a call, answered by its (failed) result — even
+        // The first inference: reasoning, text and a call, answered by its (failed) result â even
         // though a plan, a permission request and an approval came between.
         let first = agents[0];
         assert_eq!(

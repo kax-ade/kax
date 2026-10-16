@@ -538,15 +538,27 @@ const selectAttachmentsKey = (state: TurnState): string => {
   const raw = (state.message as MessageLike | undefined)?.metadata?.custom?.["attachments"];
   if (!Array.isArray(raw) || raw.length === 0) return "";
   const attachments = raw as readonly CadreAttachment[];
+  // Everything that changes what is drawn is in the key, not only the bytes' address: the same image
+  // can be kept by one archive and over the budget of another, and must not be shown as the first.
+  // Bytes without an address are told apart by their length and both ends.
   const key = attachments
-    .map((a) => a.id ?? `${a.mediaType}|${a.size ?? ""}|${a.missing ?? ""}|${a.base64?.length ?? 0}`)
+    .map((a) =>
+      [
+        a.id ?? "",
+        a.mediaType,
+        a.name ?? "",
+        a.size ?? "",
+        a.missing ?? "",
+        a.base64 === undefined ? "" : `${a.base64.length}:${a.base64.slice(0, 24)}:${a.base64.slice(-24)}`,
+      ].join("|"),
+    )
     .join(",");
-  if (!ATTACHMENTS_BY_KEY.has(key)) {
-    ATTACHMENTS_BY_KEY.set(key, attachments);
-    if (ATTACHMENTS_BY_KEY.size > ATTACHMENTS_KEPT) {
-      const oldest = ATTACHMENTS_BY_KEY.keys().next().value;
-      if (oldest !== undefined) ATTACHMENTS_BY_KEY.delete(oldest);
-    }
+  // Re-set on every read, so the entry is the newest and survives eviction while it is on screen.
+  ATTACHMENTS_BY_KEY.delete(key);
+  ATTACHMENTS_BY_KEY.set(key, attachments);
+  if (ATTACHMENTS_BY_KEY.size > ATTACHMENTS_KEPT) {
+    const oldest = ATTACHMENTS_BY_KEY.keys().next().value;
+    if (oldest !== undefined) ATTACHMENTS_BY_KEY.delete(oldest);
   }
   return key;
 };

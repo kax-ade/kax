@@ -29,8 +29,25 @@ export function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-/** Store `entries` in one zip, in the order given. */
+/** The most entries a zip without zip64 can count: its directory counts are 16-bit. */
+export const ZIP_MAX_ENTRIES = 0xffff;
+/** The most bytes it can address: its sizes and offsets are 32-bit. */
+export const ZIP_MAX_BYTES = 0xffffffff;
+
+/**
+ * Store `entries` in one zip, in the order given.
+ *
+ * @throws {RangeError} past {@link ZIP_MAX_ENTRIES} entries or {@link ZIP_MAX_BYTES} bytes, rather
+ * than write counts or offsets that have silently wrapped.
+ */
 export function storeZip(entries: readonly ZipEntry[]): Uint8Array {
+  if (entries.length > ZIP_MAX_ENTRIES) {
+    throw new RangeError(`a zip holds at most ${ZIP_MAX_ENTRIES} files without zip64; this one has ${entries.length}`);
+  }
+  const total = entries.reduce((n, entry) => n + 76 + 2 * entry.path.length * 3 + entry.bytes.byteLength, 22);
+  if (total > ZIP_MAX_BYTES) {
+    throw new RangeError("a zip of this size needs zip64, which this writer does not produce");
+  }
   const encoder = new TextEncoder();
   const locals: Uint8Array[] = [];
   const centrals: Uint8Array[] = [];

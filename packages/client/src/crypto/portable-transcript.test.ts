@@ -72,6 +72,40 @@ describe("an ATIF projection's media", () => {
     expect(output).toContain('"data":""');
     expect(readPortableTranscript(text).info.missingMedia).toBe(3);
   });
+
+  it("lists a missing screenshot on its result, so its row can say what was there", () => {
+    const text = mutate((doc) => {
+      doc.extra.cadre.assets = {};
+    }, mediaGolden);
+    const result = readPortableTranscript(text).events.find((e) => e.kind === "tool_result");
+    expect((result?.data as { attachments: unknown }).attachments).toEqual([
+      expect.objectContaining({ mediaType: "image/png", missing: "unreadable" }),
+    ]);
+  });
+
+  it("will not let a crafted document swap one asset back into gigabytes", () => {
+    // One 1M-character asset named a hundred times: 100M characters restored, past the limit.
+    const text = mutate((doc) => {
+      const [sha] = Object.keys(doc.extra.cadre.assets).filter((key) =>
+        JSON.stringify(doc.steps).includes(`cadre-asset:sha256:${key}`),
+      );
+      doc.extra.cadre.assets[sha as string].data = "A".repeat(1024 * 1024);
+      const walk = (value: any): void => {
+        if (Array.isArray(value)) value.forEach(walk);
+        else if (value && typeof value === "object") {
+          if (value.type === "text" && typeof value.text === "string" && value.text.includes("cadre-asset:")) {
+            value.text = Array.from({ length: 100 }, () => `"cadre-asset:sha256:${sha as string}"`).join(",");
+          }
+          Object.values(value).forEach(walk);
+        }
+      };
+      walk(doc.steps);
+    }, mediaGolden);
+    const read = readPortableTranscript(text);
+    const output = (read.events.find((e) => e.kind === "tool_result")?.data as { output: string }).output;
+    expect(output.length).toBeLessThan(10_000);
+    expect(read.info.missingMedia).toBeGreaterThan(0);
+  });
 });
 
 describe("an ATIF projection", () => {

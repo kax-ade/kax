@@ -335,6 +335,7 @@ export const session = {
       "此归档自带的可移植记录由会话的一部分重建而成：最早的 {{omitted}} 条事件不在其中。",
     exportAtif: "导出为 ATIF",
     exportAtifNote: "保存此记录及其图片的解密副本，可供 ATIF 工具读取。",
+    exportAtifFailed: "无法将此归档导出为 ATIF。",
     mediaMissing_one: "此会话中有 {{count}} 张图片或文件不在归档中，对话里已标出它的位置。",
     mediaMissing_other: "此会话中有 {{count}} 张图片或文件不在归档中，对话里已标出它们的位置。",
     seamNote: "此行以上的更早记录尚未加载：本页当前只保存了最后的 {{size}}（共 {{total}}）。",

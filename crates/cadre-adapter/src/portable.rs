@@ -134,11 +134,24 @@ fn gather_media(
             if base64::engine::general_purpose::STANDARD.encode(&blob.bytes) != image.base64 {
                 continue;
             }
+            // An `output` that already holds this image's token, as text of its own, would have that
+            // text "restored" into base64 on read. Leaving the image in band costs only its size.
+            if output.contains(&crate::media::token(&blob.sha256)) {
+                continue;
+            }
             swaps.push((image.base64, blob.sha256.clone()));
+            // Too large to keep is still swapped out: left in band it would be exactly the bytes the
+            // bundle's budget exists to bound, inside the history, uncounted.
+            let too_large = blob.bytes.len() > crate::media::MEDIA_ITEM_MAX_BYTES;
             attachments.push(Attachment {
                 media_type: image.media_type,
                 name: None,
-                content: Ok(Arc::new(blob)),
+                address: Some(blob.sha256.clone()),
+                content: if too_large {
+                    Err(crate::media::MissingReason::TooLarge)
+                } else {
+                    Ok(Arc::new(blob))
+                },
                 inband: true,
             });
         }
@@ -209,8 +222,9 @@ fn gather_media(
             media.by_seq.entry(seq).or_default().push(Attachment {
                 media_type: item.media_type,
                 name: item.name,
-                content: item.content.map(Arc::new),
+                content: item.content,
                 inband: false,
+                address: None,
             });
         }
     }
@@ -1109,6 +1123,116 @@ mod tests {
             .map(|entry| portable_event(entry.event, entry.record_id.or(entry.turn_id)))
             .collect();
         assert_eq!(events(&doc), expected);
+    }
+
+    /// A tool result's event, for the in-band cases.
+    fn result_event(output: &str) -> PortableTranscriptEvent {
+        PortableTranscriptEvent {
+            seq: 10,
+            ts: "2026-10-01T00:00:00.000Z".to_owned(),
+            event: PortableTranscriptEventEvent {
+                kind: "tool_result".to_owned(),
+                data: Some(json!({ "toolCallId": "t1", "output": output, "isError": false })),
+            },
+            source_id: None,
+        }
+    }
+
+    fn image_output(bytes: &[u8], text: &str) -> String {
+        serde_json::to_string(&json!([
+            { "type": "text", "text": text },
+            { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64(bytes) } }
+        ]))
+        .expect("json")
+    }
+
+    /// An in-band image over the item ceiling leaves the history all the same — kept in band it would
+    /// be the very bytes the budget bounds, uncounted — and is recorded `too-large`, with the address
+    /// its token names.
+    #[test]
+    fn an_oversized_in_band_image_is_swapped_out_and_recorded() {
+        let big = vec![7u8; crate::media::MEDIA_ITEM_MAX_BYTES + 1];
+        let mut events = vec![result_event(&image_output(&big, "huge"))];
+        let media = gather_media(&mut events, Vec::new());
+        let output = events[0].event.data.as_ref().expect("data")["output"]
+            .as_str()
+            .expect("output")
+            .to_owned();
+        assert!(output.len() < 1024, "the base64 left the history");
+        let attachment = &media.by_seq[&10][0];
+        assert_eq!(
+            attachment.content,
+            Err(crate::media::MissingReason::TooLarge)
+        );
+        let address = attachment.address.clone().expect("an address");
+        assert!(output.contains(&crate::media::token(&address)));
+    }
+
+    /// Text that already spells an image's token keeps the image in band: swapping it would make the
+    /// reader "restore" the text into base64.
+    #[test]
+    fn an_output_already_holding_the_token_is_left_in_band() {
+        let sha = crate::media::Blob::new(b"PIC".to_vec()).sha256;
+        let output = image_output(b"PIC", &crate::media::token(&sha));
+        let mut events = vec![result_event(&output)];
+        let media = gather_media(&mut events, Vec::new());
+        assert!(media.by_seq.is_empty());
+        assert_eq!(
+            events[0].event.data.as_ref().expect("data")["output"],
+            json!(output)
+        );
+    }
+
+    /// One blob mentioned under two types is stored once, under one, and every image part names that
+    /// one — or an export would write a file no part points at.
+    #[test]
+    fn every_part_names_the_type_its_blob_is_stored_under() {
+        let blob = Arc::new(crate::media::Blob::new(b"\x89PNG\r\n\x1a\nx".to_vec()));
+        let mention = |seq: i64, media_type: &str| {
+            (
+                seq,
+                vec![Attachment {
+                    media_type: media_type.to_owned(),
+                    name: None,
+                    content: Ok(blob.clone()),
+                    inband: false,
+                    address: None,
+                }],
+            )
+        };
+        let user = |seq: i64| PortableTranscriptEvent {
+            seq,
+            ts: "2026-10-01T00:00:00.000Z".to_owned(),
+            event: PortableTranscriptEventEvent {
+                kind: "user_message".to_owned(),
+                data: Some(json!({ "text": "t" })),
+            },
+            source_id: None,
+        };
+        let media = EventMedia {
+            by_seq: [
+                mention(1, "image/png"),
+                mention(2, "application/octet-stream"),
+            ]
+            .into_iter()
+            .collect(),
+            synthetic: std::collections::HashSet::new(),
+        };
+        let doc = assemble(vec![user(1), user(2)], &media, "claude", 1, &req(1));
+        let stored = &doc.extra.cadre.assets.as_ref().expect("assets")[&blob.sha256];
+        let text = serde_json::to_string(&doc.steps).expect("json");
+        // Whichever type was stored, no part may name a path of the other.
+        match atif_extension_for_test(&stored.media_type) {
+            Some(ext) => assert!(text.contains(&format!("images/{}.{ext}", blob.sha256))),
+            None => assert!(!text.contains("images/"), "{text}"),
+        }
+    }
+
+    fn atif_extension_for_test(media_type: &str) -> Option<&'static str> {
+        match media_type {
+            "image/png" => Some("png"),
+            _ => None,
+        }
     }
 
     /// Gemini has no transcript reader in this crate, so it gets no projection rather than one
