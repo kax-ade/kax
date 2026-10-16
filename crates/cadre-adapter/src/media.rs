@@ -112,6 +112,10 @@ pub struct RecordMedia {
     /// The record's own `timestamp`, for an event made to carry its media.
     pub ts: Option<String>,
     pub items: Vec<MediaItem>,
+    /// The record **echoes** a human turn another record carries: its user media belongs on that
+    /// turn's `user_message`, and is a second copy of what that record attaches (Codex writes the
+    /// model's `response_item` message beside the `UserMessage` item the event comes from).
+    pub echo: bool,
 }
 
 impl RecordMedia {
@@ -184,6 +188,7 @@ pub(crate) fn claude(lines: &[WindowLine]) -> Vec<RecordMedia> {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 items,
+                echo: false,
             });
         }
     }
@@ -274,6 +279,12 @@ pub(crate) fn codex(lines: &[WindowLine], base: Option<&Path>) -> Vec<RecordMedi
         };
         let items = codex_record(&record, &mut files);
         if !items.is_empty() {
+            let echo = record.get("type").and_then(Value::as_str) == Some("response_item")
+                && record
+                    .get("payload")
+                    .and_then(|p| p.get("type"))
+                    .and_then(Value::as_str)
+                    == Some("message");
             out.push(RecordMedia {
                 offset: line.offset,
                 len: text.len() as u64,
@@ -282,6 +293,7 @@ pub(crate) fn codex(lines: &[WindowLine], base: Option<&Path>) -> Vec<RecordMedi
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 items,
+                echo,
             });
         }
     }
@@ -306,6 +318,27 @@ fn codex_record(record: &Value, files: &mut Files) -> Vec<MediaItem> {
                 .map(|part| {
                     data_url_item(
                         MediaRole::ToolOutput,
+                        part.get("image_url").and_then(Value::as_str),
+                    )
+                })
+                .collect()
+        }
+        // A user turn's own message, which is the shape the model received: `input_image` parts
+        // carrying data URLs, beside the `input_text`. Captured from a real `codex exec` run with
+        // `-i`; the `local_image` in the `UserMessage` item below is its twin.
+        (Some("response_item"), Some("message")) => {
+            if payload.get("role").and_then(Value::as_str) != Some("user") {
+                return Vec::new();
+            }
+            payload
+                .get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|part| part.get("type").and_then(Value::as_str) == Some("input_image"))
+                .map(|part| {
+                    data_url_item(
+                        MediaRole::User,
                         part.get("image_url").and_then(Value::as_str),
                     )
                 })
@@ -902,6 +935,64 @@ mod tests {
         assert!(items
             .iter()
             .all(|item| item.role == MediaRole::User && item.content.is_ok()));
+    }
+
+    /// **The real shapes**, from a `codex exec … -i swatch.png` run on 2026-10-17 (Codex
+    /// 0.160.1). One turn writes the image **twice**: an `input_image` part in the user
+    /// `response_item` the model received, and a `local_image` in the `UserMessage` item that
+    /// carries the turn — so both arms must find it, and a caller must not be surprised to see two.
+    #[test]
+    fn the_codex_image_shapes_a_real_run_writes_are_all_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The run's image path is absolute; point it at this test's copy, so the test does not
+        // depend on the probe's file still being in `/tmp`.
+        let file = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/atif/codex-user-image.jsonl"
+        ))
+        .expect("fixture")
+        .replace(
+            "/tmp/codex-img-probe/swatch.png",
+            &dir.path().join("swatch.png").to_string_lossy(),
+        );
+        // The file on disk is the image the run attached, which the echo carries as a data URL.
+        let encoded = file
+            .split("data:image/png;base64,")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("a data URL");
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("base64");
+        std::fs::write(dir.path().join("swatch.png"), &png).expect("png");
+        let media = codex(
+            &lines(
+                &file
+                    .lines()
+                    .map(|l| serde_json::from_str::<Value>(l).expect("fixture line"))
+                    .collect::<Vec<_>>(),
+            ),
+            Some(dir.path()),
+        );
+        let items: Vec<&MediaItem> = media.iter().flat_map(|r| &r.items).collect();
+        assert_eq!(
+            items.len(),
+            2,
+            "the turn's message and its item each carry the image"
+        );
+        assert!(items.iter().all(|item| item.role == MediaRole::User));
+        // Both resolve to the same bytes: the data URL directly, the `local_image` from disk.
+        let decoded: Vec<Vec<u8>> = items
+            .iter()
+            .map(|item| {
+                item.content
+                    .as_ref()
+                    .expect("the fixture's image is on disk")
+                    .bytes
+                    .clone()
+            })
+            .collect();
+        assert_eq!(decoded, vec![png.clone(), png]);
     }
 
     #[test]

@@ -78,6 +78,7 @@ pub mod codex_app_server;
 pub mod codex_tail;
 pub mod commands;
 pub mod contract;
+pub mod facts;
 pub mod history;
 pub mod jsonrpc;
 pub mod media;

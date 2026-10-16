@@ -28,6 +28,7 @@
     "check:official-relay-url": "node scripts/check-official-relay-url.mjs",
     "check:third-party-notices": "node scripts/third-party-notices.mjs --check",
     "check:doc-links": "node scripts/check-doc-links.mjs",
+    "check:atif-harbor": "node scripts/check-atif-harbor.mjs",
     "test:scripts": "node --test scripts/*.test.mjs",
     "lint": "eslint .",
     "lint:go": "node scripts/lint-go.mjs",

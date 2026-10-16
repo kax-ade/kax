@@ -15,8 +15,9 @@ use std::sync::Arc;
 use base64::Engine as _;
 use cadre_protocol::generated::{
     AtifAgent, AtifCadreAsset, AtifCadreAttachment, AtifCadreEvent, AtifCadreEvents, AtifCadreRoot,
-    AtifLift, AtifLiftTarget, AtifObservationResult, AtifObservationResultExtra, AtifStep,
-    AtifStepExtra, AtifStepExtraContextManagement, AtifStepObservation, AtifStepSource,
+    AtifCadreRootSubagents, AtifFinalMetrics, AtifLift, AtifLiftTarget, AtifMetrics,
+    AtifMetricsExtra, AtifObservationResult, AtifObservationResultExtra, AtifStep, AtifStepExtra,
+    AtifStepExtraContextManagement, AtifStepObservation, AtifStepSource, AtifSubagentTrajectoryRef,
     AtifToolCall, AtifToolCallExtra, AtifTrajectory, AtifTrajectoryExtra, PortableTranscriptEvent,
 };
 use serde_json::{json, Value};
@@ -25,6 +26,12 @@ use crate::media::{Blob, MissingReason};
 
 /// The ATIF version written. Mirrors `ATIF_SCHEMA_VERSION`.
 pub const ATIF_SCHEMA_VERSION: &str = "ATIF-v1.7";
+
+/// Whether an event with this `seq` came from the record at `offset` of length `len`, by the same
+/// rule the history reader numbers events with.
+pub(crate) fn holds(offset: u64, len: u64, seq: i64) -> bool {
+    u64::try_from(seq).is_ok_and(|seq| seq >= offset && seq < offset + len)
+}
 
 /// The status phase a promoted reasoning block carries (`claude::normalize::THINKING_PHASE`).
 const THINKING_PHASE: &str = "thinking";
@@ -50,7 +57,23 @@ pub struct EventMedia {
     pub synthetic: HashSet<i64>,
 }
 
-/// The ATIF image content part types: RFC 0001 Â§ContentPart allows these four and no others.
+/// What the vendor recorded about the calls behind the events: usage, and the subagents spawned.
+///
+/// Usage marks are placed once every step exists (see [`Builder::assign_usage`]);
+/// a subagent link is looked up by the event that names its spawn.
+#[derive(Clone, Debug, Default)]
+pub struct EventFacts {
+    /// The vendor CLI's own version, off the transcript's records.
+    pub version: Option<String>,
+    /// One entry per model call, in `after` order.
+    pub usage: Vec<crate::facts::UsageMark>,
+    pub subagents: Vec<crate::facts::SubagentLink>,
+    /// Everything embedded under `subagent_trajectories`, built by the caller: the link's `id` and
+    /// the child's own trajectory.
+    pub trajectories: HashMap<String, AtifTrajectory>,
+}
+
+/// The ATIF image content part types: RFC 0001 §ContentPart allows these four and no others.
 fn atif_image_extension(media_type: &str) -> Option<&'static str> {
     match media_type {
         "image/png" => Some("png"),
@@ -81,6 +104,7 @@ pub fn trajectory(
     mut root: AtifCadreRoot,
     session_id: &str,
     media: &EventMedia,
+    facts: &EventFacts,
     asset_budget: usize,
 ) -> AtifTrajectory {
     let mut assets: BTreeMap<String, AtifCadreAsset> = BTreeMap::new();
@@ -103,15 +127,30 @@ pub fn trajectory(
     let mut builder = Builder {
         placed,
         synthetic: media.synthetic.clone(),
+        usage: facts.usage.clone(),
+        subagents: facts.subagents.clone(),
+        embedded: facts.trajectories.clone(),
         ..Builder::default()
     };
     for event in events {
         builder.push(event);
     }
+    builder.assign_usage();
     if !assets.is_empty() {
         root.assets = Some(assets);
     }
+    let subagents = builder.subagents_embedded.clone();
+    let embedded_count = i64::try_from(subagents.len()).unwrap_or(i64::MAX);
+    let omitted =
+        i64::try_from(facts.subagents.len().saturating_sub(subagents.len())).unwrap_or(i64::MAX);
+    if !facts.subagents.is_empty() {
+        root.subagents = Some(AtifCadreRootSubagents {
+            embedded: embedded_count,
+            omitted,
+        });
+    }
     let first_model = builder.first_model.clone();
+    let final_metrics = builder.final_metrics();
     let mut steps: Vec<AtifStep> = builder.steps.into_iter().map(Draft::finish).collect();
     if steps.is_empty() {
         // ATIF requires one step. An empty history is one system step holding no events, which a
@@ -134,13 +173,24 @@ pub fn trajectory(
         trajectory_id: None,
         agent: AtifAgent {
             name: agent_name(&root.provider).to_owned(),
-            // The vendor transcript records its CLI version, but nothing in the normalized history
-            // carries it, and ATIF requires the member.
-            version: "unknown".to_owned(),
+            // The vendor CLI's own version, off the transcript's records. ATIF requires the member,
+            // so a transcript that does not carry one — or does not carry it in a shape this build
+            // reads — says so rather than leaving it out.
+            version: facts
+                .version
+                .clone()
+                .unwrap_or_else(|| "unknown".to_owned()),
             model_name: first_model,
         },
         steps,
         notes,
+        final_metrics,
+        subagent_trajectories: (!subagents.is_empty()).then(|| {
+            subagents
+                .into_iter()
+                .map(|trajectory| serde_json::to_value(trajectory).unwrap_or(Value::Null))
+                .collect()
+        }),
         extra: AtifTrajectoryExtra { cadre: root },
     }
 }
@@ -271,9 +321,117 @@ struct Builder {
     /// Each event's attachments, decided against the budget.
     placed: HashMap<i64, Vec<Placed>>,
     synthetic: HashSet<i64>,
+    /// The calls' usage, oldest first: placed by [`Builder::assign_usage`] once every step exists.
+    usage: Vec<crate::facts::UsageMark>,
+    /// Where each agent step started, as `(seq, Some(step index))`, and where each turn boundary
+    /// (a user message, a compaction) is, as `(seq, None)`.
+    agent_starts: Vec<(i64, Option<usize>)>,
+    /// The subagents spawned, so the delegating result can name the right trajectory.
+    subagents: Vec<crate::facts::SubagentLink>,
+    /// The subagent trajectories this document embeds, by the link's `id`.
+    embedded: HashMap<String, AtifTrajectory>,
+    /// The trajectories actually referenced, in the order their links were met.
+    subagents_embedded: Vec<AtifTrajectory>,
+    /// The ids of those, so a call that matches a link more than once embeds it once.
+    referenced: HashSet<String>,
 }
 
 impl Builder {
+    /// Put each call's usage on the agent step that call produced.
+    ///
+    /// # The rule: the last agent step that **started** before the mark
+    ///
+    /// A mark is written after its call's output, so the call that consumed it is the newest agent
+    /// step already open when it was written. That holds for both vendors' orderings, which differ:
+    /// Claude repeats usage on the call's own records, while Codex writes `token_count` after the
+    /// call's **tool result** — so a rule keyed on when a step *closes* gives Codex usage to the next
+    /// call, or drops it, which an earlier version did.
+    ///
+    /// It also drops what it should. A mark whose call was trimmed by the history bound has no kept
+    /// agent step started before it, so it lands nowhere rather than on the oldest kept call; the
+    /// totals then describe exactly the steps the document holds. And a turn boundary — a user
+    /// message, a compaction — counts as a start that owns nothing: a call after it that produced
+    /// no step (only redacted thinking, or a compaction's own summary call) is dropped rather than
+    /// charged to the agent step of the turn before.
+    ///
+    /// Several marks on one step are several calls whose output could not be told apart: they are
+    /// summed, and `llm_call_count` says how many.
+    fn assign_usage(&mut self) {
+        let marks = std::mem::take(&mut self.usage);
+        self.agent_starts.sort_unstable();
+        let mut per_step: HashMap<usize, (crate::facts::Usage, i64)> = HashMap::new();
+        for mark in marks {
+            // `agent_starts` is in increasing `seq` order: the last start before the mark.
+            let at = self
+                .agent_starts
+                .partition_point(|(start, _)| *start < mark.after);
+            let Some(&(_, Some(step))) = at.checked_sub(1).and_then(|i| self.agent_starts.get(i))
+            else {
+                continue;
+            };
+            let entry = per_step.entry(step).or_default();
+            entry.0.add(&mark.usage);
+            entry.1 += 1;
+        }
+        for (step, (usage, calls)) in per_step {
+            let draft = &mut self.steps[step].step;
+            draft.metrics = Some(AtifMetrics {
+                prompt_tokens: Some(usage.prompt),
+                completion_tokens: Some(usage.completion),
+                cached_tokens: Some(usage.cached),
+                extra: (usage.cache_creation.is_some() || usage.reasoning.is_some()).then_some(
+                    AtifMetricsExtra {
+                        cache_creation_input_tokens: usage.cache_creation,
+                        reasoning_output_tokens: usage.reasoning,
+                    },
+                ),
+            });
+            draft.llm_call_count = Some(calls);
+        }
+    }
+
+    /// The subagent a record spawned, when its transcript is embedded in this document. The first
+    /// call that names it embeds it; a later call matching the same link references it again.
+    fn subagent_ref(&mut self, seq: i64) -> Option<AtifSubagentTrajectoryRef> {
+        let link = self
+            .subagents
+            .iter()
+            .find(|link| holds(link.offset, link.len, seq))?;
+        let trajectory = self.embedded.get(&link.id)?.clone();
+        let session_id = trajectory.session_id.clone();
+        if self.referenced.insert(link.id.clone()) {
+            self.subagents_embedded.push(trajectory);
+        }
+        Some(AtifSubagentTrajectoryRef {
+            trajectory_id: link.id.clone(),
+            session_id,
+        })
+    }
+
+    /// The steps' metrics and counts, summed and stated as the document's totals.
+    fn final_metrics(&self) -> Option<AtifFinalMetrics> {
+        let steps: Vec<&AtifStep> = self.steps.iter().map(|draft| &draft.step).collect();
+        let sum = |f: fn(&AtifMetrics) -> Option<i64>| -> Option<i64> {
+            let mut total: Option<i64> = None;
+            for step in &steps {
+                if let Some(value) = step.metrics.as_ref().and_then(f) {
+                    total = Some(total.unwrap_or(0) + value);
+                }
+            }
+            total
+        };
+        let total_steps = i64::try_from(steps.len()).unwrap_or(i64::MAX);
+        let prompt = sum(|m| m.prompt_tokens);
+        let completion = sum(|m| m.completion_tokens);
+        let cached = sum(|m| m.cached_tokens);
+        (prompt.is_some() || completion.is_some() || cached.is_some()).then_some(AtifFinalMetrics {
+            total_prompt_tokens: prompt,
+            total_completion_tokens: completion,
+            total_cached_tokens: cached,
+            total_steps: Some(total_steps),
+        })
+    }
+
     /// Attach the event's media to its record, returning the content parts that draw it.
     fn attach(&mut self, record: &mut AtifCadreEvent) -> Vec<Value> {
         if self.synthetic.contains(&record.seq) {
@@ -333,6 +491,7 @@ impl Builder {
 
     fn user(&mut self, event: PortableTranscriptEvent) {
         self.open_agent = None;
+        self.agent_starts.push((event.seq, None));
         let (mut record, lifted) = lift(event, "text", AtifLiftTarget::Message, Some(0));
         let parts = self.attach(&mut record);
         let mut draft = draft(AtifStepSource::User, Some(record.ts.clone()));
@@ -345,7 +504,7 @@ impl Builder {
     }
 
     fn assistant_text(&mut self, event: PortableTranscriptEvent) {
-        let at = self.agent_step(&event.ts, false);
+        let at = self.agent_step(&event.ts, false, event.seq);
         let index = self.steps[at].texts.len();
         let (record, lifted) = lift(
             event,
@@ -361,7 +520,7 @@ impl Builder {
     /// Reasoning opens a new step when the open one has already produced output: a model reasons
     /// before it answers, so reasoning after an answer is the next call.
     fn reasoning(&mut self, event: PortableTranscriptEvent, key: &str) {
-        let at = self.agent_step(&event.ts, true);
+        let at = self.agent_step(&event.ts, true, event.seq);
         let (record, lifted) = lift(event, key, AtifLiftTarget::Reasoning, None);
         let draft = &mut self.steps[at];
         draft.step.reasoning_content = lifted;
@@ -380,7 +539,7 @@ impl Builder {
             // A second call under one id would make `source_call_id` ambiguous.
             return self.system(event);
         }
-        let at = self.agent_step(&event.ts, false);
+        let at = self.agent_step(&event.ts, false, event.seq);
         let input_is_object = data
             .and_then(|d| d.get("input"))
             .is_some_and(Value::is_object);
@@ -455,6 +614,10 @@ impl Builder {
         let result = AtifObservationResult {
             source_call_id,
             content,
+            // The call that delegated names the subagent's trajectory, when the document holds it.
+            subagent_trajectory_ref: self
+                .subagent_ref(record.seq)
+                .map(|reference| vec![reference]),
             extra: Some(AtifObservationResultExtra {
                 cadre: Some(AtifCadreEvents {
                     events: vec![to_value(&record)],
@@ -483,9 +646,10 @@ impl Builder {
             .push(result);
     }
 
-    /// ATIF Â§VII: the boundary step's observation is the summary that replaced the context.
+    /// ATIF §VII: the boundary step's observation is the summary that replaced the context.
     fn compaction(&mut self, event: PortableTranscriptEvent) {
         self.open_agent = None;
+        self.agent_starts.push((event.seq, None));
         let label = label(&event);
         let (record, summary) = lift(event, "detail", AtifLiftTarget::Observation, None);
         let mut draft = system_draft(Some(record.ts.clone()), label);
@@ -500,6 +664,7 @@ impl Builder {
             results: vec![AtifObservationResult {
                 source_call_id: None,
                 content: summary.map(Value::String),
+                subagent_trajectory_ref: None,
                 extra: Some(AtifObservationResultExtra {
                     cadre: Some(AtifCadreEvents {
                         events: vec![to_value(&record)],
@@ -516,13 +681,30 @@ impl Builder {
         let label = label(&event);
         let record = record(event);
         let mut draft = system_draft(Some(record.ts.clone()), label);
+        // A spawn that is not a tool result — Codex's `SubAgentActivity`, which the normalizer
+        // draws as a status — names its subagent from an observation on its own system step, which
+        // ATIF allows. Without this a Codex child is never referenced, so never embedded.
+        if let Some(reference) = self.subagent_ref(record.seq) {
+            draft.step.observation = Some(AtifStepObservation {
+                results: vec![AtifObservationResult {
+                    source_call_id: None,
+                    content: None,
+                    subagent_trajectory_ref: Some(vec![reference]),
+                    extra: None,
+                }],
+            });
+        }
         draft.events.push(to_value(&record));
         self.steps.push(draft);
     }
 
     /// The agent step new output joins, opening one when there is none, when the open one has
     /// been answered (the model was called again), or — for reasoning — when it already has output.
-    fn agent_step(&mut self, ts: &str, reasoning: bool) -> usize {
+    /// The agent step new output joins, opening one when there is none, when the open one has
+    /// been answered (the model was called again), or (for reasoning) when it already has output.
+    ///
+    /// `seq` is the event prompting this: where the new step starts, for [`Builder::assign_usage`].
+    fn agent_step(&mut self, ts: &str, reasoning: bool, seq: i64) -> usize {
         if let Some(at) = self.open_agent {
             let draft = &self.steps[at];
             if !(draft.answered || (reasoning && draft.has_output())) {
@@ -535,6 +717,7 @@ impl Builder {
         self.steps.push(draft);
         let at = self.steps.len() - 1;
         self.open_agent = Some(at);
+        self.agent_starts.push((seq, Some(at)));
         at
     }
 }
@@ -551,6 +734,8 @@ fn draft(source: AtifStepSource, timestamp: Option<String>) -> Draft {
             reasoning_content: None,
             tool_calls: None,
             observation: None,
+            metrics: None,
+            llm_call_count: None,
             extra: None,
         },
         texts: Vec::new(),
@@ -760,6 +945,7 @@ mod tests {
     use super::*;
     use cadre_protocol::generated::{
         AtifCadreRootProducer, PortableExecutionEvidence, PortableTranscriptCoverage,
+        PortableTranscriptEventEvent,
     };
 
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/atif");
@@ -793,6 +979,7 @@ mod tests {
                 succeeded: Some(false),
             }],
             assets: None,
+            subagents: None,
         }
     }
 
@@ -808,6 +995,7 @@ mod tests {
             root(true),
             "s-1",
             &EventMedia::default(),
+            &EventFacts::default(),
             usize::MAX,
         );
         assert_eq!(recover(&doc), events);
@@ -824,6 +1012,7 @@ mod tests {
             root(true),
             "s-1",
             &EventMedia::default(),
+            &EventFacts::default(),
             usize::MAX,
         );
         let written = format!("{}\n", serde_json::to_string_pretty(&doc).expect("json"));
@@ -851,6 +1040,7 @@ mod tests {
             root(true),
             "s-1",
             &EventMedia::default(),
+            &EventFacts::default(),
             usize::MAX,
         );
         let ids: Vec<i64> = doc.steps.iter().map(|s| s.step_id).collect();
@@ -955,6 +1145,7 @@ mod tests {
             root(true),
             "s-1",
             &EventMedia::default(),
+            &EventFacts::default(),
             usize::MAX,
         );
         assert_eq!(doc.steps.len(), 1);
@@ -964,6 +1155,347 @@ mod tests {
     }
 
     /// A partial projection says so in `notes`, the member an ATIF-only reader has for it.
+    /// The CLI's version, off the transcript, reaches `agent.version`; a transcript that carries
+    /// none says `unknown` rather than leaving the required member out.
+    #[test]
+    fn the_agents_version_comes_from_the_transcript() {
+        let doc = trajectory(
+            fixture_events(),
+            root(true),
+            "s-1",
+            &EventMedia::default(),
+            &EventFacts {
+                version: Some("2.1.280".to_owned()),
+                ..EventFacts::default()
+            },
+            usize::MAX,
+        );
+        assert_eq!(doc.agent.version, "2.1.280");
+        let unknown = trajectory(
+            fixture_events(),
+            root(true),
+            "s-1",
+            &EventMedia::default(),
+            &EventFacts::default(),
+            usize::MAX,
+        );
+        assert_eq!(unknown.agent.version, "unknown");
+    }
+
+    /// One event of a given kind at a given `seq`, which stands in for the byte offset.
+    fn at(seq: i64, kind: &str, data: Value) -> PortableTranscriptEvent {
+        PortableTranscriptEvent {
+            seq,
+            ts: "2026-10-01T00:00:00.000Z".to_owned(),
+            event: PortableTranscriptEventEvent {
+                kind: kind.to_owned(),
+                data: Some(data),
+            },
+            source_id: None,
+        }
+    }
+
+    /// Each call's usage lands on the step the call produced, and the document totals them.
+    ///
+    /// Two calls: one that answers with text and a tool call, and one that answers with text. The
+    /// marks sit right after each call's last record, as a vendor writes them.
+    #[test]
+    fn usage_lands_on_the_step_it_paid_for() {
+        let usage = |prompt: i64, completion: i64| crate::facts::Usage {
+            prompt,
+            completion,
+            cached: prompt / 2,
+            cache_creation: Some(10),
+            reasoning: None,
+        };
+        let events = vec![
+            at(0, "user_message", json!({ "text": "hi" })),
+            at(100, "assistant_text", json!({ "text": "one" })),
+            at(
+                200,
+                "tool_call",
+                json!({ "toolCallId": "t1", "name": "Bash", "input": {} }),
+            ),
+            // Call 1's usage is recorded once the call's records are written.
+            at(
+                300,
+                "tool_result",
+                json!({ "toolCallId": "t1", "output": "ok", "isError": false }),
+            ),
+            at(400, "assistant_text", json!({ "text": "two" })),
+            at(500, "user_message", json!({ "text": "bye" })),
+        ];
+        let facts = EventFacts {
+            usage: vec![
+                crate::facts::UsageMark {
+                    after: 300,
+                    usage: usage(100, 20),
+                },
+                crate::facts::UsageMark {
+                    after: 450,
+                    usage: usage(300, 40),
+                },
+            ],
+            ..EventFacts::default()
+        };
+        let doc = trajectory(
+            events,
+            root(true),
+            "s-1",
+            &EventMedia::default(),
+            &facts,
+            usize::MAX,
+        );
+        let with_metrics: Vec<(&AtifStep, &AtifMetrics)> = doc
+            .steps
+            .iter()
+            .filter_map(|step| step.metrics.as_ref().map(|metrics| (step, metrics)))
+            .collect();
+        assert_eq!(with_metrics.len(), 2, "one step per call");
+        assert_eq!(with_metrics[0].1.prompt_tokens, Some(100));
+        assert_eq!(with_metrics[1].1.prompt_tokens, Some(300));
+        assert_eq!(with_metrics[0].0.llm_call_count, Some(1));
+        assert_eq!(with_metrics[1].0.llm_call_count, Some(1));
+        let totals = doc.final_metrics.expect("totals");
+        assert_eq!(totals.total_prompt_tokens, Some(400));
+        assert_eq!(totals.total_completion_tokens, Some(60));
+        assert_eq!(totals.total_cached_tokens, Some(200));
+    }
+
+    /// Codex writes a call's `token_count` after the call's **tool result**, so the mark comes
+    /// after the step has been answered. It still belongs to that call, not the next one, and the
+    /// last call's mark is not lost when nothing follows it.
+    #[test]
+    fn codex_usage_after_the_tool_result_stays_with_its_call() {
+        let usage = |prompt: i64| crate::facts::Usage {
+            prompt,
+            ..crate::facts::Usage::default()
+        };
+        let events = vec![
+            at(0, "user_message", json!({ "text": "hi" })),
+            at(
+                100,
+                "tool_call",
+                json!({ "toolCallId": "a", "name": "Bash", "input": {} }),
+            ),
+            at(
+                200,
+                "tool_result",
+                json!({ "toolCallId": "a", "output": "ok", "isError": false }),
+            ),
+            // token_count(100) at 250
+            at(300, "assistant_text", json!({ "text": "b" })),
+            // token_count(200) at 350, then EOF
+        ];
+        let facts = EventFacts {
+            usage: vec![
+                crate::facts::UsageMark {
+                    after: 250,
+                    usage: usage(100),
+                },
+                crate::facts::UsageMark {
+                    after: 350,
+                    usage: usage(200),
+                },
+            ],
+            ..EventFacts::default()
+        };
+        let doc = trajectory(
+            events,
+            root(true),
+            "s-1",
+            &EventMedia::default(),
+            &facts,
+            usize::MAX,
+        );
+        let calls: Vec<(Option<i64>, Option<i64>)> = doc
+            .steps
+            .iter()
+            .filter_map(|step| {
+                step.metrics
+                    .as_ref()
+                    .map(|metrics| (metrics.prompt_tokens, step.llm_call_count))
+            })
+            .collect();
+        assert_eq!(calls, vec![(Some(100), Some(1)), (Some(200), Some(1))]);
+    }
+
+    /// A mark whose call the history bound trimmed lands nowhere: not on the oldest kept call, and
+    /// not in the totals.
+    #[test]
+    fn a_trimmed_calls_usage_is_dropped() {
+        let usage = |prompt: i64| crate::facts::Usage {
+            prompt,
+            ..crate::facts::Usage::default()
+        };
+        // The events kept start at 500; call A (100..300) was trimmed, its mark at 300 survives.
+        let events = vec![
+            at(500, "user_message", json!({ "text": "again" })),
+            at(600, "assistant_text", json!({ "text": "b" })),
+        ];
+        let facts = EventFacts {
+            usage: vec![
+                crate::facts::UsageMark {
+                    after: 300,
+                    usage: usage(100),
+                },
+                crate::facts::UsageMark {
+                    after: 650,
+                    usage: usage(200),
+                },
+            ],
+            ..EventFacts::default()
+        };
+        let doc = trajectory(
+            events,
+            root(false),
+            "s-1",
+            &EventMedia::default(),
+            &facts,
+            usize::MAX,
+        );
+        let step = doc
+            .steps
+            .iter()
+            .find(|s| s.metrics.is_some())
+            .expect("call b");
+        assert_eq!(step.metrics.as_ref().unwrap().prompt_tokens, Some(200));
+        assert_eq!(step.llm_call_count, Some(1));
+        assert_eq!(
+            doc.final_metrics.expect("totals").total_prompt_tokens,
+            Some(200)
+        );
+    }
+
+    /// A call after a turn boundary that produced no step of its own — only redacted thinking, or a
+    /// compaction's summary — is not charged to the agent step of the turn before.
+    #[test]
+    fn usage_does_not_cross_a_turn_boundary_backwards() {
+        let usage = |prompt: i64| crate::facts::Usage {
+            prompt,
+            ..crate::facts::Usage::default()
+        };
+        let events = vec![
+            at(0, "user_message", json!({ "text": "hi" })),
+            at(100, "assistant_text", json!({ "text": "a" })),
+            // usage(A) at 150
+            at(200, "user_message", json!({ "text": "continue" })),
+            // B: a call whose only output is redacted, so no event; usage(B) at 250
+            at(
+                300,
+                "status",
+                json!({ "phase": "compacted", "detail": "s" }),
+            ),
+            // the summary call's usage at 350, then EOF
+        ];
+        let facts = EventFacts {
+            usage: vec![
+                crate::facts::UsageMark {
+                    after: 150,
+                    usage: usage(100),
+                },
+                crate::facts::UsageMark {
+                    after: 250,
+                    usage: usage(50),
+                },
+                crate::facts::UsageMark {
+                    after: 350,
+                    usage: usage(7),
+                },
+            ],
+            ..EventFacts::default()
+        };
+        let doc = trajectory(
+            events,
+            root(true),
+            "s-1",
+            &EventMedia::default(),
+            &facts,
+            usize::MAX,
+        );
+        let calls: Vec<(Option<i64>, Option<i64>)> = doc
+            .steps
+            .iter()
+            .filter_map(|step| {
+                step.metrics
+                    .as_ref()
+                    .map(|metrics| (metrics.prompt_tokens, step.llm_call_count))
+            })
+            .collect();
+        assert_eq!(calls, vec![(Some(100), Some(1))]);
+    }
+
+    /// A subagent whose transcript the document holds is embedded, named by the delegating result,
+    /// and counted; one whose transcript is gone is counted as omitted and referenced by nothing.
+    #[test]
+    fn subagents_are_embedded_and_referenced() {
+        let mut embedded = trajectory(
+            fixture_events(),
+            root(true),
+            "child",
+            &EventMedia::default(),
+            &EventFacts::default(),
+            usize::MAX,
+        );
+        embedded.session_id = Some("child".to_owned());
+        // Two links whose ranges each hold exactly one record: the delegating result at 300, and a
+        // spawn at 600 whose transcript is not on this machine.
+        let link = |id: &str, offset: u64| crate::facts::SubagentLink {
+            id: id.to_owned(),
+            offset,
+            len: 20,
+            path: None,
+        };
+        let events = vec![
+            at(0, "user_message", json!({ "text": "hi" })),
+            at(
+                100,
+                "tool_call",
+                json!({ "toolCallId": "t1", "name": "Agent", "input": {} }),
+            ),
+            at(
+                300,
+                "tool_result",
+                json!({ "toolCallId": "t1", "output": "done", "isError": false }),
+            ),
+            at(
+                600,
+                "tool_result",
+                json!({ "toolCallId": "t2", "output": "gone", "isError": false }),
+            ),
+        ];
+        let facts = EventFacts {
+            subagents: vec![link("agent-1", 300), link("agent-2", 600)],
+            trajectories: [("agent-1".to_owned(), embedded)].into_iter().collect(),
+            ..EventFacts::default()
+        };
+        let doc = trajectory(
+            events,
+            root(true),
+            "s-1",
+            &EventMedia::default(),
+            &facts,
+            usize::MAX,
+        );
+        let counts = doc.extra.cadre.subagents.as_ref().expect("counts");
+        assert_eq!((counts.embedded, counts.omitted), (1, 1));
+        let trajectories = doc.subagent_trajectories.as_ref().expect("embedded");
+        assert_eq!(trajectories.len(), 1);
+        assert_eq!(trajectories[0]["session_id"], json!("child"));
+        // Exactly the result at 300 names it; the one at 600 names the subagent whose transcript is
+        // gone, so it has no reference.
+        let refs: Vec<&AtifObservationResult> = doc
+            .steps
+            .iter()
+            .flat_map(|step| step.observation.iter().flat_map(|o| &o.results))
+            .filter(|result| result.subagent_trajectory_ref.is_some())
+            .collect();
+        assert_eq!(refs.len(), 1);
+        let reference = &refs[0].subagent_trajectory_ref.as_ref().expect("ref")[0];
+        assert_eq!(reference.trajectory_id, "agent-1");
+        assert_eq!(reference.session_id.as_deref(), Some("child"));
+    }
+
     #[test]
     fn a_partial_projection_says_so_in_notes() {
         let doc = trajectory(
@@ -971,6 +1503,7 @@ mod tests {
             root(false),
             "s-1",
             &EventMedia::default(),
+            &EventFacts::default(),
             usize::MAX,
         );
         assert!(doc
