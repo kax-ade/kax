@@ -1009,6 +1009,26 @@ impl CodexAppServerSession {
             .map_err(AdapterError::Other)?;
         self.client.notify("initialized", Value::Null);
 
+        /*
+          **Plugin skills, as an extra skill root, before the thread exists** -- the thread reads its
+          skills when it starts. `skills/` under the directory the daemon wrote (`SpawnOptions::
+          skills_dir`), whose every child is one skill. This server is the session's own, so the
+          root reaches no other session.
+
+          A refusal is not the session's failure: a `codex` without the method (before 0.16x) runs
+          the chat as it always did, without the skills, and says why on stderr.
+        */
+        if let Some(dir) = &opts.skills_dir {
+            let root = dir.join("skills").to_string_lossy().into_owned();
+            if let Err(err) = self
+                .client
+                .request("skills/extraRoots/set", json!({ "extraRoots": [root] }))
+                .await
+            {
+                eprintln!("[cadre] codex did not take the plugin skills for this session: {err}");
+            }
+        }
+
         let mut params = serde_json::Map::new();
         params.insert("cwd".into(), json!(opts.cwd));
         params.insert("approvalPolicy".into(), json!("on-request"));
@@ -2152,6 +2172,47 @@ mod tests {
         // What this test is about is the order of the three that a thread depends on.
         assert_eq!(methods[..3], ["initialize", "initialized", "thread/start"]);
         assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
+    }
+
+    /// Plugin skills reach Codex as an extra skill root **before** the thread starts, and a Codex
+    /// that refuses the method still starts the thread: the chat runs, without the skills.
+    #[tokio::test]
+    async fn plugin_skills_are_a_skill_root_set_before_the_thread_and_a_refusal_is_survived() {
+        let transport = ScriptedTransport::new(None);
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            assert!(feeding.wrote(1).await, "initialize was never sent");
+            feeding.feed(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
+            assert!(feeding.wrote(3).await, "the skill root was never set");
+            feeding.feed(json!({ "jsonrpc": "2.0", "id": 2,
+                "error": { "code": -32601, "message": "method not found" } }));
+            assert!(feeding.wrote(4).await, "thread/start was never sent");
+            feeding.feed(
+                json!({ "jsonrpc": "2.0", "id": 3, "result": { "thread": { "id": "t-s" } } }),
+            );
+        });
+        let mut opts = SpawnOptions::new("/repo");
+        opts.skills_dir = Some(std::path::PathBuf::from("/state/agent-skills/abc"));
+        let (session, _events) = adapter.start(opts).await.expect("the thread to start");
+        driver.await.unwrap();
+        let sent = transport.sent();
+        let methods: Vec<&str> = sent.iter().filter_map(|m| m["method"].as_str()).collect();
+        assert_eq!(
+            methods[..4],
+            [
+                "initialize",
+                "initialized",
+                "skills/extraRoots/set",
+                "thread/start"
+            ]
+        );
+        let root = std::path::Path::new("/state/agent-skills/abc").join("skills");
+        assert_eq!(
+            sent[2]["params"]["extraRoots"],
+            json!([root.to_string_lossy()])
+        );
+        assert_eq!(session.vendor_session_id().as_deref(), Some("t-s"));
     }
 
     fn with_mcp(servers: Value) -> SpawnOptions {

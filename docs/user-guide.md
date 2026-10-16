@@ -166,7 +166,18 @@ The plugins that come with CADRE offer:
 - **2D Asset Studio**: its projects and their images, creating a project, and generating or editing
   an image (these ask first).
 
-Plugin authors: see [Plugin tools for agents](./plugin-agent-tools.md).
+Plugins can also teach the agent how to use those tools well, with **skills**. A skill is a short
+guide the agent reads when the task calls for it; you do not have to ask for it. Claude and Codex
+list a plugin's skills as `cadre:<plugin>-<name>` (2D Asset Studio's is `cadre:asset-studio-game-art`).
+A chat picks up the skills of the plugins that were on when it started, and, like tools, only in
+chats you started on your own machine.
+
+And plugins can add **prompts** to the `/` menu, grouped under the plugin's name: a ready-made
+request you finish with your own words. Type `/asset-studio:sprite a knight with a blue cape` and
+the agent is sent 2D Asset Studio's full instructions for making a sprite, with your words in them.
+The chat shows the message as the agent received it. Prompts work with every agent.
+
+Plugin authors: see [Plugin tools, skills and prompts for agents](./plugin-agent-tools.md).
 
 ### Turning an agent off
 

@@ -219,6 +219,15 @@ describe("the start frame, through the host and the real SDK, to the process it 
     expect(launch.argv.join(" ")).toContain("probe-server");
   });
 
+  it("forwards skillsDir onto the spawned claude's argv as a plugin directory without MCP", { timeout: 60_000 }, async () => {
+    const { reply, launch } = await startAgainstFake({ skillsDir: "/state/agent-skills/abc" });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    // `skipMcpDiscovery` is this flag, not `--plugin-dir`: the daemon owns the MCP roster.
+    const at = launch.argv.indexOf("--plugin-dir-no-mcp");
+    expect(at, `argv: ${JSON.stringify(launch.argv)}`).toBeGreaterThanOrEqual(0);
+    expect(launch.argv[at + 1]).toBe("/state/agent-skills/abc");
+  });
+
   it("adds no flag when extraArgs is null, which is what the Rust side sends for none", { timeout: 60_000 }, async () => {
     const { reply, launch } = await startAgainstFake({ extraArgs: null });
     expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();

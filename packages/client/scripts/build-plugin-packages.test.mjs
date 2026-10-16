@@ -10,6 +10,7 @@ import {
   frameOutputs,
   inferredHostTriple,
   missingFrameOutputs,
+  agentFiles,
   packageIconFile,
   pluginPackageReuseProblems,
   pnpmArchitecture,
@@ -123,6 +124,18 @@ test("missingFrameOutputs names the frame a manifest declares but the package do
   assert.deepEqual(missingFrameOutputs(manifest, dist), ["frame/a.widget.html"], "the theme and the service entry are not frames");
   writeFileSync(join(dist, "frame", "a.widget.html"), "<html/>");
   assert.deepEqual(missingFrameOutputs(manifest, dist), [], "both frames are there");
+});
+
+test("a package's skills and prompts are files it must carry, named by convention", () => {
+  const manifest = { id: "a", contributions: [], skills: [{ name: "art" }], prompts: [{ name: "sprite" }] };
+  assert.deepEqual(agentFiles(manifest), ["skills/art", "prompts/sprite.md"]);
+  assert.deepEqual(agentFiles({ id: "b", contributions: [] }), [], "a manifest with neither names none");
+  const dist = mkdtempSync(join(tmpdir(), "cadre-pkg-agent-"));
+  assert.deepEqual(missingFrameOutputs(manifest, dist), ["skills/art", "prompts/sprite.md"]);
+  mkdirSync(join(dist, "skills", "art"), { recursive: true });
+  mkdirSync(join(dist, "prompts"), { recursive: true });
+  writeFileSync(join(dist, "prompts", "sprite.md"), "Draw $ARGUMENTS.");
+  assert.deepEqual(missingFrameOutputs(manifest, dist), []);
 });
 
 test("the reuse check reads the built manifest, not source, so stale output is not falsely refused", () => {

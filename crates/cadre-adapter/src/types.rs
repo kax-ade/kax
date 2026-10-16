@@ -120,6 +120,11 @@ pub struct SpawnOptions {
     /// including one a caller named `cadre`: only the daemon sets this, and only for the server it
     /// injected.
     pub daemon_tool_server: Option<String>,
+    /// Plugin skills for the agent (`cadred::agent_skills`): a directory laid out as a Claude plugin
+    /// -- `.claude-plugin/plugin.json` and `skills/<name>/SKILL.md` -- whose `skills/` is also a
+    /// Codex skill root. Claude loads it as a local plugin, Codex as an extra skill root; a driver
+    /// with no skill mechanism ignores it. Only the daemon sets it, and only to a directory it wrote.
+    pub skills_dir: Option<std::path::PathBuf>,
 }
 
 impl SpawnOptions {

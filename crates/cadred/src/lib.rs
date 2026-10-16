@@ -184,6 +184,7 @@
 
 pub mod account_backups;
 pub mod adapters;
+pub mod agent_skills;
 pub mod agent_tools;
 pub mod asset_studio;
 pub mod bindings;

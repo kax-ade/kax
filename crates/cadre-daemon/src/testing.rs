@@ -677,6 +677,7 @@ impl FakeAdapter {
                 description: Some(format!("the vendor's {name}")),
                 argument_hint: None,
                 refusal: None,
+                plugin: None,
             })
             .collect();
         match self.last_session() {

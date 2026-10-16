@@ -297,6 +297,9 @@ pub struct Deps {
     /// on `ProjectManager` here would pull a VCS, a filesystem watcher and a JSON store into the
     /// arbitration core to answer it.
     pub resolve_target: Option<Arc<dyn SpawnTargetResolver>>,
+    /// Plugin prompts: listed in every `/` menu and expanded on `session.input`. See
+    /// [`crate::plugin_prompts`]. Absent, no session offers any.
+    pub plugin_prompts: Option<Arc<dyn crate::plugin_prompts::PluginPrompts>>,
     /// Directories a session may not be started in. Empty unless the composition root says
     /// otherwise.
     ///
@@ -455,6 +458,7 @@ impl Deps {
             pty: PtyTuning::default(),
             conversations: None,
             resolve_target: None,
+            plugin_prompts: None,
             archive: None,
             portable_history: None,
             session_key_store: Arc::new(SessionKeyStore::new()),
@@ -1113,10 +1117,15 @@ impl SessionManager {
                     .or_else(|| registry.harvesters(Some(cmd.vendor)).into_iter().next())
                     .is_some_and(|adapter| adapter.can_set_model());
                 let vendor_rows = self.inner.disk_commands.get(cmd.vendor, &cmd.cwd).await;
-                let commands = crate::commands_registry::merge(
-                    crate::commands_registry::cadre_commands(can_set_model),
-                    vendor_rows,
-                );
+                let prompts = self
+                    .inner
+                    .deps
+                    .plugin_prompts
+                    .as_ref()
+                    .map(|prompts| prompts.commands())
+                    .unwrap_or_default();
+                let commands =
+                    crate::commands_registry::offered(can_set_model, prompts, vendor_rows);
                 self.inner.with_state(|state| {
                     state.reply(
                         ctx,

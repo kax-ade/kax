@@ -190,7 +190,20 @@ export function missingFrameOutputs(manifest, dist) {
   return manifest.contributions
     .filter((c) => c.entry !== undefined && (c.kind === "editor" || c.kind === "widget" || c.kind === "panelSection" || c.kind === "panelView"))
     .map((c) => c.entry)
-    .filter((entry) => !existsSync(join(dist, entry)));
+    .filter((entry) => !existsSync(join(dist, entry)))
+    .concat(agentFiles(manifest).filter((path) => !existsSync(join(dist, path))));
+}
+
+/**
+ * What a manifest's skills and prompts are, as package paths: each skill's directory and each
+ * prompt's file. Named by convention (`skills/<name>`, `prompts/<name>.md`), so a manifest carries no
+ * path, and copied whole by {@link buildPackage} -- a package missing one is refused on load.
+ */
+export function agentFiles(manifest) {
+  return [
+    ...(manifest.skills ?? []).map((skill) => `skills/${skill.name}`),
+    ...(manifest.prompts ?? []).map((prompt) => `prompts/${prompt.name}.md`),
+  ];
 }
 
 /**
@@ -261,6 +274,10 @@ export function buildPackage({ id, dir, manifest }, triple) {
     buildFrame(frame.name, join(dist, "frame"), frame.out.replace(/^frame\//, ""));
   }
   if (requiredServiceFiles(manifest, triple).length > 0) buildService(dir, dist, manifest, triple);
+  for (const path of agentFiles(manifest)) {
+    mkdirSync(dirname(join(dist, path)), { recursive: true });
+    cpSync(join(dir, path), join(dist, path), { recursive: true });
+  }
   cpSync(join(dir, "manifest.json"), join(dist, "manifest.json"));
   console.log(`[cadre] plugin package built: ${id} -> ${dist}`);
 }

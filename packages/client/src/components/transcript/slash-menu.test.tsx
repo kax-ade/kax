@@ -298,6 +298,32 @@ describe("the / menu", () => {
     });
 
     /**
+     * A plugin's prompts arrive as `vendor` rows carrying `plugin`, between CADRE's and the
+     * vendor's. Each plugin is its own section, under its own name, and is not the vendor's.
+     */
+    it("heads each plugin's prompts with the plugin's name, apart from the vendor's", async () => {
+      const prompt = (name: string, id: string, plugin: string): SlashCommand => ({
+        name, source: "vendor", description: `the ${name} prompt`, argumentHint: "<what>",
+        plugin: { id, name: plugin },
+      });
+      const { box } = mount([
+        { name: "goal", source: "cadre" },
+        prompt("asset-studio:sprite", "cadre.asset-studio", "Asset Studio"),
+        prompt("asset-studio:tiles", "cadre.asset-studio", "Asset Studio"),
+        prompt("github:review", "cadre.github", "GitHub"),
+        { name: "compact", source: "vendor", description: "Clear history but keep a summary" },
+      ]);
+      await userEvent.click(box);
+      await userEvent.type(box, "/");
+      await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(5));
+      const rows = screen.getAllByRole("option").map((row) => row.textContent ?? "");
+      expect(rows[1]).toMatch(/^Asset Studio\/asset-studio:sprite<what>the asset-studio:sprite prompt$/);
+      expect(rows[2]).toMatch(/^\/asset-studio:tiles/);
+      expect(rows[3]).toMatch(/^GitHub\/github:review/);
+      expect(rows[4]).toMatch(/^Codex commands\/compact/);
+    });
+
+    /**
      * A capability the vendor lacks must produce a stated refusal rather than a silently missing
      * entry, or a reader never learns the command exists.
      */

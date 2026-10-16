@@ -154,6 +154,14 @@ async fn harness(with_pty: bool) -> H {
 /// The same harness over an adapter whose every `send` fails, armed **before** the spawn because a
 /// session copies the setting when it starts.
 async fn harness_refusing_sends(with_pty: bool, send_error: Option<&str>) -> H {
+    harness_built(with_pty, send_error, None).await
+}
+
+async fn harness_built(
+    with_pty: bool,
+    send_error: Option<&str>,
+    plugin_prompts: Option<Arc<dyn cadre_daemon::PluginPrompts>>,
+) -> H {
     let adapter = if with_pty {
         PtyAdapter::new("claude-pty", 4242)
     } else {
@@ -175,6 +183,7 @@ async fn harness_refusing_sends(with_pty: bool, send_error: Option<&str>) -> H {
         idle_debounce_ms: Some(10),
         ..PtyTuning::default()
     };
+    deps.plugin_prompts = plugin_prompts;
     let manager = SessionManager::new(deps);
     let out = Sink::new();
     let sink = out.clone();
@@ -617,6 +626,32 @@ async fn lets_the_lease_pass_to_the_other_writer_once_it_is_released() {
 /// T1 rebind landing after the check would otherwise pass an attributed command through into a mode
 /// that cannot express it. This is the daemon agreeing with the host rather than silently
 /// disagreeing with it.
+/// A plugin prompt is not expanded into a terminal: there a message is keystrokes, and a template's
+/// line breaks would submit it a paragraph at a time. The command goes as typed; a chat session on
+/// the same daemon expands it (`plugin_prompts.rs`).
+#[tokio::test]
+async fn a_plugin_prompt_is_typed_into_a_terminal_as_written() {
+    struct Prompts;
+    impl cadre_daemon::PluginPrompts for Prompts {
+        fn commands(&self) -> Vec<cadre_protocol::generated::SlashCommand> {
+            Vec::new()
+        }
+        fn revision(&self) -> u64 {
+            0
+        }
+        fn expand(&self, _text: &str) -> Option<String> {
+            Some("line one\nline two".to_string())
+        }
+    }
+    let h = harness_built(true, None, Some(Arc::new(Prompts))).await;
+    let alice = h.ctx_for("a", "alice");
+    h.manager
+        .handle(session_input("alice", "/demo:greet Bob"), &alice)
+        .await;
+    assert_eq!(h.adapter.sent(), vec!["/demo:greet Bob".to_string()]);
+    h.manager.stop_all().await;
+}
+
 #[tokio::test]
 async fn refuses_a_plugins_turn_rather_than_accepting_it_unattributed() {
     let h = harness(true).await;

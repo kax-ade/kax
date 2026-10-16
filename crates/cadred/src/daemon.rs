@@ -375,6 +375,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     if let Err(err) = agent_tools.start().await {
         eprintln!("cadred: plugin tools for agents are unavailable: {err}");
     }
+    // Plugin skills and prompts (spec 2026-10-16): prompts are the session manager's to list and
+    // expand; skills are copied for a session as it starts (`AgentTools::skills_dir`). The copies no
+    // session has used for a month are swept now, by age: an agent may outlive a crashed daemon.
+    let agent_prompts = Arc::new(crate::agent_skills::AgentPrompts::default());
+    crate::agent_skills::sweep(&state_dir, std::time::SystemTime::now());
     let registry = Arc::new(create_adapter_registry_with(
         Some(Arc::clone(&providers)),
         Some(Arc::clone(&node_runtime)),
@@ -412,6 +417,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     }
 
     let mut deps = Deps::new(Arc::clone(&registry));
+    deps.plugin_prompts = Some(Arc::clone(&agent_prompts) as Arc<dyn cadre_daemon::PluginPrompts>);
     /*
         A session's cwd becomes an `fs.*` grant, so one started in the state directory used to hand
         the UI everything in it. `create_fs_authorizer` refuses those reads above the grants; this
@@ -577,6 +583,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             .with_provider_gate(Arc::clone(&provider_gate)),
     );
     agent_tools.set_plugins(&plugins_shared);
+    agent_prompts.set_plugins(&plugins_shared);
     let asset_studio = crate::asset_studio::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),

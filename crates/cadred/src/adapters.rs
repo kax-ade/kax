@@ -208,6 +208,8 @@ fn to_adapter_options(opts: dm::SpawnOptions) -> ad::SpawnOptions {
         rows: clamp_terminal_size(opts.rows),
         // Set by `BridgedAdapter::start` alone, and only once it has injected its own server.
         daemon_tool_server: None,
+        // Set by `BridgedAdapter::start` alone, beside the tools and under the same rule.
+        skills_dir: None,
     }
 }
 
@@ -424,6 +426,14 @@ impl dm::AgentAdapter for BridgedAdapter {
                 registration.config.clone(),
             );
             opts.daemon_tool_server = Some(crate::agent_tools::SERVER_NAME.to_owned());
+        }
+        // Plugin skills (spec 2026-10-16 "Plugin skills and prompts"): under the tools' rule, the
+        // owner's local sessions only -- a skill's instructions are written against those tools.
+        if owner_local {
+            opts.skills_dir = self
+                .agent_tools
+                .as_ref()
+                .and_then(|tools| tools.skills_dir());
         }
         let (session, events) = self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
         let provider_worker = self.provider_worker;
@@ -1399,6 +1409,45 @@ mod tests {
         // The caller's own `cadre`: kept as they gave it, and not marked as gated.
         assert_eq!(starts[2].mcp_servers["cadre"], theirs);
         assert_eq!(starts[2].daemon_tool_server, None);
+    }
+
+    /// Plugin skills follow the tools' rule: the owner's local session is handed the directory,
+    /// holding only the skills that passed; a collaborator's session is handed none.
+    #[tokio::test]
+    async fn only_the_owners_sessions_are_given_plugin_skills() {
+        let plugins = crate::agent_skills::tests::plugins();
+        let tools = Arc::new(crate::agent_tools::AgentTools::new("m-1"));
+        tools.set_plugins(&plugins.shared);
+        tools.start().await.expect("bind");
+        let recording = Arc::new(RecordingAdapter::default());
+        let adapter =
+            BridgedAdapter::new(Arc::clone(&recording) as Arc<dyn ad::AgentAdapter>, false)
+                .with_agent_tools(Arc::clone(&tools));
+        for owner_local in [true, false] {
+            let _session = dm::AgentAdapter::start(
+                &adapter,
+                dm::SpawnOptions {
+                    cwd: "/work".into(),
+                    session_id: Some("s-1".into()),
+                    owner_local,
+                    ..dm::SpawnOptions::default()
+                },
+            )
+            .await
+            .expect("start");
+        }
+        let starts = recording.starts.lock().unwrap();
+        let dir = starts[0]
+            .skills_dir
+            .as_ref()
+            .expect("the owner's session was given skills");
+        assert!(dir.starts_with(plugins.state.join("agent-skills")));
+        assert!(dir.join("skills/acme-demo-art/SKILL.md").is_file());
+        assert!(!dir.join("skills/acme-broken-art").exists());
+        assert_eq!(
+            starts[1].skills_dir, None,
+            "a collaborator's session was given skills"
+        );
     }
 
     /// The session's stream ends when the agent's does, tools or not. The tools' approvals are merged

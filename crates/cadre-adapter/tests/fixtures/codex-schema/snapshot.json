@@ -48,6 +48,18 @@
         "data"
       ]
     },
+    "ClientRequest|skills/extraRoots/set|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "extraRoots"
+      ]
+    },
+    "ClientRequest|skills/extraRoots/set|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
     "ClientRequest|thread/fork|params": {
       "alternatives": 1,
       "present": true,
@@ -421,6 +433,13 @@
       "types": [
         "null",
         "string"
+      ]
+    },
+    "ClientRequest|skills/extraRoots/set|params|extraRoots": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
       ]
     },
     "ClientRequest|thread/fork|params|approvalPolicy": {

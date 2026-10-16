@@ -163,6 +163,7 @@ pub mod contact_channel;
 pub mod durability;
 pub mod liveness;
 pub mod manager;
+pub mod plugin_prompts;
 pub mod pty;
 pub mod registry;
 pub mod testing;
@@ -198,4 +199,5 @@ pub use manager::{
     ConnectionChannel, Deps, PtyTuning, ReplyContext, ResolvedTarget, SessionManager,
     SpawnTargetResolver, Timers,
 };
+pub use plugin_prompts::PluginPrompts;
 pub use registry::{AdapterAdvertisement, AdapterRegistry};
