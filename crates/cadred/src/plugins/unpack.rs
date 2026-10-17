@@ -198,7 +198,12 @@ fn unpack_zip(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Result<
         let mut entry = archive
             .by_index(index)
             .map_err(|err| format!("could not read the archive: {err}"))?;
-        let name = entry.name().to_string();
+        // zip 9 decodes the name (UTF-8, else CP437) and can fail doing so; it does not sanitise it,
+        // so `inside` and `through_no_link` below still see the archive's own name.
+        let name = entry
+            .name()
+            .map_err(|err| format!("could not read the archive: {err}"))?
+            .to_string();
         // `unix_mode` is the only accessor `zip` exposes for the external attributes, and it is the
         // top sixteen of them: the file-type nibble a symlink sets is `0o120000`.
         let mode = entry.unix_mode();
@@ -595,6 +600,7 @@ mod tests {
             .by_index(0)
             .unwrap()
             .name()
+            .unwrap()
             .to_string();
         assert_eq!(stored, name, "the fixture really carries the hostile name");
         bytes
