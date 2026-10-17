@@ -48,7 +48,7 @@ Then:
 2. **Set up this machine.** The full-app tutorial handles one task per page: **Appearance → Engine → Runtime →
    Agent → Import sessions**. It recognizes existing configuration. Check engine and runtime
    versions, choose your language and theme, connect your agent, and choose whether detected local session folders become projects
-   automatically (**Auto register**, on by default) or only the ones you import. **Set up later** keeps applied changes;
+   automatically (**Auto register**, on for a new install) or only the ones you import. **Set up later** keeps applied changes;
    reopen the tutorial with the setup button in **Settings → This machine → General**.
    Set your local display name under **Settings → Account → Local workspace**.
 3. **Start a chat.** Press **New chat**. Pick the **Folder** and **Provider** (Claude or Codex),

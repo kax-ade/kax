@@ -794,10 +794,13 @@ export interface SessionState {
    * session ran in that no project holds becomes a project as soon as it is seen, with no import
    * click, and so does every folder that appears later.
    *
-   * Chosen on the quick setup's *Import sessions* step, and on out of the box. Off, the workspace
-   * lists only what the person created or imported, which is #944's empty start. Nothing runs while
-   * the setup is still to be shown or open (`useAutoRegisterFolders`), so a fresh install can turn it
-   * off before a single folder is registered.
+   * Chosen on the quick setup's *Import sessions* step. **On for a fresh install, off for an
+   * upgraded one**: an install that already had settings chose what to import by hand, and on a
+   * machine shared with a workspace a registered folder may publish its conversations, so turning
+   * this on for it silently would publish what it had deliberately left out. Off, the workspace lists
+   * only what the person created or imported, which is #944's empty start. Nothing runs while the
+   * setup is still to be shown or open (`useAutoRegisterFolders`), so a fresh install can turn it off
+   * before a single folder is registered.
    */
   autoRegisterFolders: boolean;
   /**
@@ -1580,7 +1583,8 @@ function defaultSettings(): PersistedSettings {
     // Off out of the box, unlike `longContext`: this one installs software without being asked, so
     // it waits for an explicit yes. See {@link SessionState.autoInstallUpdates}.
     autoInstallUpdates: false,
-    // On out of the box. See {@link SessionState.autoRegisterFolders}.
+    // On for a fresh install; `parseSettings` turns it off for an existing document. See
+    // {@link SessionState.autoRegisterFolders}.
     autoRegisterFolders: true,
     // Off out of the box: the alpha ships shared-queue. See {@link SessionState.turnLockExperiment}.
     turnLockExperiment: false,
@@ -1812,7 +1816,7 @@ function parseSettings(raw: string | null | undefined): {
     It has nothing in it to recover, so the moment is written like any upgrade's.
   */
   if (raw.trim() === "") {
-    return { settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString() }, upgraded: false, keptBeforeSet: true };
+    return { settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString(), autoRegisterFolders: false }, upgraded: false, keptBeforeSet: true };
   }
   try {
     const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "servers" | "pinnedWorkspaces">> & {
@@ -2046,9 +2050,10 @@ function parseSettings(raw: string | null | undefined): {
       longContext: typeof persistedFields.longContext === "boolean"
         ? persistedFields.longContext
         : fallback.longContext,
-      autoRegisterFolders: typeof persistedFields.autoRegisterFolders === "boolean"
-        ? persistedFields.autoRegisterFolders
-        : fallback.autoRegisterFolders,
+      // A document written before the switch existed is an install that already chose what to
+      // import, so it keeps that manual behaviour: **off**, not the fresh-install default. See
+      // {@link SessionState.autoRegisterFolders}.
+      autoRegisterFolders: persistedFields.autoRegisterFolders === true,
       autoRegisteredFolders: loadKeptFolders(persistedFields.autoRegisteredFolders),
       // Validated rather than trusted, and this one *has* to be: `settings` is a document on disk
       // a person can edit, and an unrecognised string reaching `rank()` returns -1 - which compares
@@ -2154,7 +2159,7 @@ function parseSettings(raw: string | null | undefined): {
     // An upgrade as far as #944 is concerned: the document exists and may predate it, so its
     // folders are kept rather than hidden. Not written, for the reason above.
     return {
-      settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString(), settingsUnreadable: true },
+      settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString(), autoRegisterFolders: false, settingsUnreadable: true },
       upgraded: false,
       keptBeforeSet: false,
     };

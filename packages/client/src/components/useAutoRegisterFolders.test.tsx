@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { AppProvider } from "../react/context.js";
@@ -7,11 +7,21 @@ import type { Controller } from "../store/controller.js";
 import type { DiscoveredFolder } from "./session-list.js";
 
 const detected = vi.hoisted(() => ({ folders: [] as DiscoveredFolder[] }));
-const imported = vi.hoisted(() => ({ calls: [] as DiscoveredFolder[][] }));
+/**
+ * Every import the hook asks for, by folder. `hold` makes the next import wait until `release()`, so a
+ * test can change the world in the middle of a pass.
+ */
+const imports = vi.hoisted(() => ({
+  calls: [] as string[],
+  hold: false,
+  waiting: [] as (() => void)[],
+  release() { this.waiting.splice(0).forEach((resolve) => resolve()); },
+}));
 vi.mock("./workspacePages/StartActions.js", () => ({ useDiscoveredLocalFolders: () => detected.folders }));
 vi.mock("./localFolders.js", () => ({
   importLocalFolders: vi.fn(async (folders: DiscoveredFolder[]) => {
-    imported.calls.push([...folders]);
+    imports.calls.push(...folders.map((folder) => folder.path));
+    if (imports.hold) await new Promise<void>((resolve) => imports.waiting.push(resolve));
     return { added: [], already: [], failed: [] };
   }),
 }));
@@ -21,19 +31,25 @@ const { autoRegisterKey, foldersToAutoRegister, useAutoRegisterFolders } = await
 const API: DiscoveredFolder = { machineId: "local", path: "/work/api", name: "api", sessionCount: 2, lastActiveAt: "2026-10-09" };
 const NOTES: DiscoveredFolder = { machineId: "local", path: "/work/notes", name: "notes", sessionCount: 1, lastActiveAt: "2026-10-09" };
 
-function harness() {
+/** A store for an install whose setup has been offered and closed, connected to its local engine. */
+function harness({ setupDone = true } = {}) {
   const store = createSessionStore();
   store.getState().setConnection("connected");
+  if (setupDone) store.getState().setQuickSetup({ version: 1, state: "completed" });
   const wrapper = ({ children }: { children: ReactNode }) =>
     <AppProvider value={{ store, controller: {} as unknown as Controller }}>{children}</AppProvider>;
   return { store, wrapper };
 }
 
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
 beforeEach(() => {
   // Each store saves its settings; a fresh one must not read the last test's switch back.
   localStorage.clear();
   detected.folders = [API, NOTES];
-  imported.calls = [];
+  imports.calls = [];
+  imports.hold = false;
+  imports.waiting = [];
 });
 
 describe("foldersToAutoRegister", () => {
@@ -43,49 +59,94 @@ describe("foldersToAutoRegister", () => {
   it("offers each folder once", () => {
     expect(foldersToAutoRegister([API, NOTES], { enabled: true, handled: [autoRegisterKey(API)] })).toEqual([NOTES]);
   });
+  /** Discovery names a group after whichever of its sessions came first, so the spelling can move. */
+  it("knows a folder however its path is spelled", () => {
+    const spelled = { ...NOTES, path: "C:\\Work\\Notes\\" };
+    expect(foldersToAutoRegister([spelled], { enabled: true, handled: [autoRegisterKey({ ...NOTES, path: "c:/work/notes" })] })).toEqual([]);
+  });
+});
+
+describe("the switch's default", () => {
+  it("is on for a fresh install", () => {
+    expect(createSessionStore().getState().autoRegisterFolders).toBe(true);
+  });
+  /** An install that already had settings chose its imports by hand; it is not switched on silently. */
+  it("is off for an install whose settings predate it", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ daemonUrl: "ws://127.0.0.1:7878" }));
+    expect(createSessionStore().getState().autoRegisterFolders).toBe(false);
+  });
+  it("keeps a choice once made", () => {
+    createSessionStore().getState().setAutoRegisterFolders(true);
+    expect(createSessionStore().getState().autoRegisterFolders).toBe(true);
+  });
 });
 
 describe("useAutoRegisterFolders", () => {
   it("registers nothing while the setup is still to be shown, or open", async () => {
-    const { store, wrapper } = harness();
+    const { store, wrapper } = harness({ setupDone: false });
     expect(store.getState().quickSetup.state).toBe("pending");
     const view = renderHook(() => useAutoRegisterFolders(), { wrapper });
-    store.getState().setQuickSetup({ version: 1, state: "completed" });
-    store.getState().setQuickSetupActive(true);
+    await settle();
+    act(() => {
+      store.getState().setQuickSetup({ version: 1, state: "completed" });
+      store.getState().setQuickSetupActive(true);
+    });
     view.rerender();
-    await Promise.resolve();
-    expect(imported.calls).toEqual([]);
+    await settle();
+    expect(imports.calls).toEqual([]);
   });
 
-  it("is on out of the box, and registers every detected folder once the setup closes", async () => {
+  it("registers every detected folder once the setup closes", async () => {
     const { store, wrapper } = harness();
-    expect(store.getState().autoRegisterFolders).toBe(true);
-    store.getState().setQuickSetup({ version: 1, state: "completed" });
     renderHook(() => useAutoRegisterFolders(), { wrapper });
-    await waitFor(() => expect(imported.calls).toEqual([[API, NOTES]]));
+    await waitFor(() => expect(imports.calls).toEqual([API.path, NOTES.path]));
     expect(store.getState().autoRegisteredFolders).toEqual([autoRegisterKey(API), autoRegisterKey(NOTES)]);
   });
 
   it("registers nothing when turned off, so the local workspace stays empty", async () => {
     const { store, wrapper } = harness();
     store.getState().setAutoRegisterFolders(false);
-    store.getState().setQuickSetup({ version: 1, state: "completed" });
     renderHook(() => useAutoRegisterFolders(), { wrapper });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(imported.calls).toEqual([]);
+    await settle();
+    expect(imports.calls).toEqual([]);
     expect(store.getState().autoRegisteredFolders).toEqual([]);
   });
 
-  it("registers a folder detected later, and never one it already handled", async () => {
+  it("never registers a folder it already handled, such as a project removed since", async () => {
     const { store, wrapper } = harness();
     store.getState().markAutoRegistered([autoRegisterKey(API)]);
-    store.getState().setQuickSetup({ version: 1, state: "completed" });
+    renderHook(() => useAutoRegisterFolders(), { wrapper });
+    await waitFor(() => expect(imports.calls).toEqual([NOTES.path]));
+  });
+
+  /** Turned off mid-pass, the folders after the one in flight are not sent. */
+  it("stops a pass at the next folder when the switch is turned off", async () => {
+    const { store, wrapper } = harness();
+    imports.hold = true;
+    renderHook(() => useAutoRegisterFolders(), { wrapper });
+    await waitFor(() => expect(imports.calls).toEqual([API.path]));
+    act(() => store.getState().setAutoRegisterFolders(false));
+    imports.hold = false;
+    await act(async () => { imports.release(); });
+    await settle();
+    expect(imports.calls).toEqual([API.path]);
+    expect(store.getState().autoRegisteredFolders).toEqual([autoRegisterKey(API)]);
+  });
+
+  /**
+   * A folder detected while a pass is running gets a pass of its own when that one ends, with nothing
+   * else re-rendering: the hook's own pass counter is what wakes it.
+   */
+  it("takes a folder detected during a pass once that pass ends", async () => {
+    const { wrapper } = harness();
     detected.folders = [API];
+    imports.hold = true;
     const view = renderHook(() => useAutoRegisterFolders(), { wrapper });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(imported.calls).toEqual([]);
+    await waitFor(() => expect(imports.calls).toEqual([API.path]));
     detected.folders = [API, NOTES];
-    view.rerender();
-    await waitFor(() => expect(imported.calls).toEqual([[NOTES]]));
+    view.rerender(); // seen while the first pass is still in flight, so skipped
+    imports.hold = false;
+    await act(async () => { imports.release(); });
+    await waitFor(() => expect(imports.calls).toEqual([API.path, NOTES.path]));
   });
 });
