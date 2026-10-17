@@ -234,9 +234,40 @@ jobs:
           echo "DATABASE_URL=postgresql://cadre:cadre@127.0.0.1:$POSTGRES_HOST_PORT/cadre" >> "$GITHUB_ENV"
           echo "CADRE_RELAY_REDIS_URL=redis://127.0.0.1:$REDIS_HOST_PORT" >> "$GITHUB_ENV"
 
+      # The docker-container driver runs BuildKit in a container of its own, and that container
+      # inherits **none** of the job's environment - not the proxy the runner's `.env` sets, and not
+      # `~/.docker/config.json`'s `proxies` either (both measured, 2026-10-17). On liu-linux-01, which
+      # reaches Docker Hub only through Clash, BuildKit therefore dialed the registry directly, got a
+      # poisoned address and died at the first `FROM` with `dial tcp <address>:443: i/o timeout`, on
+      # three attempts in a row of run 38971632730.
+      #
+      # So the job's own proxy variables are handed to the builder as `driver-opts env.*`. The
+      # buildx CLI's token fetch from auth.docker.io runs in the job's environment and already uses
+      # them, so this is the half that was missing, not the whole of it. On a runner that sets no
+      # proxy this emits nothing and the builder is created exactly as before. The proxy URL is
+      # logged by setup-buildx, so a proxy carrying credentials would need masking first.
+      #
+      # `no_proxy` is CSV-quoted because buildx parses each driver-opt as a CSV record, and the
+      # list's own commas otherwise split it (`invalid value "127.0.0.1", expecting k=v`).
+      - name: Hand the runner's proxy to the BuildKit container
+        id: buildkit-proxy
+        run: |
+          https="${https_proxy:-${HTTPS_PROXY:-}}"
+          http="${http_proxy:-${HTTP_PROXY:-}}"
+          bypass="${no_proxy:-${NO_PROXY:-}}"
+          {
+            echo 'opts<<EOF'
+            if [ -n "$https" ]; then echo "env.https_proxy=$https"; fi
+            if [ -n "$http" ]; then echo "env.http_proxy=$http"; fi
+            if [ -n "$bypass" ]; then echo "\"env.no_proxy=$bypass\""; fi
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
       # buildx rather than the stock builder, for the cache alone: `type=gha` needs the
       # docker-container driver.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: ${{ steps.buildkit-proxy.outputs.opts }}
 
       # `load: true`, `push: false`: the images are wanted in the local daemon for the boot checks
       # and nowhere else, so this job needs no registry credentials and cannot publish anything.
