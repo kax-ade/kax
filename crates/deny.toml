@@ -12,7 +12,19 @@ all-features = true
 # Vulnerabilities, unsound and unmaintained advisories are errors by default; yanked crates too.
 yanked = "deny"
 unmaintained = "workspace"
-ignore = []
+# The three `zip` extraction advisories, for the Tauri shell's zip 4 only (#1327). It reaches that
+# graph solely through `tauri-plugin-updater`, whose newest release still requires `zip ^4`, so
+# there is nothing to bump to. The updater calls the vulnerable `ZipArchive::extract` only on
+# Windows, only for a download that *is* a zip, and only after `verify_signature` against our key;
+# our Windows artifact is `-setup.exe`, which never takes that path. The `crates/` workspace is on
+# zip 9 (#1326), and the `zip` < 9 ban in `[bans]` keeps an older one from coming back: the only
+# zip < 9 it lets through is zip 4 directly under `tauri-plugin-updater`, a crate only the Tauri
+# shell uses. Remove these ignores and the `zip@^4` wrapper exception together with #1327.
+ignore = [
+  { id = "RUSTSEC-2026-0367", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
+  { id = "RUSTSEC-2026-0368", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
+  { id = "RUSTSEC-2026-0369", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
+]
 
 [licenses]
 # Permissive licences only. The workspace itself is MIT; anything copyleft (GPL/LGPL/AGPL/MPL)
@@ -62,6 +74,24 @@ ignore = true
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# zip < 9 carries RUSTSEC-2026-0367/0368/0369, which `[advisories]` ignores for one consumer. This
+# is what makes that ignore narrow: every major below 9 is banned outright, except zip 4 as a
+# direct dependency of `tauri-plugin-updater` (cargo-deny allows a banned crate only when every
+# direct parent is a listed wrapper). The updater moving to another vulnerable major, or anything
+# else pulling in zip < 9, fails here.
+# One entry per major rather than `zip@<9`: cargo-deny 0.20 does not honour `<` in a crate spec
+# (measured: `zip@<9` banned 9.0.4, `zip@<9.0.0` banned nothing), while `^N` matches as written.
+deny = [
+  { crate = "zip@^0", reason = "RUSTSEC-2026-0367/0368/0369" },
+  { crate = "zip@^1", reason = "RUSTSEC-2026-0367/0368/0369" },
+  { crate = "zip@^2", reason = "RUSTSEC-2026-0367/0368/0369" },
+  { crate = "zip@^3", reason = "RUSTSEC-2026-0367/0368/0369" },
+  { crate = "zip@^4", wrappers = ["tauri-plugin-updater"], reason = "RUSTSEC-2026-0367/0368/0369 (#1327)" },
+  { crate = "zip@^5", reason = "RUSTSEC-2026-0367/0368/0369" },
+  { crate = "zip@^6", reason = "RUSTSEC-2026-0367/0368/0369" },
+  { crate = "zip@^7", reason = "RUSTSEC-2026-0367/0368/0369" },
+  { crate = "zip@^8", reason = "RUSTSEC-2026-0367/0368/0369" },
+]
 
 [sources]
 # Only crates.io. A git or alternate-registry dependency bypasses both the advisory database and
