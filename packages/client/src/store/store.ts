@@ -790,6 +790,28 @@ export interface SessionState {
    */
   autoInstallUpdates: boolean;
   /**
+   * Whether the local workspace **registers detected folders by itself**: every folder a local
+   * session ran in that no project holds becomes a project as soon as it is seen, with no import
+   * click, and so does every folder that appears later.
+   *
+   * Chosen on the quick setup's *Import sessions* step, and on out of the box. Off, the workspace
+   * lists only what the person created or imported, which is #944's empty start. Nothing runs while
+   * the setup is still to be shown or open (`useAutoRegisterFolders`), so a fresh install can turn it
+   * off before a single folder is registered.
+   */
+  autoRegisterFolders: boolean;
+  /**
+   * The detected folders {@link autoRegisterFolders} has already acted on, as
+   * `JSON.stringify([machineId, path])`, so each one is registered **at most once**.
+   *
+   * Without it a project removed by hand would come straight back: its sessions are still on disk,
+   * so the folder is detected again the moment it stops being a project. Recorded whether the
+   * register worked or not, for the same reason — a folder the daemon refuses is not retried in a
+   * loop. Turning the switch off and on again does not clear it: what it remembers is that a folder
+   * was offered, not the switch's position.
+   */
+  autoRegisteredFolders: readonly string[];
+  /**
    * Whether the **turn-lock** row above the composer is drawn, and the hand-over it confirms.
    *
    * A labelled experiment, chosen in Settings › Experiments, and `false` out of the box: the alpha
@@ -1185,6 +1207,10 @@ export interface SessionState {
   setLongContext(on: boolean): void;
   /** See {@link SessionState.autoInstallUpdates}. Set from the update banner's third option. */
   setAutoInstallUpdates(on: boolean): void;
+  /** See {@link SessionState.autoRegisterFolders}. Set from the quick setup's import step. */
+  setAutoRegisterFolders(on: boolean): void;
+  /** Record folders as handled. See {@link SessionState.autoRegisteredFolders}. */
+  markAutoRegistered(keys: readonly string[]): void;
   /** See {@link SessionState.turnLockExperiment}. Set from Settings › Experiments. */
   setTurnLockExperiment(on: boolean): void;
   /** See {@link SessionState.remoteFeaturesExperiment}. Set from Settings › Experiments. */
@@ -1409,6 +1435,9 @@ interface PersistedSettings {
   locale: LocaleSetting;
   longContext: boolean;
   autoInstallUpdates: boolean;
+  autoRegisterFolders: boolean;
+  /** See {@link SessionState.autoRegisteredFolders}. */
+  autoRegisteredFolders?: string[];
   turnLockExperiment: boolean;
   remoteFeaturesExperiment: boolean;
   showAutomatedSessions: boolean;
@@ -1551,6 +1580,8 @@ function defaultSettings(): PersistedSettings {
     // Off out of the box, unlike `longContext`: this one installs software without being asked, so
     // it waits for an explicit yes. See {@link SessionState.autoInstallUpdates}.
     autoInstallUpdates: false,
+    // On out of the box. See {@link SessionState.autoRegisterFolders}.
+    autoRegisterFolders: true,
     // Off out of the box: the alpha ships shared-queue. See {@link SessionState.turnLockExperiment}.
     turnLockExperiment: false,
     // Off out of the box: the first public release is local-only. See
@@ -2015,6 +2046,10 @@ function parseSettings(raw: string | null | undefined): {
       longContext: typeof persistedFields.longContext === "boolean"
         ? persistedFields.longContext
         : fallback.longContext,
+      autoRegisterFolders: typeof persistedFields.autoRegisterFolders === "boolean"
+        ? persistedFields.autoRegisterFolders
+        : fallback.autoRegisterFolders,
+      autoRegisteredFolders: loadKeptFolders(persistedFields.autoRegisteredFolders),
       // Validated rather than trusted, and this one *has* to be: `settings` is a document on disk
       // a person can edit, and an unrecognised string reaching `rank()` returns -1 - which compares
       // as more severe than `error` and would hide every machinery row in every transcript, with
@@ -2541,6 +2576,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     longContext: s.longContext,
     logLevel: s.logLevel,
     autoInstallUpdates: s.autoInstallUpdates,
+    autoRegisterFolders: s.autoRegisterFolders,
+    autoRegisteredFolders: [...s.autoRegisteredFolders],
     turnLockExperiment: s.turnLockExperiment,
     remoteFeaturesExperiment: s.remoteFeaturesExperiment,
     showAutomatedSessions: s.showAutomatedSessions,
@@ -2954,6 +2991,8 @@ export function createSessionStore(options: {
     longContext: initial.longContext,
     logLevel: initial.logLevel,
     autoInstallUpdates: initial.autoInstallUpdates,
+    autoRegisterFolders: initial.autoRegisterFolders,
+    autoRegisteredFolders: initial.autoRegisteredFolders ?? [],
     turnLockExperiment: initial.turnLockExperiment,
     remoteFeaturesExperiment: initial.remoteFeaturesExperiment,
     showAutomatedSessions: initial.showAutomatedSessions,
@@ -4074,6 +4113,13 @@ export function createSessionStore(options: {
     setLongContext: (on) => { set({ longContext: on }); saveSettings(currentSettings(get)); },
     setLogLevel: (level) => { set({ logLevel: level }); saveSettings(currentSettings(get)); },
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
+    setAutoRegisterFolders: (on) => { set({ autoRegisterFolders: on }); saveSettings(currentSettings(get)); },
+    markAutoRegistered: (keys) => {
+      const next = [...new Set([...get().autoRegisteredFolders, ...keys])];
+      if (next.length === get().autoRegisteredFolders.length) return;
+      set({ autoRegisteredFolders: next });
+      saveSettings(currentSettings(get));
+    },
     setTurnLockExperiment: (on) => { set({ turnLockExperiment: on }); saveSettings(currentSettings(get)); },
     setRemoteFeaturesExperiment: (on) => { set({ remoteFeaturesExperiment: on }); saveSettings(currentSettings(get)); },
     setShowAutomatedSessions: (on) => { set({ showAutomatedSessions: on }); saveSettings(currentSettings(get)); },

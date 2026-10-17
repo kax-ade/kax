@@ -44,6 +44,11 @@ Appearance, Daemon, Node runtime and Agents reuse the configuration panels from 
 with the same typography and controls; Appearance shows only the three setup preferences,
 and the tutorial keeps its daemon address behind a
 small connection settings button.
+Import sessions opens with an **Auto register** switch, on by default. On, every folder your local
+sessions ran in becomes a project when you finish or close setup, and so does any folder detected
+later; the step lists them rather than asking you to pick. Off, nothing is registered on its own:
+tick the folders to import, or import none and your local workspace stays empty. A folder auto
+register has added once is not added again, so a project you remove stays removed.
 Daemon, Node runtime and Agents show their information first, followed by source choices and
 other settings. Borderless Item rows keep the same height when selected, and the runtime details
 reserve the same space for errors and download feedback; the bundled runtime's Download or Update
@@ -611,13 +616,16 @@ in the field when you press **Create**, it is added too.
 If a folder cannot be added, the panel stops at that folder and shows why. The folders added before
 it stay added. Press **Create** again to add the rest to the same project.
 
-Your **local workspace** starts with no projects, and the Projects section says so. A conversation
+With **Auto register** on (the setup's Import sessions step; on by default), every folder a local
+session ran in becomes a project by itself once setup has been offered. With it off, your **local
+workspace** starts with no projects, and the Projects section says so. A conversation
 CADRE finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
 project. When nothing is open, the editor area shows this machine's page, which offers **Create
 project** and **Import all local sessions**. The import adds a project for every folder your local sessions ran in, with a worktree
 counted under its repository. A folder that is already in a project stays where it is, so running
 the import again adds nothing. A folder that is a project may publish its conversations to a
-workspace the machine is shared with, which is why none is added until you ask. A chat you start in
+workspace the machine is shared with, which is why you may want Auto register off on a shared
+machine: then none is added until you ask. A chat you start in
 CADRE registers its folder as a project, so it is always listed.
 
 If you used CADRE before this change, your local workspace keeps listing every folder a conversation
