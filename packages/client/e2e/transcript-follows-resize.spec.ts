@@ -65,7 +65,9 @@ test.describe("the transcript's end, after the pane grows", () => {
     });
 
     // Far enough above the end that the ref is a real observation, not a rounding of the tail.
-    await viewport(page).evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 500; });
+    // The reader's wheel before the move: a transcript stops following its end only for the reader's
+    // own input, and a bare `scrollTop` write is what a layout clamp looks like (`readerIsScrolling`).
+    await viewport(page).evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = el.scrollHeight - el.clientHeight - 500; });
     await page.waitForTimeout(300);
     const parked = await distanceFromEnd(page);
     expect(parked).toBeGreaterThan(400);
