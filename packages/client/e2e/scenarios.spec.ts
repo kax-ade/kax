@@ -753,7 +753,7 @@ test("the workspace rail lists the active server's workspaces and no other serve
   const rail = page.getByRole("navigation", { name: "workspaces" });
   await expect(rail.getByRole("button", { name: "local workspace" })).toBeVisible();
   await expect(rail.getByRole("button", { name: "Acme" })).toHaveAttribute("aria-current", "true");
-  await expect(rail.getByRole("button", { name: "Side" })).toHaveCount(0);
+  await expect(rail.getByRole("button", { name: "Side", exact: true })).toHaveCount(0);
 });
 
 /**
@@ -772,7 +772,7 @@ test("switching servers swaps the rail to that server's workspaces", async ({ pa
 
   await page.getByRole("menuitemradio", { name: "switch to side-relay.test (as Side Scenario User)" }).click();
 
-  await expect(rail.getByRole("button", { name: "Side" })).toHaveAttribute("aria-current", "true");
+  await expect(rail.getByRole("button", { name: "Side", exact: true })).toHaveAttribute("aria-current", "true");
   await expect(rail.getByRole("button", { name: "Acme" })).toHaveCount(0);
   /*
     The window went with it: switching server lands on that membership's own pinned workspace, so the

@@ -349,6 +349,7 @@ export const settings = {
     navForward: "Navigate forward",
     openSearch: "Search all chats",
     closeSession: "Close the open chat",
+    toggleSidebar: "Hide or show the sidebar",
     rejection: "That key types text. Add Ctrl, Alt or Meta - a bare key would be taken away from every text field.",
     listeningAria: "press the keys for {{label}}",
     rebindAria: "rebind {{label}}, currently {{combo}}",
