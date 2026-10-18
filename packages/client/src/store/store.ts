@@ -58,6 +58,7 @@ import {
   type MachineSessionView,
 } from "./machineSessionView.js";
 import { loadRoundMemory, rememberRound, type RoundMemory } from "./roundMemory.js";
+import { clampSessionSidebarWidth, SESSION_SIDEBAR_DEFAULT_WIDTH } from "./sessionSidebar.js";
 import {
   emptySelectionMemory,
   forgetContext,
@@ -125,7 +126,7 @@ export type { ConnectionState } from "./context.js";
  * member would arrive as `undefined`, typed as a `string`, and `useKeybindings` would then compare
  * every keypress against it.
  */
-export interface KeyBindings { navBack: string; navForward: string; openSearch: string; closeSession: string }
+export interface KeyBindings { navBack: string; navForward: string; openSearch: string; closeSession: string; toggleSidebar: string }
 
 /**
  * A command of this session's that did not take effect.
@@ -210,6 +211,12 @@ export const DEFAULT_KEYBINDINGS: KeyBindings = {
     ever closes the *view* of a chat: the session keeps running and stays in the sidebar.
   */
   closeSession: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+w" : "Ctrl+w",
+  /*
+    Hide or show the session column: Cmd+B on macOS, Ctrl+B elsewhere - the chord Codex and VS Code
+    both give their sidebar, and the one VS Code's own workbench answers inside this window, which is
+    why `useKeybindings` claims it in the capture phase.
+  */
+  toggleSidebar: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+b" : "Ctrl+b",
 };
 
 /** How many past queries the recent list keeps. Long enough to be useful, short enough to scan. */
@@ -863,6 +870,17 @@ export interface SessionState {
    */
   showAutomatedSessions: boolean;
   /**
+   * The session column's width in CSS pixels, set by dragging its right edge and held inside
+   * `sessionSidebar.ts`'s bounds. Per device: it is a fact about the window it was dragged in.
+   */
+  sessionSidebarWidth: number;
+  /**
+   * The session column is hidden, so the chat takes the window's width. Switched by the rail's
+   * sidebar button and the `toggleSidebar` chord. Persisted like `turnLockExperiment`: hidden only
+   * for a literal `true`, so a document that cannot be read never opens with the list gone.
+   */
+  sessionSidebarHidden: boolean;
+  /**
    * When a session that needs the person — a finished task, a permission to approve, a question, an
    * @-mention — becomes a desktop notification. See `notifications/mode.ts` for the three values;
    * `background` out of the box. Persisted per device like `showAutomatedSessions`: whether this
@@ -1229,6 +1247,10 @@ export interface SessionState {
   setRemoteFeaturesExperiment(on: boolean): void;
   /** See {@link SessionState.showAutomatedSessions}. Set from Settings › General and the list. */
   setShowAutomatedSessions(on: boolean): void;
+  /** See {@link SessionState.sessionSidebarWidth}. Set when a drag of the column's edge ends. */
+  setSessionSidebarWidth(width: number): void;
+  /** See {@link SessionState.sessionSidebarHidden}. Set from the rail and the `toggleSidebar` chord. */
+  setSessionSidebarHidden(hidden: boolean): void;
   /** See {@link SessionState.notificationMode}. Set from Settings › Notifications. */
   setNotificationMode(mode: NotificationMode): void;
   /** See {@link SessionState.hiddenModelSources}. Set from a machine's Models list. */
@@ -1455,6 +1477,8 @@ interface PersistedSettings {
   turnLockExperiment: boolean;
   remoteFeaturesExperiment: boolean;
   showAutomatedSessions: boolean;
+  sessionSidebarWidth: number;
+  sessionSidebarHidden: boolean;
   notificationMode: NotificationMode;
   hiddenModelSources: HiddenModelSources;
   effortByVendor: EffortByVendor;
@@ -1604,6 +1628,9 @@ function defaultSettings(): PersistedSettings {
     remoteFeaturesExperiment: false,
     // Hidden out of the box. See {@link SessionState.showAutomatedSessions}.
     showAutomatedSessions: false,
+    // The width the column had while it was fixed, and shown. See {@link SessionState.sessionSidebarWidth}.
+    sessionSidebarWidth: SESSION_SIDEBAR_DEFAULT_WIDTH,
+    sessionSidebarHidden: false,
     // Only while the app is not in front. See {@link SessionState.notificationMode}.
     notificationMode: DEFAULT_NOTIFICATION_MODE,
     // Every source shown. See {@link SessionState.hiddenModelSources}.
@@ -1680,7 +1707,13 @@ function loadKeybindings(value: unknown, fallback: KeyBindings): KeyBindings {
   const stored = value as Record<string, unknown>;
   const pick = (key: keyof KeyBindings): string =>
     typeof stored[key] === "string" && stored[key].length > 0 ? (stored[key] as string) : fallback[key];
-  return { navBack: pick("navBack"), navForward: pick("navForward"), openSearch: pick("openSearch"), closeSession: pick("closeSession") };
+  return {
+    navBack: pick("navBack"),
+    navForward: pick("navForward"),
+    openSearch: pick("openSearch"),
+    closeSession: pick("closeSession"),
+    toggleSidebar: pick("toggleSidebar"),
+  };
 }
 
 /** A stored RFC 3339 timestamp, or nothing when it is not one. */
@@ -2100,6 +2133,10 @@ function parseSettings(raw: string | null | undefined): {
       pluginConfirmationsOff: persistedFields.pluginConfirmationsOff === true,
       // Same strictness: anything but a literal `true` keeps them hidden, the default.
       showAutomatedSessions: persistedFields.showAutomatedSessions === true,
+      // Held inside the bounds this build draws, whatever wrote the document.
+      sessionSidebarWidth: clampSessionSidebarWidth(persistedFields.sessionSidebarWidth),
+      // Same strictness: anything but a literal `true` opens with the list on screen.
+      sessionSidebarHidden: persistedFields.sessionSidebarHidden === true,
       // An unrecognised value takes the default alone, as `logLevel` does.
       notificationMode: isNotificationMode(persistedFields.notificationMode)
         ? persistedFields.notificationMode
@@ -2599,6 +2636,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     turnLockExperiment: s.turnLockExperiment,
     remoteFeaturesExperiment: s.remoteFeaturesExperiment,
     showAutomatedSessions: s.showAutomatedSessions,
+    sessionSidebarWidth: s.sessionSidebarWidth,
+    sessionSidebarHidden: s.sessionSidebarHidden,
     notificationMode: s.notificationMode,
     hiddenModelSources: s.hiddenModelSources,
     effortByVendor: s.effortByVendor,
@@ -3015,6 +3054,8 @@ export function createSessionStore(options: {
     turnLockExperiment: initial.turnLockExperiment,
     remoteFeaturesExperiment: initial.remoteFeaturesExperiment,
     showAutomatedSessions: initial.showAutomatedSessions,
+    sessionSidebarWidth: initial.sessionSidebarWidth,
+    sessionSidebarHidden: initial.sessionSidebarHidden,
     notificationMode: initial.notificationMode,
     hiddenModelSources: initial.hiddenModelSources,
     effortByVendor: initial.effortByVendor,
@@ -4142,6 +4183,14 @@ export function createSessionStore(options: {
     setTurnLockExperiment: (on) => { set({ turnLockExperiment: on }); saveSettings(currentSettings(get)); },
     setRemoteFeaturesExperiment: (on) => { set({ remoteFeaturesExperiment: on }); saveSettings(currentSettings(get)); },
     setShowAutomatedSessions: (on) => { set({ showAutomatedSessions: on }); saveSettings(currentSettings(get)); },
+    setSessionSidebarWidth: (width) => {
+      const next = clampSessionSidebarWidth(width);
+      // A click on the edge that moved nothing is not worth a write of the whole document.
+      if (next === get().sessionSidebarWidth) return;
+      set({ sessionSidebarWidth: next });
+      saveSettings(currentSettings(get));
+    },
+    setSessionSidebarHidden: (hidden) => { set({ sessionSidebarHidden: hidden }); saveSettings(currentSettings(get)); },
     setNotificationMode: (mode) => { set({ notificationMode: mode }); saveSettings(currentSettings(get)); },
     setHiddenModelSources: (vendor, hidden) => {
       const next: HiddenModelSources = { ...get().hiddenModelSources };

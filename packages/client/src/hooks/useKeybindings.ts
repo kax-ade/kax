@@ -135,6 +135,8 @@ export function useKeybindings(
    * means no chat can be closed from here (a jsdom test of the other chords).
    */
   chatEditorActive?: () => boolean,
+  /** Hide or show the session column. Absent means the chord is left to whatever else hears it. */
+  onToggleSidebar?: () => void,
 ): void {
   useEffect(() => {
     closeChord = bindings.closeSession;
@@ -166,6 +168,29 @@ export function useKeybindings(
     window.addEventListener("keydown", onCloseChord, true);
     return () => window.removeEventListener("keydown", onCloseChord, true);
   }, [bindings.closeSession, chatEditorActive]);
+  /*
+    The sidebar chord, captured for the close chord's reason: VS Code's keybinding service answers
+    Cmd/Ctrl+B with its own "toggle sidebar", which hides the part *inside* the session column and
+    leaves an empty card behind. Claimed on the way down, so only the column moves.
+
+    It fires from the composer, as Codex's does - the chord types nothing - but not from a terminal,
+    where Ctrl+B belongs to the shell (back a character, tmux's prefix), nor from a menu or dialog,
+    which owns its own keys, nor from a Settings › Keybindings row that is listening for a new chord -
+    which would otherwise watch the column vanish and never record the key.
+  */
+  useEffect(() => {
+    if (!onToggleSidebar) return;
+    function onSidebarChord(e: KeyboardEvent) {
+      if (!matchesChord(e, bindings.toggleSidebar)) return;
+      if (e.target instanceof Element && e.target.closest(".xterm, .quick-setup-shell, [data-keybinding-capture]")) return;
+      if (isOverlayTarget(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onToggleSidebar?.();
+    }
+    window.addEventListener("keydown", onSidebarChord, true);
+    return () => window.removeEventListener("keydown", onSidebarChord, true);
+  }, [bindings.toggleSidebar, onToggleSidebar]);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.target instanceof Element && e.target.closest(".quick-setup-shell")) return;

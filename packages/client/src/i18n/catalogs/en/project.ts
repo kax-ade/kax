@@ -157,6 +157,15 @@ export const project = {
     addWorkspaceTitle: "Add a workspace",
     settingsAria: "open settings",
     settingsTitle: "Settings",
+    hideSidebarAria: "hide sidebar",
+    hideSidebarTitle: "Hide sidebar",
+    showSidebarAria: "show sidebar",
+    showSidebarTitle: "Show sidebar",
+  },
+
+  sessionSidebar: {
+    resizeAria: "resize sidebar",
+    resizeTitle: "Drag to resize, double-click to reset",
   },
 
   /**
