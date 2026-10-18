@@ -185,6 +185,68 @@ const WINDOW_SLACK = 40;
 const AT_BOTTOM_PX = 32;
 
 /**
+ * How long after the reader's last scroll input a scroll away from the end is still theirs. See
+ * {@link readerScrollInput}. Generous, because the cost of being wrong in this direction is only
+ * the old behaviour - the transcript stops following - while a `smooth` scroll a press started
+ * delivers its first event within a frame.
+ */
+const READER_SCROLL_INPUT_MS = 800;
+
+/** Keys that scroll a focused scroll box. Typing anywhere else is not a reason to stop following. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Tab"]);
+
+/**
+ * When the reader last did something that can scroll the transcript: a wheel, a touch, a pointer
+ * press or a scroll key **aimed at a transcript** (inside its viewport, which includes its
+ * scrollbar), or a press of a round-rail dot, which scrolls the viewport from beside it.
+ *
+ * **Why the transcript needs to know.** "The viewport moved away from the end" has two causes that
+ * look identical from a `scroll` event: the reader scrolled, or **the browser clamped**. When the
+ * content shrinks under a viewport standing at the end, the browser lowers `scrollTop` to the new
+ * maximum, and the `scroll` event for that clamp is delivered a frame later - by which time the
+ * content may have grown back. Measured on a live mirrored session (a real daemon tailing a growing
+ * Claude transcript): the round-history view swaps the live round for its re-read copy, the content
+ * goes 6514 -> 5846 -> 6514 px within one frame, and the clamp's event arrives reading 700px from
+ * the end. Read as the reader's scroll, it switched following off for good, and every later tool
+ * call and paragraph landed off-screen. `e2e/mirror-follows-tail.spec.ts` poses it.
+ *
+ * **Aimed, not anywhere.** A first cut counted every press in the window, and its own regression
+ * test failed through it: the click that opened the session was within the window of the first
+ * clamp, so the clamp was believed. The same goes for a click on the composer or the sidebar while
+ * a session streams - none of it scrolls the transcript, so none of it may stop it following.
+ *
+ * Document-level listeners filtered by target, registered once: the round rail sits beside the
+ * viewport rather than in it, and one set of listeners serves every open transcript.
+ */
+let readerScrollInputAt = Number.NEGATIVE_INFINITY;
+let readerInputListening = false;
+function listenForReaderScrollInput(): void {
+  if (readerInputListening || typeof window === "undefined") return;
+  readerInputListening = true;
+  const inTranscript = (event: Event) => {
+    const target = event.target as Element | null;
+    return target?.closest?.(`[${VIEWPORT_ATTR}]`) ? "viewport" : target?.closest?.("[data-round-dot]") ? "dot" : undefined;
+  };
+  const mark = () => { readerScrollInputAt = performance.now(); };
+  const options = { capture: true, passive: true } as const;
+  // `focusin`: focus moving to a link or control inside the transcript scrolls it into view.
+  for (const type of ["wheel", "touchstart", "touchmove", "pointerdown", "focusin"] as const) {
+    window.addEventListener(type, (event) => { if (inTranscript(event) !== undefined) mark(); }, options);
+  }
+  window.addEventListener("keydown", (event) => {
+    const where = inTranscript(event);
+    if (where === "dot" && (event.key === "Enter" || event.key === " ")) mark();
+    else if (where === "viewport" && SCROLL_KEYS.has(event.key)
+      && !(event.target as HTMLElement).closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true']")) mark();
+  }, options);
+}
+
+/** Whether the reader did something that can scroll within {@link READER_SCROLL_INPUT_MS}. */
+export function readerScrollInput(now = performance.now()): boolean {
+  return now - readerScrollInputAt <= READER_SCROLL_INPUT_MS;
+}
+
+/**
  * Where the live window starts, given where the reader has asked it to start and how many messages
  * there are now.
  *
@@ -1170,6 +1232,12 @@ function WindowedMessages({
   const anchor = useRef<Anchor | undefined>(undefined);
   /** The id at the top of what is mounted, so the scroll listener can read it without a rebind. */
   const head = useRef(ids[0]);
+  /**
+   * The content height the last `scroll` event saw. A ref and not a local of the listener's effect,
+   * which re-subscribes whenever the window's start moves - and the round-history swap that causes a
+   * clamp moves it in the same commit, so a local re-read there would already hold the new height.
+   */
+  const heightAtLastScroll = useRef<number | undefined>(undefined);
   /*
     **The library's idea of where the reader is, which is not ours and has to be told.**
 
@@ -1390,8 +1458,45 @@ function WindowedMessages({
       sessionId,
       awaited,
     });
+    listenForReaderScrollInput();
+    // The height the pane opened at, once: a re-subscription must not re-read it (see the ref).
+    heightAtLastScroll.current ??= viewport.scrollHeight;
     const onScroll = () => {
-      atBottom.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AT_BOTTOM_PX;
+      const fromEnd = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      const relaidOut = viewport.scrollHeight !== heightAtLastScroll.current;
+      heightAtLastScroll.current = viewport.scrollHeight;
+      /*
+        **A clamp is not the reader.** Following the end, the viewport is off it, and nobody touched
+        anything that scrolls the transcript: that is the browser lowering `scrollTop` while the
+        content was briefly shorter, or content growing in the frame before this event was delivered
+        (see {@link readerScrollInput}). Put the reader back at the end and keep following, rather than
+        recording an observation the reader never made. Writing `scrollTop` delivers another
+        `scroll` event, at the end this time, which is also what tells assistant-ui's own
+        `isAtBottom` - it read the same event as a scroll-up and stopped pinning too.
+
+        **Off the exact end, not past `AT_BOTTOM_PX`.** The second interleaving the regression test
+        caught shrank the content by 24px, and the clamp landed exactly 32px from the end - inside
+        the tolerance, so it was let through, the library's 1px rule had already given up, and the
+        next growth read 348px away. While following, there is no amount of drift that is the reader's.
+
+        **Only when the content was laid out again since the last event**, and that is what makes a
+        clamp a clamp: it exists because the height changed under the viewport (both interleavings
+        measured: 5846 -> 6514, 3918 -> 3926). A scroll over content that has not moved is somebody
+        meaning it - assistive technology moving focus, a script, a reader on an input this file
+        does not hear - and is recorded as before. Narrower than "no input" alone on purpose: the
+        e2e suites that move the reader with a bare `scrollTop` write caught the wider rule fighting
+        every such scroll.
+
+        Every *programmatic* scroll away from the end that this file or `RoundNav` makes either
+        starts from a press on the transcript (a rail dot is reader input) or clears `atBottom` first
+        (`reveal`), so neither is taken for a clamp.
+      */
+      if (atBottom.current && fromEnd > 1 && relaidOut && !readerScrollInput()) {
+        viewport.scrollTop = viewport.scrollHeight;
+        return;
+      }
+      const nowAtBottom = fromEnd <= AT_BOTTOM_PX;
+      atBottom.current = nowAtBottom;
       /*
         The reveal's scroll has been observed, so the window the store guard exists to cover is over.
 
