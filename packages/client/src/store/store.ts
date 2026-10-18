@@ -815,6 +815,15 @@ export interface SessionState {
    */
   autoRegisteredFolders: readonly string[];
   /**
+   * Whether the person has set {@link autoRegisterFolders} themselves, here or on the home page.
+   *
+   * Auto register waits while the setup is still to be shown, so a fresh install can turn it off
+   * first. A person who flipped the switch has seen it, so the wait no longer applies: without this,
+   * turning it on from the home page while the setup was still pending would show "on" and register
+   * nothing.
+   */
+  autoRegisterChosen: boolean;
+  /**
    * Whether the **turn-lock** row above the composer is drawn, and the hand-over it confirms.
    *
    * A labelled experiment, chosen in Settings › Experiments, and `false` out of the box: the alpha
@@ -1210,7 +1219,7 @@ export interface SessionState {
   setLongContext(on: boolean): void;
   /** See {@link SessionState.autoInstallUpdates}. Set from the update banner's third option. */
   setAutoInstallUpdates(on: boolean): void;
-  /** See {@link SessionState.autoRegisterFolders}. Set from the quick setup's import step. */
+  /** See {@link SessionState.autoRegisterFolders}. Set from the quick setup's import step or the home page; marks it {@link SessionState.autoRegisterChosen}. */
   setAutoRegisterFolders(on: boolean): void;
   /** Record folders as handled. See {@link SessionState.autoRegisteredFolders}. */
   markAutoRegistered(keys: readonly string[]): void;
@@ -1441,6 +1450,8 @@ interface PersistedSettings {
   autoRegisterFolders: boolean;
   /** See {@link SessionState.autoRegisteredFolders}. */
   autoRegisteredFolders?: string[];
+  /** See {@link SessionState.autoRegisterChosen}. */
+  autoRegisterChosen?: boolean;
   turnLockExperiment: boolean;
   remoteFeaturesExperiment: boolean;
   showAutomatedSessions: boolean;
@@ -2055,6 +2066,7 @@ function parseSettings(raw: string | null | undefined): {
       // {@link SessionState.autoRegisterFolders}.
       autoRegisterFolders: persistedFields.autoRegisterFolders === true,
       autoRegisteredFolders: loadKeptFolders(persistedFields.autoRegisteredFolders),
+      autoRegisterChosen: persistedFields.autoRegisterChosen === true,
       // Validated rather than trusted, and this one *has* to be: `settings` is a document on disk
       // a person can edit, and an unrecognised string reaching `rank()` returns -1 - which compares
       // as more severe than `error` and would hide every machinery row in every transcript, with
@@ -2583,6 +2595,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     autoInstallUpdates: s.autoInstallUpdates,
     autoRegisterFolders: s.autoRegisterFolders,
     autoRegisteredFolders: [...s.autoRegisteredFolders],
+    autoRegisterChosen: s.autoRegisterChosen,
     turnLockExperiment: s.turnLockExperiment,
     remoteFeaturesExperiment: s.remoteFeaturesExperiment,
     showAutomatedSessions: s.showAutomatedSessions,
@@ -2998,6 +3011,7 @@ export function createSessionStore(options: {
     autoInstallUpdates: initial.autoInstallUpdates,
     autoRegisterFolders: initial.autoRegisterFolders,
     autoRegisteredFolders: initial.autoRegisteredFolders ?? [],
+    autoRegisterChosen: initial.autoRegisterChosen ?? false,
     turnLockExperiment: initial.turnLockExperiment,
     remoteFeaturesExperiment: initial.remoteFeaturesExperiment,
     showAutomatedSessions: initial.showAutomatedSessions,
@@ -4118,7 +4132,7 @@ export function createSessionStore(options: {
     setLongContext: (on) => { set({ longContext: on }); saveSettings(currentSettings(get)); },
     setLogLevel: (level) => { set({ logLevel: level }); saveSettings(currentSettings(get)); },
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
-    setAutoRegisterFolders: (on) => { set({ autoRegisterFolders: on }); saveSettings(currentSettings(get)); },
+    setAutoRegisterFolders: (on) => { set({ autoRegisterFolders: on, autoRegisterChosen: true }); saveSettings(currentSettings(get)); },
     markAutoRegistered: (keys) => {
       const next = [...new Set([...get().autoRegisteredFolders, ...keys])];
       if (next.length === get().autoRegisteredFolders.length) return;

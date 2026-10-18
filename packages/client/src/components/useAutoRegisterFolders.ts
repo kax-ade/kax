@@ -38,7 +38,7 @@ export function foldersToAutoRegister(
  */
 function mayAutoRegister(s: SessionState): boolean {
   return s.autoRegisterFolders
-    && s.quickSetup.state !== "pending"
+    && (s.quickSetup.state !== "pending" || s.autoRegisterChosen)
     && !s.quickSetupActive
     && s.connection === "connected"
     && s.contexts.get(s.active.contextId)?.kind === "local";
@@ -52,7 +52,8 @@ function mayAutoRegister(s: SessionState): boolean {
  *
  * - **The setup has been offered.** A fresh install's setup is still `pending` until it is shown, and
  *   while it is open (`quickSetupActive`) its import step is where the switch is: registering first
- *   would leave the person turning off something that had already happened.
+ *   would leave the person turning off something that had already happened. Once they have set the
+ *   switch themselves (`autoRegisterChosen`, e.g. on the home page), a pending setup no longer holds it.
  * - **The local workspace, connected.** Only there are detected folders a thing (the list is empty
  *   in any other context), and a register is a command to the daemon.
  * - **The previous pass.** One at a time, as {@link importLocalFolders} itself is, so a folder is

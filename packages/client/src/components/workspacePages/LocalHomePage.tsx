@@ -2,6 +2,7 @@ import { AlertTriangle, Settings2 } from "lucide-react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { Button } from "../ui/button.js";
+import { Switch } from "../ui/switch.js";
 import { PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { useOpenNewChat } from "../newChat.js";
@@ -26,6 +27,9 @@ export function LocalHomePage({ onOpenSettings }: { onOpenSettings?: (section: "
   const progress = useSessionState((s) => s.quickSetup);
   const openChat = useOpenNewChat();
   const importer = useLocalImport();
+  // The setup's import step offers this once; here it can be changed afterwards.
+  const autoRegister = useSessionState((s) => s.autoRegisterFolders);
+  const setAutoRegister = useSessionState((s) => s.setAutoRegisterFolders);
   const ready = isSetUp(setupSteps({ connected: state.connected, machine: state.machine, node: state.node, providers: state.providers, projectCount: state.projectCount }));
   const { broken } = agentsToWarnAbout(state.agents);
   return (
@@ -51,6 +55,13 @@ export function LocalHomePage({ onOpenSettings }: { onOpenSettings?: (section: "
         </section> : null}
         {state.connected ? <section aria-label={t("workspace.home.projectsHeading")} data-testid="home-projects" className="flex flex-col gap-3 border-t border-divider pt-3">
           <p className={SECTION_LABEL}>{t("workspace.home.projectsHeading")}</p>
+          <div className="flex items-start justify-between gap-4" data-testid="home-auto-register">
+            <div className="min-w-0">
+              <label htmlFor="home-auto-register" className="text-sm font-medium">{t("settings.quickSetup.autoRegister")}</label>
+              <p id="home-auto-register-hint" className="mt-1 text-xs text-muted-foreground">{t(autoRegister ? "workspace.home.autoRegisterOnHint" : "workspace.home.autoRegisterOffHint")}</p>
+            </div>
+            <Switch id="home-auto-register" aria-describedby="home-auto-register-hint" checked={autoRegister} onCheckedChange={setAutoRegister} />
+          </div>
           <CreateProjectAction variant="outline" ariaLabel={t("workspace.home.createProjectAria")} />
           <ImportLocalSessions importer={importer} announce={false} />
         </section> : null}

@@ -96,6 +96,18 @@ describe("useAutoRegisterFolders", () => {
     expect(imports.calls).toEqual([]);
   });
 
+  /** Turned on from the home page with the setup never shown: the person has seen the switch. */
+  it("does not wait for a pending setup once the switch has been set by hand", async () => {
+    const { store, wrapper } = harness({ setupDone: false });
+    store.getState().setAutoRegisterFolders(false);
+    renderHook(() => useAutoRegisterFolders(), { wrapper });
+    act(() => store.getState().setAutoRegisterFolders(true));
+    await waitFor(() => expect(imports.calls).toEqual(["/work/api", "/work/notes"]));
+    expect(store.getState().quickSetup.state).toBe("pending");
+    // And a reload keeps that choice, rather than waiting again.
+    expect(createSessionStore().getState().autoRegisterChosen).toBe(true);
+  });
+
   it("registers every detected folder once the setup closes", async () => {
     const { store, wrapper } = harness();
     renderHook(() => useAutoRegisterFolders(), { wrapper });

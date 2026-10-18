@@ -49,7 +49,8 @@ from an earlier version starts with it off, so nothing you left unimported is ad
 sessions ran in becomes a project when you finish or close setup, and so does any folder detected
 later; the step lists them rather than asking you to pick. Off, nothing is registered on its own:
 tick the folders to import, or import none and your local workspace stays empty. A folder auto
-register has added once is not added again, so a project you remove stays removed.
+register has added once is not added again, so a project you remove stays removed. You can change
+the switch later on this machine's page, under Projects.
 Daemon, Node runtime and Agents show their information first, followed by source choices and
 other settings. Borderless Item rows keep the same height when selected, and the runtime details
 reserve the same space for errors and download feedback; the bundled runtime's Download or Update
@@ -617,7 +618,8 @@ in the field when you press **Create**, it is added too.
 If a folder cannot be added, the panel stops at that folder and shows why. The folders added before
 it stay added. Press **Create** again to add the rest to the same project.
 
-With **Auto register** on (the setup's Import sessions step; on for a new install), every folder a local
+With **Auto register** on (the setup's Import sessions step, or the switch under Projects on this
+machine's page; on for a new install), every folder a local
 session ran in becomes a project by itself once setup has been offered. With it off, your **local
 workspace** starts with no projects, and the Projects section says so. A conversation
 CADRE finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
