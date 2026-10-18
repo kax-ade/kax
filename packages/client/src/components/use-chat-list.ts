@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useSessionState } from "../react/context.js";
 import { buildChatListModel, type ChatListModel } from "./session-list.js";
 import { inferredFoldersFor } from "./localFolders.js";
+import { shownKeptFolders } from "./keptFolders.js";
 import { useAutomatedFilter } from "./use-automated-filter.js";
 
 /**
@@ -57,10 +58,10 @@ export function useChatListModel(): ChatListModel {
   );
   /*
     Which unclaimed folders the local workspace lists (#944): none on a fresh install, the kept ones
-    on an upgraded one. Without this line the app would go on auto-importing every folder, and every
+    on an upgraded one -- unless its owner turned Auto register off, which lists none. Without this line the app would go on auto-importing every folder, and every
     unit test of the model would still pass, because they call `buildChatListModel` directly.
   */
-  const inferredFolders = inferredFoldersFor(useSessionState((s) => s.localKeptFolders));
+  const inferredFolders = inferredFoldersFor(useSessionState(shownKeptFolders));
   /*
     The names local projects were given (#914 follow-up). The daemon calls a project after its root
     directory and has no field for anything else, so this is the only place a local project can be
