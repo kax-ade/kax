@@ -50,6 +50,17 @@
  * where it failed the step outright and the `client e2e` log then held no Playwright output at
  * all. The restore buys nothing on this fleet, so the rule is to stop asking for it.
  *
+ * **Rule 4 — `Swatinem/rust-cache` on a self-hosted runner sets `cache-bin: false`.** The action
+ * records every regular file in `~/.cargo/bin` when the job starts and, in its post step, *deletes*
+ * those files (`cleanBin`), so that only binaries the job itself installed go into the cache. On a
+ * hosted image that directory is thrown away with the machine. On this fleet it is the machine's
+ * own `~/.cargo/bin`, so the post step deleted the real `rustup` binary (the `cargo`/`rustc`
+ * proxies are symlinks, which it skips) and every later Rust job reinstalled rustup over the
+ * network. Measured 2026-10-18: every recent `rust` job on hnd-runner-01 downloaded the rustup
+ * installer, and `cargo deny` on liu-linux-01 failed when that download hit a TLS EOF (run
+ * 39040373883, attempt 1). With `cache-bin: false` the post step skips `cleanBin` and the cache no
+ * longer includes `~/.cargo/bin`, so the action never deletes from it or restores into it.
+ *
  * **Only self-hosted jobs.** `crates` runs on `windows-latest`, a hosted image destroyed after the
  * job, where `GOMODCACHE` really is empty and the restore really does help. A rule that ignored
  * `runs-on` would slow an ephemeral runner down to fix a problem it does not have — the mirror
@@ -79,6 +90,10 @@
  * step rather than assumed to be hosted, for the same reason rule 1 reports a flow mapping.
  * `runs-on: ${{ matrix.os }}` was a live hole in the first draft: readable text, no `self-hosted`
  * in it, silently skipped. Guessing "hosted" there would be #341's own assumption, in the guard.
+ *
+ * Rule 4 is the same scanner pointed at `Swatinem/rust-cache@` and its `cache-bin:` key, with the
+ * same fences: a comment cannot satisfy it, only the step's own `with:` mapping counts, an
+ * unreadable `runs-on` fails closed, and every raw mention must parse as a step.
  *
  * **Comments are stripped before every match, whole-line and trailing**, and **folded scalars
  * (`run: >`) are joined**. Neither is tidiness. This repository has already shipped a check that
@@ -488,9 +503,23 @@ function runBody(text) {
  * }}
  */
 function goSetupsOf(source) {
+  return stepSettingsOf(source, "actions/setup-go", "cache");
+}
+
+/**
+ * Every step that uses `action`, with its job, that job's `runs-on`, and the value of `want` in
+ * the step's own `with:` mapping. `goSetupsOf` is this for `setup-go`'s `cache:`; rule 4 is this for
+ * `rust-cache`'s `cache-bin:`. The value is returned as `cache` whatever key was asked for.
+ *
+ * @param {string} source
+ * @param {string} action  the action's `owner/name`, without `@`
+ * @param {string} want    the `with:` key whose value is wanted
+ */
+function stepSettingsOf(source, action, want) {
   const body = executable(source);
   const lines = body.split(/\r?\n/);
-  const mentions = (body.match(/actions\/setup-go@/g) ?? []).length;
+  const escaped = action.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const mentions = (body.match(new RegExp(`${escaped}@`, "g")) ?? []).length;
   /** @type {{ job: string, cache: string | null, unreadable: string | null }[]} */
   const steps = [];
   /** @type {Map<string, string | null>} */
@@ -567,16 +596,16 @@ function goSetupsOf(source) {
 
     const text = block.join("\n");
     const first = block[0] ?? "";
-    /** @param {string} want */
-    const key = (want) => {
-      const onFirst = new RegExp(`^\\s*-\\s+${want}:[ \\t]*(.*?)\\s*$`).exec(first);
+    /** @param {string} name */
+    const key = (name) => {
+      const onFirst = new RegExp(`^\\s*-\\s+${name}:[ \\t]*(.*?)\\s*$`).exec(first);
       if (onFirst !== null) return onFirst[1] ?? null;
-      const later = new RegExp(`^[ ]{${keyIndent}}${want}:[ \\t]*(.*?)\\s*$`, "m").exec(text);
+      const later = new RegExp(`^[ ]{${keyIndent}}${name}:[ \\t]*(.*?)\\s*$`, "m").exec(text);
       return later?.[1] ?? null;
     };
 
     const uses = (key("uses") ?? "").replace(/^["']|["']$/g, "");
-    if (!uses.startsWith("actions/setup-go@")) continue;
+    if (!uses.startsWith(`${action}@`)) continue;
 
     const withValue = key("with");
     if (withValue === null) {
@@ -605,7 +634,7 @@ function goSetupsOf(source) {
       if (at <= keyIndent) break;
       if (entryIndent === -1) entryIndent = at;
       if (at !== entryIndent) continue;
-      const found = new RegExp(`^[ ]{${entryIndent}}cache:[ \\t]*(\\S+)\\s*$`).exec(entry);
+      const found = new RegExp(`^[ ]{${entryIndent}}${want}:[ \\t]*(\\S+)\\s*$`).exec(entry);
       if (found !== null) {
         cache = (found[1] ?? "").replace(/^["']|["']$/g, "").toLowerCase();
         break;
@@ -693,6 +722,8 @@ let installsScanned = 0;
 let stepsScanned = 0;
 let goSetupsScanned = 0;
 let goSetupsFenced = 0;
+let rustCachesScanned = 0;
+let rustCachesFenced = 0;
 
 for (const file of files) {
   const where = relative(ROOT, file).replaceAll("\\", "/");
@@ -775,6 +806,56 @@ for (const file of files) {
     );
   }
 
+  // Rule 4: a self-hosted job's rust-cache may not delete the machine's own `~/.cargo/bin`.
+  const rustCaches = stepSettingsOf(source, "Swatinem/rust-cache", "cache-bin");
+  if (rustCaches.steps.length !== rustCaches.mentions) {
+    problems.push(
+      `${where}: ${rustCaches.mentions} mention(s) of \`Swatinem/rust-cache@\` but only ` +
+        `${rustCaches.steps.length} step(s) parsed, so rule 4 did not see them all.\n` +
+        `    Write the step as a block mapping under \`steps:\`, or teach \`stepSettingsOf\` the form.`,
+    );
+  }
+  for (const { job, runsOn, cache: cacheBin, unreadable } of rustCaches.steps) {
+    rustCachesScanned += 1;
+    const selfHosted = runsOn !== null && /\bself-hosted\b/i.test(runsOn);
+    if (!selfHosted) {
+      if (runsOn === null || runsOn.includes("${{")) {
+        problems.push(
+          `${where}: job "${job}" runs \`Swatinem/rust-cache\`, but this scanner cannot read ` +
+            `its \`runs-on\` (${runsOn === null ? "no readable key" : `\`${runsOn}\``}) - so it ` +
+            `cannot tell whether the post step's \`~/.cargo/bin\` cleanup would run on a ` +
+            `persistent machine.\n` +
+            `    Write \`runs-on\` as a literal, or name \`self-hosted\` in it explicitly.`,
+        );
+      }
+      continue;
+    }
+    rustCachesFenced += 1;
+    if (unreadable !== null) {
+      problems.push(
+        `${where}: job "${job}" runs \`Swatinem/rust-cache\` on the persistent fleet and ` +
+          `${unreadable} - so rule 4 cannot tell whether it sets \`cache-bin: false\`.\n` +
+          `    Write \`with:\` as a block mapping.`,
+      );
+      continue;
+    }
+    if (cacheBin === "false") continue;
+    const asked =
+      cacheBin === null
+        ? "no `cache-bin:` key, so it defaults to true"
+        : `\`cache-bin: ${cacheBin}\``;
+    problems.push(
+      `${where}: job "${job}" runs \`Swatinem/rust-cache\` on \`${runsOn}\` with ${asked}.\n` +
+        `    Its post step deletes every regular file that was in \`~/.cargo/bin\` when the job ` +
+        `started. On this fleet that is the machine's own \`~/.cargo/bin\`, so it deletes the ` +
+        `real \`rustup\`, and the next Rust job reinstalls it over the network - measured on ` +
+        `every \`rust\` job on hnd-runner-01, and as a TLS-EOF failure of \`cargo deny\` on ` +
+        `liu-linux-01 (run 39040373883).\n` +
+        `    Set \`cache-bin: false\`. Nothing on this fleet needs \`~/.cargo/bin\` cached: ` +
+        `it is never empty.`,
+    );
+  }
+
   // Rule 2: a Python package install may not write into the machine's interpreter.
   const steps = stepsOf(source);
   if (steps.length === 0) {
@@ -812,12 +893,15 @@ if (
     installsScanned === 0 ||
     stepsScanned === 0 ||
     goSetupsScanned === 0 ||
-    goSetupsFenced === 0)
+    goSetupsFenced === 0 ||
+    rustCachesScanned === 0 ||
+    rustCachesFenced === 0)
 ) {
   problems.push(
     `nothing was scanned (${stepsScanned} step(s), ${portsScanned} service port(s), ` +
       `${installsScanned} python install(s), ${goSetupsScanned} setup-go step(s) of which ` +
-      `${goSetupsFenced} self-hosted), so this check proved nothing.\n` +
+      `${goSetupsFenced} self-hosted, ${rustCachesScanned} rust-cache step(s) of which ` +
+      `${rustCachesFenced} self-hosted), so this check proved nothing.\n` +
       "    Either the scanner has stopped matching `services:` / `ports:` / `run:` / `uses:`, or\n" +
       "    the thing a rule guards is gone from this repository - in which case delete that rule\n" +
       "    and say so in the header rather than leaving it here to pass for free.",
@@ -835,11 +919,14 @@ console.log(
   `workflow machine scope: ${portsScanned} service port(s) in ${files.length} workflow(s) name ` +
     `only a container port, the ${installsScanned} python install(s) across ` +
     `${stepsScanned} step(s) each write into a \`$RUNNER_TEMP\` venv, and ${goSetupsFenced} of ` +
-    `${goSetupsScanned} \`setup-go\` step(s) run on the persistent fleet with \`cache: false\`.`,
+    `${goSetupsScanned} \`setup-go\` step(s) run on the persistent fleet with \`cache: false\`, ` +
+    `and ${rustCachesFenced} of ${rustCachesScanned} \`rust-cache\` step(s) with ` +
+    `\`cache-bin: false\`.`,
 );
 console.log(
   "Out of scope, by design: ports a step binds itself (a fleet property, not a file one), " +
     "*evicting* tool caches and toolchain roots (provisioning - a cleanup step here would delete " +
-    "a cache another repository's job is using), `rust-cache` and the pnpm store (both measured " +
-    "restoring cleanly), and everything the three sibling guards own. See the header.",
+    "a cache another repository's job is using), `rust-cache`'s and the pnpm store's *restores* " +
+    "(both measured restoring cleanly; rule 4 is about rust-cache's bin cleanup, not its " +
+    "restore), and everything the three sibling guards own. See the header.",
 );
