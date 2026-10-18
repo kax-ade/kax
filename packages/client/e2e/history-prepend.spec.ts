@@ -86,7 +86,9 @@ test("a history page prepends without pushing the reader off their place", async
     *pending* reply rather than a particular one.
   */
   await expect(async () => {
-    await viewport.evaluate((el) => { el.scrollTop = 0; });
+    // The reader's wheel before the move: a transcript stops following its end only for the reader's
+    // own input, and a bare `scrollTop` write is what a layout clamp looks like (`readerIsScrolling`).
+    await viewport.evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 0; });
     await frame(page);
     expect((await gate(page)).pending).toBeGreaterThanOrEqual(1);
   }).toPass({ timeout: 5_000 });
@@ -163,13 +165,13 @@ test("keeps asking after a page that came back with nothing", async ({ page }) =
   const viewport = await openScrollback(page);
 
   const toTop = async (): Promise<void> => {
-    await viewport.evaluate((el) => { el.scrollTop = 0; });
+    await viewport.evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 0; });
     await frame(page);
   };
   /** Away from the top, and deliberately **not** to the end - see the docblock. */
   const away = async (): Promise<void> => {
     const at = await viewport.evaluate((el) => {
-      el.scrollTop = 1000;
+      el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 1000;
       return { top: el.scrollTop, fromEnd: el.scrollHeight - el.scrollTop - el.clientHeight };
     });
     // 600 is `WINDOW_LOOKAHEAD_PX` and 32 is `AT_BOTTOM_PX`; both are the listener's own thresholds.
@@ -239,7 +241,7 @@ test("keeps the place the reader moved to while the page was in flight", async (
   const viewport = await openScrollback(page);
 
   await expect(async () => {
-    await viewport.evaluate((el) => { el.scrollTop = 0; });
+    await viewport.evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 0; });
     await frame(page);
     expect((await gate(page)).pending).toBeGreaterThanOrEqual(1);
   }).toPass({ timeout: 5_000 });
@@ -248,7 +250,7 @@ test("keeps the place the reader moved to while the page was in flight", async (
   // holding fails loudly instead of quietly measuring a transcript that had already grown.
   await expect(page.getByText(FROM_THE_PAGE, { exact: false })).toHaveCount(0);
   const mid = await viewport.evaluate((el) => {
-    el.scrollTop = 700;
+    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 700;
     return {
       scrollHeight: el.scrollHeight,
       fromEnd: el.scrollHeight - el.scrollTop - el.clientHeight,
@@ -306,7 +308,7 @@ test("a page landing beside a reflow moves the reader only by what went above th
   const viewport = await openScrollback(page);
 
   await expect(async () => {
-    await viewport.evaluate((el) => { el.scrollTop = 0; });
+    await viewport.evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 0; });
     await frame(page);
     expect((await gate(page)).pending).toBeGreaterThanOrEqual(1);
   }).toPass({ timeout: 5_000 });

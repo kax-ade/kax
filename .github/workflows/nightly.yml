@@ -98,6 +98,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
+          # See ci.yml's first rust-cache step: on a self-hosted machine the bin cleanup deletes rustup.
+          cache-bin: false
           workspaces: crates
           prefix-key: crates-macos
 
@@ -207,6 +209,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
+          # See ci.yml's first rust-cache step: on a self-hosted machine the bin cleanup deletes rustup.
+          cache-bin: false
           workspaces: crates
 
       # The one Go step that keeps its cache: `windows-latest` is destroyed after the job, so
