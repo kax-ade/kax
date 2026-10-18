@@ -92,6 +92,38 @@ describe("SessionSidebarFrame", () => {
     expect(store.getState().sessionSidebarWidth).toBe(SESSION_SIDEBAR_DEFAULT_WIDTH + 60);
   });
 
+  it("answers only to the pointer that started the drag", () => {
+    // The test above moves and releases only pointer 1. A second pointer's own move, up, cancel and
+    // lost capture reach the edge too, and none of them may move or end the first one's drag.
+    const { store, frame, edge } = renderFrame();
+    fireEvent.pointerDown(edge, { button: 0, pointerId: 1, clientX: 300 });
+    fireEvent.pointerMove(edge, { pointerId: 1, clientX: 340 });
+    fireEvent.pointerDown(edge, { button: 0, pointerId: 2, clientX: 900 });
+    fireEvent.pointerMove(edge, { pointerId: 2, clientX: 1200 });
+    expect(frame.style.width, "pointer 2's move must not resize").toBe(`${SESSION_SIDEBAR_DEFAULT_WIDTH + 40}px`);
+    fireEvent.pointerUp(edge, { pointerId: 2, clientX: 1200 });
+    fireEvent.pointerCancel(edge, { pointerId: 2 });
+    fireEvent.lostPointerCapture(edge, { pointerId: 2 });
+    expect(edge.hasAttribute("data-dragging"), "pointer 2 must not end the drag").toBe(true);
+    expect(store.getState().sessionSidebarWidth, "nothing stored mid-drag").toBe(SESSION_SIDEBAR_DEFAULT_WIDTH);
+    fireEvent.pointerMove(edge, { pointerId: 1, clientX: 360 });
+    fireEvent.pointerUp(edge, { pointerId: 1, clientX: 360 });
+    expect(edge.hasAttribute("data-dragging")).toBe(false);
+    expect(store.getState().sessionSidebarWidth).toBe(SESSION_SIDEBAR_DEFAULT_WIDTH + 60);
+  });
+
+  it("still ends the drag when the first pointer loses its capture while a second is down", () => {
+    const { store, edge } = renderFrame();
+    fireEvent.pointerDown(edge, { button: 0, pointerId: 1, clientX: 300 });
+    fireEvent.pointerMove(edge, { pointerId: 1, clientX: 340 });
+    fireEvent.pointerDown(edge, { button: 0, pointerId: 2, clientX: 900 });
+    expect(document.body.style.cursor).toBe("col-resize");
+    fireEvent.lostPointerCapture(edge, { pointerId: 1 });
+    expect(edge.hasAttribute("data-dragging")).toBe(false);
+    expect(document.body.style.cursor).toBe("");
+    expect(store.getState().sessionSidebarWidth).toBe(SESSION_SIDEBAR_DEFAULT_WIDTH + 40);
+  });
+
   it("puts the cursor back when it unmounts mid-drag", () => {
     const store = createSessionStore();
     const { unmount } = render(
