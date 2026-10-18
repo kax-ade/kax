@@ -1893,3 +1893,30 @@ describe("buildChatListModel automated sessions", () => {
     expect(model.hiddenAutomated).toBe(0);
   });
 });
+
+/**
+ * `unlistedSessions` is about the list as revealing would draw it, so it must not depend on whether
+ * the automated filter is on: filing the hidden sessions apart from the rest changed how their group
+ * resolved. Here a project id the org tree does not know falls back to the group's first folder,
+ * which the human session supplies; filed alone, the agent's worktree folder would resolve to another
+ * workspace and be called unlisted, though showing it lists it.
+ */
+describe("buildChatListModel unlistedSessions", () => {
+  const org = orgTree([
+    { workspaceId: "ws-core", name: "Core", projects: [orgProject("op-repo", "ws-core", "repo", [checkout("op-repo", "m-1", "C:/repo", null)])] },
+    { workspaceId: "ws-other", name: "Other", projects: [orgProject("op-wt", "ws-other", "wt", [checkout("op-wt", "m-1", "C:/repo/.worktrees/other", null)])] },
+  ]);
+  const sessions = [
+    session("s-human", { projectId: "p-unknown", cwd: "C:/repo" }),
+    session("s-agent", { projectId: "p-unknown", cwd: "C:/repo/.worktrees/other", automated: true }),
+  ];
+  const model = (show: boolean) => buildChatListModel({
+    machines: [machine("m-1", "Studio")], sessions, projects: [], transcripts: new Map(),
+    org, workspaceId: "ws-core", contextKind: "relay", automated: { show },
+  });
+
+  it("is the same whether automated sessions are hidden or shown", () => {
+    expect(model(true).unlistedSessions.has("s-agent")).toBe(false);
+    expect([...model(false).unlistedSessions]).toEqual([...model(true).unlistedSessions]);
+  });
+});
