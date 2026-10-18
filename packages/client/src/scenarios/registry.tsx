@@ -132,6 +132,7 @@ import type { DaemonBinding, DaemonStatus, LocalDaemon, MirrorSetting } from "..
 import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
 import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
+import { SESSION_SIDEBAR_DEFAULT_WIDTH } from "../store/sessionSidebar.js";
 import { folderKey } from "../store/localProjects.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
@@ -1007,6 +1008,9 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
     // rendered. A scenario about auto register turns it on itself.
     autoRegisterFolders: options.autoRegisterFolders ?? false,
     autoRegisteredFolders: [],
+    // A scenario that drags or hides the session column would otherwise leave the next one without it.
+    sessionSidebarWidth: SESSION_SIDEBAR_DEFAULT_WIDTH,
+    sessionSidebarHidden: false,
   });
   // Persisted to the shared origin like the sections below, and narrower than most: a scenario that
   // pointed one machine at "all time" would otherwise leave the next scenario's default unproven.
@@ -3943,6 +3947,8 @@ function workbenchScenario(
     providers?: MachineProvider[];
     /** With `remoteMachine`, the workspace tree the relay answered with. Absent is a tree still loading. */
     orgTree?: OrgTree;
+    /** The session column as a person left it: dragged to this width, or hidden from the rail. */
+    sessionSidebar?: { width?: number; hidden?: boolean };
   },
 ): ReactElement {
   // Refused at the fixture rather than ignored: with no project there are no workspace roots, so a
@@ -3957,6 +3963,8 @@ function workbenchScenario(
     }
   }
   const { store, controller, mock } = createScenarioContext(options);
+  if (options.sessionSidebar?.width !== undefined) store.getState().setSessionSidebarWidth(options.sessionSidebar.width);
+  if (options.sessionSidebar?.hidden) store.getState().setSessionSidebarHidden(true);
   if (options.providerHandover) {
     const send = mock.send.bind(mock);
     mock.send = (command) => {
@@ -6073,7 +6081,8 @@ function sidebarFrame(): ReactNode {
 
 function SidebarPanes() {
   return (
-    <div data-session-sidebar className="flex w-[308px] shrink-0 flex-col bg-card text-sm">
+    // The column's default width, fixed: the drag edge is `SessionSidebarFrame`'s, shot in the workbench.
+    <div data-session-sidebar className="flex shrink-0 flex-col bg-card text-sm" style={{ width: SESSION_SIDEBAR_DEFAULT_WIDTH }}>
       <MachineSwitcher />
       {/* Under the switcher, as in `AppShell`. It carries New chat, which starts a chat on the machine
           the switcher names, so a sidebar frame without it would have no way to start one. */}
@@ -15506,6 +15515,22 @@ export const SCENARIOS: Scenario[] = [
         events: [...(store.getState().transcripts.get(sessionId) ?? [])],
         seed: { text: "Frozen context", turns: 1, omittedTurns: 0, truncated: false, sourceVendor: "claude" } });
       return renderPane(store, controller, <ForkDraftPanel id="fork:narrow" />);
+    },
+  },
+  {
+    id: "workbench-session-sidebar-wide",
+    title: "Workbench - session column dragged wider",
+    description: "The session column dragged out to 440px: the list, its rows and the switcher above take the width, and the editor gives it up.",
+    render() {
+      return workbenchScenario({ themeMode: "light", sessionSidebar: { width: 440 } });
+    },
+  },
+  {
+    id: "workbench-session-sidebar-hidden",
+    title: "Workbench - session column hidden",
+    description: "The session column hidden from the rail (or Cmd/Ctrl+B): the rail stays, its toggle now offers to show the list, and the editor takes the whole width.",
+    render() {
+      return workbenchScenario({ themeMode: "light", sessionSidebar: { hidden: true } });
     },
   },
   {
