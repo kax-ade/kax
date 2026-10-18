@@ -67,7 +67,7 @@ import { DetectedFoldersDialog } from "../components/machine/DetectedFoldersDial
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectEditPanel } from "../components/project/ProjectSettingsPage.js";
 import { WorkspacePageHost } from "../components/workspacePages/WorkspacePageHost.js";
-import { openNewProject, openProjectSettings, type ProjectSettingsSection } from "../components/workspacePages/route.js";
+import { openImportProjects, openNewProject, openProjectSettings, type ProjectSettingsSection } from "../components/workspacePages/route.js";
 import { WorktreeCreateDialog } from "../components/project/WorktreeCreateDialog.js";
 import { WorktreeRemoveDialog } from "../components/project/WorktreeRemoveDialog.js";
 import { AddFolderToProjectDialog } from "../components/project/AddFolderToProjectDialog.js";
@@ -18297,8 +18297,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Local Home - import the local sessions",
     description:
       "A fresh install with Claude and Codex conversations already on disk. The folder step offers "
-      + "Choose a folder, and Import 2 folders beside it with what the import does. The worktree's "
-      + "session counts under its repository.",
+      + "Choose a folder, and a link to the Import projects page where the folders are chosen.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localInstall: "fresh" });
       return homeScenario(store, controller, {
@@ -18314,7 +18313,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Local Home - the hub, with sessions to import",
     description:
       "Set up, with two projects, and conversations in two more folders no project holds. The hub's "
-      + "Projects section offers Create project and Import 2 folders.",
+      + "Projects section offers the Auto register switch, Create project and a link to Import projects.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light", localInstall: "fresh" });
       return homeScenario(store, controller, {
@@ -18324,6 +18323,26 @@ export const SCENARIOS: Scenario[] = [
         projects: 2,
         sessions: START_PAGE_SESSIONS("local"),
       });
+    },
+  },
+  {
+    id: "import-projects-page",
+    title: "Import projects - local workspace",
+    description:
+      "The page Home's Import projects opens: the setup's import step, with Auto register off, so the "
+      + "detected folders are a checklist, every one ticked, and one press imports them all.",
+    render() {
+      const view = workbenchScenario({
+        themeMode: "light",
+        noSession: true,
+        noProject: true,
+        localInstall: "fresh",
+        autoRegisterFolders: false,
+        mirroredSessions: START_PAGE_SESSIONS("machine-studio"),
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+      });
+      openImportProjects();
+      return view;
     },
   },
   {

@@ -1,4 +1,4 @@
-import { AlertTriangle, Settings2 } from "lucide-react";
+import { AlertTriangle, Download, Settings2 } from "lucide-react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { Button } from "../ui/button.js";
@@ -9,8 +9,8 @@ import { useOpenNewChat } from "../newChat.js";
 import { setupSteps, isSetUp, agentsToWarnAbout } from "../home/setupSteps.js";
 import { useSetupMachine } from "../setup/useSetupMachine.js";
 import { requestQuickSetup } from "../setup/intent.js";
-import { openMachineSettings, type MachineSettingsSection } from "./route.js";
-import { CreateProjectAction, ImportLocalSessions, ImportStatus, useLocalImport } from "./StartActions.js";
+import { openImportProjects, openMachineSettings, type MachineSettingsSection } from "./route.js";
+import { CreateProjectAction } from "./StartActions.js";
 
 const HUB_SECTIONS: { section: MachineSettingsSection; label: MessageKey }[] = [
   { section: "general", label: "machine.settings.general" },
@@ -26,7 +26,6 @@ export function LocalHomePage({ onOpenSettings }: { onOpenSettings?: (section: "
   const state = useSetupMachine();
   const progress = useSessionState((s) => s.quickSetup);
   const openChat = useOpenNewChat();
-  const importer = useLocalImport();
   // The setup's import step offers this once; here it can be changed afterwards.
   const autoRegister = useSessionState((s) => s.autoRegisterFolders);
   const setAutoRegister = useSessionState((s) => s.setAutoRegisterFolders);
@@ -63,9 +62,14 @@ export function LocalHomePage({ onOpenSettings }: { onOpenSettings?: (section: "
             <Switch id="home-auto-register" aria-describedby="home-auto-register-hint" checked={autoRegister} onCheckedChange={setAutoRegister} />
           </div>
           <CreateProjectAction variant="outline" ariaLabel={t("workspace.home.createProjectAria")} />
-          <ImportLocalSessions importer={importer} announce={false} />
+          {/* A link, not the import: choosing folders, and importing them all, is the page's. */}
+          <div className="flex flex-col items-start gap-1">
+            <Button variant="outline" size="sm" data-testid="home-import-projects" onClick={() => openImportProjects()}>
+              <Download aria-hidden />{t("workspace.home.importProjects")}
+            </Button>
+            <p className="text-xs text-muted-foreground">{t("workspace.home.importProjectsHint")}</p>
+          </div>
         </section> : null}
-        <ImportStatus importer={importer} />
         {state.machineId && state.connected ? <nav aria-label={t("workspace.home.linksAria")} className="flex flex-col gap-2 border-t border-divider pt-3">
           <p className={SECTION_LABEL}>{t("workspace.home.linksHeading")}</p>
           <div className="flex flex-wrap gap-3">{HUB_SECTIONS.map(({ section, label }) => <button key={section} type="button" className={`text-xs text-muted-foreground underline ${FOCUS_RING}`} onClick={() => openMachineSettings({ machineId: state.machineId!, machineName: state.machine?.name ?? t("workspace.home.thisMachine"), section })}>{t(label)}</button>)}</div>

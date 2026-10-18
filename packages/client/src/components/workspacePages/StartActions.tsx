@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
-import { useController, useSessionState } from "../../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useAddProjectTarget } from "../project/addProjectTarget.js";
 import { openNewProject } from "./route.js";
 import { importLocalFolders, type ImportLocalResult } from "../localFolders.js";
@@ -10,7 +10,6 @@ import { buildChatListModel, type DiscoveredFolder } from "../session-list.js";
 import { useAutomatedFilter } from "../use-automated-filter.js";
 import { Button } from "../ui/button.js";
 import { cn } from "../../lib/utils.js";
-import { useMachineMayBeShared } from "../use-remote-features.js";
 
 /**
  * The two project actions a start page offers when nothing is open (#944): **Create project**, in
@@ -93,7 +92,9 @@ export interface LocalImport {
  * "added" line and every failure with it at the moment they were worth reading.
  */
 export function useLocalImport(): LocalImport {
+  const t = useT();
   const controller = useController();
+  const store = useStoreApi();
   const folders = useDiscoveredLocalFolders();
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const org = useSessionState((s) => s.org);
@@ -107,8 +108,17 @@ export function useLocalImport(): LocalImport {
     running.current = true;
     setBusy(true);
     setResult(undefined);
+    // The workspace this import is for: a switch away from it, mid-import, ends it (`importLocalFolders`).
+    const startedIn = store.getState().active.contextId;
+    const stillLocal = (): boolean => {
+      const s = store.getState();
+      return s.active.contextId === startedIn && s.contexts.get(startedIn)?.kind === "local";
+    };
     try {
-      setResult(await importLocalFolders(selected, { projects, org }, controller));
+      setResult(await importLocalFolders(selected, { projects, org }, controller, {
+        stillLocal,
+        stoppedMessage: t("workspace.home.importStopped"),
+      }));
     } finally {
       running.current = false;
       setBusy(false);
@@ -118,77 +128,15 @@ export function useLocalImport(): LocalImport {
 }
 
 /**
- * **Import all local sessions**, with what it does said beside it and the count of what it would add.
- *
- * Local only by construction: the folder list is empty in any other context, and the pages that
- * render this are the local ones. The explanation includes the sharing consequence, because
- * registering a folder is what lets its conversations be published (`cadred::mirror::publish_scope`),
- * and that is the one effect of the button a reader could not guess from its label.
- */
-/**
  * The import's announcement: "Importing…" while the disabled button cannot say it, then the result.
  *
  * Always mounted, and mounted **where it survives the import**: a live region that arrives already
- * holding its words is usually not read. On the local home page the import's own section is swapped
- * (checklist to hub) by the very project the import creates, so the page renders this once, outside
- * both, and tells {@link ImportLocalSessions} not to render its own.
+ * holding its words is usually not read. The quick setup and the Import projects page each render this
+ * once, beside the import, rather than inside a section the import's own result may redraw.
  */
 export function ImportStatus({ importer, className }: { importer: LocalImport; className?: string }) {
   const t = useT();
   const { busy, result } = importer;
   const done = result !== undefined && result.added.length > 0 ? t("workspace.home.importDone", { count: result.added.length }) : "";
   return <p role="status" className={cn("sr-only", className)}>{busy ? t("workspace.home.importing") : done}</p>;
-}
-
-export function ImportLocalSessions({ importer, variant = "outline", announce = true }: { importer: LocalImport; variant?: "default" | "outline"; announce?: boolean }) {
-  const t = useT();
-  const { folders, busy, result, run } = importer;
-  const shared = useMachineMayBeShared();
-  const done = result !== undefined && result.added.length > 0 ? t("workspace.home.importDone", { count: result.added.length }) : "";
-  return (
-    <section data-testid="start-import-local" className="flex flex-col items-start gap-2">
-      <h3 className="text-sm font-medium">{t("workspace.home.importTitle")}</h3>
-      <p className="max-w-prose text-xs text-muted-foreground">{t("workspace.home.importLead")}{shared ? ` ${t("workspace.home.importShared")}` : ""}</p>
-      {folders.length === 0 && !busy ? (
-        <p className="text-xs text-muted-foreground">{t("workspace.home.importNone")}</p>
-      ) : (
-        <Button
-          variant={variant}
-          size="sm"
-          // The visible words are the name ("Import 3 folders", "Importing…"); the longer account of
-          // what the button does is its description, not a replacement for what it says.
-          title={t("workspace.home.importAria")}
-          aria-busy={busy}
-          disabled={busy}
-          data-testid="start-import-local-button"
-          onClick={() => void run()}
-        >
-          {busy ? t("workspace.home.importing") : t("workspace.home.importCta", { count: folders.length })}
-        </Button>
-      )}
-      {/*
-        One region, always mounted: a live region that arrives already holding its words is usually
-        not read. While importing it says so to a screen reader alone (the disabled button cannot
-        announce its own "Importing…"); afterwards it shows how many folders were added. With
-        `announce={false}` the page owns the announcement ({@link ImportStatus}) and this is only the
-        visible result.
-      */}
-      {announce ? (
-        <p role="status" className={cn("text-xs text-muted-foreground", (busy || done === "") && "sr-only")}>
-          {busy ? t("workspace.home.importing") : done}
-        </p>
-      ) : done !== "" && !busy ? (
-        <p className="text-xs text-muted-foreground">{done}</p>
-      ) : null}
-      {result !== undefined && result.failed.length > 0 ? (
-        <ul role="alert" className="flex flex-col gap-0.5 text-xs text-destructive">
-          {result.failed.map((failure) => (
-            <li key={failure.path} className="break-all">
-              {t("workspace.home.importFailed", { path: failure.path, message: failure.message })}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </section>
-  );
 }

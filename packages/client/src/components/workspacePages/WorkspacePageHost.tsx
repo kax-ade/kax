@@ -57,6 +57,7 @@ import { LocalHomePage } from "./LocalHomePage.js";
 import { WorkspaceHomePage } from "./WorkspaceHomePage.js";
 import { MachineSettingsPage } from "./MachineSettingsPage.js";
 import { ArchivedPage } from "./ArchivedPage.js";
+import { ImportProjectsPage } from "./ImportProjectsPage.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
@@ -208,8 +209,10 @@ export function WorkspacePageHost({
   useEffect(() => {
     const previous = lastPage.current;
     lastPage.current = page;
-    if (previous === page || (previous !== "newProject" && previous !== "project")) return;
-    if (page === "newProject" || page === "project") return;
+    // Import projects too: it is opened from home's own button, and closing it should land back there.
+    const panels: readonly (string | undefined)[] = ["newProject", "project", "importProjects"];
+    if (previous === page || !panels.includes(previous)) return;
+    if (panels.includes(page)) return;
     const { element: held, inPage } = takeProjectPanelOpener();
     const active = document.activeElement;
     const nowhere = active === null || active === document.body;
@@ -303,6 +306,7 @@ export function WorkspacePageHost({
           <WorkspaceSettingsPage section={route.section} nonce={route.nonce} fetchImpl={fetchImpl} />
         ) : null}
         {route.page === "archived" ? <ArchivedPage /> : null}
+        {route.page === "importProjects" ? <ImportProjectsPage /> : null}
         {/*
           Keyed on the machine and *only* the machine. Opening a second machine's settings must not
           inherit the first's rail position, so the id remounts. The section and the vendor must not,
@@ -336,6 +340,7 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
   if (route.page === "machine") return t("machine.settings.pageTitle", { machine: route.machineName });
   if (route.page === "project") return t("project.panel.editTitle", { name: route.projectName });
   if (route.page === "newProject") return t("project.panel.newTitle");
+  if (route.page === "importProjects") return t("workspace.page.importProjectsTitle");
   return t(TITLES[route.page]);
 }
 

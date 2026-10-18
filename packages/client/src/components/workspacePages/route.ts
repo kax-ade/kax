@@ -41,7 +41,7 @@ import type { MachineSettingsSection } from "../machine/sections.js";
 import type { AddProjectTarget } from "../project/addProjectTarget.js";
 
 export type WorkspacePageId =
-  | "search" | "plugins" | "settings" | "machine" | "home" | "archived" | "newProject" | "project";
+  | "search" | "plugins" | "settings" | "machine" | "home" | "archived" | "newProject" | "project" | "importProjects";
 
 /**
  * The pages that are opened by name alone, which is every page the workspace nav lists.
@@ -51,7 +51,7 @@ export type WorkspacePageId =
  * `AppShell` rather than by a row, so a nav entry for it would be a button that means "stop looking
  * at what you are looking at". See {@link openLocalHome}.
  */
-export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine" | "home" | "newProject" | "project">;
+export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine" | "home" | "newProject" | "project" | "importProjects">;
 
 /**
  * A section of the workspace settings page, picked from the rail down its left side.
@@ -159,6 +159,13 @@ export type WorkspaceRoute =
     the switcher's answer and show one box's archive under another's name.
   */
   | (RouteCommon & { readonly page: "archived" })
+  /*
+    **Import projects**: the local folders sessions ran in, offered as projects -- the quick setup's
+    import step, given a page of its own so it can be reached after setup. Opened from the local home
+    page's Projects section; no nav row, because it is an action on this machine's folders rather
+    than a place in the workspace.
+  */
+  | (RouteCommon & { readonly page: "importProjects" })
   | (RouteCommon & {
       readonly page: "settings";
       /**
@@ -287,7 +294,7 @@ function rememberOpener(): void {
   const active = document.activeElement;
   if (active instanceof HTMLElement && active.closest("[data-cadre-workspace-page]") !== null) {
     // A press inside a project panel (its rail) keeps the opener the panel already had.
-    if (route?.page === "newProject" || route?.page === "project") return;
+    if (route?.page === "newProject" || route?.page === "project" || route?.page === "importProjects") return;
     // Its accessible name: the label when it has one, else its text -- what a reader would call it.
     const label = active.getAttribute("aria-label") ?? (active.textContent?.trim() || null);
     opener = undefined;
@@ -372,6 +379,14 @@ export function closeWorkspacePage(): void {
  * So a home route that is already open is left exactly as it is, and the function answers whether it
  * did anything only in the sense that the store is unchanged.
  */
+/** Open the import-projects page. See the `importProjects` arm of {@link WorkspaceRoute}. */
+export function openImportProjects(): void {
+  rememberOpener();
+  nonce += 1;
+  route = { page: "importProjects", nonce };
+  emit();
+}
+
 export function openLocalHome(): void {
   if (route?.page === "home") return;
   nonce += 1;
