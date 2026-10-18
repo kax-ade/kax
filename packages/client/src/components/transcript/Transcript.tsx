@@ -215,6 +215,12 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
  *
  * **Per viewport**, so scrolling one open transcript cannot excuse a clamp in another. Listeners are
  * document-level and registered once, filtered to the transcript each event is aimed at.
+ *
+ * **What it cannot hear**, accepted knowingly: a browser's own find-in-page (the browser client's
+ * Cmd+F; the desktop webview has none) and a screen reader's virtual cursor can scroll the page
+ * without any DOM event. While a transcript is following its end, such a scroll is put back. A reader
+ * who first scrolls the transcript themselves, or is not at the end, is unaffected.
+ * `docs/known-limitations.md` says so.
  */
 const readerInputAt = new WeakMap<Element, number>();
 const heldViewports = new Set<Element>();
@@ -259,6 +265,11 @@ function listenForReaderInput(): void {
   };
   window.addEventListener("pointerup", release, options);
   window.addEventListener("pointercancel", release, options);
+  // A release this window never hears - the press dragged out of it and let go elsewhere - would
+  // otherwise leave the transcript "held" for good, excusing every later clamp. Losing the window
+  // is as good as letting go.
+  window.addEventListener("blur", release);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") release(); });
   window.addEventListener("keydown", (event) => {
     if (!SCROLL_KEYS.has(event.key)) return;
     const target = event.target as Element | null;
@@ -269,6 +280,8 @@ function listenForReaderInput(): void {
 
 /** Whether the reader is, or just was, acting on `viewport`. See {@link READER_INPUT_MS}. */
 export function readerIsScrolling(viewport: Element, now = performance.now()): boolean {
+  // A held transcript that has left the document is not held by anyone, and is not kept alive here.
+  for (const held of heldViewports) if (!held.isConnected) heldViewports.delete(held);
   return heldViewports.has(viewport) || now - (readerInputAt.get(viewport) ?? Number.NEGATIVE_INFINITY) <= READER_INPUT_MS;
 }
 

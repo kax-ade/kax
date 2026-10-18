@@ -97,3 +97,21 @@ describe("readerIsScrolling", () => {
     expect(readerIsScrolling(viewportA)).toBe(true);
   });
 });
+
+describe("a press that is never released here", () => {
+  /** Dragged out of the window and let go elsewhere: losing the window is letting go. */
+  it("stops holding when the window loses focus", () => {
+    const { viewportA } = twoPanes();
+    fireEvent.pointerDown(viewportA);
+    expect(readerIsScrolling(viewportA, performance.now() + 60_000)).toBe(true);
+    fireEvent.blur(window);
+    expect(readerIsScrolling(viewportA, performance.now() + 60_000)).toBe(false);
+  });
+
+  it("does not hold a transcript that has left the page", () => {
+    const { viewportA } = twoPanes();
+    fireEvent.pointerDown(viewportA);
+    viewportA.remove();
+    expect(readerIsScrolling(viewportA, performance.now() + 60_000)).toBe(false);
+  });
+});
