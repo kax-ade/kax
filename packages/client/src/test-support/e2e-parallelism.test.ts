@@ -2,6 +2,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import config from "../../playwright.config.js";
+
 import { describe, expect, it } from "vitest";
 
 /**
@@ -99,38 +101,107 @@ function countMatches(source: string, pattern: RegExp): number {
   return source.match(new RegExp(pattern.source, pattern.flags))?.length ?? 0;
 }
 
+/** The spec file a `testMatch`/`testIgnore` pattern names, from its trailing `name\.spec\.ts$`. */
+function specNamedBy(pattern: unknown): string {
+  const text = String(pattern ?? "");
+  // The one trailing `${name}.spec.ts$` each pattern ends with, in either escaping.
+  const found = /([\w-]+)\\.spec\\.ts\$/.exec(text);
+  expect(found, `a test pattern this test cannot read: ${text}`).toBeTruthy();
+  return `${found![1]}.spec.ts`;
+}
+
 /**
- * The specs the **main** config actually runs. The other three have their own configs at
- * `workers: 1`, where this rule is vacuous, and they are read out of `testIgnore` rather than
- * duplicated so the two lists cannot drift apart.
+ * The specs the `chromium` project sweeps: every `e2e/` file it is not told to ignore. The three with
+ * configs of their own (`workers: 1`, where this rule is vacuous) and the `timing` project's spec are
+ * read out of that `testIgnore` rather than duplicated, so the lists cannot drift apart.
  *
- * Scoped to the `testIgnore` array rather than matched across the whole config, so a spec name in a
- * comment elsewhere in the file cannot quietly exempt a live spec from this rule. The entry count is
- * cross-checked for the same reason: recognising two entries of three would otherwise look exactly
- * like recognising all of them.
+ * Read from the imported config, so a spec name in a comment cannot exempt a live spec. The entry
+ * count is cross-checked against the project's own source for the same reason: recognising two
+ * entries of three would otherwise look exactly like recognising all of them.
  */
 function mainSuiteSpecs(): string[] {
-  const config = readFileSync(path.join(CLIENT_ROOT, "playwright.config.ts"), "utf8");
-  // Up to a `]` that starts its own line: the entries are regex literals containing `]` themselves,
-  // so a non-greedy match to the first `]` would stop inside the first one.
-  const block = /testIgnore:\s*\[([\s\S]*?)\n\s*\]/.exec(config)?.[1];
-  expect(block, "playwright.config.ts should have a readable testIgnore array").toBeTruthy();
-  // `spec\.ts$` as it is *written* in the config: these are regex literals, so the dots are escaped
-  // in the source text and a search for a plain `.spec.ts` finds nothing at all.
-  const declared = countMatches(block!, /spec\\\.ts\$/g);
-  const ignored = new Set(
-    [...block!.matchAll(/\[\\\\\/\]([\w-]+)\\\.spec\\\.ts\$/g)].map((match) => `${match[1]}.spec.ts`),
-  );
-  expect(ignored.size, `every testIgnore entry should be recognised, not ${ignored.size} of ${declared}`).toBe(
+  const chromium = config.projects?.find((project) => project.name === "chromium");
+  expect(chromium, "playwright.config.ts should have a `chromium` project").toBeTruthy();
+  // The sweep is "every file in e2e/ minus testIgnore". A `testMatch` here would narrow it in a way
+  // this helper does not model, so the shape is enforced rather than half-read.
+  expect(chromium!.testMatch, "the chromium project sweeps e2e/; give it no testMatch").toBeUndefined();
+  const patterns = [chromium!.testIgnore].flat().filter((pattern) => pattern !== undefined);
+  // The file selection is spread over `testMatch` in one project and `testIgnore` here, so both are
+  // asserted to be exact counts: recognising two of three would otherwise look like all of them.
+  // Counted inside this project's own entry, because another project's `testMatch` is one of the same
+  // shapes and would otherwise inflate the count.
+  const projects = /projects:\s*\[([\s\S]*?)\n {2}\],/.exec(
+    readFileSync(path.join(CLIENT_ROOT, "playwright.config.ts"), "utf8"),
+  )?.[1];
+  expect(projects, "playwright.config.ts should have a readable projects array").toBeTruthy();
+  const chromiumBlock = projects!.split(/\n\s*\{\s*\n\s*name: /).find((block) => block.startsWith('"chromium"'));
+  expect(chromiumBlock, "the chromium project should be its own entry").toBeTruthy();
+  const declared = countMatches(chromiumBlock!, /spec\\\.ts\$\//g);
+  expect(patterns.length, `every testIgnore entry should be read, not ${patterns.length} of ${declared}`).toBe(
     declared,
   );
+  const ignored = new Set(patterns.map(specNamedBy));
   return readdirSync(E2E_DIR)
     .filter((name) => name.endsWith(".spec.ts"))
     .filter((name) => !ignored.has(name));
 }
 
+/**
+ * The specs `playwright.config.ts` runs in a project of their own, after the rest.
+ *
+ * One today: `timing`, which holds the roster spec whose wall-clock budget cannot be measured beside
+ * other workers (see that project's comment). It is in the suite - so the rule above still applies to
+ * it - but it is not swept by the `chromium` project, so it has to be counted here.
+ *
+ * Read from the imported config rather than its text: the project pattern, the sweep's own ignore list
+ * and the file selection are three shapes, and a source scan has to re-derive each. Checked both ways:
+ * the file a project names must exist, and the sweep must genuinely not have picked it up, so a project
+ * over a swept file is not counted twice and a project over a typo does not drop a spec.
+ */
+function ownProjectSpecs(): string[] {
+  const swept = new Set(mainSuiteSpecs());
+  const own: string[] = [];
+  for (const project of config.projects ?? []) {
+    if (project.name === "chromium") continue;
+    // An own project is "exactly the file its testMatch names". A `testIgnore` could quietly take
+    // that file back out, and this helper would still count it as running - so it is refused.
+    expect(project.testIgnore, `project "${project.name}" selects by testMatch alone; give it no testIgnore`).toBeUndefined();
+    const names = [project.testMatch].flat().filter((pattern) => pattern !== undefined).map(specNamedBy);
+    expect(names.length, `project "${project.name}" should name exactly one spec`).toBe(1);
+    for (const name of names) {
+      expect(readdirSync(E2E_DIR), `project "${project.name}" names ${name}, which is not in e2e/`).toContain(
+        name,
+      );
+      expect(swept.has(name), `${name} is swept by the chromium project already, so a project of its own is not what runs it`).toBe(
+        false,
+      );
+      own.push(name);
+    }
+  }
+  return own;
+}
+
+/** What a full `pnpm test:e2e` runs: the swept specs, plus every project's own. */
+function allSuiteSpecs(): string[] {
+  return [...new Set([...mainSuiteSpecs(), ...ownProjectSpecs()])];
+}
+
 describe("e2e parallelism hygiene", () => {
-  const specs = mainSuiteSpecs();
+  const specs = allSuiteSpecs();
+
+  it("runs every spec in e2e/, in some project", () => {
+    // The hole a project exclude opens: a spec taken out of the sweep and given to no project runs
+    // nowhere, and every rule below still passes because it was never counted. The top-level
+    // `testIgnore` is the only legitimate exclusion, and it is the three files on their own configs.
+    const excluded = new Set(
+      [config.testIgnore].flat().filter((pattern) => pattern !== undefined).map(specNamedBy),
+    );
+    const run = new Set(allSuiteSpecs());
+    const missing = readdirSync(E2E_DIR)
+      .filter((name) => name.endsWith(".spec.ts"))
+      .filter((name) => !excluded.has(name) && !run.has(name));
+    expect(missing, "no project runs these specs").toEqual([]);
+  });
 
   it("finds the suite it is meant to be guarding", () => {
     // A glob that matched nothing would make every assertion below vacuously true.
