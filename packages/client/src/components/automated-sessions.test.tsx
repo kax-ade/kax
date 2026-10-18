@@ -165,4 +165,40 @@ describe("the Settings switch", () => {
       expect(createSessionStore({ settings }).getState().showAutomatedSessions).toBe(false);
     }
   });
+
+  /**
+   * Only sessions in folders the list shows count: one in an unclaimed folder nobody imported is not
+   * a row either setting would draw, so counting it offers to reveal nothing. Its subagents neither.
+   */
+  it("does not count automated sessions in a folder the list does not show", async () => {
+    const store = seeded();
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [
+        session("s-loose", "Agent run in a stray folder", { spawnSource: "claude-sdk", automated: true, projectId: undefined, cwd: "C:/scratch/loose" }),
+        session("s-loose-child", "Its subagent", { spawnSource: "claude-sdk", automated: true, projectId: undefined, cwd: "C:/scratch/loose", parentSessionId: "s-loose" }),
+      ],
+    });
+    renderWith(store, <ChatList onOpenSession={vi.fn()} />);
+    expect(screen.getByTestId("automated-sessions-toggle").textContent).toBe("1 from scripts and agents hidden");
+    await userEvent.setup().click(screen.getByTestId("automated-sessions-toggle"));
+    expect(screen.queryByText("Agent run in a stray folder")).toBeNull();
+    expect(screen.getByTestId("automated-sessions-toggle").textContent).toBe("Hide 1 from scripts and agents");
+    // Once the folder is listed, its run is a row like any other, and counts.
+    act(() => store.getState().setAutoRegisterFolders(true));
+    act(() => store.getState().keepLocalFolders(["cwd:c:/scratch/loose"]));
+    expect(screen.getByText("Agent run in a stray folder")).toBeDefined();
+    expect(screen.getByTestId("automated-sessions-toggle").textContent).toBe("Hide 2 from scripts and agents");
+  });
+
+  /** An older client spawned with `machineId: "local"`; the list files those under this machine, so the count does. */
+  it("counts a run stamped with the legacy local machine id", () => {
+    const store = seeded();
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("s-legacy", "Legacy agent run", { spawnSource: "claude-sdk", automated: true, machineId: "local" })],
+    });
+    renderWith(store, <ChatList onOpenSession={vi.fn()} />);
+    expect(screen.getByTestId("automated-sessions-toggle").textContent).toBe("2 from scripts and agents hidden");
+  });
 });

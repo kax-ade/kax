@@ -301,6 +301,16 @@ export interface ChatListModel {
    */
   hiddenAutomated: number;
   /**
+   * Sessions in a folder this context does not list -- an unclaimed folder no import or kept list
+   * brought in (`ChatListInput.inferredFolders`), or another workspace's project -- with every
+   * subagent under them, whether or not the automated filter hid them too.
+   *
+   * What a count *about* the list must leave out: the foot's "N from scripts and agents hidden"
+   * offers to reveal rows, and revealing one of these reveals nothing, because its folder is not
+   * listed whatever the filter says.
+   */
+  unlistedSessions: ReadonlySet<string>;
+  /**
    * The active entry's sessions, by host - and the hosts it could be started on, which is not the
    * same set. A machine is listed when it holds sessions in this project, when it holds a path the
    * project could be started in, or when the project is a relay one and the machine is in the
@@ -924,7 +934,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     inferredFolders = "all", automated, localProjectNames,
   } = input;
   /** Whether an inferred entry is one this context lists. See {@link ChatListInput.inferredFolders}. */
-  const listsInferred = (entry: ProjectEntry): boolean =>
+  const listsInferred = (entry: Pick<ProjectEntry, "key">): boolean =>
     contextKind !== "relay" && (inferredFolders === "all" || inferredFolders.has(entry.key));
   // A subagent is listed under the chat that started it (`SubagentStrip`, the previewer's empty
   // page), not beside it - see `topLevelSessions` for the one case that still lists a child here.
@@ -1135,6 +1145,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    * two different pairs could collide into one heading.
    */
   const buckets = new Map<string, SessionBucket>();
+  /** See {@link ChatListModel.unlistedSessions}. Filled by the pass below, then by `unlistedHidden`. */
+  const unlisted = new Set<string>();
   /** Every machine, project-independent. See {@link ChatListModel.rosterHosts}. */
   const rosterHosts: HostGroup[] = [];
 
@@ -1148,7 +1160,10 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
 
       if (orgMatch !== undefined) {
         // Another workspace's project: not offered, and not re-offered as a directory either.
-        if (orgMatch === null) continue;
+        if (orgMatch === null) {
+          for (const s of project.sessions) unlisted.add(s.sessionId);
+          continue;
+        }
         entry = orgMatch;
       } else if (project.projectId !== null) {
         entry = registered.get(project.projectId) ?? filed.get(project.projectId);
@@ -1216,6 +1231,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         nothing else to catch it. That is the scoping leaking rather than an ordering nicety.
       */
       const listable = entry.kind !== "inferred" || listsInferred(entry);
+      if (!listable) for (const s of project.sessions) unlisted.add(s.sessionId);
       if (entry.key === activeKey && listable) matched.push(...project.sessions);
       /*
         The same triple, kept for every entry rather than only the active one.
@@ -1407,7 +1423,48 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   // `buckets` joins that list for the same reason and with a stronger guarantee: it is computed for
   // every entry, so `activeKey` cannot influence it at all. Taking the re-run's would be a wasted
   // recomputation of an identical value.
+  /**
+   * {@link ChatListModel.unlistedSessions}. With nothing hidden, the pass above saw every session and
+   * its record is the answer. Otherwise the sessions are filed again **all together** -- as the pass
+   * files them once the filter shows everything, which is the list the count is about -- because a
+   * group's members decide how it resolves (a project id the org tree does not know falls back to the
+   * group's first folder), so filing the hidden ones apart could put a session somewhere revealing it
+   * would not. The resolution is the pass's own, in its order. Then every subagent follows its parent.
+   */
+  const unlistedHidden = (fromPass: Set<string>): ReadonlySet<string> => {
+    let found = fromPass;
+    if (listed.length !== input.sessions.length) {
+      found = new Set<string>();
+      for (const group of groupSessionsByMachine(machines, topLevelSessions(input.sessions), projects, worktrees, localRules)) {
+        for (const project of group.projects) {
+          const orgMatch = index
+            ? orgMatchForGroup(index, project, group.machine.machineId, daemonPaths.get(`${group.machine.machineId}:${project.projectId}`))
+            : undefined;
+          const listedHere = orgMatch !== undefined
+            ? orgMatch !== null
+            : project.projectId !== null
+              || project.key === NO_DIRECTORY_KEY
+              || byPath.has(project.key.slice(NO_DIRECTORY_KEY.length))
+              || listsInferred(project);
+          if (!listedHere) for (const s of project.sessions) found.add(s.sessionId);
+        }
+      }
+    }
+    if (found.size === 0) return found;
+    const byId = new Map(input.sessions.map((s) => [s.sessionId, s]));
+    for (const session of input.sessions) {
+      const seen = new Set<string>();
+      let parent = session.parentSessionId;
+      while (parent !== undefined && !seen.has(parent)) {
+        if (found.has(parent)) { found.add(session.sessionId); break; }
+        seen.add(parent);
+        parent = byId.get(parent)?.parentSessionId;
+      }
+    }
+    return found;
+  };
   const collected = [...buckets.values()];
+  const unlistedSessions = unlistedHidden(unlisted);
   if (active && active.key !== activeKey) {
     return {
       entries,
@@ -1417,7 +1474,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
       buckets: collected,
       rosterHosts,
       hiddenAutomated,
+      unlistedSessions,
     };
   }
-  return { entries, active, discovered: found, hosts, buckets: collected, rosterHosts, hiddenAutomated };
+  return { entries, active, discovered: found, hosts, buckets: collected, rosterHosts, hiddenAutomated, unlistedSessions };
 }
