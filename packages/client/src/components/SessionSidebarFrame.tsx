@@ -43,9 +43,32 @@ export function SessionSidebarFrame({ children }: { children: ReactNode }) {
   const hidden = useSessionState((s) => s.sessionSidebarHidden);
   const setStoredWidth = useSessionState((s) => s.setSessionSidebarWidth);
   const [dragWidth, setDragWidth] = useState<number>();
-  const drag = useRef<{ startX: number; startWidth: number; lastWidth: number; restoreCursor: string }>(undefined);
+  const drag = useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    lastWidth: number;
+    restoreCursor: string;
+  }>(undefined);
   const frame = useRef<HTMLDivElement>(null);
   const width = dragWidth ?? storedWidth;
+  /*
+    The width actually on screen, which a small window holds under `width` through the frame's
+    max-width. It is what the separator announces: a screen reader told 560 while 368 is drawn has
+    been told something false. Measured rather than computed, because the cap depends on the row's
+    width, which only layout knows.
+  */
+  const [drawn, setDrawn] = useState<number>();
+  useEffect(() => {
+    const element = frame.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      // Zero while hidden: keep the last real width rather than announce a collapsed column.
+      if (element.offsetWidth > 0) setDrawn(element.offsetWidth);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   // Unmounted mid-drag: the release never arrives here, so the body would keep the drag's cursor.
   useEffect(() => () => {
@@ -73,14 +96,22 @@ export function SessionSidebarFrame({ children }: { children: ReactNode }) {
     // From the width on screen, not the stored one, or a window holding the column under it would
     // leave a stretch of drag that moved nothing.
     const start = drawnWidth();
-    drag.current = { startX: e.clientX, startWidth: start, lastWidth: start, restoreCursor: document.body.style.cursor };
+    drag.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startWidth: start,
+      lastWidth: start,
+      restoreCursor: document.body.style.cursor,
+    };
     document.body.style.cursor = "col-resize";
     setDragWidth(start);
   }
 
   function onPointerMove(e: PointerEvent<HTMLDivElement>) {
     const current = drag.current;
-    if (!current) return;
+    // Only the pointer that started the drag moves it. A second finger or pen on the edge sends its
+    // own move, up and cancel events here as well, and the first drag must not answer to them.
+    if (!current || e.pointerId !== current.pointerId) return;
     current.lastWidth = clampSessionSidebarWidth(current.startWidth + e.clientX - current.startX);
     setDragWidth(current.lastWidth);
   }
@@ -89,9 +120,9 @@ export function SessionSidebarFrame({ children }: { children: ReactNode }) {
    * Release, cancel and a lost capture all land here; only the first of them does anything. Stores
    * the width last drawn rather than reading the event, whose coordinates a cancel does not promise.
    */
-  function endDrag() {
+  function endDrag(e: PointerEvent<HTMLDivElement>) {
     const current = drag.current;
-    if (!current) return;
+    if (!current || e.pointerId !== current.pointerId) return;
     drag.current = undefined;
     document.body.style.cursor = current.restoreCursor;
     setDragWidth(undefined);
@@ -135,7 +166,7 @@ export function SessionSidebarFrame({ children }: { children: ReactNode }) {
         aria-label={t("project.sessionSidebar.resizeAria")}
         aria-valuemin={SESSION_SIDEBAR_MIN_WIDTH}
         aria-valuemax={SESSION_SIDEBAR_MAX_WIDTH}
-        aria-valuenow={width}
+        aria-valuenow={drawn !== undefined ? Math.min(drawn, width) : width}
         title={t("project.sessionSidebar.resizeTitle")}
         tabIndex={0}
         data-session-sidebar-resize

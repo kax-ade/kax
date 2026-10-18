@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Monitor, PanelLeftClose, PanelLeftOpen, Plus, Settings } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
-import { useController, useSessionState } from "../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../react/context.js";
+import { toggleSessionSidebar } from "./sessionSidebarToggle.js";
 import { cn } from "../lib/utils.js";
 import { initials } from "../lib/initials.js";
 import { useT } from "../i18n/index.js";
@@ -23,7 +24,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   const contexts = useSessionState((s) => s.contexts);
   const active = useSessionState((s) => s.active);
   const sidebarHidden = useSessionState((s) => s.sessionSidebarHidden);
-  const setSidebarHidden = useSessionState((s) => s.setSessionSidebarHidden);
+  const store = useStoreApi();
   const [addOpen, setAddOpen] = useState(false);
   /*
     Off (Settings › Experiments, the desktop default) leaves the rail as Local and Settings: no
@@ -166,7 +167,9 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           title={t(sidebarHidden ? "project.workspaceRail.showSidebarTitle" : "project.workspaceRail.hideSidebarTitle")}
           data-session-sidebar-toggle
           className={`mb-1 flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
-          onClick={() => setSidebarHidden(!sidebarHidden)}
+          // Through the chord's own path: on macOS WebKit a click does not focus this button, so
+          // focus inside the column would otherwise fall to the body when it is hidden.
+          onClick={() => toggleSessionSidebar(store)}
         >
           {sidebarHidden ? <PanelLeftOpen className="h-4 w-4" aria-hidden /> : <PanelLeftClose className="h-4 w-4" aria-hidden />}
         </button>

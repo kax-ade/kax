@@ -82,3 +82,28 @@ test("the rail's button hides and shows the column", async ({ page }) => {
   await expect(page.locator(FRAME)).toBeVisible();
   await expect.poll(() => width(page, SIDEBAR_PART)).toBe(sidebarBefore);
 });
+
+/*
+  What the separator announces is the width a person can see. A window too narrow for the stored
+  width caps the column through its max-width, and a screen reader that hears "560" over a 368px
+  column has been told something false. Only a real layout can show the cap, so this is not a jsdom
+  test - and the window is resized mid-test, because the announcement has to follow the cap as well.
+*/
+test("in a narrow window the edge announces the width drawn, not the width stored", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await gotoScenario(page, "workbench-shell");
+  const edge = page.locator("[data-session-sidebar-resize]");
+  await edge.focus();
+  await page.keyboard.press("End");
+
+  const announced = async () => Number(await edge.getAttribute("aria-valuenow"));
+  await expect.poll(() => width(page, FRAME)).toBeLessThan(560);
+  const capped = await width(page, FRAME);
+  await expect.poll(announced).toBe(capped);
+
+  // A narrower window tightens the cap, and the announcement follows it rather than the old one.
+  await page.setViewportSize({ width: 820, height: 800 });
+  await expect.poll(() => width(page, FRAME)).toBeLessThan(capped);
+  const narrower = await width(page, FRAME);
+  await expect.poll(announced).toBe(narrower);
+});

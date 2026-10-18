@@ -6,6 +6,7 @@ import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { SessionSidebarFrame } from "./SessionSidebarFrame.js";
+import { toggleSessionSidebar as toggleSessionSidebarIn } from "./sessionSidebarToggle.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
 import { pageUnderneathOf, WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
@@ -249,20 +250,8 @@ export function AppShell() {
     const s = store.getState();
     return s.sessionEditorActive === true && s.activeDraftMachineId === undefined && s.activeSessionId !== undefined;
   }, [store]);
-  // Read at the keystroke, so the chord flips whatever the column is now rather than what it was
-  // when this callback was made.
-  const toggleSessionSidebar = useCallback(() => {
-    const s = store.getState();
-    /*
-      Focus inside a column about to be `display: none` would fall to the body, and the next Tab
-      would start again from the top of the window. The rail's toggle is the one control beside it
-      that stays, and the one that brings the column back.
-    */
-    if (!s.sessionSidebarHidden && document.activeElement?.closest("[data-session-sidebar-frame]")) {
-      document.querySelector<HTMLElement>("[data-session-sidebar-toggle]")?.focus();
-    }
-    s.setSessionSidebarHidden(!s.sessionSidebarHidden);
-  }, [store]);
+  // The same path as the rail's button, so the chord and the click keep focus alike.
+  const toggleSessionSidebar = useCallback(() => toggleSessionSidebarIn(store), [store]);
   useKeybindings(keybindings, chatEditorActive, toggleSessionSidebar);
   /*
     Puts the reader back in the chat the newly-entered workspace's project was last left on, once
