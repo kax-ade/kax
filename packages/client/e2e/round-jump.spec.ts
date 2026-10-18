@@ -33,7 +33,9 @@ function dots(page: Page): Locator {
 /** Park the scroll box at the top of what is mounted, and wait for it to hold. */
 async function parkAtTop(page: Page): Promise<void> {
   for (let attempt = 0; attempt < 10; attempt += 1) {
-    await viewport(page).evaluate((el) => { el.scrollTop = 0; });
+    // The reader's wheel before the move: a transcript stops following its end only for the reader's
+    // own input, and a bare `scrollTop` write is what a layout clamp looks like (`readerIsScrolling`).
+    await viewport(page).evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 0; });
     await page.waitForTimeout(120);
     if ((await viewport(page).evaluate((el) => el.scrollTop)) === 0) return;
   }
