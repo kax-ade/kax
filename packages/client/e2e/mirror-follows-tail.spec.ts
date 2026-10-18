@@ -10,7 +10,9 @@
  * scrolling up (`readerScrollInput` in `Transcript.tsx`). Scenario fixtures cannot pose it: their
  * round index never changes, so nothing swaps.
  *
- * The second case is the guard on the fix: a reader who really scrolls up is left where they are.
+ * The other two cases are the guard on the fix: a reader who really scrolls up is left where they
+ * are - including when their first wheel lands while output is still arriving, which is the moment
+ * the transcript is still following and has to tell their scroll from a clamp.
  */
 import type { Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
@@ -122,7 +124,7 @@ test.describe.serial("a live mirrored session", () => {
       const log: string[] = [];
       (window as unknown as { __trace: string[] }).__trace = log;
       let last = ""; const t0 = performance.now();
-      const sample = () => { const now = `${el.scrollTop}/${el.scrollHeight}/${el.clientHeight}`; if (now !== last) { log.push(`${Math.round(performance.now() - t0)} frame ${now}`); last = now; } requestAnimationFrame(sample); };
+      const sample = () => { const now = `${el.scrollTop}/${el.scrollHeight}/${el.clientHeight}`; if (now !== last) { const t = el.textContent ?? ""; log.push(`${Math.round(performance.now() - t0)} frame ${now} chars=${t.length} tool=${t.includes("ls -la")} first=${t.includes("The first paragraph")} after=${t.includes("after the tool call")} kids=${el.querySelectorAll("*").length}`); last = now; } requestAnimationFrame(sample); };
       requestAnimationFrame(sample);
       el.addEventListener("scroll", () => log.push(`${Math.round(performance.now() - t0)} scroll ${el.scrollTop}/${el.scrollHeight}`));
     });
@@ -151,4 +153,20 @@ test.describe.serial("a live mirrored session", () => {
     expect(await fromEnd(), "a reader reading history was pulled to the end").toBeGreaterThan(1_000);
     expect(Math.abs((await viewport.evaluate((el) => el.scrollTop)) - top)).toBeLessThanOrEqual(40);
   });
+
+  test("lets go when the reader scrolls up while output is still arriving", async ({ page }) => {
+    const { transcript, viewport, fromEnd } = await openLiveMirror(page);
+    const box = (await viewport.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    // Output and the reader's first wheel in the same breath: the transcript is still following when
+    // the wheel lands, so only the reader's input tells this scroll from a clamp.
+    transcript.prompt("A prompt the reader scrolls away from");
+    transcript.tool("npm test", "ok");
+    transcript.reply("Output that keeps arriving.");
+    await page.mouse.wheel(0, -900);
+    await expect(viewport).toContainText("Output that keeps arriving", { timeout: 30_000 });
+    await page.waitForTimeout(2_000);
+    expect(await fromEnd(), "the reader's own scroll was undone").toBeGreaterThan(400);
+  });
 });
+
