@@ -55,3 +55,12 @@ it("offers the setup's auto register switch, and turning it here changes the sam
   fireEvent.click(toggle);
   expect(store.getState().autoRegisterFolders).toBe(false);
 });
+
+/** Home links to the import; it does not import. The folders are chosen on the Import projects page. */
+it("links to the Import projects page rather than importing from home", async () => {
+  home(true);
+  const link = await screen.findByTestId("home-import-projects");
+  expect(screen.queryByRole("button", { name: /^Import \d+ folders?$/ })).toBeNull();
+  fireEvent.click(link);
+  expect(getWorkspaceRoute()).toMatchObject({ page: "importProjects" });
+});

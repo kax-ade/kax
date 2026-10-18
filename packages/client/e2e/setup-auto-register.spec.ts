@@ -34,7 +34,8 @@ test.describe.serial("auto register", () => {
     // Long enough for a pass to have run if the switch were ignored.
     await page.waitForTimeout(500);
     await expect(page.getByText("No projects yet. Press + beside Projects above to add one.", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Import 2 folders", exact: true })).toBeVisible();
+    // Nothing was registered, and the folders are still one page away: Import projects.
+    await expect(page.getByTestId("home-import-projects")).toBeVisible();
     await page.screenshot({ path: "screenshots/setup-auto-register-off-workspace.png", animations: "disabled" });
   });
 

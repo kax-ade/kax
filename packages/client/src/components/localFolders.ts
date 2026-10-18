@@ -56,15 +56,25 @@ export interface ImportLocalResult {
  * Sequential rather than parallel, for the reason `ProjectManager` serialises adds (#933): each add
  * may re-file folders, and the order they are announced in is the order the list should settle in.
  * A failure is recorded and the rest carry on, so one unreadable folder does not stop the import.
+ *
+ * **`stillLocal` is asked before every folder**, and a no ends the import: the controller sends each
+ * add through whatever workspace is active *then*, so a switch to a shared workspace mid-import would
+ * otherwise register this machine's folders into it. The folders not reached are reported as failed
+ * with `stoppedMessage`, so the result says what did not happen rather than going quiet.
  */
 export async function importLocalFolders(
   folders: readonly Pick<DiscoveredFolder, "machineId" | "path">[],
   sources: ClaimSources,
   controller: AddFolderController,
+  stop?: { stillLocal: () => boolean; stoppedMessage: string },
 ): Promise<ImportLocalResult> {
   const result: ImportLocalResult = { added: [], already: [], failed: [] };
   const seen = new Set<string>();
-  for (const folder of folders) {
+  for (const [index, folder] of folders.entries()) {
+    if (stop !== undefined && !stop.stillLocal()) {
+      for (const rest of folders.slice(index)) result.failed.push({ path: rest.path, message: stop.stoppedMessage });
+      break;
+    }
     try {
       const outcome = await addFolder(
         { machineId: folder.machineId, path: folder.path },
