@@ -243,6 +243,16 @@ function byProject(
   return [...groups, ...unregistered];
 }
 
+/**
+ * The machine a session is filed under: its own id, except a `local`-stamped session on a roster of
+ * one real machine, which is that machine's. See the note in {@link groupSessionsByMachine}; exported
+ * so a count over one machine's sessions files them as the list does.
+ */
+export function filedMachineId(machines: readonly Pick<MachineInfo, "machineId">[], machineId: string): string {
+  const sole = machines.length === 1 ? machines[0]?.machineId : undefined;
+  return sole !== undefined && sole !== LOCAL_MACHINE_SEED_ID && machineId === LOCAL_MACHINE_SEED_ID ? sole : machineId;
+}
+
 export function groupSessionsByMachine(
   machines: MachineInfo[],
   sessions: SessionSummary[],
@@ -280,15 +290,8 @@ export function groupSessionsByMachine(
     one", and guessing which owned a `local`-stamped session would be exactly the mis-attribution
     this file exists to avoid.
   */
-  const soleMachineId = machines.length === 1 ? machines[0]?.machineId : undefined;
-  const foldSeedInto =
-    soleMachineId !== undefined && soleMachineId !== LOCAL_MACHINE_SEED_ID ? soleMachineId : undefined;
-
   for (const session of sessions) {
-    const filedUnder =
-      foldSeedInto !== undefined && session.machineId === LOCAL_MACHINE_SEED_ID
-        ? foldSeedInto
-        : session.machineId;
+    const filedUnder = filedMachineId(machines, session.machineId);
     const group = knownSessions.get(filedUnder);
     if (group) {
       group.push(session);

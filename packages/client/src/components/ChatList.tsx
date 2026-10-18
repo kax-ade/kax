@@ -36,6 +36,7 @@ import { truncateForTooltip } from "../lib/tooltip.js";
 import { useAutomatedFilter } from "./use-automated-filter.js";
 import { SessionProvenance } from "./SessionProvenance.js";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../store/automated.js";
+import { filedMachineId } from "./machine-overview.js";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -92,7 +93,7 @@ export function ChatList({
   const now = useClock();
   const { machine, groups, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } = useSidebarTree(now);
   // For the first-run advice below, which asks about *projects* rather than about this machine.
-  const { entries } = useChatListModel();
+  const { entries, unlistedSessions } = useChatListModel();
   const view = useMachineSessionView(machine?.machineId ?? "");
   const drafts = useSessionState((s) => s.drafts);
   const setDraft = useSessionState((s) => s.setDraft);
@@ -121,18 +122,24 @@ export function ChatList({
     Sessions scripts and agents started on this machine (#977): how many the list is leaving out, or
     - once shown - how many it is showing, so the foot can offer the other state. Counted here, per
     machine, because the list under it is one machine's; the model's own count spans every machine.
+    Only sessions in folders the list shows (`unlistedSessions`): one in a folder it does not list is
+    not a row either setting would draw, so counting it offers to reveal nothing.
   */
   const automated = useAutomatedFilter();
   const allSessions = useSessionState((s) => s.sessions);
+  const roster = useSessionState((s) => s.machines);
   const showAutomated = useSessionState((s) => s.showAutomatedSessions);
   const setShowAutomated = useSessionState((s) => s.setShowAutomatedSessions);
   const automatedCount = useMemo(() => {
     if (machine === undefined) return 0;
-    const mine = [...allSessions.values()].filter((s) => s.machineId === machine.machineId && s.done !== true);
+    const rosterList = [...roster.values()];
+    const mine = [...allSessions.values()].filter((s) =>
+      // Filed as the list files it, so a `local`-stamped session of this machine counts here.
+      filedMachineId(rosterList, s.machineId) === machine.machineId && s.done !== true && !unlistedSessions.has(s.sessionId));
     if (!showAutomated) return partitionAutomated(mine, automated).hidden;
     const byId = new Map(mine.map((s) => [s.sessionId, s]));
     return mine.filter((s) => isListedRow(s, byId) && isAutomatedSession(s)).length;
-  }, [allSessions, machine, automated, showAutomated]);
+  }, [allSessions, roster, machine, automated, showAutomated, unlistedSessions]);
 
   /*
     The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
