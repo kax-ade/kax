@@ -5,6 +5,7 @@ import { PluginConfirmDialog } from "./PluginConfirmDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
+import { SessionSidebarFrame } from "./SessionSidebarFrame.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
 import { pageUnderneathOf, WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
@@ -248,7 +249,21 @@ export function AppShell() {
     const s = store.getState();
     return s.sessionEditorActive === true && s.activeDraftMachineId === undefined && s.activeSessionId !== undefined;
   }, [store]);
-  useKeybindings(keybindings, chatEditorActive);
+  // Read at the keystroke, so the chord flips whatever the column is now rather than what it was
+  // when this callback was made.
+  const toggleSessionSidebar = useCallback(() => {
+    const s = store.getState();
+    /*
+      Focus inside a column about to be `display: none` would fall to the body, and the next Tab
+      would start again from the top of the window. The rail's toggle is the one control beside it
+      that stays, and the one that brings the column back.
+    */
+    if (!s.sessionSidebarHidden && document.activeElement?.closest("[data-session-sidebar-frame]")) {
+      document.querySelector<HTMLElement>("[data-session-sidebar-toggle]")?.focus();
+    }
+    s.setSessionSidebarHidden(!s.sessionSidebarHidden);
+  }, [store]);
+  useKeybindings(keybindings, chatEditorActive, toggleSessionSidebar);
   /*
     Puts the reader back in the chat the newly-entered workspace's project was last left on, once
     that workspace's roster has landed. Mounted here rather than beside the chat list because it is
@@ -827,23 +842,15 @@ export function AppShell() {
         <div className="flex shrink-0 overflow-hidden rounded-lg">
           <WorkspaceRail onOpenSettings={() => openSettings()} />
         </div>
-        {/* Fixed width, so the sidebar part has a definite box to lay out into. */}
-        {/*
-          No ring, and by now nothing in the app has one. `--border` is held to a 3:1 floor by
-          `theme/contrast.ts`, which in the light palettes makes it #8f8f94: readable as a 1px
-          hairline, far too heavy drawn all the way round a full-height panel, where it read as a
-          black box. Lightening the token would have traded one component's problem for every
-          other component's affordance, so the components stop using it instead and separate the
-          way the reference does, by fill: `bg-card` against the shell's `bg-background`, with the
-          6px gap and the radius doing the rest.
-        */}
-        <div data-session-sidebar className="surface-pop flex w-[308px] shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
+        {/* A definite width - the stored one, or the drag's - so the sidebar part has a box to lay
+            out into. Dragged by its right edge and hidden from the rail; see `SessionSidebarFrame`. */}
+        <SessionSidebarFrame>
           <MachineSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.
 
             These three open pages in the editor area rather than panels in this column: the
-            column is 288px and each of them - a query box with a syntax card, a settings form, a
+            column is 308px by default and each of them - a query box with a syntax card, a settings form, a
             roster with a machine-access line per person - wants a page. Putting them here and the
             page there is also what keeps the chat list visible beside an open page, so Search and
             Members are somewhere you go rather than a mode that covers the app.
@@ -884,7 +891,7 @@ export function AppShell() {
           <div className="min-h-0 flex-1">
             <WorkbenchPart name="sidebar" ariaLabel="sidebar" className="h-full w-full" />
           </div>
-        </div>
+        </SessionSidebarFrame>
         {/* Same, and for the same reason - see the sidebar above. */}
         <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg">
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />

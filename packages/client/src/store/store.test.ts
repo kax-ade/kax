@@ -4,6 +4,7 @@ import { emptyContext, selectActiveServer } from "./context.js";
 import { MAX_DRAFT_TEXT } from "./drafts.js";
 import { createSessionStore, DEFAULT_KEYBINDINGS, RECENT_SEARCH_LIMIT } from "./store.js";
 import { recallSession } from "./selectionMemory.js";
+import { SESSION_SIDEBAR_DEFAULT_WIDTH, SESSION_SIDEBAR_MAX_WIDTH, SESSION_SIDEBAR_MIN_WIDTH } from "./sessionSidebar.js";
 import { LOCAL_MACHINE } from "./controller.js";
 // The consumer of `liveEventAt`, so the store tests can assert the *row* a provenance decision
 // produces rather than only the map behind it.
@@ -1644,6 +1645,34 @@ describe("theme slice", () => {
     createSessionStore().getState().setDockLayout(layout);
     expect(createSessionStore().getState().dockLayout).toEqual(layout);
   });
+
+  it("persists the session column's width and hidden state across store instances", () => {
+    const store = createSessionStore();
+    expect(store.getState().sessionSidebarWidth).toBe(SESSION_SIDEBAR_DEFAULT_WIDTH);
+    expect(store.getState().sessionSidebarHidden).toBe(false);
+    store.getState().setSessionSidebarWidth(400);
+    store.getState().setSessionSidebarHidden(true);
+    const next = createSessionStore().getState();
+    expect(next.sessionSidebarWidth).toBe(400);
+    expect(next.sessionSidebarHidden).toBe(true);
+  });
+
+  it("holds the session column's width inside its bounds, on the way in and on the way out", () => {
+    const store = createSessionStore();
+    store.getState().setSessionSidebarWidth(10);
+    expect(store.getState().sessionSidebarWidth).toBe(SESSION_SIDEBAR_MIN_WIDTH);
+    store.getState().setSessionSidebarWidth(9999);
+    expect(store.getState().sessionSidebarWidth).toBe(SESSION_SIDEBAR_MAX_WIDTH);
+    store.getState().setSessionSidebarWidth(333.6);
+    expect(store.getState().sessionSidebarWidth).toBe(334);
+
+    // A hand-edited document: an out-of-range width, a width that is not a number, a truthy string.
+    localStorage.setItem("cadre.settings", JSON.stringify({ sessionSidebarWidth: 5000, sessionSidebarHidden: "yes" }));
+    expect(createSessionStore().getState().sessionSidebarWidth).toBe(SESSION_SIDEBAR_MAX_WIDTH);
+    expect(createSessionStore().getState().sessionSidebarHidden).toBe(false);
+    localStorage.setItem("cadre.settings", JSON.stringify({ sessionSidebarWidth: "wide" }));
+    expect(createSessionStore().getState().sessionSidebarWidth).toBe(SESSION_SIDEBAR_DEFAULT_WIDTH);
+  });
 });
 
 describe("phase 3a store state", () => {
@@ -1793,8 +1822,9 @@ describe("keybindings slice", () => {
       navForward: "Alt+ArrowRight",
       openSearch: "Ctrl+Shift+F",
       closeSession: DEFAULT_KEYBINDINGS.closeSession,
+      toggleSidebar: DEFAULT_KEYBINDINGS.toggleSidebar,
     });
-    const rebound = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+P", closeSession: "Ctrl+w" };
+    const rebound = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+P", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" };
     store.getState().setKeybindings(rebound);
     expect(createSessionStore().getState().keybindings).toEqual(rebound);
   });
@@ -1817,6 +1847,7 @@ describe("keybindings slice", () => {
       navForward: "Ctrl+0",
       openSearch: "Ctrl+Shift+F",
       closeSession: DEFAULT_KEYBINDINGS.closeSession,
+      toggleSidebar: DEFAULT_KEYBINDINGS.toggleSidebar,
     });
   });
 
