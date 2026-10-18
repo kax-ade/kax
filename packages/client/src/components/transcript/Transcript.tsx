@@ -185,6 +185,107 @@ const WINDOW_SLACK = 40;
 const AT_BOTTOM_PX = 32;
 
 /**
+ * How long after the reader's last input on a transcript a scroll away from its end is still
+ * theirs. See {@link readerIsScrolling}. A held pointer counts for as long as it is held.
+ */
+const READER_INPUT_MS = 800;
+
+/** Keys that scroll a focused scroll box. Typing in a text field is not a reason to stop following. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Tab"]);
+
+/**
+ * **Only the reader stops a transcript following its end.**
+ *
+ * A `scroll` event cannot say who moved the viewport, and two very different things move it away
+ * from the end: the reader, and **the browser clamping** `scrollTop` when the content gets shorter
+ * for a moment. The clamp's event is delivered a frame later, by which time the content may have
+ * grown back - so it reads exactly like a scroll-up. Measured against a real daemon tailing a
+ * mirrored Claude session (`e2e/mirror-follows-tail.spec.ts`): the transcript collapses and regrows
+ * within ~25ms whenever the round-history view re-reads its index or a round folds and unfolds, the
+ * clamp's event arrived 348-700px from the end, and both this file's listener and assistant-ui's
+ * took it for the reader leaving and stopped following - so every later tool call and paragraph of
+ * a live session landed off-screen.
+ *
+ * Telling a clamp from a scroll by the geometry was tried first and is unsound: a shrink and regrow
+ * between two `scroll` events leaves the endpoints identical. What a reader does that a clamp never
+ * does is **touch the transcript**: a wheel, a touch, a pointer press or drag (held until release -
+ * a scrollbar drag can outlast any window), a scroll key or a focus move inside it, or a press on
+ * its round rail, which scrolls the viewport from beside it. So while following, a move away from
+ * the end with none of that behind it is put back, and only the reader's own move ends it.
+ *
+ * **Per viewport**, so scrolling one open transcript cannot excuse a clamp in another. Listeners are
+ * document-level and registered once, filtered to the transcript each event is aimed at.
+ *
+ * **What it cannot hear**, accepted knowingly: a browser's own find-in-page (the browser client's
+ * Cmd+F; the desktop webview has none) and a screen reader's virtual cursor can scroll the page
+ * without any DOM event. While a transcript is following its end, such a scroll is put back. A reader
+ * who first scrolls the transcript themselves, or is not at the end, is unaffected.
+ * `docs/known-limitations.md` says so.
+ */
+const readerInputAt = new WeakMap<Element, number>();
+const heldViewports = new Set<Element>();
+let readerInputListening = false;
+
+/** The transcript viewport an input is aimed at: the one it is inside, or the one a rail dot drives. */
+function viewportAimedAt(target: EventTarget | null): Element | undefined {
+  const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  if (!element) return undefined;
+  const own = element.closest(`[${VIEWPORT_ATTR}]`);
+  if (own) return own;
+  if (!element.closest("[data-round-dot]")) return undefined;
+  // The rail and the viewport share a frame (`RoundNav`'s `viewportOf`): the nearest ancestor holding one.
+  for (let up = element.parentElement; up; up = up.parentElement) {
+    const viewport = up.querySelector(`[${VIEWPORT_ATTR}]`);
+    if (viewport) return viewport;
+  }
+  return undefined;
+}
+
+function listenForReaderInput(): void {
+  if (readerInputListening || typeof window === "undefined") return;
+  readerInputListening = true;
+  const mark = (event: Event) => {
+    const viewport = viewportAimedAt(event.target);
+    if (viewport) readerInputAt.set(viewport, performance.now());
+    return viewport;
+  };
+  const options = { capture: true, passive: true } as const;
+  // `click` as well as `pointerdown`: assistive technology activates a control with a click alone.
+  for (const type of ["wheel", "touchstart", "touchmove", "focusin", "click"] as const) {
+    window.addEventListener(type, mark, options);
+  }
+  window.addEventListener("pointerdown", (event) => {
+    const viewport = mark(event);
+    if (viewport) heldViewports.add(viewport);
+  }, options);
+  const release = () => {
+    const now = performance.now();
+    for (const viewport of heldViewports) readerInputAt.set(viewport, now);
+    heldViewports.clear();
+  };
+  window.addEventListener("pointerup", release, options);
+  window.addEventListener("pointercancel", release, options);
+  // A release this window never hears - the press dragged out of it and let go elsewhere - would
+  // otherwise leave the transcript "held" for good, excusing every later clamp. Losing the window
+  // is as good as letting go.
+  window.addEventListener("blur", release);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") release(); });
+  window.addEventListener("keydown", (event) => {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    const target = event.target as Element | null;
+    if (event.key !== "Tab" && target?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true']")) return;
+    mark(event);
+  }, options);
+}
+
+/** Whether the reader is, or just was, acting on `viewport`. See {@link READER_INPUT_MS}. */
+export function readerIsScrolling(viewport: Element, now = performance.now()): boolean {
+  // A held transcript that has left the document is not held by anyone, and is not kept alive here.
+  for (const held of heldViewports) if (!held.isConnected) heldViewports.delete(held);
+  return heldViewports.has(viewport) || now - (readerInputAt.get(viewport) ?? Number.NEGATIVE_INFINITY) <= READER_INPUT_MS;
+}
+
+/**
  * Where the live window starts, given where the reader has asked it to start and how many messages
  * there are now.
  *
@@ -1390,8 +1491,24 @@ function WindowedMessages({
       sessionId,
       awaited,
     });
+    listenForReaderInput();
     const onScroll = () => {
-      atBottom.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AT_BOTTOM_PX;
+      const fromEnd = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      /*
+        Following the end, off it, and the reader did not do it: a clamp (see `readerIsScrolling`).
+        Back to the end, still following. Off the *exact* end rather than past `AT_BOTTOM_PX`, so the
+        `scroll` event this write delivers lands assistant-ui's own `isAtBottom` (a 1px rule) back on
+        true as well - it read the clamp as a scroll-up too, and gates its own pinning on that flag.
+
+        The scrolls this file and `RoundNav` make away from the end are not caught here: `reveal`
+        clears `atBottom` before its scroll, an anchor is only restored for a reader already away
+        from the end, and a rail dot's press is the reader's input on this viewport.
+      */
+      if (atBottom.current && fromEnd > 1 && !readerIsScrolling(viewport)) {
+        viewport.scrollTop = viewport.scrollHeight;
+        return;
+      }
+      atBottom.current = fromEnd <= AT_BOTTOM_PX;
       /*
         The reveal's scroll has been observed, so the window the store guard exists to cover is over.
 
