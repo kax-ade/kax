@@ -475,6 +475,12 @@ The web build of the client, which a relay can serve, reaches machines **only th
 including the machine it is running on. It cannot start or stop a local engine. For those, use the
 desktop app or the CLI.
 
+While a chat is following its newest output, the browser's own **find in page** (Ctrl/Cmd+F) cannot
+scroll it away from the end: the chat puts itself back at the end. Scroll up in the chat first, or
+use **Search**. A screen reader's virtual cursor is affected the same way in both builds; moving
+focus into the chat (Tab) is not. The chat stops following only when you scroll it yourself,
+because a page that briefly reflows looks exactly like a scroll and used to stop it following.
+
 ## Notifications cover the workspace you are in
 
 CADRE holds one connection at a time, so only the workspace the window is showing can notify; a

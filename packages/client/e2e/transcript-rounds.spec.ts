@@ -108,7 +108,9 @@ test.describe("transcript rounds", () => {
     // Far enough into the round that its prompt is off the top - which is the moment the header would
     // otherwise be gone with it.
     const target = await second.evaluate((el) => (el as HTMLElement).offsetTop + 120);
-    await viewport(page).evaluate((el, top) => { el.scrollTop = top; }, target);
+    // The reader's wheel before the move: a transcript stops following its end only for the reader's
+    // own input, and a bare `scrollTop` write is what a layout clamp looks like (`readerIsScrolling`).
+    await viewport(page).evaluate((el, top) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = top; }, target);
     await page.waitForTimeout(100);
 
     const after = await box(header);
@@ -128,7 +130,7 @@ test.describe("transcript rounds", () => {
 
     const third = rounds(page).nth(2);
     const target = await third.evaluate((el) => (el as HTMLElement).offsetTop + 120);
-    await viewport(page).evaluate((el, top) => { el.scrollTop = top; }, target);
+    await viewport(page).evaluate((el, top) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = top; }, target);
     await page.waitForTimeout(100);
 
     const stuck = await box(headerOf(third));
@@ -267,7 +269,7 @@ test.describe("transcript rounds", () => {
       failed on whether the pane happened to be a pixel short of the bottom. Measured: `before` and
       `after` were both 1001.
     */
-    await viewport(page).evaluate((el) => { el.scrollTop = 0; });
+    await viewport(page).evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 0; });
     await page.waitForTimeout(50);
     const before = await viewport(page).evaluate((el) => el.scrollTop);
     expect(before).toBe(0);
@@ -288,7 +290,7 @@ test.describe("transcript rounds", () => {
     const rail = page.locator("[data-round-nav]");
 
     // At the top, the first round is the one in view.
-    await viewport(page).evaluate((el) => { el.scrollTop = 0; });
+    await viewport(page).evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 0; });
     await expect(rail.locator("[data-round-dot-active]")).toHaveCount(1);
     const first = await rail.locator("[data-round-dot]").first().getAttribute("data-round-dot");
     expect(await rail.locator("[data-round-dot-active]").getAttribute("data-round-dot")).toBe(first);
@@ -296,7 +298,7 @@ test.describe("transcript rounds", () => {
     // Scrolled into the fourth round, the marker has moved with the reader.
     const fourth = rounds(page).nth(3);
     const target = await fourth.evaluate((el) => (el as HTMLElement).offsetTop + 40);
-    await viewport(page).evaluate((el, top) => { el.scrollTop = top; }, target);
+    await viewport(page).evaluate((el, top) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = top; }, target);
     /*
       **Polled, not slept for.** The marker moves when an `IntersectionObserver` fires, which is not
       synchronous with the scroll and is not on any budget this test controls — so a fixed
