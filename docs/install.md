@@ -46,8 +46,9 @@ offers **Restart Codex app-server daemon**. It uses the Codex executable selecte
 
 On a fresh desktop launch, a full-app tutorial walks through Appearance, Daemon, Node runtime, Agents,
 and Import sessions. Choose language, mode and theme first; other appearance preferences remain in Settings. Daemon and runtime status include version information. Choose an
-agent on the left and configure its connection on the right. Import only the local
-session folders you select, or finish without importing. Existing resources are recognized.
+agent on the left and configure its connection on the right. Import sessions has an **Auto
+register** switch, on for a new install and off for one upgraded from an earlier version: on, every detected local session folder becomes a project when
+setup closes, and so does any detected later; off, import only the folders you select, or none. Existing resources are recognized.
 Close it to set up later; the setup button in **Settings → This machine → General**
 reopens the full tutorial. Local Home offers a setup entry between chats. Upgrading an
 existing installation does not automatically open the tutorial over your work.

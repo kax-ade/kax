@@ -54,6 +54,7 @@ import { watchWorkbenchTheme } from "../workbench/theme.js";
 import { watchSessionLabels } from "./sessionLabels.js";
 import { useState } from "react";
 import { QuickSetupHost } from "./setup/QuickSetupHost.js";
+import { useAutoRegisterFolders } from "./useAutoRegisterFolders.js";
 import { onQuickSetup, type QuickSetupIntent } from "./setup/intent.js";
 import { useOpenNewChat } from "./newChat.js";
 import type { ActiveScope } from "../store/context.js";
@@ -83,6 +84,8 @@ export function AppShell() {
   const controller = useController();
   const platform = usePlatform();
   const store = useStoreApi();
+  // Suspended while the quick setup is pending or open; see the hook.
+  useAutoRegisterFolders();
   const t = useT();
   const translation = useRef(t);
   translation.current = t;

@@ -41,3 +41,17 @@ it("retains new chat, project actions and machine settings on a configured machi
   expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "local", section: "node" });
   expect(controller.readMachineProviders).toHaveBeenCalledOnce();
 });
+
+it("offers the setup's auto register switch, and turning it here changes the same setting", async () => {
+  const { store } = home(true);
+  store.getState().setAutoRegisterFolders(false);
+  const toggle = await screen.findByRole("switch", { name: "Auto register" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByText("Detected folders stay out of the workspace until you import them.")).toBeDefined();
+  fireEvent.click(toggle);
+  expect(store.getState().autoRegisterFolders).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText("Every detected folder becomes a project, and so does any folder detected later.")).toBeDefined();
+  fireEvent.click(toggle);
+  expect(store.getState().autoRegisterFolders).toBe(false);
+});

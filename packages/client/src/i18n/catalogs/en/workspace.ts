@@ -255,6 +255,9 @@ export const workspace = {
     importCta_other: "Import {{count}} folders",
     importAria: "import every folder with local sessions as a project",
     importNone: "No local sessions outside a project.",
+    // The quick setup's "Auto register" switch, offered again here (`SessionState.autoRegisterFolders`).
+    autoRegisterOnHint: "Every detected folder becomes a project, and so does any folder detected later.",
+    autoRegisterOffHint: "Detected folders stay out of the workspace until you import them.",
     importing: "Importing…",
     importDone_one: "Added {{count}} project.",
     importDone_other: "Added {{count}} projects.",

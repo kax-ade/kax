@@ -4,6 +4,8 @@ import { useT } from "../../i18n/index.js";
 import type { LocalImport } from "../workspacePages/StartActions.js";
 import { Button } from "../ui/button.js";
 import { useMachineMayBeShared } from "../use-remote-features.js";
+import { Switch } from "../ui/switch.js";
+import { useSessionState } from "../../react/context.js";
 
 export function SessionImport({ importer }: { importer: LocalImport }) {
   const t = useT();
@@ -13,9 +15,28 @@ export function SessionImport({ importer }: { importer: LocalImport }) {
   const shared = useMachineMayBeShared();
   const key = (folder: LocalImport["folders"][number]) => JSON.stringify([folder.machineId, folder.path]);
   const selected = importer.folders.filter((folder) => !excluded.has(key(folder)));
+  /*
+    **Auto register** (`SessionState.autoRegisterFolders`). On, every folder below becomes a project
+    once the setup closes (`useAutoRegisterFolders`), so a checkbox per folder would offer a choice
+    that is not being made: the list is drawn as what will happen, and the import button goes. Off,
+    the step is the manual import it always was, and skipping it leaves the workspace empty.
+  */
+  const auto = useSessionState((s) => s.autoRegisterFolders);
+  const setAuto = useSessionState((s) => s.setAutoRegisterFolders);
   return <section className="min-w-0 space-y-4" data-testid="setup-session-import">
+    <div className="flex items-start justify-between gap-4 border-b border-divider pb-4">
+      <div className="min-w-0">
+        <label htmlFor="setup-auto-register" className="text-sm font-medium">{t("settings.quickSetup.autoRegister")}</label>
+        <p id="setup-auto-register-hint" className="mt-1 text-xs text-muted-foreground">{t(auto ? "settings.quickSetup.autoRegisterOnHint" : "settings.quickSetup.autoRegisterOffHint")}</p>
+      </div>
+      <Switch id="setup-auto-register" aria-describedby="setup-auto-register-hint" checked={auto} onCheckedChange={setAuto} />
+    </div>
     {shared ? <p className="text-xs text-muted-foreground">{t("settings.quickSetup.importNotice")}</p> : null}
-    {importer.folders.length ? <>
+    {importer.folders.length && auto ? <div className="divide-y divide-divider" data-testid="setup-auto-register-list">{importer.folders.map((folder) => <div key={key(folder)} className="flex min-w-0 items-start gap-3 py-3">
+      <span className="min-w-0 flex-1"><span className="block text-sm font-medium">{folder.name}</span><span className="block break-all font-mono text-xs text-muted-foreground">{folder.path}</span></span>
+      <span className="shrink-0 text-xs text-muted-foreground">{t("settings.quickSetup.sessions", { count: folder.sessionCount })}</span>
+    </div>)}</div>
+    : importer.folders.length ? <>
       <label className="flex items-center gap-3 border-b border-divider pb-3 text-sm">
         <input type="checkbox" ref={(node) => { if (node) node.indeterminate = selected.length > 0 && selected.length < importer.folders.length; }} checked={selected.length === importer.folders.length} disabled={importer.busy} onChange={(event) => setExcluded(event.target.checked ? new Set() : new Set(importer.folders.map(key)))} />
         {t("settings.quickSetup.selectAll")}
