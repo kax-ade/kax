@@ -7,7 +7,11 @@ import { useMachineMayBeShared } from "../use-remote-features.js";
 import { Switch } from "../ui/switch.js";
 import { useSessionState } from "../../react/context.js";
 
-export function SessionImport({ importer }: { importer: LocalImport }) {
+/**
+ * `standalone`: drawn on the Import projects page rather than in the setup. The switch then acts at
+ * once (nothing waits for a setup to close), so its hint says so instead of "when you finish setup".
+ */
+export function SessionImport({ importer, standalone = false }: { importer: LocalImport; standalone?: boolean }) {
   const t = useT();
   const [excluded, setExcluded] = useState(new Set<string>());
   const [error, setError] = useState<string>();
@@ -27,7 +31,9 @@ export function SessionImport({ importer }: { importer: LocalImport }) {
     <div className="flex items-start justify-between gap-4 border-b border-divider pb-4">
       <div className="min-w-0">
         <label htmlFor="setup-auto-register" className="text-sm font-medium">{t("settings.quickSetup.autoRegister")}</label>
-        <p id="setup-auto-register-hint" className="mt-1 text-xs text-muted-foreground">{t(auto ? "settings.quickSetup.autoRegisterOnHint" : "settings.quickSetup.autoRegisterOffHint")}</p>
+        <p id="setup-auto-register-hint" className="mt-1 text-xs text-muted-foreground">{t(standalone
+          ? auto ? "workspace.home.autoRegisterOnHint" : "workspace.home.autoRegisterOffHint"
+          : auto ? "settings.quickSetup.autoRegisterOnHint" : "settings.quickSetup.autoRegisterOffHint")}</p>
       </div>
       <Switch id="setup-auto-register" aria-describedby="setup-auto-register-hint" checked={auto} onCheckedChange={setAuto} />
     </div>

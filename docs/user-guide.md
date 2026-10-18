@@ -434,8 +434,8 @@ A mirrored conversation left quiet for five minutes shows as ended while it is s
 A machine that runs `claude -p`, Agent SDK jobs or `codex exec` (an agent reviewing code, a CI
 script) writes a transcript for every run, and CADRE would mirror each one. So those are **hidden by
 default**: CADRE reads which program started each conversation from the transcript itself, and
-leaves the non-interactive ones out of the session list, search results and the **Import all local
-sessions** count. The foot of the list says how many it left out ("3 from scripts and agents
+leaves the non-interactive ones out of the session list, search results and the **Import projects**
+list. The foot of the list says how many it left out ("3 from scripts and agents
 hidden"); click it to list them, or switch on **Show sessions started by scripts and agents** under
 **Settings → Appearance**. Sessions CADRE started, sessions you take over, and sessions CADRE cannot
 classify are always shown, and a session you open while they are shown stays listed after you
@@ -626,9 +626,12 @@ session ran in becomes a project by itself once setup has been offered. With it 
 workspace** starts with no projects, and the Projects section says so. A conversation
 CADRE finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
 project. When nothing is open, the editor area shows this machine's page, which offers **Create
-project** and **Import all local sessions**. The import adds a project for every folder your local sessions ran in, with a worktree
-counted under its repository. A folder that is already in a project stays where it is, so running
-the import again adds nothing. A folder that is a project may publish its conversations to a
+project** and **Import projects**. Import projects opens a page of its own with the same choices as
+the setup's Import sessions step: the Auto register switch, then every folder your local sessions ran
+in that no project holds, all ticked, so one press imports them all and unticking leaves a folder
+out. A worktree is counted under its repository. A folder that is already in a project stays where
+it is, so importing again adds nothing. Import projects is for your **local workspace** only: a
+shared workspace keeps its own projects, and the page imports nothing into one. A folder that is a project may publish its conversations to a
 workspace the machine is shared with, which is why you may want Auto register off on a shared
 machine: then none is added until you ask. A chat you start in
 CADRE registers its folder as a project, so it is always listed.

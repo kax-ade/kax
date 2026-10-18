@@ -63,7 +63,7 @@ describe("the start page (#944)", () => {
     expect(screen.getByRole("region", { name: "Start" })).toBeDefined();
     expect(screen.queryByText("local home body")).toBeNull();
     expect(screen.getByTestId("start-search")).toBeDefined();
-    expect(screen.queryByTestId("start-import-local")).toBeNull();
+    expect(screen.queryByTestId("home-import-projects")).toBeNull();
 
     const user = userEvent.setup();
     await user.click(screen.getByLabelText("create a project in this workspace"));
