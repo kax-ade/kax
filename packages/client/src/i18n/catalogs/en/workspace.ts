@@ -243,18 +243,12 @@ export const workspace = {
     projectsHeading: "Projects",
     createProject: "Create project",
     createProjectAria: "create a project on this machine",
-    importTitle: "Import all local sessions",
-    /**
-     * What the import does, including the part that matters to a machine that is shared: a folder
-     * that is a project may publish its chats (`cadred::mirror::publish_scope`).
-     */
-    importLead: "Adds a project for each folder your Claude and Codex sessions ran in on this machine. A worktree joins its repository, and a folder that is already in a project stays where it is.",
-    // Appended to `importLead` only while remote workspaces are on: there is no workspace to share with otherwise.
-    importShared: "If this machine is shared with a workspace, chats in these folders can be seen there.",
-    importCta_one: "Import {{count}} folder",
-    importCta_other: "Import {{count}} folders",
-    importAria: "import every folder with local sessions as a project",
     importNone: "No local sessions outside a project.",
+    // A folder an import did not reach because the workspace was switched away from the local one.
+    importStopped: "Not imported: you switched away from your local workspace.",
+    // The home page's link to the Import projects page, which holds the import itself.
+    importProjects: "Import projects",
+    importProjectsHint: "Choose which folders your local sessions ran in become projects.",
     // The quick setup's "Auto register" switch, offered again here (`SessionState.autoRegisterFolders`).
     autoRegisterOnHint: "Every detected folder becomes a project, and so does any folder detected later.",
     autoRegisterOffHint: "Detected folders stay out of the workspace until you import them.",
@@ -296,6 +290,9 @@ export const workspace = {
     /** The `aria-label` of the rail down the settings page's left side. */
     settingsNavAria: "workspace settings sections",
     archivedTitle: "Archived",
+    importProjectsTitle: "Import projects",
+    // Shown instead of the import while a shared workspace is active: it would register local folders into it.
+    importProjectsLocalOnly: "Importing local folders is available in your local workspace. A shared workspace keeps its own projects.",
     /**
      * The `x` in the header names what closing reveals, not the act itself.
      *

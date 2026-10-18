@@ -187,4 +187,24 @@ describe("importLocalFolders (#944)", () => {
     expect(result.failed).toEqual([{ path: "C:/work/api", message: "not a directory" }]);
     expect(result.added.map((added) => added.path)).toEqual(["C:/scratch/notes"]);
   });
+
+  /**
+   * Each add goes through whatever workspace is active when it is sent, so a switch to a shared one
+   * mid-import must end the import there: no later folder is sent into it, and each is reported.
+   */
+  it("stops before the next folder once the workspace is no longer the local one", async () => {
+    const { projects, controller } = registry();
+    let local = true;
+    const add = controller.addDaemonProject as ReturnType<typeof vi.fn>;
+    const inner = add.getMockImplementation()!;
+    // The switch happens while the first add is in flight.
+    add.mockImplementationOnce(async (...args: Parameters<typeof inner>) => { local = false; return inner(...args); });
+    const result = await importLocalFolders(model(inferredFoldersFor([])).discovered, { projects, org: undefined }, controller, {
+      stillLocal: () => local,
+      stoppedMessage: "stopped",
+    });
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(result.added.map((added) => added.path)).toEqual(["C:/work/api"]);
+    expect(result.failed).toEqual([{ path: "C:/scratch/notes", message: "stopped" }]);
+  });
 });

@@ -74,7 +74,7 @@ test("closing a chat in a shared workspace returns to the Start page", async ({ 
   await expect(pane(page, "session-editor")).toBeVisible();
   await closeButton(page).click();
   await expect(home(page).getByRole("heading", { level: 2, name: "Start" })).toBeVisible();
-  await expect(home(page).getByTestId("start-import-local")).toHaveCount(0);
+  await expect(home(page).getByTestId("home-import-projects")).toHaveCount(0);
   await expect(chats(page).locator("[aria-current='page']")).toHaveCount(0);
   expect(await destructiveCommands(page)).toEqual([]);
 });
