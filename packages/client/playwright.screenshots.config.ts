@@ -21,7 +21,12 @@ const { testIgnore: _excludedFromTheSuite, ...inherited } = base;
 // Anchored to the basename for the reason the base config's `testIgnore` is: an unanchored
 // `/screenshots\.spec\.ts/` matches `visual-screenshots.spec.ts` too, and would quietly adopt it
 // into the capture run.
+//
+// `projects` is replaced, not inherited: the base config's `timing` project carries its own
+// `testMatch`, which would otherwise pull the roster timing spec into every capture run, and its
+// `chromium` project carries a `testIgnore` that excludes this very file.
 export default defineConfig({
   ...inherited,
   testMatch: /[\\/]screenshots\.spec\.ts$/,
+  projects: [{ name: "chromium", use: { browserName: "chromium" } }],
 });
