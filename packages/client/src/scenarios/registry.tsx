@@ -35,6 +35,7 @@ import type { RoutableSession } from "../workbench/services.js";
 import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
 import { ORG_PROJECT_PREFIX, buildChatListModel, type ProjectEntry } from "../components/session-list.js";
 import { inferredFoldersFor } from "../components/localFolders.js";
+import { shownKeptFolders } from "../components/keptFolders.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
 import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
@@ -701,7 +702,7 @@ function scenarioScope(state: SessionState | undefined): ReturnType<typeof explo
       // Mirrors `main.tsx`: this is the scenario harness's copy of the same scope derivation, so a
       // divergence here would make every scenario render a workbench the real app would not.
       contextKind: state && state.contexts.get(state.active.contextId)?.kind === "relay" ? "relay" : "local",
-      inferredFolders: state === undefined ? "all" : inferredFoldersFor(state.localKeptFolders),
+      inferredFolders: state === undefined ? "all" : inferredFoldersFor(shownKeptFolders(state)),
     }),
   );
 }

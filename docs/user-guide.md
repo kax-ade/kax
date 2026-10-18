@@ -45,7 +45,9 @@ with the same typography and controls; Appearance shows only the three setup pre
 and the tutorial keeps its daemon address behind a
 small connection settings button.
 Import sessions opens with an **Auto register** switch, on for a new install. An install upgraded
-from an earlier version starts with it off, so nothing you left unimported is added. On, every folder your local
+from an earlier version starts with it off, so nothing you left unimported is added. Such an
+install also goes on listing the folders it showed before the upgrade, without registering them,
+until you turn Auto register off yourself: then only the projects you created or imported are listed. On, every folder your local
 sessions ran in becomes a project when you finish or close setup, and so does any folder detected
 later; the step lists them rather than asking you to pick. Off, nothing is registered on its own:
 tick the folders to import, or import none and your local workspace stays empty. A folder auto

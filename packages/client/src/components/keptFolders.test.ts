@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "@cadre/protocol";
-import { folderEntryKey, keptFolderAdditions } from "./keptFolders.js";
+import { folderEntryKey, keptFolderAdditions, shownKeptFolders } from "./keptFolders.js";
 import { buildChatListModel } from "./session-list.js";
 
 function session(sessionId: string, cwd: string, modifiedAt: string, repoRoot?: string): SessionSummary {
@@ -39,5 +39,19 @@ describe("keptFolderAdditions (#944)", () => {
     expect(keptFolderAdditions([session("a", "/a", old), session("b", "/a", old)], BEFORE, ["cwd:/a"])).toBeUndefined();
     expect(keptFolderAdditions([session("c", "", old)], BEFORE, [])).toBeUndefined();
     expect(keptFolderAdditions([session("d", "/d", old)], "not a date", [])).toBeUndefined();
+  });
+});
+
+describe("shownKeptFolders", () => {
+  const kept = ["cwd:/work/api"];
+  it("lists the kept folders unless the switch was turned off by hand", () => {
+    expect(shownKeptFolders({ autoRegisterFolders: false, autoRegisterChosen: false, localKeptFolders: kept })).toBe(kept);
+    expect(shownKeptFolders({ autoRegisterFolders: true, autoRegisterChosen: false, localKeptFolders: kept })).toBe(kept);
+    expect(shownKeptFolders({ autoRegisterFolders: true, autoRegisterChosen: true, localKeptFolders: kept })).toBe(kept);
+  });
+  it("lists none once it was, as one array so a memo holds", () => {
+    const off = { autoRegisterFolders: false, autoRegisterChosen: true, localKeptFolders: kept };
+    expect(shownKeptFolders(off)).toEqual([]);
+    expect(shownKeptFolders(off)).toBe(shownKeptFolders({ ...off, localKeptFolders: ["cwd:/other"] }));
   });
 });
