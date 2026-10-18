@@ -95,6 +95,15 @@ jobs:
       # `rust`/`crates` jobs' and each stays useful. `workspaces` is relative to the workspace root.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
+          # `cache-bin: false` - not an optimisation, a fix. rust-cache records every regular file
+          # already in `~/.cargo/bin` when the job starts and, in its post step, *deletes* them so
+          # they are not cached. On a hosted runner that machine is thrown away; on this fleet
+          # `~/.cargo/bin` is the machine's own, so it deleted the real `rustup` (the proxies are
+          # symlinks and survive), and the next Rust job re-downloaded the installer over the
+          # network - every `rust` job on hnd-runner-01, and `cargo deny` on liu-linux-01, where
+          # that fetch then failed with a TLS EOF. `check-workflow-machine-scope.mjs` rule 4
+          # requires it on every self-hosted job.
+          cache-bin: false
           workspaces: crates
 
       - name: Build
@@ -1062,6 +1071,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
+          # See ci.yml's first rust-cache step: on a self-hosted machine the bin cleanup deletes rustup.
+          cache-bin: false
           workspaces: crates
           # Keyed apart from the Windows job's cache, which is the same workspace built by a
           # different host triple and with different profile settings.
