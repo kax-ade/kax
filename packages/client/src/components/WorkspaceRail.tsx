@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Monitor, Plus, Settings } from "lucide-react";
+import { Monitor, PanelLeftClose, PanelLeftOpen, Plus, Settings } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
@@ -22,6 +22,8 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   const pinnedWorkspaces = useSessionState((s) => s.pinnedWorkspaces);
   const contexts = useSessionState((s) => s.contexts);
   const active = useSessionState((s) => s.active);
+  const sidebarHidden = useSessionState((s) => s.sessionSidebarHidden);
+  const setSidebarHidden = useSessionState((s) => s.setSessionSidebarHidden);
   const [addOpen, setAddOpen] = useState(false);
   /*
     Off (Settings › Experiments, the desktop default) leaves the rail as Local and Settings: no
@@ -151,6 +153,23 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
             <div className="my-1.5 h-px w-8 bg-accent" />
           </>
         ) : null}
+        {/*
+          The rail is the one column that never hides, so the button that hides the next one over
+          lives here: it stays put under the pointer, and is still there to bring the list back.
+          Down here rather than in the stack above, which holds only places (see the top of this
+          component). `aria-pressed` is not used: the label already changes with the state, and
+          both together would announce it twice.
+        */}
+        <button
+          type="button"
+          aria-label={t(sidebarHidden ? "project.workspaceRail.showSidebarAria" : "project.workspaceRail.hideSidebarAria")}
+          title={t(sidebarHidden ? "project.workspaceRail.showSidebarTitle" : "project.workspaceRail.hideSidebarTitle")}
+          data-session-sidebar-toggle
+          className={`mb-1 flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+          onClick={() => setSidebarHidden(!sidebarHidden)}
+        >
+          {sidebarHidden ? <PanelLeftOpen className="h-4 w-4" aria-hidden /> : <PanelLeftClose className="h-4 w-4" aria-hidden />}
+        </button>
         <button
           type="button"
           aria-label={t("project.workspaceRail.settingsAria")}
