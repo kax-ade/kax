@@ -32,6 +32,7 @@ import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDec
 import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
 import { buildChatListModel } from "./components/session-list.js";
 import { inferredFoldersFor } from "./components/localFolders.js";
+import { shownKeptFolders } from "./components/keptFolders.js";
 import { automatedFilterOf } from "./store/automated.js";
 // From `hostPlatform`, not from `fsProvider` which re-exports it: this is the boot path, and
 // `fsProvider` statically imports VS Code's `uri`, `event` and `files` modules.
@@ -453,7 +454,7 @@ async function main(): Promise<void> {
         // workbench through this model is that the tree and the chat list agree about which project
         // the window is on, and two different entry lists is exactly that disagreement.
         contextKind: s.contexts.get(s.active.contextId)?.kind === "relay" ? "relay" : "local",
-        inferredFolders: inferredFoldersFor(s.localKeptFolders),
+        inferredFolders: inferredFoldersFor(shownKeptFolders(s)),
         // The sidebar's filter too (#977), for the reason `contextKind` gives above.
         automated: automatedFilterOf(s),
         // And the local project names, for the same reason: the entry a scope resolves to must be the

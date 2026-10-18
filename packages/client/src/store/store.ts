@@ -94,7 +94,7 @@ import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/tran
 import { DEFAULT_NOTIFICATION_MODE, isNotificationMode, type NotificationMode } from "../notifications/mode.js";
 import { loadHiddenModelSources, type HiddenModelSources, type ModelSourceTag } from "../components/modelSources.js";
 import { DEFAULT_EFFORT, loadEffortByVendor, type EffortByVendor } from "../components/effort.js";
-import { keptFolderAdditions } from "../components/keptFolders.js";
+import { keepsUpgradedFolders, keptFolderAdditions } from "../components/keptFolders.js";
 import {
   DEFAULT_SUMMARY_CARD_PREFS,
   loadSummaryCardPrefs,
@@ -4721,6 +4721,8 @@ export function createSessionStore(options: {
       const keepUpgradedFolders = (target: string, sessions: readonly SessionSummary[]): void => {
         const { localKeptBefore, localKeptFolders, contexts } = get();
         if (localKeptBefore === undefined || contexts.get(target)?.kind !== "local") return;
+        // Switched off by hand: the workspace keeps nothing it was not given. See `keepsUpgradedFolders`.
+        if (!keepsUpgradedFolders(get())) return;
         const added = keptFolderAdditions(sessions, localKeptBefore, localKeptFolders);
         if (added !== undefined) get().keepLocalFolders(added);
       };
