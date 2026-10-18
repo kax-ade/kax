@@ -244,7 +244,7 @@ describe("WorkspaceRail", () => {
 
     const rail = screen.getByRole("navigation", { name: "workspaces" });
     const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["local workspace", "add workspace", "servers", "open settings"]);
+    expect(labels).toEqual(["local workspace", "add workspace", "servers", "hide sidebar", "open settings"]);
   });
 
   /**
@@ -299,7 +299,7 @@ describe("WorkspaceRail", () => {
 
     const rail = screen.getByRole("navigation", { name: "workspaces" });
     const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["local workspace", "Alpha Team", "add workspace", "servers", "open settings"]);
+    expect(labels).toEqual(["local workspace", "Alpha Team", "add workspace", "servers", "hide sidebar", "open settings"]);
   });
 
   // Every icon is a workspace: the Chats pane toggle that used to sit above Local is gone, and
@@ -362,6 +362,19 @@ describe("WorkspaceRail", () => {
 
     const rail = screen.getByRole("navigation", { name: "workspaces" });
     const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["local workspace", "open settings"]);
+    expect(labels).toEqual(["local workspace", "hide sidebar", "open settings"]);
+  });
+
+  /** The rail never hides, so it is where the session column is hidden from and brought back. */
+  it("hides and shows the session column", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    fireEvent.click(screen.getByRole("button", { name: "hide sidebar" }));
+    expect(store.getState().sessionSidebarHidden).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "show sidebar" }));
+    expect(store.getState().sessionSidebarHidden).toBe(false);
   });
 });

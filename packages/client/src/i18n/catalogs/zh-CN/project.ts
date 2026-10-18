@@ -128,6 +128,15 @@ export const project = {
     addWorkspaceTitle: "添加工作区",
     settingsAria: "打开设置",
     settingsTitle: "设置",
+    hideSidebarAria: "隐藏侧边栏",
+    hideSidebarTitle: "隐藏侧边栏",
+    showSidebarAria: "显示侧边栏",
+    showSidebarTitle: "显示侧边栏",
+  },
+
+  sessionSidebar: {
+    resizeAria: "调整侧边栏宽度",
+    resizeTitle: "拖动以调整宽度，双击恢复默认",
   },
 
   settings: {

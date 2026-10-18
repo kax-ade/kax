@@ -110,6 +110,20 @@ Alaya Lab site's design system, with slim borders, 8px corners and comfortable c
 **Use theme fonts** applies its bundled Geologica heading and body fonts without changing your
 monospace choice. Selecting a theme alone preserves your font preferences; all fonts work offline.
 
+### Resizing and hiding the session list
+
+Drag the right edge of the session list to make it wider or narrower (240 to 560 pixels). In a
+small window it stops short of that, so it always leaves room for the conversation.
+Double-click the edge to put it back at its default width. Once you have clicked the edge, or
+tabbed to it, the arrow keys move it, by a larger step with Shift held, and Home and End take it
+to either limit.
+
+To hide the list, use the panel button at the bottom of the left rail, just above Settings, or press
+**Cmd+B** on macOS / **Ctrl+B** elsewhere. Press either one again to bring the list back. The chord
+works while you are typing in the composer. Inside a terminal it is left to the shell, since Ctrl+B
+is a common shell and tmux key there. You can rebind it under **Settings › Keybindings**. The app
+remembers the width and whether the list is hidden.
+
 ## 2. Sessions
 
 A **session** is one agent conversation: a `claude` or `codex` process, in one folder, on one
