@@ -110,6 +110,8 @@ jobs:
       # `crates` job compiles, so that job's cache entry holds nothing this one can use.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
+          # See ci.yml's first rust-cache step: on a self-hosted machine the bin cleanup deletes rustup.
+          cache-bin: false
           workspaces: |
             packages/client/src-tauri
             crates
