@@ -377,4 +377,29 @@ describe("WorkspaceRail", () => {
     fireEvent.click(screen.getByRole("button", { name: "show sidebar" }));
     expect(store.getState().sessionSidebarHidden).toBe(false);
   });
+
+  /*
+    The click path keeps focus as the Cmd/Ctrl+B path does. On macOS WebKit a mouse click does not
+    focus a button, so after a click focus is still inside the column - and a column about to be
+    `display: none` drops it to the body. `fireEvent.click` focuses nothing either, which is what makes
+    this the WebKit case rather than a browser that moves focus on click.
+  */
+  it("moves focus out of the column before hiding it from the rail", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+
+    render(
+      <AppProvider value={{ store, controller }}>
+        <WorkspaceRail onOpenSettings={vi.fn()} />
+        <div data-session-sidebar-frame><input aria-label="inside the column" /></div>
+      </AppProvider>,
+    );
+
+    const inside = screen.getByRole("textbox", { name: "inside the column" });
+    inside.focus();
+    fireEvent.click(screen.getByRole("button", { name: "hide sidebar" }));
+
+    expect(store.getState().sessionSidebarHidden).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "show sidebar" }));
+  });
 });
