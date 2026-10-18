@@ -150,6 +150,8 @@ export const workspace = {
     importCta_other: "导入 {{count}} 个文件夹",
     importAria: "将每个包含本地会话的文件夹导入为项目",
     importNone: "没有项目之外的本地会话。",
+    autoRegisterOnHint: "每个检测到的文件夹都会成为项目，之后检测到的文件夹也会。",
+    autoRegisterOffHint: "检测到的文件夹不会加入工作区，除非你导入它们。",
     importing: "正在导入…",
     importDone_one: "已添加 {{count}} 个项目。",
     importDone_other: "已添加 {{count}} 个项目。",

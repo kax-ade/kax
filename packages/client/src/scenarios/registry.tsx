@@ -454,6 +454,8 @@ interface ScenarioContext {
 
 interface ScenarioOptions {
   freshQuickSetup?: boolean;
+  /** `SessionState.autoRegisterFolders`. Off unless a scenario says so; see the reset in `createScenarioContext`. */
+  autoRegisterFolders?: boolean;
   /**
    * Remote workspaces as the desktop ships them: **off**. Scenarios default to on, because they are
    * pictures of the whole product and most of them are about a server; `local-only` is the one that
@@ -999,6 +1001,11 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   store.setState({
     localKeptFolders: [],
     localKeptBefore: options.localInstall === "fresh" ? undefined : SCENARIO_UPGRADED_BEFORE,
+    // **Off in scenarios**, unlike the product. Most scenarios seed sessions in folders no project
+    // holds, and with the switch on every one of them would register those folders the moment it
+    // rendered. A scenario about auto register turns it on itself.
+    autoRegisterFolders: options.autoRegisterFolders ?? false,
+    autoRegisteredFolders: [],
   });
   // Persisted to the shared origin like the sections below, and narrower than most: a scenario that
   // pointed one machine at "all time" would otherwise leave the next scenario's default unproven.
@@ -18183,6 +18190,14 @@ export const SCENARIOS: Scenario[] = [
     description: "The full app automatically opens the tutorial over its empty local Home.",
     render() {
       return workbenchScenario({ noSession: true, noProject: true, localInstall: "fresh", freshQuickSetup: true, themeMode: "light", providers: [scenarioProvider("claude", true)], setupDaemon: scenarioDaemon(daemonRunning("app", true)) });
+    },
+  },
+  {
+    id: "quick-setup-auto-register",
+    title: "Quick setup - Auto register detected folders",
+    description: "A first launch on a machine whose sessions ran in folders no project holds. Auto register is on, as it ships; turning it off on the import step leaves the local workspace empty.",
+    render() {
+      return workbenchScenario({ noSession: true, noProject: true, localInstall: "fresh", freshQuickSetup: true, autoRegisterFolders: true, mirroredSessions: START_PAGE_SESSIONS("machine-studio"), themeMode: "light", providers: [scenarioProvider("claude", true)], setupDaemon: scenarioDaemon(daemonRunning("app", true)) });
     },
   },
   {
