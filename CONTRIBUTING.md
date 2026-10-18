@@ -223,6 +223,16 @@ after development and rebuilds so the user can test the current app. This rule a
 interactive development pair; isolated test processes and unrelated production daemons are
 separate.
 
+**Restart the dev pair onto your change, every time, without being asked.** When a change is
+ready for the user to see — a feature or fix built, a review round applied — restart the dev
+client and dev daemon from the worktree that holds it, so the running app *is* the change. Do not
+stop at screenshots or offer to do it; do it, then say which branch the pair now runs. Before
+stopping the daemon, check its live sessions against **that** daemon (`cadre daemon status
+--state-dir <its state dir> --json`, `activeSessions`): stopping it ends every running chat, so
+with any live — or if the check fails or the count cannot be read — ask first. The worktree needs its own
+`crates/target/debug/cadre` (`cargo build -p cadre-cli` in its `crates/`), because the dev client
+runs the engine from its own checkout.
+
 **Build before you trust a test.** The client loads `@cadre/protocol` from
 `dist`, so a stale build makes the app behave like older code and can make a
 verification pass report green for the wrong reason.
