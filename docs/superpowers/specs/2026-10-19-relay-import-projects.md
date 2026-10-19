@@ -2,14 +2,16 @@
 
 **Status:** proposed, 2026-10-19. Owner decisions recorded below; awaiting approval of this design
 before implementation. Reviewed once by Codex (`codex exec`). All six findings were folded in, and two
-were verified against the code: the root widening and the per-workspace claims.
+were verified against the code: the root widening and the per-workspace claims. Owner, 2026-10-19:
+the root widening is a **warning, not a gate**, and is worded in folders, not repositories, since CADRE
+is not git-only.
 
 ## Problem
 
 The **Import projects** page (`ImportProjectsPage`, PRs #1337 and #1339) is local-only. It registers
 this machine's detected session folders as local projects, and in a shared (relay) workspace it does
 nothing and says so. A shared workspace needs its own flow, because it already has projects: a local
-folder that is the workspace's `api` repository should become *this machine's checkout of `api`*,
+folder that is the workspace's `api` project should become *this machine's checkout of `api`*,
 not a second project beside it. Importing also matters more there, since a folder that is a project
 can publish its conversations to every member (`cadred::mirror::publish_scope`).
 
@@ -95,13 +97,15 @@ with 1 folder."
 
 ### Importing
 
-**Before anything is sent, each ticked folder shows what will actually be registered.** The daemon
-registers a folder's detected repository root, not the subfolder (`ProjectRegistry::add` stores
-`detect.root`), and publication covers everything under that root. So ticking `/repo/private-tool`
-can register, and publish, all of `/repo`. The row resolves the effective root first and shows it:
-"Registers `/repo` (the whole repository)". When the root is wider than the ticked folder, the reader
-must confirm it, or the row cannot be imported. This is the explicit choice the privacy rule requires,
-made before the fact rather than reported after.
+**A ticked subfolder is warned about, not blocked.** The engine may register a folder's detected
+root rather than the folder itself (`ProjectRegistry::add` stores `detect.root`). That root is
+whatever the folder's version-control provider reports: a git work tree, a Perforce client root, or
+the folder itself when no provider claims it. Publication covers everything under that root. So when
+the root the engine would register is **above** the ticked folder, the row shows a warning before
+anything is sent: "This is a subfolder of `/work/game`. `/work/game` will be added, and chats from
+anywhere under it can be seen in the workspace." The import goes ahead if the reader leaves it ticked.
+The wording names folders only, never repositories, because the feature is not tied to any one
+version-control system.
 
 **Import selected (N)** runs the plan in order, one folder at a time:
 
@@ -163,7 +167,7 @@ place and reported. Deleting it automatically would hide that the create step su
 Nothing becomes visible to a workspace that the reader did not choose:
 
 - every folder is ticked by hand;
-- the registered root is shown, and confirmed when it is wider than the ticked folder;
+- a ticked folder whose registered root is a parent folder is warned about before anything is sent;
 - the target workspace and machine are captured once and checked before every mutation;
 - the machine must be a member of that workspace before anything is registered.
 
@@ -178,7 +182,8 @@ Nothing becomes visible to a workspace that the reader did not choose:
     creation**;
   - requests going to the captured target;
   - a machine bound to the relay but not a member of the target workspace: nothing is registered;
-  - a ticked subfolder whose root is wider: it cannot import until the wider root is confirmed;
+  - a ticked subfolder whose root is a parent folder shows the warning, naming the parent, for a git
+    folder, a Perforce folder and a folder no provider claims (the last never warns);
   - a folder in another workspace: its checkout there is untouched;
   - retry after a partial failure reuses the created project's id;
   - each result state, including side effects;
