@@ -2,6 +2,32 @@ import { draftPaneId } from "./draftPane.js";
 import { reportWorkbenchProblem } from "./problems.js";
 
 /**
+ * A surface that shows drafts **instead of** the workbench's editor area.
+ *
+ * The mobile shell (`src/mobile/`) has no workbench at all, so the lazy `panes.js` import below
+ * would load VS Code into a phone just to fail to find an editor part. A shell that hosts drafts
+ * itself registers here, and every caller of {@link openDraftPane} / {@link closeDraftPane} -- the
+ * chat list, the new-chat hook, the controller retiring a sent draft -- reaches it unchanged.
+ *
+ * One surface per page, because there is one shell per page. Unset means the workbench, which is
+ * what every desktop window and every existing test gets.
+ */
+export interface DraftSurface {
+  open(machineId: string): void | Promise<void>;
+  close(machineId: string): void | Promise<void>;
+}
+
+let surface: DraftSurface | undefined;
+
+/** Register the page's draft surface; returns the unregister. */
+export function setDraftSurface(next: DraftSurface | undefined): () => void {
+  surface = next;
+  return () => {
+    if (surface === next) surface = undefined;
+  };
+}
+
+/**
  * Put a machine's draft chat on screen, in the editor area.
  *
  * `openSessionEditor` under a synthetic id (see {@link draftPaneId}), so a draft tab de-duplicates,
@@ -22,6 +48,10 @@ import { reportWorkbenchProblem } from "./problems.js";
  */
 export async function openDraftPane(machineId: string): Promise<void> {
   try {
+    if (surface) {
+      await surface.open(machineId);
+      return;
+    }
     const { openSessionEditor } = await import("./panes.js");
     await openSessionEditor(draftPaneId(machineId));
   } catch (error) {
@@ -43,6 +73,10 @@ export async function openDraftPane(machineId: string): Promise<void> {
  */
 export async function closeDraftPane(machineId: string): Promise<void> {
   try {
+    if (surface) {
+      await surface.close(machineId);
+      return;
+    }
     const { closeSessionEditor } = await import("./panes.js");
     await closeSessionEditor(draftPaneId(machineId));
   } catch {
