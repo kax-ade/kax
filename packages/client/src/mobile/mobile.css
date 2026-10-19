@@ -1,0 +1,76 @@
+/*
+ * The phone shell's own layout rules. Everything else is the app's Tailwind and theme tokens.
+ *
+ * `100dvh` rather than `100vh`: on iOS and Android `vh` is the height with the browser toolbars
+ * hidden, so a `100vh` column puts the composer underneath the toolbar until the page is scrolled.
+ */
+html,
+body,
+#root {
+  height: 100%;
+  overscroll-behavior: none;
+}
+
+body {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+.mobile-shell {
+  height: 100vh;
+  height: 100dvh;
+}
+
+/*
+ * The toolbar's 48px **plus** the notch. A fixed `h-12` with the inset as padding would let the
+ * inset eat the toolbar under border-box sizing, squeezing the 44px buttons on a notched phone.
+ */
+.mobile-header {
+  height: calc(3rem + env(safe-area-inset-top));
+}
+
+/* The notch and the home indicator, from `viewport-fit=cover` in mobile.html. */
+.mobile-safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+.mobile-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.mobile-shell > main {
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+/* 44px: Apple's minimum hit target, which Material's 48dp rounds to on most phones. */
+.mobile-tap {
+  min-width: 44px;
+  min-height: 44px;
+}
+.mobile-row {
+  min-height: 44px;
+}
+
+.mobile-drawer {
+  transition: transform 200ms ease-out;
+  will-change: transform;
+}
+.mobile-scrim {
+  transition: opacity 200ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-drawer,
+  .mobile-scrim {
+    transition: none;
+  }
+}
+
+/*
+ * iOS zooms the page into any focused field whose text is under 16px, and then leaves it zoomed.
+ * The composer and the drawer's fields are the ones a phone types into.
+ */
+.mobile-shell textarea,
+.mobile-shell input,
+.mobile-shell select {
+  font-size: 16px;
+}

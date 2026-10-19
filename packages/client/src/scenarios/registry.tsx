@@ -98,6 +98,7 @@ import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
 import { SETTINGS_WRITE_FAILED, credentialWriteFailed } from "../store/store.js";
 import { McpPanel } from "../components/McpPanel.js";
 import { SessionPanel } from "../components/SessionPanel.js";
+import { MobileShell } from "../mobile/MobileShell.js";
 import { SessionHeader } from "../components/SessionHeader.js";
 import { BranchDialog } from "../components/branch/BranchDialog.js";
 import { PresenceAvatars } from "../components/PresenceAvatars.js";
@@ -18734,6 +18735,50 @@ export const SCENARIOS: Scenario[] = [
           <ChatList onOpenSession={() => undefined} />
         </>,
       );
+    },
+  },
+  /*
+    The phone shell (src/mobile/): the sidebar fixture behind a ChatGPT-style layout. The drawer is
+    closed in every one of these; `e2e/mobile-shell.spec.ts` opens it and shoots it open.
+  */
+  {
+    id: "mobile-shell-session",
+    title: "Mobile - a chat filling the screen",
+    description: "The phone shell with the sidebar fixture's active chat open and the drawer closed.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedSidebar(store);
+      store.getState().setActiveMachineId("machine-studio");
+      seedTranscript(store, "chat-race", [
+        { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Why does the transport race on reconnect?" }, ts: minutesAgo(2) },
+        { kind: "assistant_text", data: { text: "The old socket's close handler runs after the new socket opens, so it clears the fresh connection. Guarding it on the socket identity fixes it." }, ts: minutesAgo(1) },
+      ]);
+      return renderComponent(store, controller, <MobileShell />);
+    },
+  },
+  {
+    id: "mobile-shell-empty",
+    title: "Mobile - nothing open",
+    description: "The phone shell before any chat is chosen.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedSidebar(store);
+      store.getState().setActiveMachineId("machine-studio");
+      store.getState().setActiveSession(undefined);
+      return renderComponent(store, controller, <MobileShell />);
+    },
+  },
+  {
+    id: "mobile-shell-draft",
+    title: "Mobile - a new chat",
+    description: "The phone shell holding the selected machine's draft.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedSidebar(store);
+      store.getState().setActiveMachineId("machine-studio");
+      store.getState().setDraft("machine-studio", {});
+      store.getState().setActiveDraft("machine-studio");
+      return renderComponent(store, controller, <MobileShell />);
     },
   },
 ];
