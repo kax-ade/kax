@@ -33,6 +33,19 @@ test.describe.serial("mobile shell", () => {
     await expect(page.getByTestId("mobile-title")).toHaveText("Sketch the ingest endpoint");
   });
 
+  test("the open drawer is modal: focus moves in, the chat behind it is inert, and focus comes back", async ({ page }) => {
+    await gotoScenario(page, "mobile-shell-session");
+    const opener = page.getByRole("button", { name: "Open sidebar" });
+    await opener.click();
+    await expect(page.getByRole("button", { name: "Close sidebar" })).toBeFocused();
+    await expect(page.locator("[data-mobile-shell] main")).toHaveAttribute("inert", "");
+    await expect(page.locator("[data-mobile-shell] header")).toHaveAttribute("inert", "");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#mobile-drawer")).toHaveAttribute("data-open", "false");
+    await expect(page.locator("[data-mobile-shell] main")).not.toHaveAttribute("inert", "");
+    await expect(opener).toBeFocused();
+  });
+
   test("switching machine lists that machine's chats", async ({ page }) => {
     await gotoScenario(page, "mobile-shell-session");
     await page.getByRole("button", { name: "Open sidebar" }).click();

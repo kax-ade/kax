@@ -21,6 +21,14 @@ body {
   height: 100dvh;
 }
 
+/*
+ * The toolbar's 48px **plus** the notch. A fixed `h-12` with the inset as padding would let the
+ * inset eat the toolbar under border-box sizing, squeezing the 44px buttons on a notched phone.
+ */
+.mobile-header {
+  height: calc(3rem + env(safe-area-inset-top));
+}
+
 /* The notch and the home indicator, from `viewport-fit=cover` in mobile.html. */
 .mobile-safe-top {
   padding-top: env(safe-area-inset-top);

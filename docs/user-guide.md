@@ -41,8 +41,8 @@ on the selected machine.
 
 To put it on your home screen:
 
-- **iPhone or iPad:** open the page in Safari, tap **Share**, then **Add to Home Screen**. Other
-  iOS browsers cannot do this.
+- **iPhone or iPad:** open the page in Safari (or, on iOS 16.4 and later, any browser), tap
+  **Share**, then **Add to Home Screen**.
 - **Android:** open the page in Chrome and tap **Install** on the bar at the bottom, or choose
   **Add to Home screen** from the browser menu.
 

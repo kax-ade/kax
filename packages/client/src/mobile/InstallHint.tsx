@@ -2,15 +2,18 @@ import { useEffect, useState } from "react";
 import { Share, X } from "lucide-react";
 import { useT } from "../i18n/index.js";
 import { Button } from "../components/ui/button.js";
-import { isIosSafari, isStandalone, type BeforeInstallPromptEvent } from "./pwa.js";
+import { isIos, isStandalone, type BeforeInstallPromptEvent } from "./pwa.js";
 
 const DISMISSED_KEY = "cadre.mobile.installDismissed";
 
 /**
  * A one-line offer to put Cadre on the home screen, shown once per browser until dismissed.
  *
+ * In the shell's own column, under the conversation, so it pushes the composer up rather than
+ * covering it.
+ *
  * Two shapes, because the platforms differ: Android's Chromium hands over a `beforeinstallprompt`
- * event that a button can replay, while iOS Safari has no such API and the only route is Share →
+ * event that a button can replay, while no iOS browser has such an API and the only route is Share →
  * Add to Home Screen, which can only be described. Nothing is shown once the app is running
  * standalone, or in any other browser.
  */
@@ -35,7 +38,7 @@ export function InstallHint() {
   }, []);
 
   if (dismissed || isStandalone()) return null;
-  const ios = isIosSafari();
+  const ios = isIos();
   if (!ios && prompt === undefined) return null;
 
   function dismiss(): void {
@@ -52,7 +55,7 @@ export function InstallHint() {
       role="region"
       aria-label={t("mobile.install.title")}
       data-testid="mobile-install-hint"
-      className="mobile-safe-bottom fixed inset-x-0 bottom-0 z-20 flex items-center gap-3 border-t border-border bg-card px-4 py-3 text-sm shadow-lg"
+      className="mobile-safe-bottom flex shrink-0 items-center gap-3 border-t border-border bg-card px-4 py-3 text-sm"
     >
       <div className="min-w-0 flex-1">
         <div className="font-medium">{t("mobile.install.title")}</div>

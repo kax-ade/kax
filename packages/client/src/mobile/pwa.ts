@@ -9,12 +9,16 @@
 export function registerServiceWorker(): void {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   if (!window.isSecureContext || import.meta.env?.DEV === true) return;
-  window.addEventListener("load", () => {
+  const register = () => {
     navigator.serviceWorker.register("/mobile-sw.js", { scope: "/" }).catch((error: unknown) => {
       // Diagnosis only: the app works without the worker, it just cannot be opened offline.
       console.warn("[cadre] service worker registration failed", error);
     });
-  });
+  };
+  // The caller runs after the settings and credentials have resolved, by which time `load` has
+  // usually fired already -- a listener alone would then never run.
+  if (document.readyState === "complete") register();
+  else window.addEventListener("load", register, { once: true });
 }
 
 /** Already launched from the home screen, so there is nothing left to offer. */
@@ -25,14 +29,12 @@ export function isStandalone(): boolean {
 }
 
 /**
- * iOS Safari, which has no install prompt of its own: the only way onto the home screen is the
- * Share sheet, so the hint has to say so in words. iPadOS reports itself as a Mac, hence the touch
- * check.
+ * iOS or iPadOS, where no browser offers an install prompt of its own: the only way onto the home
+ * screen is the Share sheet, so the hint has to say so in words. Every iOS browser has that entry
+ * since iOS 16.4, not only Safari. iPadOS reports itself as a Mac, hence the touch check.
  */
-export function isIosSafari(userAgent = navigator.userAgent, touchPoints = navigator.maxTouchPoints): boolean {
-  const ios = /iPhone|iPad|iPod/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1);
-  // Chrome, Firefox and Edge on iOS name themselves; only Safari can add to the home screen.
-  return ios && !/CriOS|FxiOS|EdgiOS/.test(userAgent);
+export function isIos(userAgent = navigator.userAgent, touchPoints = navigator.maxTouchPoints): boolean {
+  return /iPhone|iPad|iPod/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1);
 }
 
 /** Chromium's install prompt, held until the reader asks for it. Not in TypeScript's DOM lib. */
