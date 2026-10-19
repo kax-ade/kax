@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Menu, Monitor, SquarePen, X } from "lucide-react";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { usePlatform } from "../platform/context.js";
@@ -40,6 +40,17 @@ export function MobileShell() {
   const store = useStoreApi();
   const platform = usePlatform();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const openerRef = useRef<HTMLButtonElement>(null);
+  /*
+    Closing hands focus back to the menu button, which is where it was before the drawer opened.
+    Without this, focus stays on a node inside the drawer that has just become inert, and the next
+    Tab starts from the top of the document.
+  */
+  const closeDrawer = useCallback(() => {
+    setDrawerOpen(false);
+    // After the commit that lifts `inert` off the header, or the focus call is refused.
+    requestAnimationFrame(() => openerRef.current?.focus());
+  }, []);
   useRememberedSession();
 
   // A draft opens here rather than in a workbench editor; see `DraftSurface`.
@@ -72,10 +83,10 @@ export function MobileShell() {
   // Escape closes the drawer, for a keyboard on a tablet.
   useEffect(() => {
     if (!drawerOpen) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setDrawerOpen(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") closeDrawer(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [drawerOpen]);
+  }, [drawerOpen, closeDrawer]);
 
   let body;
   if (requiresAuth) body = <RelayAuthRequired relayUrl={relayUrl} />;
@@ -91,9 +102,17 @@ export function MobileShell() {
 
   return (
     <div data-mobile-shell className="mobile-shell flex flex-col bg-background text-foreground">
-      <header className="mobile-safe-top flex h-12 shrink-0 items-center gap-1 border-b border-border px-1">
+      {/*
+        `inert` while the drawer is open: the drawer is modal, so the conversation and the header
+        behind the scrim must leave the tab order and the accessibility tree with it.
+      */}
+      <header
+        inert={drawerOpen || undefined}
+        className="mobile-header mobile-safe-top flex shrink-0 items-center gap-1 border-b border-border px-1"
+      >
         <button
           type="button"
+          ref={openerRef}
           aria-label={t("mobile.shell.openDrawer")}
           aria-expanded={drawerOpen}
           aria-controls="mobile-drawer"
@@ -114,9 +133,9 @@ export function MobileShell() {
           <SquarePen className="h-5 w-5" aria-hidden />
         </button>
       </header>
-      <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">{body}</main>
-      <MobileDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
-      <InstallHint />
+      <main inert={drawerOpen || undefined} className="relative flex min-h-0 flex-1 flex-col overflow-hidden">{body}</main>
+      <div inert={drawerOpen || undefined} className="contents"><InstallHint /></div>
+      <MobileDrawer open={drawerOpen} onClose={closeDrawer} />
       <WorkbenchProblems />
     </div>
   );
@@ -141,6 +160,17 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
   const transcripts = useSessionState((s) => s.transcripts);
   const connection = useSessionState((s) => s.connection);
   const [query, setQuery] = useState("");
+  /*
+    Opening moves focus into the drawer, onto its close button: the drawer is modal and everything
+    behind it is inert, so focus left on the menu button would be on a node nothing can reach.
+  */
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    // After the commit that lifts `inert` off the drawer, or the focus call is refused.
+    const frame = requestAnimationFrame(() => closeRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
 
   const sessions = useMemo(() => {
     const seen = new Set<string>();
@@ -185,6 +215,7 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
           <WorkspacePicker onPicked={onClose} />
           <button
             type="button"
+            ref={closeRef}
             aria-label={t("mobile.shell.closeDrawer")}
             className="mobile-tap flex shrink-0 items-center justify-center rounded-md hover:bg-accent"
             onClick={onClose}
