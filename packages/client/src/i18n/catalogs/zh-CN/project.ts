@@ -252,7 +252,6 @@ export const project = {
     sortCreated: "创建时间",
     show: "显示范围",
     batch: "每批加载",
-    machineSettings: "机器设置…",
     newChat: "新建对话",
   },
   projectSwitcher: {

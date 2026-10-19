@@ -2,13 +2,14 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /**
- * **The machine switcher opens the machine's settings, and the settings carry the view controls.**
+ * **The sidebar's Machine settings row opens the machine's settings, and they carry the view controls.**
  *
  * Those two sentences are one claim, and it is the claim that keeps the order and the horizon from
  * being mouse-only trivia buried in a popover. They used to live only behind a control that appeared
  * on hover and a `contextmenu` event that touch devices do not produce -- #529's finding. Design
  * 2026-08-30 answered that by making the machine's *name* on its row a button; design 2026-09-12
- * deleted the row outright, so the route in is the switcher's own `Machine settings…`. If either
+ * deleted the row outright; the route in is now the sidebar's **Machine settings** row (the switcher's
+ * menu keeps only workspace settings, owner 2026-10-19). If either
  * half of that stopped being true, the controls would be reachable only from a dropdown again and
  * nothing in the unit suites would say so: they can assert that a click *asks* for a route, but not
  * that a route lands somewhere with the controls on it.
@@ -19,7 +20,7 @@ import { gotoScenario } from "./_ready";
  * Its own file, small on purpose: CI shards `e2e/` by file. Nothing here is stored, so it stays
  * `fullyParallel`.
  */
-test("the switcher opens machine settings, and View carries the order and horizon", async ({ page }) => {
+test("the sidebar row opens machine settings, and View carries the order and horizon", async ({ page }) => {
   // The **whole app**, not `sidebarFrame()`: `WorkspacePageHost` is mounted in `AppShell`, so a
   // sidebar-only scenario would set the route and paint nothing, and this test would be asserting
   // against the scenario's frame rather than against the product.
@@ -35,10 +36,14 @@ test("the switcher opens machine settings, and View carries the order and horizo
   */
   await expect(page.getByRole("heading", { level: 3, name: /STUDIO WORKSTATION/i })).toHaveCount(0);
 
+  // The switcher's menu no longer offers it: workspace settings is its only settings entry.
   await trigger.click();
   await expect(page.getByRole("menu").first()).toBeVisible();
-  await page.getByRole("menuitem", { name: "Machine settings…" }).click();
+  await expect(page.getByRole("menuitem", { name: "Machine settings…" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: /workspace settings/i })).toHaveCount(1);
+  await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
+  await page.getByRole("navigation", { name: "workspace", exact: true }).getByRole("button", { name: "Machine settings" }).click();
 
   // The page, by the stable handle `WorkspacePageHost` puts on every one of them, rather than by a
   // translated title.

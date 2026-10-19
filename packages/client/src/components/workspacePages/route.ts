@@ -44,7 +44,8 @@ export type WorkspacePageId =
   | "search" | "plugins" | "settings" | "machine" | "home" | "archived" | "newProject" | "project" | "importProjects";
 
 /**
- * The pages that are opened by name alone, which is every page the workspace nav lists.
+ * The pages that are opened by name alone. The workspace nav lists all of them but `settings`,
+ * which is reached from the machine switcher's menu; the nav's Machine settings row opens `machine`.
  *
  * `home` is excluded along with `machine`, and for the mirror-image reason: it is not a destination
  * anybody navigates *to*. It is what a local workspace shows when nothing is open, opened by
@@ -58,8 +59,8 @@ export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine" | "home" |
  *
  * `members` is one of them. The roster used to be a page of its own beside settings, with its own
  * nav row and its own title; it is a rail entry of the one page now, so "who is here" and "what is
- * this workspace" are one place with two rows rather than two places. The sidebar's single Settings
- * row opens the page, and the roster is a rail click from there - see `WorkspaceNav`.
+ * this workspace" are one place with two rows rather than two places. The machine switcher's
+ * **Workspace settings…** opens the page, and the roster is a rail click from there.
  */
 export type WorkspaceSettingsSection = "general" | "invite" | "connection" | "machines" | "members";
 
@@ -173,8 +174,8 @@ export type WorkspaceRoute =
        *
        * Written by the caller that opens the page, and *also* by the page's own rail through
        * {@link selectWorkspaceSettingsSection}, so the route records where the reader is rather than
-       * only where they arrived. The sidebar no longer reads it - one row marks the whole page now,
-       * whatever section it shows - so this is the honest state of the page, not a nav input.
+       * only where they arrived. Nothing in the sidebar reads it: the page is opened from the machine
+       * switcher's menu, not a nav row - so this is the honest state of the page, not a nav input.
        */
       readonly section?: WorkspaceSettingsSection;
     })
@@ -202,7 +203,7 @@ function emit(): void {
  *
  * The second overload takes the **whole** union rather than the two pages that are not Settings,
  * which looks redundant beside the first and is not: `WorkspaceNav` forwards an id it only
- * knows as a `PlainWorkspacePageId`, and against `"settings" | Exclude<…, "settings">` neither
+ * knows as a union of plain pages, and against `"settings" | Exclude<…, "settings">` neither
  * overload matches a union argument. Sectionless-anything plus sectioned-Settings covers every real
  * call and still rejects a section on the others, which is the whole of what this is for.
  */
@@ -225,9 +226,9 @@ export function openWorkspacePage(id: PlainWorkspacePageId, section?: WorkspaceS
  * section the reader just clicked, which is harmless today and a loop the day the page reacts to
  * anything else. Same nonce, new object (`useSyncExternalStore` compares by identity).
  *
- * It kept the sidebar's mark honest while Settings and Members were two rows; the row marks the page
- * now, so what this buys is a route that says which section is showing rather than only where the
- * reader came in.
+ * It kept the sidebar's mark honest while Settings and Members were two rows; no row marks this
+ * page now, so what this buys is a route that says which section is showing rather than only where
+ * the reader came in.
  *
  * A no-op unless the settings page is the one open, so a page rendered on its own (the scenario
  * registry, the unit suites) cannot conjure a route into existence by being clicked.
