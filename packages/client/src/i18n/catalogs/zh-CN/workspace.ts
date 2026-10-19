@@ -175,6 +175,7 @@ export const workspace = {
     settingsNavAria: "工作区设置分区",
     archivedTitle: "已归档",
     importProjectsTitle: "导入项目",
+    importAutoOnHint: "离开此页面后，每个检测到的文件夹都会成为项目，之后检测到的文件夹也会。",
     importProjectsLocalOnly: "导入本地文件夹仅在本地工作区中可用。共享工作区有自己的项目。",
     closeAria: "关闭，返回对话",
     closeToHomeAria: "关闭，返回本机页面",
