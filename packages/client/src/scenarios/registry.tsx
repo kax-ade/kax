@@ -196,7 +196,7 @@ import {
   foreignMentionTranscriptSample,
   filePathTranscriptSample,
 } from "./seed.js";
-import { codexEditsTranscript, editsTranscript } from "./editsFixture.js";
+import { codexEditsTranscript, editsTranscript, scopedEditsTranscript } from "./editsFixture.js";
 import { DEFAULT_SUMMARY_CARD_PREFS } from "../components/summary/summaryModel.js";
 
 declare global {
@@ -2755,6 +2755,7 @@ function WorkbenchBoot({
   openShell,
   openReview,
   openToolDiff,
+  openOutsideEdits = false,
   openGitDiff,
   openPlugin = false,
 }: {
@@ -2780,6 +2781,8 @@ function WorkbenchBoot({
    * its inline diff to colour. With `openDiff`, press the row's "Open diff" button too.
    */
   openToolDiff?: { title: string; openDiff?: boolean };
+  /** Unfold every turn card's "N files outside the workspace" row, and scroll to the last card. */
+  openOutsideEdits?: boolean;
   /**
    * Open one git diff of `session-editor`'s checkout in its Review tab: a commit, or the working
    * tree's changes to one file. Through `setReviewTarget` + `openReviewEditor`, which is what the
@@ -3002,6 +3005,22 @@ function WorkbenchBoot({
         if (!mounted()) throw new Error("openSubagent: the subagent pane never mounted its read-only note");
         const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
         await buddyLayoutSettled();
+        await nextFrame();
+        await nextFrame();
+      }
+      if (openOutsideEdits) {
+        const toggles = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>("[data-turn-edits-outside-toggle][aria-expanded='false']")];
+        for (let attempts = 0; attempts < 200 && document.querySelector("[data-turn-edits-outside-toggle]") === null; attempts += 1) await sleep(25);
+        if (document.querySelector("[data-turn-edits-outside-toggle]") === null) throw new Error("openOutsideEdits: no turn card has files outside the workspace");
+        for (const toggle of toggles()) toggle.click();
+        await nextFrame();
+        // The first scoped turn's card, by its key, whatever else the scenario appended after it.
+        const first = document.querySelector<HTMLElement>('[data-turn-edits="toolu_scope_0"]');
+        if (first === null) throw new Error("openOutsideEdits: the scoped turn drew no card");
+        // The transcript's own scroller, as `openToolDiff` below finds it, so the workbench stays put.
+        let scroller = first.parentElement;
+        while (scroller && getComputedStyle(scroller).overflowY !== "auto" && getComputedStyle(scroller).overflowY !== "scroll") scroller = scroller.parentElement;
+        if (scroller) scroller.scrollTop += first.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 56; // below the sticky round header
         await nextFrame();
         await nextFrame();
       }
@@ -3861,6 +3880,12 @@ function workbenchScenario(
     edits?: boolean;
     /** Make the primary session a Codex one whose turn edited files, in the rollout's shapes. */
     codexEdits?: boolean;
+    /**
+     * Append two turns whose files are not all the session's own (`scopedEditsTranscript`): a sibling
+     * worktree, a temp script, a home-directory file, and one file changed in two checkouts. Lists
+     * the project's worktrees so the sibling counts as the workspace, and unfolds the outside rows.
+     */
+    scopedEdits?: boolean;
     /** With `edits`, open the session's Review tab on the last turn - at a file, or with its scope menu open. */
     openReview?: boolean | { path?: string; openScopeMenu?: boolean };
     /** With `edits`, open one edit call's row (by header title) and optionally its "Open diff". */
@@ -4222,8 +4247,12 @@ function workbenchScenario(
         : []),
       ...(options.edits ? editsTranscript(EDITOR_CWD) : []),
       ...(options.codexEdits ? codexEditsTranscript(EDITOR_CWD) : []),
+      ...(options.scopedEdits ? scopedEditsTranscript(EDITOR_CWD, WORKTREE_CWD, "C:/Users/dev") : []),
     ],
   );
+  if (options.scopedEdits && !options.secondRoot) {
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: WORKBENCH_WORKTREES });
+  }
   if (options.streamHook) installStreamHook(store, "session-editor");
   if (options.shells) answerTaskOutput(mock, "session-editor", SHELL_RUNNING_TASK);
   }
@@ -4476,6 +4505,7 @@ function workbenchScenario(
               : {})}
             {...(options.openShell ? { openShell: { sessionId: "session-editor", taskId: SHELL_RUNNING_TASK } } : {})}
             {...(options.openToolDiff ? { openToolDiff: options.openToolDiff } : {})}
+            {...(options.scopedEdits ? { openOutsideEdits: true } : {})}
             {...(options.openGitDiff ? { openGitDiff: options.openGitDiff } : {})}
             {...(options.openReview
               ? { openReview: { sessionId: "session-editor", ...(options.openReview === true ? {} : options.openReview) } }
@@ -15927,6 +15957,19 @@ export const SCENARIOS: Scenario[] = [
       + "panel, and Collapse files.",
     render() {
       return workbenchScenario({ themeMode: mode, layoutMode: "buddy", edits: true });
+    },
+  })),
+  ...(["dark", "light"] as const).map((mode) => ({
+    id: `buddy-turn-edits-scoped-${mode}`,
+    title: `Buddy - the edited-files card when a turn reached beyond its folder (${mode})`,
+    description:
+      "Two turns whose files are not all the session's own. The first worked in the project's sibling "
+      + "worktree: its rows drop the worktree's path, the header says \"in cadre-sidebar\" once, and the "
+      + "temp script and the home-directory edit sit under an unfolded \"2 files outside the workspace\" "
+      + "row, the temp one marked. The second changed one file in two checkouts, so its rows are grouped "
+      + "under each checkout's name rather than reading as one file twice.",
+    render() {
+      return workbenchScenario({ themeMode: mode, layoutMode: "buddy", scopedEdits: true });
     },
   })),
   ...(["dark", "light"] as const).map((mode) => ({
