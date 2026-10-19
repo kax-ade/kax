@@ -6,6 +6,7 @@ import { importLocalFolders } from "./localFolders.js";
 import { normalizePath } from "./machine-overview.js";
 import type { DiscoveredFolder } from "./session-list.js";
 import { useDiscoveredLocalFolders } from "./workspacePages/StartActions.js";
+import { getWorkspaceRoute, useWorkspacePage, type WorkspacePageId } from "./workspacePages/route.js";
 
 /**
  * The key {@link SessionState.autoRegisteredFolders} records a detected folder under.
@@ -36,8 +37,11 @@ export function foldersToAutoRegister(
  * workspace connected. Read from the store rather than from a render, because a pass re-asks it
  * before every folder.
  */
-function mayAutoRegister(s: SessionState): boolean {
+function mayAutoRegister(s: SessionState, page: WorkspacePageId | undefined = getWorkspaceRoute()?.page): boolean {
   return s.autoRegisterFolders
+    // The Import projects page holds it as the open setup does: the switch there is flipped while
+    // folders are being chosen, and acting at once would import every folder under the reader's ticks.
+    && page !== "importProjects"
     && (s.quickSetup.state !== "pending" || s.autoRegisterChosen)
     && !s.quickSetupActive
     && s.connection === "connected"
@@ -71,7 +75,9 @@ export function useAutoRegisterFolders(): void {
   const folders = useDiscoveredLocalFolders();
   const enabled = useSessionState((s) => s.autoRegisterFolders);
   const handled = useSessionState((s) => s.autoRegisteredFolders);
-  const may = useSessionState(mayAutoRegister);
+  // The open page, so leaving Import projects lets a pass run.
+  const page = useWorkspacePage();
+  const may = useSessionState((s) => mayAutoRegister(s, page));
   const running = useRef(false);
   // Bumped when a pass ends, so a folder detected *during* it gets its own pass rather than waiting
   // for something unrelated to re-render.

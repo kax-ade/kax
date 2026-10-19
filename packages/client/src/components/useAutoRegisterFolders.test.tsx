@@ -5,6 +5,7 @@ import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import type { DiscoveredFolder } from "./session-list.js";
+import { closeWorkspacePage, openImportProjects, resetWorkspacePage } from "./workspacePages/route.js";
 
 const detected = vi.hoisted(() => ({ folders: [] as DiscoveredFolder[] }));
 /**
@@ -50,6 +51,8 @@ beforeEach(() => {
   imports.calls = [];
   imports.hold = false;
   imports.waiting = [];
+  // No page open: a case that opened one and failed must not hold the next case's passes.
+  resetWorkspacePage();
 });
 
 describe("foldersToAutoRegister", () => {
@@ -106,6 +109,39 @@ describe("useAutoRegisterFolders", () => {
     expect(store.getState().quickSetup.state).toBe("pending");
     // And a reload keeps that choice, rather than waiting again.
     expect(createSessionStore().getState().autoRegisterChosen).toBe(true);
+  });
+
+  /**
+   * The Import projects page holds it as the open setup does: the switch is flipped there while
+   * folders are chosen, and registering at once would import every folder under the reader's ticks.
+   */
+  it("registers nothing while the Import projects page is open, and every folder once it closes", async () => {
+    resetWorkspacePage();
+    openImportProjects();
+    const { wrapper } = harness();
+    renderHook(() => useAutoRegisterFolders(), { wrapper });
+    await settle();
+    expect(imports.calls).toEqual([]);
+    act(() => closeWorkspacePage());
+    await waitFor(() => expect(imports.calls).toEqual([API.path, NOTES.path]));
+    resetWorkspacePage();
+  });
+
+  /** Opened mid-pass: the folder in flight finishes, and the next waits for the page to close. */
+  it("stops a pass at the next folder when the Import projects page opens", async () => {
+    resetWorkspacePage();
+    imports.hold = true;
+    const { wrapper } = harness();
+    renderHook(() => useAutoRegisterFolders(), { wrapper });
+    await waitFor(() => expect(imports.calls).toEqual([API.path]));
+    act(() => openImportProjects());
+    imports.hold = false;
+    act(() => imports.release());
+    await settle();
+    expect(imports.calls).toEqual([API.path]);
+    act(() => closeWorkspacePage());
+    await waitFor(() => expect(imports.calls).toEqual([API.path, NOTES.path]));
+    resetWorkspacePage();
   });
 
   it("registers every detected folder once the setup closes", async () => {
