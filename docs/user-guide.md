@@ -324,7 +324,15 @@ turns after a gap of more than an hour, or the first of a new day, are marked.
 
 A turn that changed files ends with an **Edited N files** card. It shows the lines added and removed
 in the turn, and the same counts for each file. **Review** opens the turn's changes in the right
-panel as a diff, one file after another. Click a file in the card to open the diff at that file. The
+panel as a diff, one file after another. Click a file in the card to open the diff at that file.
+
+The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
+its project. Each path is shown from the top of its own checkout. When all of a turn's files are in
+another worktree, the card names that worktree once, e.g. "in feat-sidebar". When a turn edited more
+than one checkout, the files are grouped under each checkout's name. Files outside the workspace —
+a config in your home folder, a scratch script — sit under a folded **N files outside the
+workspace** row, and files in the system's temp folder are marked **temp** there. The Review still
+shows every file. The
 menu at the top of the Review tab switches to an earlier turn, or to every change the session has
 made. An edit in the chat shows the same thing for one change: open its line to see the change as a
 small diff, or use the panel button on the line to open just that change in the Review tab. The

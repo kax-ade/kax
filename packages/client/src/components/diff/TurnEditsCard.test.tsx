@@ -1,6 +1,6 @@
-import { fireEvent, render, within } from "@testing-library/react";
+import { act, fireEvent, render, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionSummary } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -20,20 +20,37 @@ const edit = (id: string, file: string, oldString: string, newString: string): S
 ];
 const idle: SeedTranscriptEvent = { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } };
 
-function mount(events: SeedTranscriptEvent[], running = false) {
+function mount(events: SeedTranscriptEvent[], running = false, worktrees: WorktreeInfo[] = []) {
   const store = createSessionStore();
   seedSession(store, { sessionId: SESSION, machineId: "m-1", vendor: "claude-code", cwd: "/repo", name: "s", state: "alive", lastSeq: 0 } as unknown as SessionSummary);
+  if (worktrees.length > 0) {
+    store.getState().applyEvent({ type: "project.list.result", projects: [REPO] });
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: REPO.projectId, worktrees });
+  }
   seedTranscript(store, SESSION, events);
   const seeded = store.getState().transcripts.get(SESSION) ?? [];
   const controller = { attach: vi.fn(), detach: vi.fn() } as unknown as Controller;
-  return render(
+  return Object.assign(render(
     <AppProvider value={{ store, controller }}>
       <TranscriptRuntimeProvider events={seeded} sessionId={SESSION}>
         <TranscriptThread running={running} />
       </TranscriptRuntimeProvider>
     </AppProvider>,
-  );
+  ), { store });
 }
+
+const REPO = {
+  projectId: "p-1", machineId: "m-1", name: "repo", path: "/repo", health: "ok",
+  vcs: { kind: "git", refKind: "branch", capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false } },
+} as ProjectInfo;
+const worktree = (path: string, isPrimary = false): WorktreeInfo => ({
+  worktreeId: path, projectId: REPO.projectId, ref: "b", path, isPrimary, status: { state: "clean", changedFiles: 0 },
+});
+const WORKTREES = [worktree("/repo", true), worktree("/repo/.claude/worktrees/fix-a"), worktree("/repo-sibling")];
+const turn = (...edits: SeedTranscriptEvent[][]): SeedTranscriptEvent[] => [
+  { kind: "user_message", data: { text: "go" } }, ...edits.flat(), { kind: "assistant_text", data: { text: "ok" } }, idle,
+];
+const rows = (card: HTMLElement) => [...card.querySelectorAll<HTMLElement>("[data-turn-edits-file]")].map((row) => row.querySelector(".font-mono")!.textContent);
 
 const cards = () => [...document.querySelectorAll<HTMLElement>("[data-turn-edits]")];
 
@@ -142,6 +159,78 @@ describe("the turn card", () => {
       idle,
     ]);
     expect(cards()).toEqual([]);
+  });
+});
+
+describe("where the turn's files lie", () => {
+  it("counts only the workspace and folds the rest, temp files last and marked", () => {
+    mount(turn(edit("e1", "/repo/src/a.ts", "a", "b\nc"), edit("e2", "/tmp/scratch.sh", "a", "b"), edit("e3", "/Users/me/.zshrc", "a", "b")));
+    const card = cards()[0]!;
+    expect(card.textContent).toContain("Edited 1 file");
+    // The header totals are the listed files', not the scratch script's too.
+    expect(card.querySelector("[data-diff-counts]")!.getAttribute("data-diff-counts")).toBe("+2 -1");
+    expect(rows(card)).toEqual(["src/a.ts"]);
+    const toggle = card.querySelector<HTMLElement>("[data-turn-edits-outside-toggle]")!;
+    expect(toggle.textContent).toContain("2 files outside the workspace");
+    fireEvent.click(toggle);
+    expect(rows(card)).toEqual(["src/a.ts", "/Users/me/.zshrc", "/tmp/scratch.sh"]);
+    expect(card.querySelector('[data-turn-edits-file="/tmp/scratch.sh"] [data-turn-edits-temp]')).not.toBeNull();
+    expect(card.querySelector('[data-turn-edits-file="/Users/me/.zshrc"] [data-turn-edits-temp]')).toBeNull();
+  });
+
+  it("lists a turn that only wrote outside the workspace rather than calling it zero files", () => {
+    mount(turn(edit("e1", "/tmp/scratch.sh", "a", "b")));
+    const card = cards()[0]!;
+    expect(card.textContent).toContain("Edited 1 file");
+    expect(rows(card)).toEqual(["/tmp/scratch.sh"]);
+    expect(card.querySelector("[data-turn-edits-outside-toggle]")).toBeNull();
+  });
+
+  it("strips a worktree's prefix and names the worktree once", () => {
+    mount(turn(edit("e1", "/repo/.claude/worktrees/fix-a/crates/x.rs", "a", "b"), edit("e2", "/repo/.claude/worktrees/fix-a/README.md", "a", "b")), false, WORKTREES);
+    const card = cards()[0]!;
+    expect(rows(card)).toEqual(["crates/x.rs", "README.md"]);
+    expect(card.querySelector("[data-turn-edits-checkout]")!.textContent).toBe("in fix-a");
+    expect(card.querySelector("[data-turn-edits-group]")).toBeNull();
+  });
+
+  it("names no checkout when the files are in the session's own", () => {
+    mount(turn(edit("e1", "/repo/src/a.ts", "a", "b")), false, WORKTREES);
+    expect(cards()[0]!.querySelector("[data-turn-edits-checkout]")).toBeNull();
+  });
+
+  it("groups by checkout when one turn edits several, so two README.md stay two", () => {
+    mount(turn(edit("e1", "/repo/README.md", "a", "b"), edit("e2", "/repo/.claude/worktrees/fix-a/README.md", "a", "b"), edit("e3", "/repo-sibling/README.md", "a", "b")), false, WORKTREES);
+    const card = cards()[0]!;
+    expect(card.textContent).toContain("Edited 3 files");
+    const groups = [...card.querySelectorAll<HTMLElement>("[data-turn-edits-group]")];
+    expect(groups.map((group) => [group.getAttribute("data-turn-edits-group"), rows(group)])).toEqual([
+      ["repo", ["README.md"]], ["fix-a", ["README.md"]], ["repo-sibling", ["README.md"]],
+    ]);
+    expect(card.querySelector("[data-turn-edits-checkout]")).toBeNull();
+  });
+
+  it("re-decides the fold when the worktree listing lands after the card, until the reader chooses", () => {
+    const many = Array.from({ length: 7 }, (_, i) => edit(`w${i}`, `/repo-sibling/f${i}.ts`, "a", "b"));
+    const { store } = mount(turn(...many, edit("e1", "/repo/a.ts", "a", "b")));
+    const card = () => cards()[0]!;
+    // Before the listing the sibling is a stranger's folder: one file in the workspace, list open.
+    expect(card().textContent).toContain("Edited 1 file");
+    expect(rows(card())).toEqual(["a.ts"]);
+    act(() => {
+      store.getState().applyEvent({ type: "project.list.result", projects: [REPO] });
+      store.getState().applyEvent({ type: "worktree.list.result", projectId: REPO.projectId, worktrees: WORKTREES });
+    });
+    expect(card().textContent).toContain("Edited 8 files");
+    expect(rows(card())).toEqual([]);
+    fireEvent.click(card().querySelector("[data-turn-edits-toggle]")!);
+    expect(rows(card())).toHaveLength(8);
+  });
+
+  it("still opens the Review at the file's whole path", () => {
+    mount(turn(edit("e1", "/repo/.claude/worktrees/fix-a/a.ts", "a", "b")), false, WORKTREES);
+    fireEvent.click(cards()[0]!.querySelector("[data-turn-edits-file]")!);
+    expect(openReview).toHaveBeenLastCalledWith(SESSION, { kind: "turn", key: "e1" }, "/repo/.claude/worktrees/fix-a/a.ts");
   });
 });
 

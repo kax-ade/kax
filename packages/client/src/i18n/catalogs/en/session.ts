@@ -1696,6 +1696,13 @@ export const session = {
       expand_one: "Show {{count}} file",
       expand_other: "Show {{count}} files",
       binary: "binary",
+      /** After the title when every file lies in one worktree that is not the session's own. */
+      checkout: "in {{name}}",
+      /** The folded row holding files outside the session's folder and its project's worktrees. */
+      outside_one: "{{count}} file outside the workspace",
+      outside_other: "{{count}} files outside the workspace",
+      /** Beside a file under the system's temp directory. */
+      temp: "temp",
     },
   },
   /** Images drawn in the chat: inline, in the per-turn strip, in the lightbox and the right panel. */
