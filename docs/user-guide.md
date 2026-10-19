@@ -261,6 +261,8 @@ completion is unknown and the daemon may still be restarting.
 
 Press **New chat**, the first row in the sidebar, above **Projects**. It starts the chat on the
 machine picked in the switcher at the top; there is no separate **+** beside the switcher any more.
+Below it, **Machine settings** opens the settings of that same machine. Workspace settings are in the
+switcher's menu (**Workspace settings…**, and **Invite people…** for its Invite section).
 To start one inside a project instead, press the **+** on that project's heading. The composer asks for three things: the **Folder** to work in, the **Provider**
 (Claude or Codex), and optionally a **Model**. Underneath is **Approvals for this conversation**:
 
@@ -788,7 +790,8 @@ desktop app ([Connectivity](#1-connectivity)).
 
 ### Inviting somebody to your workspace
 
-1. Open your workspace's **Settings → Invite**.
+1. Open the machine switcher at the top of the sidebar and choose **Invite people…** (or
+   **Workspace settings…**, then **Invite**).
 2. Choose a role — **admin**, **member** or **viewer** — and press **Create invite**.
 3. Send them the invite link. They install CADRE and paste the link into **Join a server**, which
    takes them to your relay, where they sign in or create an account.
@@ -807,8 +810,8 @@ per person, just before you send it.
 Workspace settings is one page with a list of sections down its left side — **General**, **Invite**,
 **Connection**, **Machines** and **Members**. **Members** lists everyone in the workspace, what their
 role lets them do, and which of your machines they can reach; the owner and admins can change a
-person's role or remove them there. The sidebar has one **Settings** entry for the whole page; open
-it and pick **Members** from the list on the left.
+person's role or remove them there. Open the page from the machine switcher's menu
+(**Workspace settings…**) and pick **Members** from the list on the left.
 
 ### Sharing a machine
 
@@ -857,8 +860,8 @@ choice is per device.
 ### Sharing is desktop-app-first
 
 There is **no `cadre share` and no `cadre users`** command. Sharing a machine and managing who is
-in a workspace are done in the app, under the machine's **Permissions** page and the workspace's
-**Settings**. The CLI covers enrolling machines and running sessions; see
+in a workspace are done in the app, under the machine's **Permissions** page and **Workspace
+settings…** in the machine switcher's menu. The CLI covers enrolling machines and running sessions; see
 [install.md §9](./install.md#9-the-cadre-cli).
 
 ## 4. Permission prompts

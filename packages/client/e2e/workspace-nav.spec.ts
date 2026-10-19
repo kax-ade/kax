@@ -41,7 +41,7 @@ test("each row opens its page in the editor area, beside a chat list that keeps 
   for (const [label, id] of [
     ["Search", "search"],
     ["Plugin Store", "plugins"],
-    ["Settings", "settings"],
+    ["Machine settings", "machine"],
   ] as const) {
     await openRow(page, label, id);
     // One page at a time: the rows move between pages rather than stacking them.
@@ -86,7 +86,7 @@ test("each row opens its page in the editor area, beside a chat list that keeps 
  */
 test("clicking the conversation you are already in puts it back", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
-  await openRow(page, "Settings", "settings");
+  await openRow(page, "Machine settings", "machine");
 
   await page.getByRole("button", { name: /^open session /i }).first().click();
 
@@ -98,29 +98,36 @@ test("clicking the conversation you are already in puts it back", async ({ page 
 });
 
 /**
- * **Settings and Members are one page**, reached by one nav row.
- *
- * Members was a second row for a second page; both are inside the settings page now, so the row is
- * Settings and the roster is the rail's last entry. What this pins is the mark: the row says Settings
- * while the rail sits on any section, including Members - a reader who opened the page and clicked
- * down to the roster has not left it.
+ * **The sidebar's settings row is Machine settings.** It opens the selected machine's page and marks
+ * itself while that page is open; workspace settings is reached from the machine switcher's menu
+ * alone, so the sidebar has no second door to it.
  */
-test("the Settings row marks the whole settings page, rail on Members or anywhere else", async ({ page }) => {
+test("the Machine settings row opens the selected machine's page and marks it", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
-  await openRow(page, "Settings", "settings");
-
-  // Settings is the only row for this page, and it is the one marked.
-  await expect(nav(page).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+  await openRow(page, "Machine settings", "machine");
+  await expect(nav(page).getByRole("button", { name: "Machine settings" })).toHaveAttribute("aria-current", "page");
+  await expect(nav(page).getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
   await expect(nav(page).getByRole("button", { name: "Members" })).toHaveCount(0);
+  // A second press closes it, like every row.
+  await nav(page).getByRole("button", { name: "Machine settings" }).click();
+  await expect(anyPage(page).and(page.locator("[data-cadre-workspace-page='machine']"))).toHaveCount(0);
+});
+
+/**
+ * **Workspace settings is reached from the switcher's menu**, now that the sidebar row opens machine
+ * settings. What this pins is that the door still works and lands on the whole page - Members and
+ * Connection one rail click away - and that the Machine settings row does not claim it.
+ */
+test("the switcher's menu opens workspace settings, Members and Connection a rail click away", async ({ page }) => {
+  await gotoScenario(page, "buddy-session-only");
+  await page.getByLabel("Switch machine").click();
+  await page.getByRole("menuitem", { name: /workspace settings/i }).click();
+  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "settings");
+  await expect(nav(page).getByRole("button", { name: "Machine settings" })).not.toHaveAttribute("aria-current", "page");
 
   const rail = page.getByRole("navigation", { name: "workspace settings sections" });
   await rail.getByRole("button", { name: "Members" }).click();
   await expect(anyPage(page).locator("[data-workspace-section='members']")).toBeVisible();
-  // The row is the page, so it stays marked - the roster is a section of it, not another place.
-  await expect(nav(page).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
-
-  // And a rail click to another section does not move the mark either; there is nowhere else to move it.
   await rail.getByRole("button", { name: "Connection", exact: true }).click();
   await expect(anyPage(page).locator("[data-workspace-section='connection']")).toBeVisible();
-  await expect(nav(page).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
 });

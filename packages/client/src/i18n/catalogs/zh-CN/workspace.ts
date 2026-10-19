@@ -66,7 +66,9 @@ export const workspace = {
     newChatNoMachine: "没有可以新建对话的机器",
     search: "搜索",
     plugins: "插件商店",
-    settings: "设置",
+    // The sidebar row, which opens the selected machine's settings.
+    machineSettings: "机器设置",
+    machineSettingsNoMachine: "没有可以打开设置的机器",
     archived: "已归档",
     needsEngine: "引擎启动后才可使用",
   },
@@ -138,8 +140,6 @@ export const workspace = {
     warnTesting: "测试中…",
     warnDismissAria: "隐藏此警告",
 
-    linksHeading: "设置",
-    linksAria: "这台机器的设置",
     projectsHeading: "项目",
     createProject: "创建项目",
     createProjectAria: "在这台机器上创建项目",

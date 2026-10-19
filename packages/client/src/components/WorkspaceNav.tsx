@@ -3,8 +3,8 @@
  *
  * # Why it sits there
  *
- * Search and Settings are all *about the workspace named directly above them* - even search, which
- * spans every machine in it. Below the title and above the chat list is the one spot that reads as
+ * Search, the Plugin Store, Machine settings and Archived are all *about the scope named directly
+ * above them* - the machine switcher - even search, which spans every machine in the workspace. Below the title and above the chat list is the one spot that reads as
  * "this scope, these things"; below the chat list it would read as a footer, and in the dropdown
  * (where two of the three used to live) it reads as nowhere at all.
  *
@@ -15,12 +15,11 @@
  * this app. `aria-current="page"` marks the open one, which is the affordance the retired workspace
  * settings modal used for its section nav, and the one `MachineSettingsModal` still uses for its.
  *
- * # Why Settings is one row and not two
+ * # Why there is no workspace Settings row
  *
- * Settings and Members used to be two rows for two pages. The pages are one (the roster is the rail
- * entry down its left side), so the rows are one: two rows opening one page put two marks on it
- * depending only on which of the two was pressed, and a reader who had opened it from Members would
- * find the sidebar saying Settings. Members is reached from inside the page now, one rail click deep.
+ * The row that used to open workspace settings is **Machine settings** now (owner, 2026-10-19), and
+ * workspace settings -- with Members a rail entry inside it -- is reached from the machine switcher's
+ * menu alone. Two doors to one page put two marks on it and two places to keep in step.
  */
 
 import { Fragment, useId } from "react";
@@ -36,6 +35,7 @@ import { Tooltip } from "./ui/tooltip.js";
 import { useMachineRoster } from "./use-sidebar-tree.js";
 import {
   closeWorkspacePage,
+  openMachineSettings,
   openWorkspacePage,
   useWorkspaceRoute,
   type PlainWorkspacePageId,
@@ -43,35 +43,50 @@ import {
 } from "./workspacePages/route.js";
 
 /**
- * Where a row goes: a page by name.
- *
- * `PlainWorkspacePageId` rather than a wider union, so this list cannot grow a row for the machine
- * page: that one needs a machine, and the nav is a list of destinations that are reached by name
- * alone. A machine's settings are reached from the machine.
+ * Where a row goes: a page by name, or `machineSettings`, the settings page of **the machine the
+ * switcher names** (owner, 2026-10-19). Workspace settings is not a row: the switcher's menu is its
+ * one entrance, so the sidebar does not offer a second door to it.
  */
-type NavTarget = PlainWorkspacePageId;
+type NavTarget = Exclude<PlainWorkspacePageId, "settings"> | "machineSettings";
+
+/** The machine a row acts on: the switcher's, as `useMachineRoster` resolves it. */
+type RowMachine = { machineId: string; name: string; known: boolean } | undefined;
 
 /**
  * Is this row's destination the one on screen?
  *
- * Settings is one page, so it is marked whenever it is open - whichever rail entry is selected. The
- * row is the page, not a section of it; drawing the roster a rail click down left the page's own
- * name at the top of the rail as the thing the reader was looking at, and the row a fair name for it.
+ * Machine settings is marked only while **the switcher's machine's** page is open. Another machine's
+ * settings, opened from workspace settings or a project, is not this row's page: marking it would
+ * make the next press close that page instead of opening the one the row is named for.
  */
-function isOpen(route: WorkspaceRoute | undefined, target: NavTarget): boolean {
+function isOpen(route: WorkspaceRoute | undefined, target: NavTarget, machine: RowMachine): boolean {
+  if (target === "machineSettings") return route?.page === "machine" && route.machineId === machine?.machineId;
   return route?.page === target;
 }
 
 /** A second press closes, as before. */
-function toggle(route: WorkspaceRoute | undefined, target: NavTarget): void {
-  if (isOpen(route, target)) closeWorkspacePage();
-  else openWorkspacePage(target);
+function toggle(route: WorkspaceRoute | undefined, target: NavTarget, machine: RowMachine): void {
+  if (isOpen(route, target, machine)) closeWorkspacePage();
+  else if (target === "machineSettings") {
+    // Refused with a reason before it gets here when there is no machine (`machineSettingsReason`).
+    if (machine !== undefined) openMachineSettings({ machineId: machine.machineId, machineName: machine.name, section: "general" });
+  } else openWorkspacePage(target);
+}
+
+/**
+ * Why Machine settings cannot open, or `undefined` when it can: no machine in the roster, or a
+ * synthetic row the roster does not name -- the same two refusals New chat gives, for the same reason.
+ */
+function machineSettingsReason(machine: RowMachine, t: ReturnType<typeof useT>): string | undefined {
+  if (machine === undefined) return t("workspace.nav.machineSettingsNoMachine");
+  if (!machine.known) return t("project.projectActions.newChatUnknown", { machine: machine.name });
+  return undefined;
 }
 
 const ROWS: { id: NavTarget; icon: LucideIcon; label: MessageKey }[] = [
   { id: "search", icon: Search, label: "workspace.nav.search" },
   { id: "plugins", icon: Puzzle, label: "workspace.nav.plugins" },
-  { id: "settings", icon: Settings, label: "workspace.nav.settings" },
+  { id: "machineSettings", icon: Settings, label: "workspace.nav.machineSettings" },
   { id: "archived", icon: Archive, label: "workspace.nav.archived" },
 ];
 
@@ -79,8 +94,8 @@ const ROWS: { id: NavTarget; icon: LucideIcon; label: MessageKey }[] = [
  * Are these four rows dead ends right now? (design 2026-09-06 §D6)
  *
  * True in a **local** context that is not connected. Every one of the four needs a connection to
- * answer — Search asks each reachable daemon, the Plugin Store reads a machine's roster, workspace
- * Settings and Members are relay surfaces — so with nothing on the other end all four open a page
+ * answer — Search asks each reachable daemon, the Plugin Store reads a machine's roster, Machine
+ * settings reads the machine itself — so with nothing on the other end all four open a page
  * that can say nothing. Offering them there is offering four ways to get lost while the one thing
  * that matters is on the home page behind them.
  *
@@ -114,6 +129,7 @@ export function WorkspaceNav() {
   const connection = useSessionState((s) => s.connection);
   const blocked = navBlocked(contextKind, connection);
   const blockedId = useId();
+  const { machine } = useMachineRoster();
   /*
     How many installed packages the registry has something newer for.
 
@@ -128,7 +144,11 @@ export function WorkspaceNav() {
     <nav aria-label={t("workspace.nav.regionAria")} className="grid gap-0.5 px-2 pb-2">
       <NewChatRow />
       {ROWS.map(({ id, icon: Icon, label }) => {
-        const current = isOpen(route, id);
+        const current = isOpen(route, id, machine);
+        // The engine gate first; Machine settings also needs a machine to open.
+        const refusal = blocked ? t("workspace.nav.needsEngine") : id === "machineSettings" ? machineSettingsReason(machine, t) : undefined;
+        const inert = refusal !== undefined;
+        const reasonId = `${blockedId}-${id}`;
         const row = (
           <button
             type="button"
@@ -139,17 +159,17 @@ export function WorkspaceNav() {
               the `title` explaining *why* reachable only by hover: unavailable to precisely the
               readers who cannot see the greyed ink.
             */
-            {...(blocked ? { "aria-disabled": true, "aria-describedby": blockedId } : {})}
+            {...(inert ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
             className={cn(
               "w-full",
               "flex items-center gap-2 rounded-md px-2 py-1 text-left text-sm",
-              blocked ? "cursor-default opacity-50" : "hover:bg-accent",
+              inert ? "cursor-default opacity-50" : "hover:bg-accent",
               current && "bg-accent text-accent-foreground",
             )}
             onClick={() => {
               // `aria-disabled` stops nothing on its own.
-              if (blocked) return;
-              toggle(route, id);
+              if (inert) return;
+              toggle(route, id, machine);
               // Opening Search from here should leave the caret in the box, the same as the chord
               // does. `run: false` because an empty query is not a search - the page comes up ready
               // to type in, not reporting nothing found.
@@ -175,12 +195,14 @@ export function WorkspaceNav() {
           </button>
         );
         // Only an inert row has something to add: the others say what they are in their own text.
-        // The reason is the row's description too (`blockedId`), since a tooltip is hover-only.
-        return blocked ? (
-          <Tooltip key={id} label={t("workspace.nav.needsEngine")} side="right" anchorClassName="w-full">{row}</Tooltip>
+        // The reason is the row's description too (`reasonId`), since a tooltip is hover-only.
+        return inert ? (
+          <Fragment key={id}>
+            <Tooltip label={refusal} side="right" anchorClassName="w-full">{row}</Tooltip>
+            <span id={reasonId} className="sr-only">{refusal}</span>
+          </Fragment>
         ) : <Fragment key={id}>{row}</Fragment>;
       })}
-      {blocked ? <span id={blockedId} className="sr-only">{t("workspace.nav.needsEngine")}</span> : null}
     </nav>
   );
 }

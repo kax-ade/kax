@@ -62,7 +62,8 @@ Then:
    (or **Use a custom relay** for one you host). Create an account, and **save the recovery code
    it shows you**. Then press **Add this machine** so your sessions are reachable through the
    relay.
-5. **Invite a teammate.** In your workspace's **Settings**, open **Invite**, choose a role and
+5. **Invite a teammate.** Open the machine switcher at the top of the sidebar and choose
+   **Invite people…** (or **Workspace settings…**, then **Invite**), choose a role and
    press **Create invite**. Send them the invite link. They install CADRE, paste the link into
    **Join a server** to reach your relay, and create an account there. Then they press **+** on the
    workspace rail, open the **Join** tab, paste the same link, and press **Join workspace**. Finally,

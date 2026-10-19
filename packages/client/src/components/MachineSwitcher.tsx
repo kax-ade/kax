@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
 import { NewWorkspaceDialog } from "./OrgDialogs.js";
-import { openMachineSettings, openWorkspacePage } from "./workspacePages/route.js";
+import { openWorkspacePage } from "./workspacePages/route.js";
 import { useActiveWorkspace } from "./use-active-workspace.js";
 import { Tooltip } from "./ui/tooltip.js";
 import { MachineAccessMark } from "./MachineSharingToggle.js";
@@ -222,11 +222,6 @@ export function MachineSwitcherView({
                   options={MACHINE_SESSION_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
                   onChange={(next) => view.setPageSize(Number(next))}
                 />
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => openMachineSettings({ machineId: active.machineId, machineName: active.name, section: "general" })}>
-                  <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                  <span className="text-sm">{t("project.machineSwitcher.machineSettings")}</span>
-                </DropdownMenuItem>
               </>
             ) : null}
             <DropdownMenuSeparator />

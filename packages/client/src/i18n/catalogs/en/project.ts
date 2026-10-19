@@ -340,7 +340,6 @@ export const project = {
      * one click does not reveal, and there is nothing to go back to.
      */
     batch: "Load in batches of",
-    machineSettings: "Machine settings…",
     newChat: "New chat",
   },
   projectSwitcher: {
