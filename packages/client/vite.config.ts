@@ -512,6 +512,8 @@ export default defineConfig(({ mode, command }) => {
         input: {
           index: resolve(__dirname, "index.html"),
           scenarios: resolve(__dirname, "scenarios.html"),
+          // The phone app (src/mobile/): the same store and transport, no workbench.
+          mobile: resolve(__dirname, "mobile.html"),
         },
       },
     },

@@ -30,6 +30,25 @@ Set your local display name in **Settings > Account > Local workspace > Display 
 Saving updates the name shown in local session presence immediately and keeps it for the next
 launch. Relay accounts keep their own display names.
 
+### On your phone
+
+The browser build has a phone layout at `/mobile.html` on the address your relay serves the client
+from. It works like a chat app: the conversation fills the screen, and the button at the top left
+opens a sidebar holding the **workspace** (tap its name to switch, or to sign in to another
+server), the **machine** whose chats are listed, a **New chat** row, a search box and the chats on
+that machine. Choosing a chat closes the sidebar. The pen button at the top right starts a new chat
+on the selected machine.
+
+To put it on your home screen:
+
+- **iPhone or iPad:** open the page in Safari, tap **Share**, then **Add to Home Screen**. Other
+  iOS browsers cannot do this.
+- **Android:** open the page in Chrome and tap **Install** on the bar at the bottom, or choose
+  **Add to Home screen** from the browser menu.
+
+Installed, it opens full screen without the browser's toolbars. Like the rest of the browser build
+it reaches machines only through the relay, so sign in to a server first.
+
 ### Quick setups
 
 Fresh desktop installations open a tutorial across the app with one task per page:

@@ -481,6 +481,11 @@ use **Search**. A screen reader's virtual cursor is affected the same way in bot
 focus into the chat (Tab) is not. The chat stops following only when you scroll it yourself,
 because a page that briefly reflows looks exactly like a scroll and used to stop it following.
 
+The phone layout (`/mobile.html`) shows chats only. Plugins, the file editor, the diff and review
+tabs, the terminal view and the Settings dialog are desktop-only; open a chat on the desktop app for
+those. Opened offline, the installed app shows its last loaded screen but cannot reach any machine
+until the network is back.
+
 ## Notifications cover the workspace you are in
 
 CADRE holds one connection at a time, so only the workspace the window is showing can notify; a

@@ -1,0 +1,35 @@
+/** mobile strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
+export const mobile = {
+  shell: {
+    openDrawer: "打开侧边栏",
+    closeDrawer: "关闭侧边栏",
+    drawerAria: "对话、机器和工作区",
+    newChat: "新对话",
+    newChatOn: "在 {{machine}} 上新建对话",
+    newChatUnavailable: "请先选择一台机器",
+    emptyTitle: "今天要做什么？",
+    emptyBody: "从侧边栏选择一个对话，或开始新的对话。",
+    untitled: "新对话",
+  },
+  drawer: {
+    workspace: "工作区",
+    machine: "机器",
+    chats: "对话",
+    noChats: "这台机器上还没有对话。",
+    noMachines: "还没有机器",
+    notConnected: "未连接",
+    offline: "离线",
+    local: "本机",
+    settings: "设置",
+    signIn: "登录",
+    searchPlaceholder: "搜索对话",
+    showMore: "显示更多",
+  },
+  install: {
+    title: "安装 Cadre",
+    iosHint: "点击“分享”，然后选择“添加到主屏幕”。",
+    androidHint: "安装应用，获得全屏对话体验。",
+    install: "安装",
+    dismiss: "以后再说",
+  },
+};
