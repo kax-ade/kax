@@ -23,7 +23,8 @@ test("a fresh local workspace lists no project for discovered sessions, and impo
   await expect(home.getByRole("button", { name: /^Import selected folders/ })).toHaveCount(0);
   await home.getByTestId("home-import-projects").click();
   const importPage = page.locator("[data-cadre-workspace-page='importProjects']");
-  // Every folder ticked to start with: importing them all is one press.
+  // Nothing ticked to start with: Select all, then one press imports them all.
+  await importPage.getByRole("checkbox", { name: "Select all folders" }).check();
   await importPage.getByRole("button", { name: "Import selected folders (2)" }).click();
 
   // One `project.add` per folder: the worktree's session is in its repository's folder.

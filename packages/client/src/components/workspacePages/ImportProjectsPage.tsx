@@ -21,11 +21,12 @@ export function ImportProjectsPage() {
   const local = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
   return (
     <div className="scrollbar-monaco h-full overflow-y-auto" data-testid="import-projects-page">
-      <div className="mx-auto flex max-w-xl flex-col gap-4 p-6">
+      {/* Full height and no bottom padding, so the import's action bar can sit on the page's bottom edge. */}
+      <div className="mx-auto flex min-h-full max-w-xl flex-col gap-4 px-6 pt-6">
         {local ? <>
           <SessionImport importer={importer} standalone />
           <ImportStatus importer={importer} />
-        </> : <p className="text-sm text-muted-foreground">{t("workspace.page.importProjectsLocalOnly")}</p>}
+        </> : <p className="pb-6 text-sm text-muted-foreground">{t("workspace.page.importProjectsLocalOnly")}</p>}
       </div>
     </div>
   );

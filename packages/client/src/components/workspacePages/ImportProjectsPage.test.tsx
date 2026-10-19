@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
@@ -27,12 +27,14 @@ function page(kind: "local" | "relay") {
   render(<AppProvider value={{ store, controller: {} as unknown as Controller }}><ImportProjectsPage /></AppProvider>);
 }
 
-/** The setup's own import step: the switch, every detected folder ticked, and one press imports them all. */
-it("offers the setup's import, every folder ticked to start with", () => {
+/** The setup's own import step, where folders are chosen: none is ticked to start with. */
+it("offers the setup's import, with no folder ticked to start with", () => {
   page("local");
   expect(screen.getByRole("switch", { name: "Auto register" })).toBeDefined();
-  expect((screen.getByRole("checkbox", { name: "/work/api" }) as HTMLInputElement).checked).toBe(true);
-  expect(screen.getByRole("button", { name: "Import selected folders (1)" })).toBeDefined();
+  expect((screen.getByRole("checkbox", { name: "/work/api" }) as HTMLInputElement).checked).toBe(false);
+  // Drawn, pinned in the page's action bar, and disabled until something is ticked.
+  const button = within(screen.getByTestId("import-projects-actions")).getByRole("button", { name: "Import selected folders (0)" });
+  expect(button.hasAttribute("disabled")).toBe(true);
   // Not the setup's "when you finish setup": here the switch acts at once.
   expect(screen.getByText("Detected folders stay out of the workspace until you import them.")).toBeDefined();
   expect(screen.queryByText(/finish setup/)).toBeNull();

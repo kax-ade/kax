@@ -291,6 +291,8 @@ export const workspace = {
     settingsNavAria: "workspace settings sections",
     archivedTitle: "Archived",
     importProjectsTitle: "Import projects",
+    // Auto register on, on the Import projects page: nothing is registered while the page is open.
+    importAutoOnHint: "Every detected folder becomes a project when you leave this page, and so does any folder detected later.",
     // Shown instead of the import while a shared workspace is active: it would register local folders into it.
     importProjectsLocalOnly: "Importing local folders is available in your local workspace. A shared workspace keeps its own projects.",
     /**
