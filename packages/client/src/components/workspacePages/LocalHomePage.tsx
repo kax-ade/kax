@@ -1,5 +1,5 @@
 import { AlertTriangle, Download, Settings2 } from "lucide-react";
-import { useT, type MessageKey } from "../../i18n/index.js";
+import { useT } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { Button } from "../ui/button.js";
 import { Switch } from "../ui/switch.js";
@@ -9,16 +9,8 @@ import { useOpenNewChat } from "../newChat.js";
 import { setupSteps, isSetUp, agentsToWarnAbout } from "../home/setupSteps.js";
 import { useSetupMachine } from "../setup/useSetupMachine.js";
 import { requestQuickSetup } from "../setup/intent.js";
-import { openImportProjects, openMachineSettings, type MachineSettingsSection } from "./route.js";
+import { openImportProjects } from "./route.js";
 import { CreateProjectAction } from "./StartActions.js";
-
-const HUB_SECTIONS: { section: MachineSettingsSection; label: MessageKey }[] = [
-  { section: "general", label: "machine.settings.general" },
-  { section: "providers", label: "machine.settings.providers" },
-  { section: "node", label: "machine.settings.node" },
-  { section: "permissions", label: "machine.settings.permissions" },
-  { section: "view", label: "machine.settings.view" },
-];
 
 /** Home stays a work hub. Configuration belongs to the full-app tutorial. */
 export function LocalHomePage({ onOpenSettings }: { onOpenSettings?: (section: "machine") => void }) {
@@ -61,19 +53,16 @@ export function LocalHomePage({ onOpenSettings }: { onOpenSettings?: (section: "
             </div>
             <Switch id="home-auto-register" aria-describedby="home-auto-register-hint" checked={autoRegister} onCheckedChange={setAutoRegister} />
           </div>
-          <CreateProjectAction variant="outline" ariaLabel={t("workspace.home.createProjectAria")} />
-          {/* A link, not the import: choosing folders, and importing them all, is the page's. */}
-          <div className="flex flex-col items-start gap-1">
+          {/* One row: create and import are the two ways a project arrives. The import itself, choosing
+              folders, is the Import projects page's. */}
+          <div className="flex flex-wrap items-start gap-2">
+            <CreateProjectAction variant="outline" ariaLabel={t("workspace.home.createProjectAria")} />
             <Button variant="outline" size="sm" data-testid="home-import-projects" onClick={() => openImportProjects()}>
               <Download aria-hidden />{t("workspace.home.importProjects")}
             </Button>
-            <p className="text-xs text-muted-foreground">{t("workspace.home.importProjectsHint")}</p>
           </div>
+          <p className="text-xs text-muted-foreground">{t("workspace.home.importProjectsHint")}</p>
         </section> : null}
-        {state.machineId && state.connected ? <nav aria-label={t("workspace.home.linksAria")} className="flex flex-col gap-2 border-t border-divider pt-3">
-          <p className={SECTION_LABEL}>{t("workspace.home.linksHeading")}</p>
-          <div className="flex flex-wrap gap-3">{HUB_SECTIONS.map(({ section, label }) => <button key={section} type="button" className={`text-xs text-muted-foreground underline ${FOCUS_RING}`} onClick={() => openMachineSettings({ machineId: state.machineId!, machineName: state.machine?.name ?? t("workspace.home.thisMachine"), section })}>{t(label)}</button>)}</div>
-        </nav> : null}
         <div className="flex flex-wrap gap-3">
           {ready ? <button type="button" className={`text-xs text-muted-foreground underline ${FOCUS_RING}`} onClick={() => requestQuickSetup()}>{t("settings.quickSetup.full")}</button> : null}
           {onOpenSettings ? <button type="button" className={`text-xs text-muted-foreground underline ${FOCUS_RING}`} onClick={() => onOpenSettings("machine")}>{t("workspace.home.appSettings")}</button> : null}

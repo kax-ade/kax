@@ -8,8 +8,9 @@ import type { ConnectionState } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
 import { navBlocked, WorkspaceNav } from "./WorkspaceNav.js";
 import {
+  getWorkspaceRoute,
+  openMachineSettings,
   resetWorkspacePage,
-  selectWorkspaceSettingsSection,
   useWorkspaceRoute,
 } from "./workspacePages/route.js";
 
@@ -34,15 +35,26 @@ function Probe() {
  * connected - see {@link navBlocked}. The default is a connected one, which is every pre-existing
  * case's assumption.
  */
-function mount(connection: ConnectionState = "connected") {
+function mount(connection: ConnectionState = "connected", withMachine = true) {
+  return mountWith(withMachine, connection).view;
+}
+
+/** {@link mount}, with the store handed back for a case that changes it after the first render. */
+function mountWith(withMachine: boolean, connection: ConnectionState = "connected") {
   const store = createSessionStore();
   store.getState().setConnection(connection);
-  return render(
+  // A machine for Machine settings to open; New chat's no-machine case passes `false`.
+  if (withMachine) {
+    store.getState().setMachines([{ machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-10-19" }]);
+    store.getState().setActiveMachineId("m-1");
+  }
+  const view = render(
     <AppProvider value={{ store, controller: {} as Controller }}>
       <WorkspaceNav />
       <Probe />
     </AppProvider>,
   );
+  return { store, view };
 }
 
 const page = () => screen.getByTestId("page").textContent;
@@ -54,14 +66,14 @@ describe("WorkspaceNav", () => {
     // New chat first: it is the one row that *starts* something rather than going somewhere, and it
     // replaced the `+` beside the machine switcher directly above it. `Archived` is last
     // deliberately: it is where conversations *went*, so it reads after the places a reader goes to
-    // do something. Members is not here: it is a rail entry *inside* the settings page, which is one
-    // row because it is one page. The accessible name is read for New chat because it carries the
+    // do something. Workspace settings is not here: the machine switcher's menu opens it, and Members is
+    // a rail entry inside it. The accessible name is read for New chat because it carries the
     // machine; the pages are named by their text.
     expect([...nav.querySelectorAll("button")].map((row) => row.getAttribute("aria-label") ?? row.textContent)).toEqual([
-      "New chat",
+      "new chat on Studio",
       "Search",
       "Plugin Store",
-      "Settings",
+      "Machine settings",
       "Archived",
     ]);
   });
@@ -73,7 +85,7 @@ describe("WorkspaceNav", () => {
   */
   it("refuses New chat, reachably, when there is no machine to start one on", async () => {
     const user = userEvent.setup();
-    const { container } = mount();
+    const { container } = mount("connected", false);
     const row = screen.getByRole("button", { name: "New chat" });
     expect((row as HTMLButtonElement).disabled).toBe(false);
     expect(row.getAttribute("aria-disabled")).toBe("true");
@@ -86,7 +98,7 @@ describe("WorkspaceNav", () => {
   it.each([
     ["Search", "search"],
     ["Plugin Store", "plugins"],
-    ["Settings", "settings"],
+    ["Machine settings", "machine"],
   ])("opens the %s page and marks its row as current", async (label, id) => {
     mount();
     await userEvent.setup().click(screen.getByRole("button", { name: label }));
@@ -100,10 +112,10 @@ describe("WorkspaceNav", () => {
   it("closes the page when the row that is already current is pressed again", async () => {
     mount();
     const user = userEvent.setup();
-    const settings = screen.getByRole("button", { name: "Settings" });
+    const settings = screen.getByRole("button", { name: "Machine settings" });
 
     await user.click(settings);
-    expect(page()).toBe("settings");
+    expect(page()).toBe("machine");
     await user.click(settings);
 
     expect(page()).toBe("none");
@@ -115,28 +127,76 @@ describe("WorkspaceNav", () => {
     const user = userEvent.setup();
 
     await user.click(screen.getByRole("button", { name: "Search" }));
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: "Machine settings" }));
 
-    expect(page()).toBe("settings");
+    expect(page()).toBe("machine");
     expect(screen.getAllByRole("button", { current: "page" })).toHaveLength(1);
   });
 
   /*
-   * Settings stays marked while Members is the section showing. The row is the *page*, and a reader
-   * who opened it from Settings and clicked down to the roster in the rail has not left the page -
-   * marking anything else, or nothing, would say they had.
+   * The row is **Machine settings**: it opens the switcher's machine, never workspace settings,
+   * which the switcher's menu alone offers.
    */
-  it("keeps Settings marked while the settings page's rail moves to Members", async () => {
+  it("opens the selected machine's settings, not workspace settings", async () => {
     mount();
-    const user = userEvent.setup();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Machine settings" }));
+    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "m-1", machineName: "Studio" });
+  });
 
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    act(() => selectWorkspaceSettingsSection("members"));
+  /*
+   * Another machine's settings, opened from elsewhere, is not this row's page: the row stays
+   * unmarked, and one press opens the switcher's machine rather than closing the other page.
+   */
+  it("is not marked by another machine's settings, and one press opens its own", async () => {
+    mount();
+    act(() => openMachineSettings({ machineId: "m-2", machineName: "Laptop", section: "general" }));
+    const row = screen.getByRole("button", { name: "Machine settings" });
+    expect(row.getAttribute("aria-current")).toBeNull();
+    await userEvent.setup().click(row);
+    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "m-1" });
+  });
 
-    expect(screen.getByRole("button", { current: "page" }).textContent).toBe("Settings");
-    // And the row is still one page, so pressing it closes rather than switching halves.
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+  /** With no machine, the row is refused with a reason rather than silently doing nothing. */
+  it("refuses Machine settings, reachably, when there is no machine", async () => {
+    mount("connected", false);
+    const row = screen.getByRole("button", { name: "Machine settings" });
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    const reason = document.getElementById(row.getAttribute("aria-describedby") ?? "");
+    expect(reason?.textContent).toBe("No machine to open settings for");
+    await userEvent.setup().click(row);
     expect(page()).toBe("none");
+  });
+
+  /**
+   * A machine only a session names is in the switcher but not in the roster, so it has no settings
+   * page to open: refused with the same sentence New chat gives for it.
+   */
+  it("refuses Machine settings for a machine only a session names", async () => {
+    const { store } = mountWith(false);
+    act(() => {
+      store.getState().applyEvent({
+        type: "session.list.result",
+        sessions: [{
+          sessionId: "s-ghost", machineId: "m-gone", vendor: "claude", cwd: "C:/work/cadre", name: "",
+          status: "running", startedAt: "2026-06-15T09:00:00.000Z", lastSeq: -1, state: "alive" as const,
+        }],
+      } as never);
+      store.getState().setActiveMachineId("m-gone");
+    });
+    const row = screen.getByRole("button", { name: "Machine settings" });
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(row.getAttribute("aria-describedby") ?? "")?.textContent)
+      .toBe("m-gone is not in this workspace's machine list");
+    await userEvent.setup().click(row);
+    expect(page()).toBe("none");
+  });
+
+  /** With no engine and no machine, the engine is what to fix first, so its reason is the one given. */
+  it("gives the engine's reason before the missing machine's", () => {
+    mount("error", false);
+    const row = screen.getByRole("button", { name: "Machine settings" });
+    expect(document.getElementById(row.getAttribute("aria-describedby") ?? "")?.textContent)
+      .toBe("Not available until the engine is running");
   });
 
   /*
@@ -164,7 +224,7 @@ describe("WorkspaceNav", () => {
     await user.click(search);
     expect(takeSearchIntent()).toBeUndefined();
 
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: "Machine settings" }));
     expect(takeSearchIntent()).toBeUndefined();
   });
 

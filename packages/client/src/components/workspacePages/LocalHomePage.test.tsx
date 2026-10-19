@@ -33,13 +33,27 @@ it("opens full setup from the incomplete work hub", async () => {
   stop();
 });
 
-it("retains new chat, project actions and machine settings on a configured machine", async () => {
+/**
+ * New chat and the project actions stay; the machine-settings links do not. The sidebar's Machine
+ * settings row is the one door to those pages, so home offering them again was a duplicate.
+ */
+it("retains new chat and project actions, without a second set of machine settings links", async () => {
   const { controller } = home(true);
   await screen.findByRole("button", { name: "start a new chat on this machine" });
   expect(screen.getByTestId("home-projects")).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: "Node runtime" }));
-  expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "local", section: "node" });
+  expect(screen.queryByRole("navigation", { name: "settings for this machine" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Node runtime" })).toBeNull();
   expect(controller.readMachineProviders).toHaveBeenCalledOnce();
+});
+
+it("puts Create project and Import projects on one row, and the import opens its page", async () => {
+  home(true);
+  const create = await screen.findByRole("button", { name: "create a project on this machine" });
+  const importProjects = screen.getByTestId("home-import-projects");
+  // `CreateProjectAction` brings its own wrapper, so the row is the import button's parent.
+  expect(importProjects.parentElement!.contains(create)).toBe(true);
+  fireEvent.click(importProjects);
+  expect(getWorkspaceRoute()?.page).toBe("importProjects");
 });
 
 it("offers the setup's auto register switch, and turning it here changes the same setting", async () => {
