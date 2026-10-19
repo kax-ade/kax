@@ -472,8 +472,8 @@ address and never confirmed it, you do not have to wait: choose **Reclaim it** o
 to the address within an hour. It replaces the unconfirmed account with one under your own password;
 a confirmed account is never replaced. Addresses are not case-sensitive:
 `Ana@example.com` and `ana@example.com` are one account. To bring them into a workspace, the
-desktop app's workspace **Settings → Invite** creates an invite link at a role (admin, member or
-viewer).
+desktop app's **Invite people…**, in the machine switcher's menu, creates an invite link at a role
+(admin, member or viewer).
 
 For a **headless machine**, or from scripts, mint a workspace auth key with the CLI. Sign in as a
 human first (§12), then create a workspace once and mint one key per machine:

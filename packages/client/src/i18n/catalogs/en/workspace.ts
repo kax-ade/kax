@@ -111,7 +111,10 @@ export const workspace = {
     newChatNoMachine: "No machine to start a chat on",
     search: "Search",
     plugins: "Plugin Store",
-    settings: "Settings",
+    // The sidebar row, which opens the selected machine's settings.
+    machineSettings: "Machine settings",
+    /** Its reason when the roster has no machine whose settings it could open. */
+    machineSettingsNoMachine: "No machine to open settings for",
     /**
      * Where archived conversations went.
      *
@@ -258,8 +261,6 @@ export const workspace = {
     /** Composed after `importDone`: the folders the daemon refused, each with its own message. */
     importFailed: "Not added: {{path}} ({{message}})",
 
-    linksHeading: "Settings",
-    linksAria: "settings for this machine",
     appSettings: "App settings",
     /** The fallback name when the roster has not said what this box is called. */
     thisMachine: "This machine",

@@ -3762,7 +3762,7 @@ function workbenchScenario(
     searchQuery?: string;
     /** With `openSearch`, make the laptop refuse, so the coverage banner is the subject. */
     searchPartial?: boolean;
-    /** Open Settings or Members from the workspace nav, beside a chat list that stays put. */
+    /** Open workspace settings, or its Members section, beside a chat list that stays put. */
     workspacePage?: "settings" | "members";
     secondRoot?: boolean;
     /**

@@ -12,8 +12,8 @@ for (const { layout, width } of ["workbench", "buddy"].flatMap((layout) =>
       const box = el.getBoundingClientRect();
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     });
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const settings = page.locator('[data-cadre-workspace-page="settings"]');
+    await page.getByRole("button", { name: "Machine settings", exact: true }).click();
+    const settings = page.locator('[data-cadre-workspace-page="machine"]');
     await expect(settings).toBeVisible();
     expect(await page.evaluate(({ x, y }) => {
       // Hit testing skips pointer-transparent text. Include it briefly to measure its paint order.
@@ -22,7 +22,7 @@ for (const { layout, width } of ["workbench", "buddy"].flatMap((layout) =>
       noticeElement.style.pointerEvents = "auto";
       const elements = document.elementsFromPoint(x, y);
       noticeElement.style.pointerEvents = pointerEvents;
-      const settings = elements.findIndex((el) => el.matches('[data-cadre-workspace-page="settings"]'));
+      const settings = elements.findIndex((el) => el.matches('[data-cadre-workspace-page="machine"]'));
       const notice = elements.findIndex((el) => el.matches("[data-occupied-composer-notice]"));
       return settings >= 0 && (notice < 0 || settings < notice);
     }, point)).toBe(true);
