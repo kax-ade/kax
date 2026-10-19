@@ -149,6 +149,9 @@ importers:
       '@cadre/godot-play-plugin':
         specifier: workspace:*
         version: link:../../plugins/godot-play
+      '@cadre/perforce-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/perforce
       '@cadre/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../../plugins/frame-runtime
@@ -701,6 +704,16 @@ importers:
       jsdom:
         specifier: ^24.0.0
         version: 24.1.3
+
+  plugins/perforce:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+    devDependencies:
+      '@cadre/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
 
   plugins/ui-studio:
     dependencies:

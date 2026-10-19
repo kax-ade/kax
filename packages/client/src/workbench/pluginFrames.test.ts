@@ -133,6 +133,9 @@ describe("the bundled packages and the data family (#1113)", () => {
       // checkout and the session's record themselves, and the frame contributes rows the broker
       // gathered. So they declare no `data:*` and are refused it like any other package.
       "cadre.github", "cadre.gitlab",
+      // Perforce reads its own service, never the data family: `plugin.data.vcs.*` is answered by
+      // running `git`, so there is nothing in the family a depot panel could use.
+      "cadre.perforce",
     ];
     const admitted = ["cadre.git-panel", "cadre.core"];
     for (const id of refused) {

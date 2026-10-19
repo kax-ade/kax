@@ -33,6 +33,7 @@ import gitPanelManifest from "../../../../plugins/git-panel/manifest.json" with 
 import githubManifest from "../../../../plugins/github/manifest.json" with { type: "json" };
 import gitlabManifest from "../../../../plugins/gitlab/manifest.json" with { type: "json" };
 import coreManifest from "../../../../plugins/core/manifest.json" with { type: "json" };
+import perforceManifest from "../../../../plugins/perforce/manifest.json" with { type: "json" };
 
 /**
  * The frame-bearing contribution kinds. Every arm that names an `entry` is here -- an editor, a
@@ -69,7 +70,7 @@ export interface PluginFrameEntry {
  * for a tab restored before its machine's roster has been read.
  */
 const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
-  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest]
+  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest]
     .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
 );
 

@@ -30,6 +30,7 @@ import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.j
 import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
 import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
 import coreManifest from "../../../../plugins/core/manifest.json" with { type: "json" };
+import perforceManifest from "../../../../plugins/perforce/manifest.json" with { type: "json" };
 
 /** One bundled package's provenance, as the daemon's loader stamps it. */
 function bundled(version: string): PluginInstalledMsg {
@@ -57,6 +58,7 @@ export const BUNDLED_PLUGIN_ROSTER: readonly MachinePluginStateMsg[] = [
   githubManifest,
   gitlabManifest,
   godotPlayManifest,
+  perforceManifest,
   uiStudioManifest,
   zeroThemeManifest,
 ].map(entry);

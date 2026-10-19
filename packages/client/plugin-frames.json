@@ -57,6 +57,11 @@
     "entry": "git-panel.html",
     "package": "@cadre/git-panel-plugin"
   },
+  "cadre.perforce.summary": {
+    "plugin": "cadre.perforce",
+    "entry": "perforce.html",
+    "package": "@cadre/perforce-plugin"
+  },
   "cadre.core.summary": {
     "plugin": "cadre.core",
     "entry": "core.html",

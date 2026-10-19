@@ -188,6 +188,15 @@ The plugins that come with CADRE offer:
   scenes.
 - **2D Asset Studio**: its projects and their images, creating a project, and generating or editing
   an image (these ask first).
+- **Perforce**: the chat's client workspace and stream, its pending changelists and shelves, and
+  who holds a file open; and, asking first, creating a changelist, opening a file for edit into it,
+  and reverting a file this chat opened. It never submits.
+
+Each chat is **bound to its own changelist**, even when several chats work in the same Perforce
+workspace. The Perforce section of a chat's Summary card shows that changelist and what is open in
+it, and lists the workspace's other changelists; click one to bind the chat to it instead. The
+plugin reads the server, user and client from a `.p4config` in the project or a folder above it, or
+from the plugin's settings.
 
 Plugins can also teach the agent how to use those tools well, with **skills**. A skill is a short
 guide the agent reads when the task calls for it; you do not have to ask for it. Claude and Codex

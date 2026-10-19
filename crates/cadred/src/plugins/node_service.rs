@@ -340,8 +340,31 @@ impl Router {
         // write bit a service is told. UI Studio's runtime capture runs the game's own scripts, so
         // it refuses to start or cancel one without this, even for a collaborator who may write.
         let can_capture = caller.workspace.role == cadre_protocol::generated::Role::Owner;
-        let body =
-            serde_json::json!({ "config": config, "params": params, "canCapture": can_capture });
+        // `sessionId`: **who** called, when the call is at session level, so a service can keep
+        // state per chat rather than per workspace. Absent, not `null`, for a project-level call --
+        // the daemon already resolved the directory from the session it was given
+        // (`asset_studio::authz`), and a service that then keyed anything on the id would be keying
+        // it on a session that may not exist. The Perforce panel is the first consumer: two chats
+        // in one checkout must bind two changelists, which a workspace-keyed store cannot express.
+        //
+        // This is an identifier, not an authority: the service performs no authorization (see
+        // `cadre_plugin_ipc::ServiceRequest`), and `workspace` above is still the only directory it
+        // may touch. It names the chat for storage, the way `config` names the plugin.
+        let session_id = caller.session_id.as_deref();
+        let body = {
+            let mut body = serde_json::json!({
+                "config": config,
+                "params": params,
+                "canCapture": can_capture,
+            });
+            // Set only when there is one: `json!({ "sessionId": None })` writes `null`, and a
+            // service that keyed storage on the value would then key on "null" rather than on
+            // nothing. The key's *absence* is the statement.
+            if let Some(session_id) = session_id {
+                body["sessionId"] = serde_json::Value::String(session_id.to_owned());
+            }
+            body
+        };
         let secret = method.secrets.then(|| {
             serde_json::to_string(&crate::paths::read_plugin_secrets(
                 &self.inner.state_dir,
@@ -508,6 +531,9 @@ mod tests {
         assert_eq!(echoed["body"]["params"]["projectId"], "p1");
         assert_eq!(echoed["body"]["config"]["godotPath"], "/opt/godot");
         assert_eq!(echoed["body"]["config"]["renderTimeoutMs"], "45000");
+        // The session the call was made for, so a service can keep per-chat state. A node service
+        // is told this and nothing else about the caller; see `dispatch`.
+        assert_eq!(echoed["body"]["sessionId"], "s1");
         assert_eq!(
             std::fs::canonicalize(echoed["workspace"].as_str().unwrap()).unwrap(),
             std::fs::canonicalize(&dir).unwrap()
@@ -550,6 +576,13 @@ mod tests {
         assert_eq!(
             result_of(&wire)["value"]["workspace"],
             dir.to_string_lossy().as_ref()
+        );
+        // A project-level call names no session, and the body says so by omitting the key rather
+        // than sending `null`: a service that keyed storage on it would otherwise key on nothing.
+        assert_eq!(
+            result_of(&wire)["value"]["body"].get("sessionId"),
+            None,
+            "a project call carries no sessionId key at all"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
