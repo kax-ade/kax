@@ -66,5 +66,15 @@
     "plugin": "cadre.core",
     "entry": "core.html",
     "package": "@cadre/core-plugin"
+  },
+  "cadre.unreal-project.summary": {
+    "plugin": "cadre.unreal-project",
+    "entry": "unreal-project.html",
+    "package": "@cadre/unreal-project-plugin"
+  },
+  "cadre.unreal-build.summary": {
+    "plugin": "cadre.unreal-build",
+    "entry": "unreal-build.html",
+    "package": "@cadre/unreal-build-plugin"
   }
 }

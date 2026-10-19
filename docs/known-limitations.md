@@ -185,7 +185,8 @@ URL, or the registry's catalog, and none of that is behind an experiment switch.
 starts with the **Zero theme** and the **Desktop Pet**; the studio plugins (Gear Zero, Godot Play,
 UI Studio, Asset Studio and the 3D previewer) are bundled but start off, because they were built for
 the maintainers' own studio work and are not part of the supported alpha. An install that already
-had any of them keeps them.
+had any of them keeps them. The Unreal plugins (Unreal Project, Unreal Build, Unreal Test) are
+bundled and start off too; they have been run against Unreal Engine 5.7 on Windows only.
 
 **Plugin tools for agents have four limits.**
 

@@ -136,6 +136,10 @@ describe("the bundled packages and the data family (#1113)", () => {
       // Perforce reads its own service, never the data family: `plugin.data.vcs.*` is answered by
       // running `git`, so there is nothing in the family a depot panel could use.
       "cadre.perforce",
+      // The Unreal plugins read the project through their own Node services, fenced to the
+      // workspace the daemon hands over, because `data:files` is not served; their panel sections
+      // call only those services. Nothing in them asks the data family for anything.
+      "cadre.unreal-build", "cadre.unreal-project", "cadre.unreal-test",
     ];
     const admitted = ["cadre.git-panel", "cadre.core"];
     for (const id of refused) {

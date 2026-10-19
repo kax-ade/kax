@@ -48,6 +48,24 @@ const IPC_HELPER_NAME = "cadre-ipc.mjs";
 const GEAR_ZERO_SHARED = { dir: "gear-zero-shared", files: ["capture.mjs", "capture-page.mjs"] };
 
 /**
+ * The code the three Unreal services share, imported as `../unreal-shared/<file>` from
+ * `service/` and copied to `<package>/unreal-shared/` for the same reason as Gear Zero's.
+ *
+ * **Every `.mjs` there except the tests**, read off the directory rather than listed: the services
+ * import each other's helpers freely and `runs.mjs` spawns `runner.mjs` by its path beside itself, so
+ * a list here is one more place a new file has to be named -- and the first time it was not, the
+ * package built clean and its service died on `ERR_MODULE_NOT_FOUND` at its first call. The frame
+ * sources (`.ts`, `.css`) are bundled into the frames instead, and fixtures are test data.
+ */
+const UNREAL_SHARED_DIR = join(PLUGINS_ROOT, "unreal-shared");
+const UNREAL_SHARED = {
+  dir: "unreal-shared",
+  files: existsSync(UNREAL_SHARED_DIR)
+    ? readdirSync(UNREAL_SHARED_DIR).filter((name) => name.endsWith(".mjs") && !name.endsWith(".test.mjs") && name !== "test-support.mjs").sort()
+    : [],
+};
+
+/**
  * Every service's files beyond its entry, and what its node_modules must hold to run. `required`
  * are paths relative to `service/` whose absence means the package would not run on the target --
  * checked after the install rather than trusted to it. `files` must not name `cadre-ipc.mjs`: the
@@ -72,6 +90,11 @@ const SERVICES = {
     // Pure JS: `playwright-core` drives the Chrome already on the machine, and downloads no browser.
     required: () => [join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")],
   },
+  // The Unreal services are plain Node with no dependencies: they read the project as text and run
+  // the engine's own tools. Nothing to install, so nothing platform-specific to require.
+  "cadre.unreal-build": { files: ["service.mjs", "handlers.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-project": { files: ["service.mjs", "handlers.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-test": { files: ["service.mjs", "handlers.mjs", "results.mjs"], shared: UNREAL_SHARED, required: () => [] },
   "cadre.ui-studio": {
     files: ["service.mjs"],
     // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot and the script

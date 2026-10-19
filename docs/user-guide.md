@@ -213,6 +213,14 @@ The plugins that come with CADRE offer:
 - **Perforce**: the chat's client workspace and stream, its pending changelists and shelves, and
   who holds a file open; and, asking first, creating a changelist, opening a file for edit into it,
   and reverting a file this chat opened. It never submits.
+- **Unreal Project**: an Unreal Engine project's targets, modules and their dependencies (checked
+  against the engine, so a missing or misspelt module is caught before a build), plugins and config.
+  It also brings a skill, `cadre:unreal-project-unreal-cpp`, with the rules Unreal C++ has to follow.
+- **Unreal Build**: building, cooking and packaging with UnrealBuildTool and RunUAT. These start in
+  the background and ask first; the agent then polls them and reads their errors as file, line and
+  message rather than as the raw log.
+- **Unreal Test**: running the project's automation tests in a headless editor and reading each
+  test's result, with the failing file and line.
 
 Each chat is **bound to its own changelist**, even when several chats work in the same Perforce
 workspace. The Perforce section of a chat's Summary card shows that changelist and what is open in
