@@ -642,8 +642,10 @@ CADRE finds on disk (a mirrored session) does not create one: it is listed once 
 project. When nothing is open, the editor area shows this machine's page, which offers **Create
 project** and **Import projects**. Import projects opens a page of its own with the same choices as
 the setup's Import sessions step: the Auto register switch, then every folder your local sessions ran
-in that no project holds, all ticked, so one press imports them all and unticking leaves a folder
-out. A worktree is counted under its repository. A folder that is already in a project stays where
+in that no project holds. None is ticked to start with: tick the ones you want, or **Select all**,
+then **Import selected folders**, which stays at the bottom of the page. Turning Auto register on here
+registers nothing until you leave the page, so you can switch it on and off without losing your
+ticks. A worktree is counted under its repository. A folder that is already in a project stays where
 it is, so importing again adds nothing. Import projects is for your **local workspace** only: a
 shared workspace keeps its own projects, and the page imports nothing into one. A folder that is a project may publish its conversations to a
 workspace the machine is shared with, which is why you may want Auto register off on a shared
