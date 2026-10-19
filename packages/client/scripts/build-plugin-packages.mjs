@@ -82,6 +82,13 @@ const SERVICES = {
       join("node_modules", "pngjs", "package.json"),
     ],
   },
+  // No dependencies: the Perforce service shells out to `p4`, which is on the machine (or is not,
+  // and says so). Keeping it dependency-free is deliberate -- a packaged `node_modules` here would
+  // buy nothing and would have to be installed per target.
+  "cadre.perforce": {
+    files: ["service.mjs", "p4.mjs", "bindings.mjs"],
+    required: () => [],
+  },
 };
 
 /** `{ id, dir, manifest }` for every `plugins/<dir>/manifest.json`. */

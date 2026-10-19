@@ -62,14 +62,21 @@ blocked, its scope must reach the chat, and your router's own authorization runs
 chat as its anchor: `sessionId` for a session-scoped service, or the chat's folder as
 `workspacePath` for one that stops at the project. Machine- and app-scoped services offer no tools.
 
+A `node` service is told which chat called as `body.sessionId`, beside `config` and `params`, so it
+can keep state per chat rather than per folder (Perforce binds each chat to its own changelist this
+way). The key is absent for a project-level call. It is an identifier for storage, not an authority:
+the daemon has already decided the `workspace` the call may touch.
+
 Tools are offered only in chats started by the machine's owner, because a call runs with the
 owner's authority. A chat a collaborator started over the relay sees no `cadre` tools.
 
 ## Results
 
 Return JSON. The agent gets it as text, and as `structuredContent` when it is an object. A refused
-or failed call (an `ok: false` answer, or an error) reaches the agent as a tool error with your
-message, so write messages a model can act on. A call that takes more than five minutes is reported
+or failed call reaches the agent as a tool error with your message, so write messages a model can act
+on. In a `node` service that means **throwing** (an error with a `code` and a `message`): whatever a
+handler *returns* is the successful value, so a handler that returns `{ ok: false, error }` reaches
+the agent as a tool call that worked. A call that takes more than five minutes is reported
 as unanswered. For long work, start it, return an id, and give the agent a `read` tool to poll it,
 as Asset Studio's `generate_image` and `operation_status` do.
 
