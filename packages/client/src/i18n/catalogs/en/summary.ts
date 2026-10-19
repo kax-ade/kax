@@ -137,6 +137,59 @@ export const summary = {
     openLink: "Open {{title}} on GitHub",
   },
   /**
+   * The `cadre.perforce` plugin's section, drawn by the host from the plugin's panel document. The
+   * four not-connected states are separate keys on purpose: each is a different fact (the directory,
+   * the machine's ticket, the machine's tools, a failure) and a person fixes each differently.
+   */
+  perforce: {
+    title: "Perforce",
+    refresh: "Refresh Perforce status",
+    loading: "Reading Perforce…",
+    failed: "Could not read this chat's Perforce state",
+    /** The server's or the tool's own sentence, shown under `failed`. */
+    reason: "{{reason}}",
+    noClient: "No Perforce client workspace here",
+    noClientHint: "Create one with p4 client, or set the server and client in this plugin's settings.",
+    noExecutable: "Perforce is not installed on this machine",
+    noExecutableHint: "Install the p4 command line, or set its path in this plugin's settings.",
+    notLoggedIn: "This machine is not logged in to the server",
+    notLoggedInHint: "Run p4 login for your user, then refresh.",
+    /** Beside the workspace line, when the client answered but the ticket has expired. */
+    notLoggedInShort: "not logged in",
+    noWorkspace: "This chat has no folder",
+    noWorkspaceHint: "Open a chat inside a project folder.",
+    workspaceTitle: "Workspace",
+    user: "as {{user}}",
+    /** The changelist this chat is bound to. */
+    changeTitle: "Changelist",
+    /** No binding: the agent's edits would land in the default changelist. */
+    noBinding: "This chat is not bound to a changelist",
+    defaultChange: "default",
+    emptyChange: "Nothing open in this changelist",
+    /** The bound changelist was submitted or deleted, or is not this client's; rebind the chat. */
+    staleChange: "This changelist is no longer pending. Bind this chat to another.",
+    /** The changelist's files could not be read; `status` counted `{{count}}`. */
+    changeReadFailed_one: "Could not read this changelist's {{count}} open file",
+    changeReadFailed_other: "Could not read this changelist's {{count}} open files",
+    moreFiles_one: "{{count}} more file",
+    moreFiles_other: "{{count}} more files",
+    description: "Description",
+    otherChangesTitle: "Other changelists",
+    noDescription: "(no description)",
+    bindTooltip: "Bind this chat to changelist {{change}}",
+    shelved: "shelved",
+    /** A row action the service refused; `{{reason}}` is its message. */
+    actionFailed: "That did not work: {{reason}}",
+    added: "add",
+    deleted: "delete",
+    renamed: "move",
+    integrated: "integrate",
+    edited: "edit",
+    /** A `+l` file: opened exclusively, so nobody else can open it. */
+    exclusive: "locked",
+    fileTooltip: "{{action}} {{path}}",
+  },
+  /**
    * The `cadre.core` plugin's section, drawn by the host from the plugin's panel document. Its
    * titles and counts reuse `summary.subagents.*` and `summary.plan.*`, so the plugin and the built-in
    * sections say the same words; these are the sentences only a plugin reading the data API needs.

@@ -2720,7 +2720,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let store = store_for("zero-theme-bundled");
-        assert_eq!(store.list().plugins.len(), 13, "cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github and cadre.gitlab");
+        assert_eq!(store.list().plugins.len(), 14, "cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab and cadre.perforce");
         let zero = store
             .list()
             .plugins
@@ -2942,7 +2942,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 13);
+        assert_eq!(result.plugins.len(), 14);
     }
 
     #[test]
@@ -3939,10 +3939,14 @@ mod tests {
             )
         };
         shared.attach_node_services(authorizer, Arc::clone(&node));
-        assert!(
-            shared.service("cadre.ui-studio").is_some(),
-            "cadre.ui-studio is the one node service the seven ship"
-        );
+        // The two bundled packages whose service is `node`: each gets the generic router, and
+        // nothing else in the roster does.
+        for node_service in ["cadre.ui-studio", "cadre.perforce"] {
+            assert!(
+                shared.service(node_service).is_some(),
+                "{node_service} is a bundled node service and gets a generic router"
+            );
+        }
         for daemon_or_none in [
             "cadre.asset-studio",
             "cadre.godot-play",
@@ -3958,7 +3962,7 @@ mod tests {
         }
         assert_eq!(
             built.load(std::sync::atomic::Ordering::SeqCst),
-            1,
+            2,
             "one authorizer per attached router"
         );
         let first = shared.service("cadre.ui-studio").unwrap();
@@ -3969,7 +3973,7 @@ mod tests {
         );
         assert_eq!(
             built.load(std::sync::atomic::Ordering::SeqCst),
-            1,
+            2,
             "and builds nothing for a plugin already attached"
         );
     }

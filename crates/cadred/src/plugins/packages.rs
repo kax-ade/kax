@@ -2376,6 +2376,8 @@ mod tests {
                 "cadre.github",
                 "cadre.gitlab",
                 "cadre.godot-play",
+                // **Fourteen since the Perforce plugin**, the git panel's sibling for a depot.
+                "cadre.perforce",
                 "cadre.ui-studio",
                 "cadre.zero-theme"
             ]

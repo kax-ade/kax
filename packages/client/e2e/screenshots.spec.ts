@@ -123,6 +123,15 @@ for (const id of SCENARIO_IDS) {
       const frame = page.locator("[data-cadre-plugin-section='cadre.git-panel:cadre.git-panel.summary'] iframe");
       await frame.contentFrame().locator("[data-testid='git-panel']").waitFor();
     }
+    /*
+      The Perforce section draws **natively**: its frame is a hidden controller that publishes a
+      panel document, so the wait is on the rows the host draws from it, not on the frame's DOM --
+      which stays empty and hidden by design. Same width rule as the git workbench above.
+    */
+    if (id.startsWith("plugin-perforce")) {
+      await page.setViewportSize({ width: 1900, height: 1100 });
+      await page.locator("[data-cadre-plugin-section='cadre.perforce:cadre.perforce.summary'] [data-testid='plugin-panel-row']").first().waitFor();
+    }
     // The notices arrive as their own chunk after the scenario's click; photograph the text, not "Loading...".
     if (id === "settings-about-notices") await page.getByLabel("third-party notices").waitFor();
     // Chat images read asynchronously; photograph the images, not their loading tiles.
