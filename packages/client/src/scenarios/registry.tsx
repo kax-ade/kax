@@ -45,6 +45,7 @@ import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installPluginDataFixture } from "./pluginDataFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
+import { installPerforceFixture } from "./perforceFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
 import { BUILTIN_PROVIDER_ROSTER, BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
 import { PANEL_FIXTURE_PLUGIN_ID, panelFixture } from "./pluginPanelFixture.js";
@@ -3951,6 +3952,8 @@ function workbenchScenario(
      */
     corePluginEnabled?: boolean;
     godotPlayEnabled?: boolean;
+    /** Enable the Perforce plugin and answer its service in the page (`perforceFixture.ts`). */
+    perforceEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
     gearZeroAssetsEnabled?: boolean;
@@ -4047,6 +4050,7 @@ function workbenchScenario(
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
         || (options.gitPanelEnabled === true && plugin.manifest.id === "cadre.git-panel")
+        || (options.perforceEnabled === true && plugin.manifest.id === "cadre.perforce")
         || (options.panelFixtureEnabled === true && plugin.manifest.id === PANEL_FIXTURE_PLUGIN_ID)
         || (options.corePluginEnabled === true && plugin.manifest.id === "cadre.core"),
     }));
@@ -4071,6 +4075,12 @@ function workbenchScenario(
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
+    if (options.perforceEnabled === true) {
+      installPerforceFixture();
+      // Offered only when installed; `seedPluginRoster` has already written the set on this path.
+      const installed = store.getState().installedPlugins ?? [];
+      if (!installed.includes("cadre.perforce")) store.setState({ installedPlugins: [...installed, "cadre.perforce"] });
+    }
     // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
     // connection, and whether a tab's machine and chat are here (the pane's placeholder reads these).
     if (options.gitPanelEnabled === true) {
@@ -15813,6 +15823,22 @@ export const SCENARIOS: Scenario[] = [
     description: "The real Git plugin, bridge, and Review tab bound to a Codex session, including native command evidence for its PR.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, vcs: true, gitPanelEnabled: true, sessionVendor: "codex" });
+    },
+  },
+  {
+    /*
+      **The Perforce section**, the git panel's sibling for a depot: the real frame and bridge, its
+      service answered in the page. The chat is bound to a changelist holding two locked binaries,
+      and the client's other changelists are rows that rebind it.
+    */
+    id: "plugin-perforce-workbench",
+    title: "Plugin - the Perforce section in the workbench",
+    description:
+      "The Perforce plugin's Summary-card section for a chat bound to a changelist: the stream and "
+      + "client, the files open in that changelist (two binaries locked exclusively), and the "
+      + "client's other changelists, each of which binds this chat when clicked.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true, perforceEnabled: true });
     },
   },
   {

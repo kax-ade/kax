@@ -39,6 +39,7 @@
     "@cadre/gear-zero-sync-plugin": "workspace:*",
     "@cadre/git-panel-plugin": "workspace:*",
     "@cadre/godot-play-plugin": "workspace:*",
+    "@cadre/perforce-plugin": "workspace:*",
     "@cadre/plugin-frame-runtime": "workspace:*",
     "@cadre/protocol": "workspace:*",
     "@cadre/transport": "workspace:*",
