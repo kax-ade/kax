@@ -161,7 +161,12 @@ mod tests {
             std::env::temp_dir().join(format!("cadre-codex-restart-{}", uuid::Uuid::new_v4()));
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let command = tokio::process::Command::new(&path);
+        // Run by `sh`, not exec'd: a sibling test forking while this file was open for writing
+        // holds that descriptor until its own exec, and Linux refuses to exec a file open for
+        // writing (ETXTBSY, "Text file busy"). `sh` only reads it, and still sees the arguments
+        // `run_restart` appends as `$*`, with the script's path as `$0`.
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.arg(&path);
         (path, command)
     }
 
