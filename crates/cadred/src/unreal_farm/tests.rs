@@ -254,6 +254,34 @@ fn every_peer_tool_name_is_renamed_whole_and_one_without_a_twin_is_kept() {
     );
 }
 
+/// Whole on both sides: a name glued to something on its left, or continued by a non-ASCII letter on
+/// its right, is somebody else's identifier and is left alone.
+#[test]
+fn a_peer_tool_name_inside_a_longer_identifier_is_not_renamed() {
+    assert_eq!(
+        super::retarget_tool_names("x_unreal_build__build and unreal_build__buildé"),
+        "x_unreal_build__build and unreal_build__buildé"
+    );
+}
+
+/// Through the router, not the helper: a hint naming `cook` comes back naming the farm's.
+#[tokio::test]
+async fn a_hint_naming_the_peer_s_cook_is_retargeted_through_the_router() {
+    let harness = Harness::new();
+    *harness.peer.answer.lock().unwrap() = Some(Ok(json!({
+        "run": {"runId": "run-1"},
+        "next": "Run unreal_build__cook again once unreal_build__build_status says it finished.",
+    })));
+    let value = harness
+        .call(OWNER, "cook.start", json!({"machineId": "m-2"}))
+        .await
+        .expect("owner may forward");
+    let next = value["result"]["next"].as_str().expect("a next hint");
+    assert!(next.starts_with(
+        "Run unreal_farm__cook again once unreal_farm__build_status says it finished."
+    ), "{next}");
+}
+
 #[tokio::test]
 async fn remote_workspace_overrides_the_default_and_is_still_not_forwarded() {
     let harness = Harness::new();
