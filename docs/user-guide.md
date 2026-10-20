@@ -236,6 +236,11 @@ The plugins that come with CADRE offer:
 - **Unreal Live**: an Unreal editor that is already running, driven while you watch -- placing and
   changing actors, screenshots of the viewport, playing the level and reading what it logged. It
   starts the editor for you, or uses one you started with *Enable Remote Execution* turned on.
+- **Unreal Farm**: building, cooking and packaging on **another machine** of your account -- a build
+  box -- from a chat on this one. Each tool names a machine from its own machine list, the work runs
+  there under that machine's Unreal Build, and its status, errors and log come back here. The other
+  machine needs Unreal Build installed and turned on. Only this machine's owner can use it, because
+  the other machine acts on your account's behalf.
 
 Each chat is **bound to its own changelist**, even when several chats work in the same Perforce
 workspace. The Perforce section of a chat's Summary card shows that changelist and what is open in
