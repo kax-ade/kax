@@ -1308,12 +1308,14 @@ test("the Daemon page keeps the local fields and drops the relay toggle", async 
   await expect(page.getByLabel("display name")).toHaveCount(0);
   await expect(page.getByLabel("relay-only (hide IP from peers)")).toHaveCount(0);
 
-  // One rail entry over: the machine page's own General section, for this box. `exact`, because the
-  // Save button beside the field is "save default machine name" and a substring match resolves to both.
-  await page.locator("[aria-label='settings sections']").getByRole("button", { name: "General" }).click();
-  await expect(page.locator("[aria-label='settings sections'] [aria-current=page]")).toHaveText("General");
-  await expect(page.getByText("This machine › General")).toBeVisible();
-  await expect(page.getByLabel("default machine name", { exact: true })).toBeVisible();
+  // Through the rail's door to this box's Machine settings, a dialog of its own (owner, 2026-10-20),
+  // landing on its General section. `exact`, because the Save button beside the field is "save
+  // default machine name" and a substring match resolves to both.
+  await page.locator("[aria-label='settings sections'] [data-settings-open-machine]").click();
+  const machine = page.locator("[data-cadre-machine-settings]");
+  await expect(machine).toBeVisible();
+  await expect(machine.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(machine.getByLabel("default machine name", { exact: true })).toBeVisible();
 });
 
 /**
