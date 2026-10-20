@@ -118,6 +118,14 @@ const RECORDED = [
     "alice",
     "the same fixture, in the error boundary's diagnostics test (#855)",
   ],
+  // macOS's `Shared` folder under `/Users` is the counterpart of Windows' `Public`, owned by no account, and where the
+  // Epic Games Launcher installs Unreal Engine. Scoped to the one file that probes it rather than
+  // added to {@link PLACEHOLDER_USERS}, where it would also excuse a real account named `Shared`.
+  [
+    "plugins/unreal-shared/engine.mjs",
+    "Shared",
+    "`Shared/Epic Games/UE_5.x` under `/Users`, the Epic Games Launcher's install root on macOS (#1355)",
+  ],
   // There was an `ADMIN` entry for `crates/cadre-claude-sdk/tests/fixtures/recorded/` here. #1182
   // deleted that crate and its recordings, and a prefix that matches no tracked file exempts
   // nothing while reading as if it still guarded something, so it was removed rather than kept.
