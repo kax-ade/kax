@@ -76,5 +76,10 @@
     "plugin": "cadre.unreal-build",
     "entry": "unreal-build.html",
     "package": "@cadre/unreal-build-plugin"
+  },
+  "cadre.unreal-datatable.editor": {
+    "plugin": "cadre.unreal-datatable",
+    "entry": "unreal-datatable.html",
+    "package": "@cadre/unreal-datatable-plugin"
   }
 }

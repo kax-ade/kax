@@ -37,6 +37,12 @@ import perforceManifest from "../../../../plugins/perforce/manifest.json" with {
 import unrealProjectManifest from "../../../../plugins/unreal-project/manifest.json" with { type: "json" };
 import unrealBuildManifest from "../../../../plugins/unreal-build/manifest.json" with { type: "json" };
 import unrealTestManifest from "../../../../plugins/unreal-test/manifest.json" with { type: "json" };
+import unrealCrashTriageManifest from "../../../../plugins/unreal-crash-triage/manifest.json" with { type: "json" };
+import unrealContentAuditManifest from "../../../../plugins/unreal-content-audit/manifest.json" with { type: "json" };
+import unrealDatatableManifest from "../../../../plugins/unreal-datatable/manifest.json" with { type: "json" };
+import unrealInsightsManifest from "../../../../plugins/unreal-insights/manifest.json" with { type: "json" };
+import unrealAssetsManifest from "../../../../plugins/unreal-assets/manifest.json" with { type: "json" };
+import unrealLiveManifest from "../../../../plugins/unreal-live/manifest.json" with { type: "json" };
 
 /**
  * The frame-bearing contribution kinds. Every arm that names an `entry` is here -- an editor, a
@@ -73,7 +79,8 @@ export interface PluginFrameEntry {
  * for a tab restored before its machine's roster has been read.
  */
 const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
-  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest]
+  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest,
+    unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest]
     .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
 );
 
