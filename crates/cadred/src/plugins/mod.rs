@@ -2720,7 +2720,7 @@ mod tests {
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
         let store = store_for("zero-theme-bundled");
-        assert_eq!(store.list().plugins.len(), 17, "cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the three Tier 1 Unreal plugins (project, build, test)");
+        assert_eq!(store.list().plugins.len(), 23, "cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the nine Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live)");
         let zero = store
             .list()
             .plugins
@@ -2942,7 +2942,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 17);
+        assert_eq!(result.plugins.len(), 23);
     }
 
     #[test]
@@ -3941,12 +3941,18 @@ mod tests {
         shared.attach_node_services(authorizer, Arc::clone(&node));
         // The bundled packages whose service is `node`: each gets the generic router, and nothing
         // else in the roster does.
-        const NODE_SERVICES: [&str; 5] = [
+        const NODE_SERVICES: [&str; 11] = [
             "cadre.ui-studio",
             "cadre.perforce",
             "cadre.unreal-project",
             "cadre.unreal-build",
             "cadre.unreal-test",
+            "cadre.unreal-crash-triage",
+            "cadre.unreal-content-audit",
+            "cadre.unreal-datatable",
+            "cadre.unreal-insights",
+            "cadre.unreal-assets",
+            "cadre.unreal-live",
         ];
         for node_service in NODE_SERVICES {
             assert!(
