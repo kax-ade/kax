@@ -223,9 +223,13 @@ describe("the start frame, through the host and the real SDK, to the process it 
     const { reply, launch } = await startAgainstFake({ skillsDir: "/state/agent-skills/abc" });
     expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
     // `skipMcpDiscovery` is this flag, not `--plugin-dir`: the daemon owns the MCP roster.
+    // Agent SDK 0.3.295 joins a named option to its value (`--flag=value`); older releases sent
+    // them as two arguments. `claude` reads either, so either passes.
+    const dir = "/state/agent-skills/abc";
     const at = launch.argv.indexOf("--plugin-dir-no-mcp");
-    expect(at, `argv: ${JSON.stringify(launch.argv)}`).toBeGreaterThanOrEqual(0);
-    expect(launch.argv[at + 1]).toBe("/state/agent-skills/abc");
+    const split = at >= 0 && launch.argv[at + 1] === dir;
+    const joined = launch.argv.includes(`--plugin-dir-no-mcp=${dir}`);
+    expect(split || joined, `argv: ${JSON.stringify(launch.argv)}`).toBe(true);
   });
 
   it("adds no flag when extraArgs is null, which is what the Rust side sends for none", { timeout: 60_000 }, async () => {
