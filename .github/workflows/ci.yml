@@ -87,7 +87,7 @@ jobs:
         with:
           token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: '1.96.0'
 
@@ -112,7 +112,7 @@ jobs:
 
       # `retention-days: 1`: this is scaffolding for the two jobs below in this same run and has no
       # value afterwards — the installer workflow builds its own release binary.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cadre-binary-linux
           path: crates/target/debug/cadre
@@ -211,7 +211,7 @@ jobs:
       # self-hosted runner that picked it up answered `node: command not found` (exit 127), while
       # the same job on another agent in the fleet passed. `pnpm/action-setup` is deliberately
       # absent: the script imports only `node:` builtins, so there is no store to install.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -286,7 +286,7 @@ jobs:
       # `engines.node` and CONTRIBUTING.md both declare Node >= 22, so CI
       # gates on that floor rather than on whatever is newest. See the note on
       # the test step for what happens on Node 26.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: pnpm
@@ -355,7 +355,7 @@ jobs:
       # it never invokes `cargo`, which is what keeps a build off the critical
       # path of a JavaScript job — and, more importantly, out of a test body,
       # where a blocking `spawnSync` defeats vitest's own timeouts.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cadre-binary-linux
           path: ${{ runner.temp }}/cadre-bin
@@ -885,7 +885,7 @@ jobs:
       # have about a flake here is the log of the run that produced it. Losing it to a log
       # retention window is how a flake becomes an argument for weakening the gate.
       - if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-db-log
           path: ${{ runner.temp }}/go-db.log
@@ -944,7 +944,7 @@ jobs:
           # Self-hosted runners sharing a home must not replace each other's pnpm executable.
           dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: pnpm
@@ -1063,7 +1063,7 @@ jobs:
         with:
           token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: '1.96.0'
           # For the lint floor (#737) below. Both ship with the toolchain, so pinning it pins them.
@@ -1081,7 +1081,7 @@ jobs:
       # The Asset Studio supervisor tests exercise the real child-process and framed-IPC seam.
       # Pin the same Node floor as the application instead of depending on a self-hosted runner's
       # ambient PATH (or weakening those tests into a skip when the runtime is absent).
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -1276,7 +1276,7 @@ jobs:
           # Self-hosted runners sharing a home must not replace each other's pnpm executable.
           dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: pnpm
@@ -1295,7 +1295,7 @@ jobs:
       # `shell-terminal`, `terminal-entry` and `spawn-mode` start the real `cadre`
       # binary, and it arrives already compiled — see `daemon-binary` and the
       # same pair of steps in `node`.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cadre-binary-linux
           path: ${{ runner.temp }}/cadre-bin
@@ -1584,7 +1584,7 @@ jobs:
         run: pnpm --filter @cadre/web test:e2e
 
       - if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report
           path: |
