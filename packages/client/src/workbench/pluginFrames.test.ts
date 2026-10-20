@@ -142,6 +142,9 @@ describe("the bundled packages and the data family (#1113)", () => {
       "cadre.unreal-build", "cadre.unreal-project", "cadre.unreal-test",
       "cadre.unreal-assets", "cadre.unreal-content-audit", "cadre.unreal-crash-triage", "cadre.unreal-datatable",
       "cadre.unreal-insights", "cadre.unreal-live",
+      // The farm has no frame and no Node service: a daemon router forwards its calls to another
+      // machine's Unreal Build, and nothing it does reads through the data family.
+      "cadre.unreal-farm",
     ];
     const admitted = ["cadre.git-panel", "cadre.core"];
     for (const id of refused) {
