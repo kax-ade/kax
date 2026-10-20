@@ -200,6 +200,7 @@ impl Router {
             .await
             .map_err(peer_error)?;
         self.admitted(generation)?;
+        let result = retarget_next(result, machine_id);
         Ok(json!({
             "machineId": machine_id,
             "workspace": remote_workspace,
@@ -207,6 +208,36 @@ impl Router {
             "result": result,
         }))
     }
+}
+
+/// The peer's Unreal Build tool names, and the farm tool that does the same thing from here.
+///
+/// The peer's answers carry a `next` hint naming **its own** tools ("poll
+/// unreal_build__build_status"). Followed from this side, that hint polls this machine's Unreal
+/// Build, which has never heard of the run. `build_info` has no farm twin and is left alone.
+const NEXT_TOOLS: &[(&str, &str)] = &[
+    ("unreal_build__build_status", "unreal_farm__build_status"),
+    ("unreal_build__build_errors", "unreal_farm__build_errors"),
+    ("unreal_build__build_log", "unreal_farm__build_log"),
+    ("unreal_build__list_builds", "unreal_farm__list_runs"),
+    ("unreal_build__cancel_build", "unreal_farm__cancel_build"),
+];
+
+/// `result` with its top-level `next` hint pointed at the farm tools and the machine the run is on.
+fn retarget_next(mut result: Value, machine_id: &str) -> Value {
+    if let Some(next) = result.get_mut("next") {
+        if let Some(text) = next.as_str() {
+            let mut text = text.to_owned();
+            for (peer, farm) in NEXT_TOOLS {
+                text = text.replace(peer, farm);
+            }
+            *next = Value::String(format!(
+                "{text} The run is on machine {machine_id}: pass machineId {machine_id} to every \
+                 unreal_farm__ call about it."
+            ));
+        }
+    }
+    result
 }
 
 /// A peer failure as the envelope an agent reads: its code, and a message that says what to do.
