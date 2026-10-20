@@ -237,14 +237,21 @@ const FARM_TOOL_PREFIX: &str = "unreal_farm__";
 fn retarget_tool_names(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    let in_name = |c: char| c.is_alphanumeric() || c == '_';
     while let Some(at) = rest.find(PEER_TOOL_PREFIX) {
+        // A whole name on the left too: `x_unreal_build__build` is somebody else's identifier.
+        let joined_left = rest[..at].chars().next_back().is_some_and(in_name)
+            || out.chars().next_back().is_some_and(|c| at == 0 && in_name(c));
         out.push_str(&rest[..at]);
         let after = &rest[at + PEER_TOOL_PREFIX.len()..];
-        let len = after
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(after.len());
+        let len = after.find(|c: char| !in_name(c)).unwrap_or(after.len());
         let name = &after[..len];
-        match NEXT_TOOLS.iter().find(|(peer, _)| *peer == name) {
+        let twin = if joined_left {
+            None
+        } else {
+            NEXT_TOOLS.iter().find(|(peer, _)| *peer == name)
+        };
+        match twin {
             Some((_, farm)) => {
                 out.push_str(FARM_TOOL_PREFIX);
                 out.push_str(farm);
