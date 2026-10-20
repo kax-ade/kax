@@ -1,4 +1,5 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { getMachineSettingsDialog, resetMachineSettingsDialog } from "../machine/machineSettingsDialogStore.js";
 import { beforeEach, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
@@ -68,6 +69,27 @@ it("offers the setup's auto register switch, and turning it here changes the sam
   expect(screen.getByText("Every detected folder becomes a project, and so does any folder detected later.")).toBeDefined();
   fireEvent.click(toggle);
   expect(store.getState().autoRegisterFolders).toBe(false);
+});
+
+/**
+ * The link that replaced "App settings" (owner, 2026-10-20) opens the Machine settings dialog for
+ * **the machine the switcher names** -- a remote one included -- not always this box.
+ */
+it("opens Machine settings for the switcher's machine, remote ones included", async () => {
+  resetMachineSettingsDialog();
+  const { store } = home(true);
+  act(() => {
+    store.getState().setMachines([
+      { machineId: "local", name: "This machine", online: true, lastSeenAt: "2026-10-08", capabilities: ["claude"] },
+      { machineId: "m-2", name: "Lab", online: true, lastSeenAt: "2026-10-08", capabilities: ["claude"] },
+    ], "local");
+    store.getState().setActiveMachineId("m-2");
+  });
+  fireEvent.click(await screen.findByTestId("home-machine-settings"));
+  expect(getMachineSettingsDialog()).toMatchObject({ machineId: "m-2", machineName: "Lab", section: "general" });
+  // A dialog, not a page: home stays where it was.
+  expect(getWorkspaceRoute()).toBeUndefined();
+  expect(screen.queryByRole("button", { name: "App settings" })).toBeNull();
 });
 
 /** Home links to the import; it does not import. The folders are chosen on the Import projects page. */

@@ -23,7 +23,6 @@ import {
 import type { SessionSummary } from "@cadre/protocol";
 import { SessionProviderIcon } from "../components/ProviderIcon.js";
 import { InstallHint } from "./InstallHint.js";
-import "./mobile.css";
 
 /**
  * **The phone shell**, modelled on ChatGPT's mobile app: the conversation fills the screen, and

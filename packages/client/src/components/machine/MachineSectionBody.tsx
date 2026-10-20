@@ -11,9 +11,9 @@ import { ViewSection } from "./ViewSection.js";
 /**
  * One machine settings section's content, for whichever rail is standing on it.
  *
- * The content half of `MachineSettingsPage`, moved here so that App Settings › This machine can
- * render the same sections for the local box (design 2026-09-07 §D1). The rail, the header and the
- * selection state stay with each host; what they share is this, and the rules below travel with it:
+ * The content half of `MachineSettingsPage`, kept apart from its rail (design 2026-09-07 §D1) so the
+ * section rules below live in one place. App settings used to draw these for the local box too; that
+ * is the Machine settings dialog's alone now (owner, 2026-10-20).
  *
  * - **General is always cheap to mount.** Both its halves read state this window already holds --
  *   the roster, the project list -- and the default-name field's one read is a sub-kilobyte answer

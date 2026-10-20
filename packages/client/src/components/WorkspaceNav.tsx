@@ -13,7 +13,7 @@
  * A row that only ever opened would leave the close button as the sole way back, and the second
  * press of a control that is visibly already on is a request to turn it off in every other part of
  * this app. `aria-current="page"` marks the open one, which is the affordance the retired workspace
- * settings modal used for its section nav, and the one `MachineSettingsModal` still uses for its.
+ *  settings modal used for its section nav.
  *
  * # Why there is no workspace Settings row
  *
@@ -33,6 +33,7 @@ import { requestSearch } from "../search/intent.js";
 import { useOpenNewChat } from "./newChat.js";
 import { Tooltip } from "./ui/tooltip.js";
 import { useMachineRoster } from "./use-sidebar-tree.js";
+import { closeMachineSettingsDialog, useMachineSettingsDialog, type MachineSettingsRequest } from "./machine/machineSettingsDialogStore.js";
 import {
   closeWorkspacePage,
   openMachineSettings,
@@ -55,19 +56,22 @@ type RowMachine = { machineId: string; name: string; known: boolean } | undefine
 /**
  * Is this row's destination the one on screen?
  *
- * Machine settings is marked only while **the switcher's machine's** page is open. Another machine's
- * settings, opened from workspace settings or a project, is not this row's page: marking it would
- * make the next press close that page instead of opening the one the row is named for.
+ * Machine settings is a dialog (owner, 2026-10-20), marked only while **the switcher's machine's**
+ * dialog is open. Another machine's settings, opened from workspace settings or a project, is not this
+ * row's: marking it would make the next press close that dialog instead of opening the one the row is
+ * named for.
  */
-function isOpen(route: WorkspaceRoute | undefined, target: NavTarget, machine: RowMachine): boolean {
-  if (target === "machineSettings") return route?.page === "machine" && route.machineId === machine?.machineId;
+function isOpen(route: WorkspaceRoute | undefined, dialog: MachineSettingsRequest | undefined, target: NavTarget, machine: RowMachine): boolean {
+  if (target === "machineSettings") return dialog !== undefined && dialog.machineId === machine?.machineId;
   return route?.page === target;
 }
 
 /** A second press closes, as before. */
-function toggle(route: WorkspaceRoute | undefined, target: NavTarget, machine: RowMachine): void {
-  if (isOpen(route, target, machine)) closeWorkspacePage();
-  else if (target === "machineSettings") {
+function toggle(route: WorkspaceRoute | undefined, dialog: MachineSettingsRequest | undefined, target: NavTarget, machine: RowMachine): void {
+  if (isOpen(route, dialog, target, machine)) {
+    if (target === "machineSettings") closeMachineSettingsDialog();
+    else closeWorkspacePage();
+  } else if (target === "machineSettings") {
     // Refused with a reason before it gets here when there is no machine (`machineSettingsReason`).
     if (machine !== undefined) openMachineSettings({ machineId: machine.machineId, machineName: machine.name, section: "general" });
   } else openWorkspacePage(target);
@@ -125,6 +129,7 @@ export function navBlocked(contextKind: string | undefined, connection: Connecti
 export function WorkspaceNav() {
   const t = useT();
   const route = useWorkspaceRoute();
+  const dialog = useMachineSettingsDialog();
   const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
   const connection = useSessionState((s) => s.connection);
   const blocked = navBlocked(contextKind, connection);
@@ -144,7 +149,7 @@ export function WorkspaceNav() {
     <nav aria-label={t("workspace.nav.regionAria")} className="grid gap-0.5 px-2 pb-2">
       <NewChatRow />
       {ROWS.map(({ id, icon: Icon, label }) => {
-        const current = isOpen(route, id, machine);
+        const current = isOpen(route, dialog, id, machine);
         // The engine gate first; Machine settings also needs a machine to open.
         const refusal = blocked ? t("workspace.nav.needsEngine") : id === "machineSettings" ? machineSettingsReason(machine, t) : undefined;
         const inert = refusal !== undefined;
@@ -169,7 +174,7 @@ export function WorkspaceNav() {
             onClick={() => {
               // `aria-disabled` stops nothing on its own.
               if (inert) return;
-              toggle(route, id, machine);
+              toggle(route, dialog, id, machine);
               // Opening Search from here should leave the caret in the box, the same as the chord
               // does. `run: false` because an empty query is not a search - the page comes up ready
               // to type in, not reporting nothing found.

@@ -23,6 +23,9 @@ import { MobileShell } from "./MobileShell.js";
 import { registerServiceWorker } from "./pwa.js";
 import "../fonts.js";
 import "../styles.css";
+// The phone shell's own styles, here rather than in `MobileShell`: CSS is imported by entry files
+// only, so the scenario registry stays loadable in Node (the Playwright screenshot spec reads it).
+import "./mobile.css";
 
 installGlobalErrorReporting();
 

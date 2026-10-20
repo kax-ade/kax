@@ -23,21 +23,15 @@ import { useRemoteFeatures } from "../use-remote-features.js";
 const LOCAL_ONLY_SECTIONS = MACHINE_SECTIONS.filter((s) => s.owner !== "relay");
 
 /**
- * Per-machine settings, as a page in the editor area.
+ * Per-machine settings: the body of the Machine settings dialog (`MachineSettingsDialog`).
  *
- * # Why it stopped being a dialog
+ * # A dialog, again
  *
- * It was an 820x560 `Modal` opened from a gear on a machine row, sized to match `SettingsModal` so
- * the two scopes read alike. The machine row lost its `...` (design 2026-08-30), which took the gear
- * with it and left the machine's *name* as the way in - and a name is a link to a place, not a
- * button that summons a box over the conversation you were reading. So this is a workspace page:
- * same `WorkspacePageHost` frame as Search, Workspace settings and Members, with the same Escape,
- * the same close button, and the same rule that going to a conversation dismisses it.
- *
- * The app-level `SettingsModal` is still a dialog, and the family resemblance survives that: the
- * rail, the `aria-current="page"` marking and the Providers group are unchanged. What changed is
- * the frame around them, which is the part that was making a claim about the machine's importance
- * that it could not keep.
+ * It was a dialog, then a workspace page in the editor area (design 2026-08-30), and is a dialog of
+ * its own again (owner, 2026-10-20): separate from App settings, opened for any machine -- the
+ * switcher's, this one from App settings, or a remote one from a project or the Plugin Store -- with
+ * each section's permission rules unchanged. Same size and rail as `SettingsModal`, so the two
+ * scopes read alike, and only one of the two is open at a time.
  *
  * # The route says where to *land*; the rail moves on its own
  *
@@ -56,7 +50,7 @@ const LOCAL_ONLY_SECTIONS = MACHINE_SECTIONS.filter((s) => s.owner !== "relay");
  * a prop changes -- because an effect can only correct the position *after* the render it missed has
  * been committed, so the page would paint once on the wrong section and then swap.
  *
- * The machine itself is not handled here: `WorkspacePageHost` keys this component on `machineId`, so
+ * The machine itself is not handled here: `MachineSettingsDialog` keys this component on `machineId`, so
  * a different machine is a different mount and `useState` seeds it correctly by construction.
  */
 export function MachineSettingsPage({

@@ -153,7 +153,6 @@ export const workspace = {
     importDone_one: "已添加 {{count}} 个项目。",
     importDone_other: "已添加 {{count}} 个项目。",
     importFailed: "未添加：{{path}}（{{message}}）",
-    appSettings: "应用设置",
     thisMachine: "这台机器",
   },
   start: {

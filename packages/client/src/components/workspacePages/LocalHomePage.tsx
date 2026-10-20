@@ -9,12 +9,20 @@ import { useOpenNewChat } from "../newChat.js";
 import { setupSteps, isSetUp, agentsToWarnAbout } from "../home/setupSteps.js";
 import { useSetupMachine } from "../setup/useSetupMachine.js";
 import { requestQuickSetup } from "../setup/intent.js";
-import { openImportProjects } from "./route.js";
+import { openImportProjects, openMachineSettings } from "./route.js";
+import { useMachineRoster } from "../use-sidebar-tree.js";
 import { CreateProjectAction } from "./StartActions.js";
 
 /** Home stays a work hub. Configuration belongs to the full-app tutorial. */
-export function LocalHomePage({ onOpenSettings }: { onOpenSettings?: (section: "machine") => void }) {
+export function LocalHomePage() {
   const t = useT();
+  /*
+    The machine the switcher names, as the sidebar's Machine settings row resolves it (owner,
+    2026-10-20): this link replaced "App settings", whose gear is on the rail already. Absent when
+    the roster has no machine, or only a session names it -- the row's own two refusals.
+  */
+  const { machine } = useMachineRoster();
+  const settingsMachine = machine !== undefined && machine.known ? machine : undefined;
   const state = useSetupMachine();
   const progress = useSessionState((s) => s.quickSetup);
   const openChat = useOpenNewChat();
@@ -65,7 +73,7 @@ export function LocalHomePage({ onOpenSettings }: { onOpenSettings?: (section: "
         </section> : null}
         <div className="flex flex-wrap gap-3">
           {ready ? <button type="button" className={`text-xs text-muted-foreground underline ${FOCUS_RING}`} onClick={() => requestQuickSetup()}>{t("settings.quickSetup.full")}</button> : null}
-          {onOpenSettings ? <button type="button" className={`text-xs text-muted-foreground underline ${FOCUS_RING}`} onClick={() => onOpenSettings("machine")}>{t("workspace.home.appSettings")}</button> : null}
+          {settingsMachine ? <button type="button" data-testid="home-machine-settings" className={`text-xs text-muted-foreground underline ${FOCUS_RING}`} onClick={() => openMachineSettings({ machineId: settingsMachine.machineId, machineName: settingsMachine.name, section: "general" })}>{t("workspace.nav.machineSettings")}</button> : null}
         </div>
       </div>
     </div>
