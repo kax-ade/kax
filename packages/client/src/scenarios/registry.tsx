@@ -18628,7 +18628,14 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        /*
+          The Machine settings dialog beside it, closed: the rail's "Machine settings…" door opens
+          that dialog (owner, 2026-10-20), and without it here the door would open nothing.
+        */
+        <>
+          <SettingsModal open initialSection="connection" onClose={() => {}} />
+          <MachineSettingsDialog />
+        </>,
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
