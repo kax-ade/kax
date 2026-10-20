@@ -1,4 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
+import { getMachineSettingsDialog, resetMachineSettingsDialog, useMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AppProvider } from "../react/context.js";
@@ -17,17 +18,22 @@ import {
 /** The route is module state, so a leaked open page from one case would decide the next one. */
 beforeEach(() => {
   resetWorkspacePage();
+  resetMachineSettingsDialog();
   resetSearchIntent();
 });
 
 /**
  * Reads the route back the way the host does, so a passing case implies a page would render. The
- * settings page's section rides along after a `#`, because Members is one of them now.
+ * settings page's section rides along after a `#`, because Members is one of them now. Machine
+ * settings is a dialog over the page (owner, 2026-10-20), so while it is open the probe says
+ * `machine`, whatever page sits underneath.
  */
 function Probe() {
   const route = useWorkspaceRoute();
+  const dialog = useMachineSettingsDialog();
   const section = route?.page === "settings" && route.section ? `#${route.section}` : "";
-  return <span data-testid="page">{route ? `${route.page}${section}` : "none"}</span>;
+  const shown = dialog !== undefined ? "machine" : route ? `${route.page}${section}` : "none";
+  return <span data-testid="page">{shown}</span>;
 }
 
 /**
@@ -127,10 +133,22 @@ describe("WorkspaceNav", () => {
     const user = userEvent.setup();
 
     await user.click(screen.getByRole("button", { name: "Search" }));
+    await user.click(screen.getByRole("button", { name: "Plugin Store" }));
+
+    expect(page()).toBe("plugins");
+    expect(screen.getAllByRole("button", { current: "page" })).toHaveLength(1);
+  });
+
+  /** Machine settings is a dialog: it opens over the page, which is still there when it closes. */
+  it("opens Machine settings over the page rather than in place of it", async () => {
+    mount();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Search" }));
     await user.click(screen.getByRole("button", { name: "Machine settings" }));
 
-    expect(page()).toBe("machine");
-    expect(screen.getAllByRole("button", { current: "page" })).toHaveLength(1);
+    expect(getMachineSettingsDialog()).toMatchObject({ machineId: "m-1" });
+    expect(getWorkspaceRoute()?.page).toBe("search");
   });
 
   /*
@@ -140,7 +158,9 @@ describe("WorkspaceNav", () => {
   it("opens the selected machine's settings, not workspace settings", async () => {
     mount();
     await userEvent.setup().click(screen.getByRole("button", { name: "Machine settings" }));
-    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "m-1", machineName: "Studio" });
+    expect(getMachineSettingsDialog()).toMatchObject({ machineId: "m-1", machineName: "Studio" });
+    // A dialog, not a page: the editor area keeps what it showed.
+    expect(getWorkspaceRoute()).toBeUndefined();
   });
 
   /*
@@ -153,7 +173,7 @@ describe("WorkspaceNav", () => {
     const row = screen.getByRole("button", { name: "Machine settings" });
     expect(row.getAttribute("aria-current")).toBeNull();
     await userEvent.setup().click(row);
-    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "m-1" });
+    expect(getMachineSettingsDialog()).toMatchObject({ machineId: "m-1" });
   });
 
   /** With no machine, the row is refused with a reason rather than silently doing nothing. */

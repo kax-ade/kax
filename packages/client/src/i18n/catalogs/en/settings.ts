@@ -142,10 +142,11 @@ export const settings = {
      * of which is reachable for *any* machine. "This" is what says which.
      */
     thisMachine: "This machine",
+    // The This machine group's door to the Machine settings dialog, which replaces App settings.
+    machineSettings: "Machine settings…",
     /** The header over a grouped page: "This machine › Engine", "This machine › General". */
     thisMachineCrumb: "This machine › {{page}}",
     /** The header over one agent's page under This machine, naming both groups it sits in. */
-    thisMachineProviderCrumb: "This machine › Agents › {{vendor}}",
     engine: "Daemon",
     /**
      * This machine's sections with no machine to be about: the web build, or a daemon that has not

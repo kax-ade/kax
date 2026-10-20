@@ -85,9 +85,12 @@ Code **2.1.292+** (the CLI paired with Claude Agent SDK 0.3.292), Codex **0.162.
 app-server contract), and Gemini **0.55.1+** (the tested ACP implementation). Older known versions
 show an update recommendation; this does not block configuration or force an update.
 
-Use the setup button in **Settings > This machine > General** to resume the full tutorial.
-General opens first and shows the machine name followed by a setup button. Folder management
-belongs to the workspace's machine settings.
+Use the setup button in **Settings > This machine > Daemon** to resume the full tutorial.
+App settings opens on Daemon. A machine's own settings (its name, folders, Node.js, agents and
+permissions) are in the separate **Machine settings** dialog: open it from the sidebar's **Machine
+settings** row or the home page's link, both for the machine picked in the switcher, or from
+**Settings > This machine > Machine settings…** for this machine. Only one of the two dialogs is
+open at a time: opening one closes the other.
 Select a task within the tutorial to revisit it. Import does not require agent sign-in. Setup sets
 up the machine running the desktop app. From a shared workspace, setup temporarily shows
 This machine and restores your workspace on exit; running sessions continue. A sent operation
@@ -169,7 +172,7 @@ Open the row to inspect the original tool input and output.
 
 ### Configuring Node.js
 
-Open **Settings > This machine > Node runtime**, or **Node runtime** in a remote machine's settings,
+Open **Node runtime** in the machine's **Machine settings** dialog (this machine's or a remote one's),
 to choose the runtime used by plugin services. Its **Executable / CLI** section follows the
 provider settings format: choose **Auto-detect**, **Path**, or **Bundled**, then check the resolved
 runtime above the choices. Auto-detect shows the discovered executable's path and version.
@@ -243,7 +246,7 @@ installed over from a file or the registry, because they update with CADRE itsel
 
 ### Updating Claude or Codex
 
-Open **Settings > This machine > Agents**, choose Claude or Codex, and press **Update Claude** or
+Open **Machine settings > Agents**, choose Claude or Codex, and press **Update Claude** or
 **Update Codex** beside the recommended CLI version, above the version warning. Before anything
 changes, a window shows the command CADRE will run (`claude update` or `codex update`, using the
 executable the page shows) and lists every Claude or Codex process running on the machine, one per
@@ -254,12 +257,12 @@ to go ahead, or **Cancel** to leave everything running.
 CADRE then stops its own chats with that agent, closes every listed process and runs the update.
 The window stays open and shows the update command's output as it runs, then what was closed. Unsaved work in those sessions is lost; each chat can be resumed
 afterwards. Only the machine's owner can update its agents; for a remote machine, use its
-**Providers** settings. Gemini has no update command, so its button opens the install page.
+**Machine settings > Agents**. Gemini has no update command, so its button opens the install page.
 
 ### Restarting Codex's app-server daemon
 
-Open **Settings > This machine > Agents > Codex** and choose **Restart Codex app-server
-daemon**, then confirm. For a remote machine, use its **Providers > Codex** settings; only its
+Open **Machine settings > Agents > Codex** and choose **Restart Codex app-server
+daemon**, then confirm. For a remote machine, open its own **Machine settings > Agents > Codex**; only its
 owner can restart the daemon. CADRE runs the selected Codex executable's managed-daemon restart
 command. Connected Codex apps disconnect briefly and active work on that daemon may be interrupted;
 CADRE's own writable sessions use separate app-server processes. The panel reports completion or
@@ -270,7 +273,7 @@ completion is unknown and the daemon may still be restarting.
 
 Press **New chat**, the first row in the sidebar, above **Projects**. It starts the chat on the
 machine picked in the switcher at the top; there is no separate **+** beside the switcher any more.
-Below it, **Machine settings** opens the settings of that same machine. Workspace settings are in the
+Below it, **Machine settings** opens the settings dialog of that same machine. Workspace settings are in the
 switcher's menu (**Workspace settings…**, and **Invite people…** for its Invite section).
 To start one inside a project instead, press the **+** on that project's heading. The composer asks for three things: the **Folder** to work in, the **Provider**
 (Claude or Codex), and optionally a **Model**. Underneath is **Approvals for this conversation**:

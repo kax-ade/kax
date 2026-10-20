@@ -41,7 +41,7 @@ test("each row opens its page in the editor area, beside a chat list that keeps 
   for (const [label, id] of [
     ["Search", "search"],
     ["Plugin Store", "plugins"],
-    ["Machine settings", "machine"],
+    // Machine settings is a dialog, not a page (owner, 2026-10-20); its own case is below.
   ] as const) {
     await openRow(page, label, id);
     // One page at a time: the rows move between pages rather than stacking them.
@@ -86,7 +86,7 @@ test("each row opens its page in the editor area, beside a chat list that keeps 
  */
 test("clicking the conversation you are already in puts it back", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
-  await openRow(page, "Machine settings", "machine");
+  await openRow(page, "Search", "search");
 
   await page.getByRole("button", { name: /^open session /i }).first().click();
 
@@ -102,15 +102,19 @@ test("clicking the conversation you are already in puts it back", async ({ page 
  * itself while that page is open; workspace settings is reached from the machine switcher's menu
  * alone, so the sidebar has no second door to it.
  */
-test("the Machine settings row opens the selected machine's page and marks it", async ({ page }) => {
+test("the Machine settings row opens the selected machine's dialog over the page", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
-  await openRow(page, "Machine settings", "machine");
-  await expect(nav(page).getByRole("button", { name: "Machine settings" })).toHaveAttribute("aria-current", "page");
+  await openRow(page, "Search", "search");
+  await nav(page).getByRole("button", { name: "Machine settings" }).click();
+  // A dialog (owner, 2026-10-20): the page underneath stays where it was.
+  const dialog = page.locator("[data-cadre-machine-settings]");
+  await expect(dialog).toBeVisible();
+  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "search");
   await expect(nav(page).getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
   await expect(nav(page).getByRole("button", { name: "Members" })).toHaveCount(0);
-  // A second press closes it, like every row.
-  await nav(page).getByRole("button", { name: "Machine settings" }).click();
-  await expect(anyPage(page).and(page.locator("[data-cadre-workspace-page='machine']"))).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "search");
 });
 
 /**

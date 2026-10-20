@@ -37,8 +37,8 @@ import { Button } from "./ui/button.js";
  * and the action silently did nothing. The choice was reported upwards, and the switcher opened the
  * dialog from a sibling that outlived the menu.
  *
- * Machine settings is a workspace page now, so the request survives on its own: `openMachineSettings`
- * writes to a module-level route that no React tree owns. The item calls it here, and the switcher
+ * Machine settings is a dialog backed by a module store (owner, 2026-10-20), so the request survives
+ * on its own: `openMachineSettings` writes to state that no React tree owns. The item calls it here, and the switcher
  * is one piece of state and one prop lighter for it.
  */
 export function ProjectActions({ entry }: { entry: ProjectEntry }) {
@@ -99,8 +99,7 @@ export function ProjectActions({ entry }: { entry: ProjectEntry }) {
           <DropdownMenuItem
             key={machineId}
             aria-label={t("project.projectActions.permissionsAria", vars)}
-            /* No `returnTo`: this menu hangs off the switcher, not off a page, so the way back is
-               the chat underneath -- which is exactly what closing the page gives. */
+            /* A dialog over whatever is showing; closing it leaves that in place. */
             onSelect={() =>
               openMachineSettings({ machineId, machineName: vars.machine, section: "permissions" })
             }

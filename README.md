@@ -75,7 +75,8 @@ mirrored terminal sessions and take-over, sharing and roles, relay-only mode, an
 the encryption does and does not cover.
 
 Machine settings also let you choose the Node.js executable and restart Codex's managed
-app-server daemon under **This machine → Providers → Codex**.
+app-server daemon under **Machine settings → Agents → Codex** (the sidebar's **Machine settings**
+row, for the machine picked in the switcher).
 
 ## Documentation
 
