@@ -277,9 +277,12 @@ async fn a_hint_naming_the_peer_s_cook_is_retargeted_through_the_router() {
         .await
         .expect("owner may forward");
     let next = value["result"]["next"].as_str().expect("a next hint");
-    assert!(next.starts_with(
-        "Run unreal_farm__cook again once unreal_farm__build_status says it finished."
-    ), "{next}");
+    assert!(
+        next.starts_with(
+            "Run unreal_farm__cook again once unreal_farm__build_status says it finished."
+        ),
+        "{next}"
+    );
 }
 
 #[tokio::test]
