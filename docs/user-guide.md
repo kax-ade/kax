@@ -221,6 +221,21 @@ The plugins that come with CADRE offer:
   message rather than as the raw log.
 - **Unreal Test**: running the project's automation tests in a headless editor and reading each
   test's result, with the failing file and line.
+- **Unreal Crash Triage**: the project's crash reports, with the frames in the project's own code
+  turned into function, file and line (when `llvm-symbolizer` is installed and the crashed build
+  is still on disk), and crashes grouped by the bug they share. Nothing that identifies the machine
+  or account is read from a report.
+- **Unreal Content Audit**: oversized textures, meshes with too few LODs, long uncompressed sounds,
+  leftover redirectors and unreferenced assets, found by a headless editor reading the project.
+- **Unreal DataTable**: an editor tab for a DataTable's CSV or JSON source -- a grid typed by the C++
+  row struct, which refuses a value the importer would reject -- and reimporting it into the asset.
+- **Unreal Insights**: an Unreal Insights trace turned into frame times and hitches, the slowest
+  functions, and what got slower between two traces; it can also capture a trace of a level.
+- **Unreal Assets**: meshes, characters, animations, materials and levels exported to GLB or FBX by
+  the editor, into the project's `Saved/CadreExports`, where the 3D previewer finds them.
+- **Unreal Live**: an Unreal editor that is already running, driven while you watch -- placing and
+  changing actors, screenshots of the viewport, playing the level and reading what it logged. It
+  starts the editor for you, or uses one you started with *Enable Remote Execution* turned on.
 
 Each chat is **bound to its own changelist**, even when several chats work in the same Perforce
 workspace. The Perforce section of a chat's Summary card shows that changelist and what is open in

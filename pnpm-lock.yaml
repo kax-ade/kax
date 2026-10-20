@@ -167,6 +167,9 @@ importers:
       '@cadre/unreal-build-plugin':
         specifier: workspace:*
         version: link:../../plugins/unreal-build
+      '@cadre/unreal-datatable-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/unreal-datatable
       '@cadre/unreal-project-plugin':
         specifier: workspace:*
         version: link:../../plugins/unreal-project
@@ -792,6 +795,8 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.3)(jsdom@26.1.0)(lightningcss@1.32.0)
 
+  plugins/unreal-assets: {}
+
   plugins/unreal-build:
     dependencies:
       '@cadre/plugin-frame-runtime':
@@ -801,6 +806,24 @@ importers:
       jsdom:
         specifier: ^24.0.0
         version: 24.1.3
+
+  plugins/unreal-content-audit: {}
+
+  plugins/unreal-crash-triage: {}
+
+  plugins/unreal-datatable:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+    devDependencies:
+      jsdom:
+        specifier: ^24.0.0
+        version: 24.1.3
+
+  plugins/unreal-insights: {}
+
+  plugins/unreal-live: {}
 
   plugins/unreal-project:
     dependencies:
