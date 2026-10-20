@@ -48,7 +48,7 @@ const IPC_HELPER_NAME = "cadre-ipc.mjs";
 const GEAR_ZERO_SHARED = { dir: "gear-zero-shared", files: ["capture.mjs", "capture-page.mjs"] };
 
 /**
- * The code the three Unreal services share, imported as `../unreal-shared/<file>` from
+ * The code the Unreal services share, imported as `../unreal-shared/<file>` from
  * `service/` and copied to `<package>/unreal-shared/` for the same reason as Gear Zero's.
  *
  * **Every `.mjs` there except the tests**, read off the directory rather than listed: the services
@@ -109,6 +109,14 @@ const SERVICES = {
   "cadre.unreal-build": { files: ["service.mjs", "handlers.mjs"], shared: UNREAL_SHARED, required: () => [] },
   "cadre.unreal-project": { files: ["service.mjs", "handlers.mjs"], shared: UNREAL_SHARED, required: () => [] },
   "cadre.unreal-test": { files: ["service.mjs", "handlers.mjs", "results.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  // The Python under `editor/` is not run by Node: the service hands it to the Unreal editor, by
+  // its path beside the service, so it ships at that path.
+  "cadre.unreal-crash-triage": { files: ["service.mjs", "handlers.mjs", "crashes.mjs", "minidump.mjs", "symbolize.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-content-audit": { files: ["service.mjs", "handlers.mjs", "editor/audit.py"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-datatable": { files: ["service.mjs", "handlers.mjs", "schema.mjs", "table.mjs", "editor/reimport.py"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-insights": { files: ["service.mjs", "handlers.mjs", "analysis.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-assets": { files: ["service.mjs", "handlers.mjs", "editor/export.py"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-live": { files: ["service.mjs", "handlers.mjs", "remote.mjs", "editor/cadre_live.py"], shared: UNREAL_SHARED, required: () => [] },
   "cadre.ui-studio": {
     files: ["service.mjs"],
     // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot and the script
