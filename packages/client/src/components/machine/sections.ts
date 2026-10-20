@@ -3,20 +3,15 @@
  *
  * # Why a list and not a page
  *
- * A machine setting has two doors: the Machine Settings page for every machine, and App Settings ›
- * This machine for the box the app runs on. Before this module each door kept its own list, and a
- * setting was reachable from whichever one happened to mount it -- Node.js from the dialog for this
- * box and from the page for a remote one, the daemon's default name from the dialog only. The list
- * is what the two rails have in common; each still draws its own buttons, because a page's
- * `bg-background` selection and a dialog's `bg-accent` one are different chrome over the same
- * entries.
+ * A machine setting has one door: the Machine settings dialog, for any machine (owner, 2026-10-20).
+ * App settings › This machine used to be a second door for the local box, with its own copy of the
+ * list; that is why the list lives in a module of its own.
  *
- * # `owner` decides which door
+ * # `owner`
  *
- * The dialog says "this machine's configuration", so it shows the sections whose setting the
- * **daemon** stores and its `machine.*` commands edit. Permissions is a workspace's grant on the
- * machine, stored on the relay; View is this window's own list order and horizon, stored in the
- * GUI's config. Both belong on the machine's page and neither is the daemon's to configure.
+ * Who stores what a section edits: the **daemon** (its `machine.*` commands), the **relay**
+ * (Permissions, a workspace's grant on the machine), or the **gui** (View, this window's list order
+ * and horizon). The dialog drops the relay-owned sections without remote workspaces.
  */
 
 import { PROVIDERS, PROVIDER_IDS, type Vendor } from "@cadre/protocol";
@@ -68,7 +63,6 @@ export const MACHINE_SECTIONS: readonly MachineSectionDef[] = [
 ];
 
 /** The sections App Settings › This machine offers: the daemon's configuration and nothing else. */
-export const DAEMON_SECTIONS: readonly MachineSectionDef[] = MACHINE_SECTIONS.filter((s) => s.owner === "daemon");
 
 /**
  * The agents, in the order the rail lists them — and *all three* even where a machine cannot run

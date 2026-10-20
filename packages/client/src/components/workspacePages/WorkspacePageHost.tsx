@@ -37,9 +37,8 @@
  *   which is a list that would go out of date the first time a fourth route was added.
  *
  * What close *reveals* is whatever is underneath, which is not always a conversation - see
- * {@link closeOf}, which names it in the label. It is no longer a step back *up* to a page the reader
- * came through: the machine page opened from the Machines section used to carry a `returnTo` and send
- * its `<` there, and with one gesture for every page that field is gone.
+ * {@link closeOf}, which names it in the label. It is never a step back *up* to a page the reader
+ * came through. Machine settings, the one page that used to be, is a dialog now (owner, 2026-10-20).
  */
 
 import { useEffect, useRef } from "react";
@@ -55,7 +54,6 @@ import {
 } from "./route.js";
 import { LocalHomePage } from "./LocalHomePage.js";
 import { WorkspaceHomePage } from "./WorkspaceHomePage.js";
-import { MachineSettingsPage } from "./MachineSettingsPage.js";
 import { ArchivedPage } from "./ArchivedPage.js";
 import { ImportProjectsPage } from "./ImportProjectsPage.js";
 import { PluginStorePage } from "./PluginStorePage.js";
@@ -76,7 +74,6 @@ const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
 
 export function WorkspacePageHost({
   fetchImpl,
-  onOpenSettings,
   underneath: underneathProp,
 }: {
   fetchImpl?: typeof fetch;
@@ -86,16 +83,6 @@ export function WorkspacePageHost({
    * it the host infers from the store alone, which cannot see editors.
    */
   underneath?: "conversation" | "editor" | "home";
-  /**
-   * Home's app-settings link opens General. The machine page and the plugin
-   * store used to take it too, to send *this box's* Node.js and name to the dialog; every machine's
-   * settings are on the machine's own page now (design 2026-09-07), so neither needs a way there.
-   *
-   * A prop rather than the module slot `route.ts` uses, because the reason that slot exists does not
-   * apply: this host is rendered by `AppShell` in ordinary JSX, so the handler can simply be handed
-   * down. The slot is for callers that have no parent to take it from.
-   */
-  onOpenSettings?: (section: "machine") => void;
 }) {
   const t = useT();
   const route = useWorkspaceRoute();
@@ -298,7 +285,7 @@ export function WorkspacePageHost({
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
           the flex item and pushes the header off the top of the panel. */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {route.page === "home" && local && !setupActive ? <LocalHomePage onOpenSettings={onOpenSettings} /> : null}
+        {route.page === "home" && local && !setupActive ? <LocalHomePage /> : null}
         {route.page === "home" && !local ? <WorkspaceHomePage /> : null}
         {route.page === "search" ? <SearchPage /> : null}
         {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}
@@ -307,22 +294,12 @@ export function WorkspacePageHost({
         ) : null}
         {route.page === "archived" ? <ArchivedPage /> : null}
         {route.page === "importProjects" ? <ImportProjectsPage /> : null}
-        {/*
-          Keyed on the machine and *only* the machine. Opening a second machine's settings must not
-          inherit the first's rail position, so the id remounts. The section and the vendor must not,
-          because `ProvidersSection` fires `machine.providers.read` on mount and the rail moves
-          between three agent pages inside one group -- keying on either would ask the machine again
-          on every rail click, which is the regression its "asks the machine once" test fences.
-        */}
         {/* Keyed on the opening: a second press of `+` is a fresh form, and a create still in flight
             from an abandoned one has nothing left to close. */}
         {route.page === "newProject" ? <NewProjectPage key={route.nonce} route={route} /> : null}
         {/* Keyed on the project, not the nonce: the rail re-opens the route to change section, and a
             remount there would throw away a half-typed name. */}
         {route.page === "project" ? <ProjectSettingsPage key={route.entryKey} route={route} /> : null}
-        {route.page === "machine" ? (
-          <MachineSettingsPage key={route.machineId} route={route} fetchImpl={fetchImpl} />
-        ) : null}
       </div>
     </div>
   );
@@ -331,13 +308,10 @@ export function WorkspacePageHost({
 /**
  * What the header calls the open page.
  *
- * A function rather than one more entry in {@link TITLES}, because the machine page is the first
- * title that has to interpolate: three fixed strings and one sentence naming a machine do not fit in
- * a `Record` of message keys, and giving the machine page a fixed title would take the machine's
- * name off the only chrome that is always visible while its sections scroll.
+ * A function rather than one more entry in {@link TITLES}, because some titles interpolate: a fixed
+ * `Record` of message keys cannot name the project a panel is editing.
  */
 function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
-  if (route.page === "machine") return t("machine.settings.pageTitle", { machine: route.machineName });
   if (route.page === "project") return t("project.panel.editTitle", { name: route.projectName });
   if (route.page === "newProject") return t("project.panel.newTitle");
   if (route.page === "importProjects") return t("workspace.page.importProjectsTitle");
@@ -347,9 +321,7 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
 /**
  * The close control: what it is called, and what pressing it does.
  *
- * There is one destination, so there is one pair. A machine page opened from the Machines section of
- * the workspace settings page used to answer "up to workspace settings" and go there; it carries no
- * `returnTo` any more and its `x` puts the conversation back like every other page's, which is what
+ * There is one destination, so there is one pair. Every page's `x` puts the conversation back, which is what
  * the reader asked for by choosing one shared panel format.
  *
  * A pair rather than two functions, so the label and the action cannot disagree: an `x` that says

@@ -261,7 +261,6 @@ export const workspace = {
     /** Composed after `importDone`: the folders the daemon refused, each with its own message. */
     importFailed: "Not added: {{path}} ({{message}})",
 
-    appSettings: "App settings",
     /** The fallback name when the roster has not said what this box is called. */
     thisMachine: "This machine",
   },

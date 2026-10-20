@@ -4,14 +4,16 @@
  * `100dvh` rather than `100vh`: on iOS and Android `vh` is the height with the browser toolbars
  * hidden, so a `100vh` column puts the composer underneath the toolbar until the page is scrolled.
  */
-html,
-body,
-#root {
+/* Scoped to a page showing the phone shell: the scenario harness loads this file for every
+   scenario, and a desktop scenario must not run under the phone's page rules. */
+html:has(.mobile-shell),
+html:has(.mobile-shell) body,
+html:has(.mobile-shell) #root {
   height: 100%;
   overscroll-behavior: none;
 }
 
-body {
+html:has(.mobile-shell) body {
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
 }

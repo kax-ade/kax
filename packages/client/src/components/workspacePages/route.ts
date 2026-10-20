@@ -19,40 +19,37 @@
  * the chat list, which never left the screen. A stack would need a rule for what happens when the
  * workspace changes underneath it, for a cost nobody asked to pay.
  *
- * `machine` used to bend that once: it is the single page reachable *from another page* (workspace
- * settings > Machines > permissions), so it carried a `returnTo` naming the section to go back to,
- * and the header's `<` went up there rather than to the chat. The chrome is one format now - an `x`
- * on the right that reveals the conversation, like the session panel's - so the field is gone and
- * this page closes to the chat like every other. The roster it was opened from is one click away
- * again through the sidebar.
+ * Machine settings used to be a page here too. It is a dialog of its own now (owner, 2026-10-20),
+ * opened by {@link openMachineSettings} over whatever page is showing; see
+ * `machine/machineSettingsDialogStore.ts`.
  *
  * # Why the route is a union
  *
- * `machine` needs a machine, `plugins` may prefer one, and the other pages carry neither. A single
- * interface with every field optional would let `{ page: "machine" }` typecheck with nothing to render and
- * `{ page: "search", machineId }` typecheck with a field nothing reads. Discriminating on `page`
- * makes the host's `route.page === "machine"` branch narrow to a shape that has the id, so the page
- * component takes the route itself rather than six props unpacked from it.
+ * `project` needs a project, `plugins` may prefer a machine, and the other pages carry neither. A
+ * single interface with every field optional would let `{ page: "project" }` typecheck with nothing
+ * to render and `{ page: "search", machineId }` typecheck with a field nothing reads. Discriminating
+ * on `page` makes each of the host's branches narrow to a shape that has what it needs.
  */
 
 import { useSyncExternalStore } from "react";
 import type { Vendor } from "@cadre/protocol";
 import type { MachineSettingsSection } from "../machine/sections.js";
 import type { AddProjectTarget } from "../project/addProjectTarget.js";
+import { openMachineSettingsDialog, type MachineSettingsRequest } from "../machine/machineSettingsDialogStore.js";
 
 export type WorkspacePageId =
-  | "search" | "plugins" | "settings" | "machine" | "home" | "archived" | "newProject" | "project" | "importProjects";
+  | "search" | "plugins" | "settings" | "home" | "archived" | "newProject" | "project" | "importProjects";
 
 /**
  * The pages that are opened by name alone. The workspace nav lists all of them but `settings`,
- * which is reached from the machine switcher's menu; the nav's Machine settings row opens `machine`.
+ * which is reached from the machine switcher's menu; the nav's Machine settings row opens a dialog.
  *
- * `home` is excluded along with `machine`, and for the mirror-image reason: it is not a destination
+ * `home` is excluded because it is not a destination
  * anybody navigates *to*. It is what a local workspace shows when nothing is open, opened by
  * `AppShell` rather than by a row, so a nav entry for it would be a button that means "stop looking
  * at what you are looking at". See {@link openLocalHome}.
  */
-export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine" | "home" | "newProject" | "project" | "importProjects">;
+export type PlainWorkspacePageId = Exclude<WorkspacePageId, "home" | "newProject" | "project" | "importProjects">;
 
 /**
  * A section of the workspace settings page, picked from the rail down its left side.
@@ -83,8 +80,13 @@ interface RouteCommon {
   readonly nonce: number;
 }
 
-export interface MachineSettingsRoute extends RouteCommon {
-  readonly page: "machine";
+/**
+ * What the machine settings dialog was opened with. Not a workspace route any more (owner,
+ * 2026-10-20): machine settings is a dialog of its own, see `machine/machineSettingsDialogStore.ts`. The
+ * `page` field stays optional so a request and the old route shape are one type.
+ */
+export interface MachineSettingsRoute extends Omit<MachineSettingsRequest, "nonce">, RouteCommon {
+  readonly page?: "machine";
   readonly machineId: string;
   /**
    * What to call the machine in the page header.
@@ -178,8 +180,7 @@ export type WorkspaceRoute =
        * switcher's menu, not a nav row - so this is the honest state of the page, not a nav input.
        */
       readonly section?: WorkspaceSettingsSection;
-    })
-  | MachineSettingsRoute;
+    });
 
 let route: WorkspaceRoute | undefined;
 let nonce = 0;
@@ -247,9 +248,8 @@ export function openPluginStore(machineId?: string): void {
 }
 
 /**
- * Show one machine's settings. The only way to build a `machine` route, and the reason it is not
- * {@link openWorkspacePage} with more arguments: three of these fields are required and none of them
- * mean anything on the other pages.
+ * Show one machine's settings, in the Machine settings dialog (owner, 2026-10-20). Kept here, with
+ * the signature it had as a page, so its callers did not change; `AppShell` keeps one dialog open.
  *
  * `section` is required rather than defaulted here, so that every call site says where it lands and
  * a reader of the call site can see it. The rail passes the machine straight back through with a new
@@ -261,17 +261,9 @@ export function openMachineSettings(options: {
   section: MachineSettingsSection;
   vendor?: Vendor;
 }): void {
-  nonce += 1;
-  const { machineId, machineName, section, vendor } = options;
-  route = {
-    page: "machine",
-    machineId,
-    machineName,
-    section,
-    ...(vendor === undefined ? {} : { vendor }),
-    nonce,
-  };
-  emit();
+  // The machine settings dialog (owner, 2026-10-20), not a page: the editor area keeps whatever it
+  // was showing underneath. `AppShell` closes App settings when this opens, so one dialog is open.
+  openMachineSettingsDialog(options);
 }
 
 /**

@@ -63,6 +63,8 @@ import type { ActiveScope } from "../store/context.js";
 import { scopedSetupController } from "./setup/scopedController.js";
 import { useT } from "../i18n/index.js";
 import { useRemoteFeatures } from "./use-remote-features.js";
+import { MachineSettingsDialog } from "./machine/MachineSettingsDialog.js";
+import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
 
 function isScenarioPage(): boolean {
   return typeof window !== "undefined" && window.location.pathname.endsWith("/scenarios.html");
@@ -109,6 +111,7 @@ export function AppShell() {
     setupReturn.current = { ...store.getState().active };
     store.getState().setQuickSetupActive(true);
     setSettingsOpen(false);
+    closeMachineSettingsDialog();
     setSetupReady(false);
     setSetup(intent);
     // Let outgoing page/portal effects clean up before changing their transport.
@@ -122,11 +125,28 @@ export function AppShell() {
   useEffect(() => () => { setupLifetime.current += 1; store.getState().setQuickSetupActive(false); }, [store]);
   // Which section a caller wants. The daemon routes below open Connection, where the local-daemon
   // block lives; everything else keeps the dialog's own default.
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("machine");
-  const openSettings = useCallback((section: SettingsSection = "machine") => {
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("engine");
+  const openSettings = useCallback((section: SettingsSection = "engine") => {
+    // One dialog at a time (owner, 2026-10-20): App settings replaces Machine settings.
+    closeMachineSettingsDialog();
     setSettingsSection(section);
     setSettingsOpen(true);
   }, []);
+  /*
+    And the other way round: whatever opened Machine settings -- the sidebar row, the home page,
+    App settings' own entry, a project or the Plugin Store -- App settings closes. Watched here rather
+    than at each caller so the rule lives in the one component that owns both dialogs.
+  */
+  const machineDialog = useMachineSettingsDialog();
+  useEffect(() => {
+    if (machineDialog !== undefined) setSettingsOpen(false);
+  }, [machineDialog]);
+  /*
+    A machine's settings belong to the workspace they were opened in: another workspace's roster
+    may not even name that machine. The page this replaced closed on any such change for free.
+  */
+  const dialogContextId = useSessionState((s) => s.active.contextId);
+  useEffect(() => { closeMachineSettingsDialog(); }, [dialogContextId]);
   const activeId = useSessionState((s) => s.activeSessionId);
   const keybindings = useSessionState((s) => s.keybindings);
   // `server` stays for the (correctly relay-scoped) registry effect below.
@@ -273,9 +293,9 @@ export function AppShell() {
     // Already there, and left alone. A user who opened Settings from the rail while the first probe
     // was still in flight would otherwise be thrown from the section they chose to Connection, by
     // an app "helping" them to the dialog they are looking at. The route counts as taken.
-    if (settingsOpen) return;
+    if (settingsOpen || machineDialog !== undefined) return;
     openSettings("connection");
-  }, [daemonNeedsSettings, openSettings, settingsOpen, setup, setupDecisionMade, store]);
+  }, [daemonNeedsSettings, machineDialog, openSettings, settingsOpen, setup, setupDecisionMade, store]);
 
   /**
    * The workspace's home page, opened by a **condition** rather than by a control (design
@@ -331,7 +351,7 @@ export function AppShell() {
       if (!s.drafts[chat.machineId]) s.setDraft(chat.machineId, { vendor: chat.vendor, ...(chat.path ? { path: chat.path } : {}) });
       openChat(chat.machineId, chat.path);
     } else if (fromSettings) {
-      openSettings("machine");
+      openSettings("engine");
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-quick-setup-target="full"]')?.focus());
     } else openLocalHome();
   };
@@ -886,7 +906,7 @@ export function AppShell() {
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {/* Before the two notices below, deliberately: a settings page you cannot use because
               the relay is unreachable must not cover the notice that says so. */}
-          <WorkspacePageHost onOpenSettings={openSettings} underneath={pageUnderneath} />
+          <WorkspacePageHost underneath={pageUnderneath} />
           {showRelayAuthRequired ? (
             <div className="absolute inset-0 z-10 bg-background/95">
               <RelayAuthRequired relayUrl={activeRelayUrl} />
@@ -923,7 +943,8 @@ export function AppShell() {
           ) : null}
         </div>
       </div>
-      <SettingsModal open={settingsOpen && !setup} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal open={settingsOpen && !setup && machineDialog === undefined} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
+      {setup ? null : <MachineSettingsDialog />}
       {setup ? <AppProvider value={{ store, controller }}><QuickSetupHost target={setup.target} ready={setupReady} onExit={exitSetup} /></AppProvider> : null}
       {/*
         Workbench failures, over the parts rather than inside them - the failure this exists for is

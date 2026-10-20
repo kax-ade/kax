@@ -7,6 +7,8 @@ import type {
   ProjectInfo,
   SessionSummary,
 } from "@cadre/protocol";
+import { MachineSettingsDialog } from "./MachineSettingsDialog.js";
+import { resetMachineSettingsDialog } from "./machineSettingsDialogStore.js";
 import { useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -17,7 +19,6 @@ import { createSessionStore } from "../../store/store.js";
 import { pickOption } from "../../test-support/select.js";
 import { MachineRowMenu } from "../MachineRowMenu.js";
 import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
-import { WorkspacePageHost } from "../workspacePages/WorkspacePageHost.js";
 import { resetWorkspacePage } from "../workspacePages/route.js";
 import { stubPathTree } from "../../test-support/path-tree-stub.js";
 
@@ -313,21 +314,22 @@ describe("MachineRowMenu -> machine settings", () => {
   /*
     The route to this page is a menu item (design 2026-08-28), and the menu is the row's right-click
     menu -- so the case starts with it open. Kept here rather than in `MachineRowMenu`'s own suite
-    because what it proves is about the *page*: that it opens, and that it survives the menu content
-    unmounting underneath it.
+    because what it proves is about the *dialog*: that it opens, and that it survives the menu
+    content unmounting underneath it.
 
-    `WorkspacePageHost` is mounted beside the menu rather than stubbed, so this drives the real
-    wiring end to end: the item writes a module-level route, the React tree that rendered the click
-    is torn down, and the host -- which is not part of it -- paints the page anyway. That
-    independence is the whole reason the modal's `useState` had to live outside the menu content and
-    the route does not.
+    `MachineSettingsDialog` is mounted beside the menu rather than stubbed, so this drives the real
+    wiring end to end: the item writes the module-level dialog store, the React tree that rendered
+    the click is torn down, and the dialog -- which is not part of it -- paints anyway. That
+    independence is why the open state lives in a store outside the menu content (owner, 2026-10-20:
+    machine settings is a dialog again).
   */
-  it("opens machine settings, and the page outlives the menu", async () => {
+  it("opens machine settings, and the dialog outlives the menu", async () => {
+    resetMachineSettingsDialog();
     const store = seed();
     render(
       <AppProvider value={{ store, controller: stubController() }}>
         <OpenMenu />
-        <WorkspacePageHost />
+        <MachineSettingsDialog />
       </AppProvider>,
     );
     await userEvent.click(await screen.findByLabelText("settings for Studio"));
