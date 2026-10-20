@@ -2379,6 +2379,10 @@ mod tests {
                 // **Fourteen since the Perforce plugin**, the git panel's sibling for a depot.
                 "cadre.perforce",
                 "cadre.ui-studio",
+                // **Seventeen since the Unreal family** (AlayaGear/gear-cadre-plugins#15).
+                "cadre.unreal-build",
+                "cadre.unreal-project",
+                "cadre.unreal-test",
                 "cadre.zero-theme"
             ]
         );
