@@ -43,6 +43,7 @@ import unrealDatatableManifest from "../../../../plugins/unreal-datatable/manife
 import unrealInsightsManifest from "../../../../plugins/unreal-insights/manifest.json" with { type: "json" };
 import unrealAssetsManifest from "../../../../plugins/unreal-assets/manifest.json" with { type: "json" };
 import unrealLiveManifest from "../../../../plugins/unreal-live/manifest.json" with { type: "json" };
+import unrealFarmManifest from "../../../../plugins/unreal-farm/manifest.json" with { type: "json" };
 
 /**
  * The frame-bearing contribution kinds. Every arm that names an `entry` is here -- an editor, a
@@ -80,7 +81,7 @@ export interface PluginFrameEntry {
  */
 const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
   [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest,
-    unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest]
+    unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest]
     .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
 );
 
