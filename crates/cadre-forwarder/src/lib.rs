@@ -184,6 +184,7 @@ pub mod forwarder;
 pub mod grants;
 pub mod host;
 pub mod multi_machine;
+pub mod peer;
 pub mod relay_transport;
 pub mod rest;
 pub mod root_pins;
@@ -202,6 +203,9 @@ pub use host::{ForwarderHost, ManagerHost};
 pub use multi_machine::{
     ClientFactory, MachineDialChange, MachineDialFailure, MultiMachineTransport,
     MultiMachineTransportOptions, DIAL_BASE_MS, DIAL_MAX_MS,
+};
+pub use peer::{
+    PeerBridge, PeerError, PeerIdentity, PeerRequest, DEFAULT_TIMEOUT as PEER_DEFAULT_TIMEOUT,
 };
 pub use relay_transport::{
     FileMachineKeyPins, MachineKeyPinStore, RelayEventHandler, RelayIdentity, RelayTransportClient,
