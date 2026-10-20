@@ -45,7 +45,7 @@ pub trait PeerCalls: Send + Sync {
 pub struct PeerCaller {
     config_dir: std::path::PathBuf,
     http: Arc<dyn HttpTransport>,
-    /// One bridge per (relay, user). Reusing one across a sign-in would speak as somebody else.
+    /// One bridge per (relay, user, key). See [`Self::bridge_for`].
     bridges: Mutex<HashMap<String, Arc<PeerBridge>>>,
 }
 
@@ -71,15 +71,31 @@ impl PeerCaller {
     }
 
     fn bridge_for(&self, account: &Account) -> Arc<PeerBridge> {
-        let key = format!("{}\u{1f}{}", account.relay_url, account.user_id);
-        if let Some(bridge) = self
+        // **The public key is part of the key**, not just relay and user: re-enrolling under the same
+        // user id with a new keypair -- `cadre login` again, or a recovered account -- must not reuse
+        // a bridge whose connections authenticated with the retired key. A relay and user id are not
+        // a credential; the key is.
+        let key = format!(
+            "{}\u{1f}{}\u{1f}{}",
+            account.relay_url, account.user_id, account.public_key
+        );
+        let mut bridges = self
             .bridges
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
-        {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(bridge) = bridges.get(&key) {
             return Arc::clone(bridge);
         }
+        // **Evicted, not merely out of reach.** A stale bridge holds a live relay connection and a
+        // copy of the retired account's secret key; leaving it in the map after a sign-out or a
+        // re-enrol keeps both for the life of the daemon. Few bridges are ever live at once -- one per
+        // signed-in account that has called the farm -- so a small bound is not a policy, it is a
+        // guarantee that a rotation cannot stack them up.
+        let stale: Vec<Arc<PeerBridge>> = if bridges.len() >= MAX_BRIDGES {
+            bridges.drain().map(|(_, bridge)| bridge).collect()
+        } else {
+            Vec::new()
+        };
         let bridge = Arc::new(PeerBridge::new(
             PeerIdentity {
                 relay_url: account.relay_url.clone(),
@@ -95,13 +111,18 @@ impl PeerCaller {
                 account.relay_url.clone(),
             ))),
         ));
-        self.bridges
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, Arc::clone(&bridge));
+        bridges.insert(key, Arc::clone(&bridge));
+        drop(bridges);
+        for old in stale {
+            // Off the caller's path: closing a bridge tears down its sockets.
+            tokio::spawn(async move { old.close().await });
+        }
         bridge
     }
 }
+
+/// How many accounts' bridges one daemon keeps at once. See [`PeerCaller::bridge_for`].
+const MAX_BRIDGES: usize = 4;
 
 impl PeerCalls for PeerCaller {
     fn call<'a>(&'a self, request: PeerRequest) -> BoxFuture<'a, Result<Value, PeerError>> {

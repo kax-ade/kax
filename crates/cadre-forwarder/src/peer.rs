@@ -50,7 +50,7 @@ use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, MachineInfo, PluginCall, PluginContextRef,
 };
 use cadre_transport::host::Subscription;
-use cadre_transport::session_transport::SessionTransport;
+use cadre_transport::session_transport::{SessionTransport, TransportCloseInfo};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -75,6 +75,9 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 /// naming the cause and a call that sits until its deadline.
 const GRANT_WAIT: Duration = Duration::from_secs(3);
 const GRANT_POLL: Duration = Duration::from_millis(100);
+
+/// How many target machines one bridge keeps live at once. See `PeerBridge::link`.
+pub const MAX_LINKS: usize = 16;
 
 /// Who this bridge speaks as, and where.
 #[derive(Clone)]
@@ -245,20 +248,59 @@ struct Link {
     /// key store and its grants survive between calls.
     client: Arc<RelayTransportClient>,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<Answer>>>>,
-    connected: AtomicBool,
+    /// Shared with the close handler, which clears it when the relay drops the connection.
+    connected: Arc<AtomicBool>,
     /// Serialises concurrent first calls, so N calls at once make one dial.
     dialling: tokio::sync::Mutex<()>,
-    /// Kept alive for the client's life: dropping it unregisters the reply handler.
+    /// When this link last carried a call, for the bridge's eviction order.
+    last_used: Mutex<std::time::Instant>,
+    /// Kept alive for the client's life: dropping one unregisters its handler.
     ///
     /// Behind a `Mutex` because [`Subscription`] is `Send` and not `Sync` — it holds a
     /// `Box<dyn FnOnce + Send>` — and this bridge has to be `Sync` to live in the daemon's router.
     /// The lock is never taken: its only job is ownership.
-    _events: Mutex<Option<Subscription>>,
+    _handlers: Mutex<Vec<Subscription>>,
 }
 
 enum Answer {
     Result(Value),
-    Error(String),
+    /// `plugin.error`: this daemon could not route the call at all.
+    Refused(String),
+    /// `plugin.result` with `ok:false`: the service ran and declined, and its code is the one a
+    /// caller acts on.
+    Failed {
+        code: String,
+        message: String,
+    },
+    /// The connection went away under an in-flight call. Its answer died with the socket.
+    Dropped,
+}
+
+/// One `plugin.result` envelope as an [`Answer`].
+///
+/// Split out of the event handler so the mapping itself is testable: the handler is a closure
+/// registered on a live client, and a test that only reached it through a fake transport would be a
+/// test of the fake.
+fn answer_of(value: Value) -> Answer {
+    match value.get("ok").and_then(Value::as_bool) {
+        Some(true) => Answer::Result(value.get("value").cloned().unwrap_or(Value::Null)),
+        // The envelope every daemon-runtime and Node service answers with. `ok:false` is the
+        // service's own refusal and its `error` carries the code a caller acts on -- dropping that
+        // code turns "no project by that id" into "the other machine refused".
+        Some(false) => {
+            let error = value.get("error");
+            Answer::Failed {
+                code: error
+                    .and_then(|error| error.get("code"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("PEER_FAILED")
+                    .to_owned(),
+                message: envelope_message(&value),
+            }
+        }
+        // Not that envelope: hand the payload back rather than lose it.
+        None => Answer::Result(value),
+    }
 }
 
 impl Link {
@@ -278,8 +320,9 @@ impl Link {
         let client = RelayTransportClient::new(options);
         let pending: Arc<Mutex<HashMap<String, oneshot::Sender<Answer>>>> =
             Arc::new(Mutex::new(HashMap::new()));
-        // Registered **before** the dial, so a reply cannot arrive on a connection whose handler was
-        // still being installed.
+        let connected = Arc::new(AtomicBool::new(false));
+        // Both registered **before** the dial, so neither a reply nor a close can arrive on a
+        // connection whose handler was still being installed.
         let events = {
             let pending = Arc::clone(&pending);
             client.on_event(Arc::new(move |event: &DaemonEvent| {
@@ -288,25 +331,13 @@ impl Link {
                         let Some(id) = result.request_id.clone() else {
                             return;
                         };
-                        let value = result.result.clone().unwrap_or(Value::Null);
-                        let answer = match value.get("ok").and_then(Value::as_bool) {
-                            Some(true) => {
-                                Answer::Result(value.get("value").cloned().unwrap_or(Value::Null))
-                            }
-                            // The envelope every daemon-runtime and Node service answers with;
-                            // `ok:false` is the service's own refusal and its `error` carries the
-                            // code a caller acts on.
-                            Some(false) => Answer::Error(envelope_message(&value)),
-                            // Not that envelope: hand the payload back rather than lose it.
-                            None => Answer::Result(value),
-                        };
-                        (id, answer)
+                        (id, answer_of(result.result.clone().unwrap_or(Value::Null)))
                     }
                     DaemonEvent::PluginError(error) => {
                         let Some(id) = error.request_id.clone() else {
                             return;
                         };
-                        (id, Answer::Error(error.message.clone()))
+                        (id, Answer::Refused(error.message.clone()))
                     }
                     _ => return,
                 };
@@ -321,12 +352,39 @@ impl Link {
                 }
             }))
         };
+        // **A link whose connection ended is not connected.** The relay client redials an ordinary
+        // drop by itself (rooms rejoined, grants re-fetched), and `on_close` does not fire for that:
+        // it fires only when the connection is over for good -- a revoked token, a refused
+        // certificate, reconnection exhausted. Before this handler the flag latched at the first
+        // dial, so after such an end every call wrote into a finished client and waited out its
+        // whole deadline until the daemon restarted. Now the next call dials again.
+        //
+        // In-flight calls are failed here too: their answers died with the connection. A call in
+        // flight across a *transient* blip is not failed early -- its reply may or may not survive
+        // the redial -- and is bounded by its deadline like any other.
+        let closed = {
+            let pending = Arc::clone(&pending);
+            let connected = Arc::clone(&connected);
+            client.on_close(Arc::new(move |_info: &TransportCloseInfo| {
+                connected.store(false, Ordering::SeqCst);
+                let drained: Vec<oneshot::Sender<Answer>> = pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .drain()
+                    .map(|(_, sender)| sender)
+                    .collect();
+                for sender in drained {
+                    let _ = sender.send(Answer::Dropped);
+                }
+            }))
+        };
         Arc::new(Self {
             client,
             pending,
-            connected: AtomicBool::new(false),
+            connected,
             dialling: tokio::sync::Mutex::new(()),
-            _events: Mutex::new(Some(events)),
+            last_used: Mutex::new(std::time::Instant::now()),
+            _handlers: Mutex::new(vec![events, closed]),
         })
     }
 
@@ -365,7 +423,19 @@ impl Link {
     }
 
     async fn call(&self, request: PeerRequest) -> Result<Value, PeerError> {
-        self.ensure_connected(&request.machine_id).await?;
+        // **One deadline for the whole call, not for the reply alone.** The dial and the grant wait
+        // are the two places a peer that never answers can actually stall, and they used to sit
+        // outside the clock: a `connect()` that hung had no bound at all, and a dial plus the grant
+        // window could already outlast the deadline the caller was told about.
+        let deadline = tokio::time::Instant::now() + request.timeout;
+        match tokio::time::timeout_at(deadline, self.ensure_connected(&request.machine_id)).await {
+            Err(_) => return Err(PeerError::Unanswered(request.timeout)),
+            Ok(result) => result?,
+        }
+        *self
+            .last_used
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = std::time::Instant::now();
         let request_id = uuid::Uuid::new_v4().to_string();
         let (sender, receiver) = oneshot::channel();
         self.pending
@@ -392,9 +462,15 @@ impl Link {
                     .filter(|path| !path.is_empty()),
             },
         }));
-        match tokio::time::timeout(request.timeout, receiver).await {
+        match tokio::time::timeout_at(deadline, receiver).await {
             Ok(Ok(Answer::Result(value))) => Ok(value),
-            Ok(Ok(Answer::Error(message))) => Err(PeerError::Refused(message)),
+            Ok(Ok(Answer::Refused(message))) => Err(PeerError::Refused(message)),
+            Ok(Ok(Answer::Failed { code, message })) => Err(PeerError::Failed { code, message }),
+            Ok(Ok(Answer::Dropped)) => Err(PeerError::Unreachable(format!(
+                "The connection to machine {} dropped while the call was in flight. Nothing was \
+                 answered; the next call reconnects.",
+                request.machine_id
+            ))),
             Ok(Err(_)) => Err(PeerError::Unanswered(request.timeout)),
             Err(_) => {
                 // Out of the map, or a late reply removes it; either way the entry must not outlive
@@ -442,13 +518,14 @@ impl PeerBridge {
     }
 
     fn link(&self, machine_id: &str) -> Arc<Link> {
-        if let Some(link) = self
-            .links
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(machine_id)
         {
-            return Arc::clone(link);
+            let links = self
+                .links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(link) = links.get(machine_id) {
+                return Arc::clone(link);
+            }
         }
         let link = Link::new(
             &self.identity,
@@ -456,11 +533,58 @@ impl PeerBridge {
             Arc::clone(&self.http),
             self.pins.clone(),
         );
-        self.links
+        let evicted = {
+            let mut links = self
+                .links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // **Bounded, least-recently-used out.** Every link holds a relay connection, a key store
+            // and a reply subscription, and a caller supplies the machine id -- an agent could name a
+            // new one per call. The bound is generous because a real account has a handful of
+            // machines; what it stops is a map that grows for the life of the daemon.
+            let mut evicted = None;
+            if links.len() >= MAX_LINKS {
+                let oldest = links
+                    .iter()
+                    .min_by_key(|(_, link)| {
+                        *link
+                            .last_used
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    })
+                    .map(|(id, _)| id.clone());
+                if let Some(oldest) = oldest {
+                    evicted = links.remove(&oldest);
+                }
+            }
+            links.insert(machine_id.to_owned(), Arc::clone(&link));
+            evicted
+        };
+        if let Some(evicted) = evicted {
+            // Off the runtime, so a caller is not held behind someone else's socket teardown.
+            tokio::spawn(async move { evicted.client.close().await });
+        }
+        link
+    }
+
+    /// Close every link this bridge holds and forget them.
+    ///
+    /// For a bridge that is being retired -- its account signed out or re-enrolled -- so its relay
+    /// connections do not outlive the credential they authenticated with. Closing a client fires no
+    /// `on_close` (see `SessionTransport::on_close`), so in-flight calls on it run to their own
+    /// deadline rather than being failed early; a retired bridge is not expected to have any.
+    pub async fn close(&self) {
+        let links: Vec<Arc<Link>> = self
+            .links
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(machine_id.to_owned(), Arc::clone(&link));
-        link
+            .drain()
+            .map(|(_, link)| link)
+            .collect();
+        for link in links {
+            link.connected.store(false, Ordering::SeqCst);
+            link.client.close().await;
+        }
     }
 
     /// Ask `request.machine_id`'s daemon to run one service method, and wait for its answer.
@@ -512,6 +636,47 @@ mod tests {
             envelope_message(&envelope),
             "No project by that id here. (NO_PROJECT)"
         );
+    }
+
+    /// The mapping the reply handler runs, not the helper beside it: an `ok:false` envelope must
+    /// come out as `Failed` carrying the service's own code. Before the review fix it came out as a
+    /// refusal and the code survived only as text appended to the message.
+    #[test]
+    fn an_ok_false_reply_is_a_failure_with_the_service_s_code() {
+        let answer = answer_of(json!({
+            "ok": false,
+            "error": { "code": "NO_PROJECT", "message": "No project by that id here." }
+        }));
+        match answer {
+            Answer::Failed { code, message } => {
+                assert_eq!(code, "NO_PROJECT");
+                assert!(
+                    message.starts_with("No project by that id here."),
+                    "{message}"
+                );
+            }
+            _ => panic!("an ok:false reply must map to Failed"),
+        }
+    }
+
+    #[test]
+    fn an_ok_false_reply_without_a_code_still_fails_with_the_bridge_s_code() {
+        assert!(matches!(
+            answer_of(json!({ "ok": false, "error": { "message": "Stopped." } })),
+            Answer::Failed { code, .. } if code == "PEER_FAILED"
+        ));
+    }
+
+    #[test]
+    fn an_ok_true_reply_is_its_value_and_a_bare_payload_is_kept() {
+        assert!(matches!(
+            answer_of(json!({ "ok": true, "value": { "run": 1 } })),
+            Answer::Result(value) if value == json!({ "run": 1 })
+        ));
+        assert!(matches!(
+            answer_of(json!({ "other": 2 })),
+            Answer::Result(value) if value == json!({ "other": 2 })
+        ));
     }
 
     #[test]
