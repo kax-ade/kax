@@ -3803,9 +3803,12 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
 /// `session.list.result` and no `requestId` at all — which the bridge discards, leaving the call to
 /// time out. This host answers with the id the call carries, the way
 /// `asset_studio::router::reply` does, and records each call so the test can assert what arrived.
+/// `(machineId, method, workspacePath, sender the relay stamped)` for one call.
+type SeenCall = (String, String, Option<String>, Option<String>);
+
 struct PeerServiceHost {
-    /// `(machineId, method, workspacePath, sender the relay stamped)` per call, in order.
-    seen: Mutex<Vec<(String, String, Option<String>, Option<String>)>>,
+    /// Every call that arrived, in order.
+    seen: Mutex<Vec<SeenCall>>,
     /// The answer body, or `None` to answer with `plugin.error` instead.
     answer: Mutex<Option<serde_json::Value>>,
 }
