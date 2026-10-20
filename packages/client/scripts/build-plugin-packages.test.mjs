@@ -16,7 +16,18 @@ import {
   pnpmArchitecture,
   requiredServiceFiles,
   serviceInstallSettings,
+  sharedModules,
 } from "./build-plugin-packages.mjs";
+
+test("sharedModules lists the modules but not the tests, and refuses a missing or empty directory", () => {
+  const root = mkdtempSync(join(tmpdir(), "cadre-pkg-shared-"));
+  assert.throws(() => sharedModules(join(root, "absent")), /missing or holds no modules/);
+  const dir = join(root, "unreal-shared");
+  mkdirSync(dir);
+  assert.throws(() => sharedModules(dir), /missing or holds no modules/, "an empty directory too");
+  for (const name of ["runs.mjs", "runs.test.mjs", "test-support.mjs", "frame.ts", "engine.mjs"]) writeFileSync(join(dir, name), "");
+  assert.deepEqual(sharedModules(dir), ["engine.mjs", "runs.mjs"]);
+});
 
 test("packageIconFile probes the package root and prefers svg; a manifest never names the file", () => {
   const root = mkdtempSync(join(tmpdir(), "cadre-pkg-icon-"));
