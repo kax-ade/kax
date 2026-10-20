@@ -227,6 +227,31 @@ describe("where the turn's files lie", () => {
     expect(rows(card())).toHaveLength(8);
   });
 
+  /** By what the turn did (owner, 2026-10-21): created green, edited yellow, deleted red. */
+  it("colours each file name by the turn's change to it", () => {
+    mount(turn(
+      edit("e1", "/repo/a.ts", "a", "b"),
+      [
+        { kind: "tool_call", data: { toolCallId: "w", name: "Write", input: { file_path: "/repo/new.ts", content: "x" } } },
+        { kind: "tool_result", data: { toolCallId: "w", output: "File created successfully at: /repo/new.ts", isError: false } },
+      ],
+      [
+        { kind: "tool_call", data: { toolCallId: "d", name: "apply_patch", input: { input: "*** Begin Patch\n*** Delete File: /repo/old.ts\n*** End Patch" } } },
+        { kind: "tool_result", data: { toolCallId: "d", output: "ok" } },
+      ],
+      [
+        { kind: "tool_call", data: { toolCallId: "r", name: "apply_patch", input: { input: "*** Begin Patch\n*** Update File: /repo/before.ts\n*** Move to: /repo/after.ts\n@@\n-x\n+y\n*** End Patch" } } },
+        { kind: "tool_result", data: { toolCallId: "r", output: "ok" } },
+      ],
+    ));
+    const colour = (path: string) => cards()[0]!.querySelector(`[data-turn-edits-file="${path}"] [data-turn-edits-change]`)!.className;
+    expect(cards()[0]!.querySelector('[data-turn-edits-file="/repo/after.ts"] [data-turn-edits-change]')!.getAttribute("data-turn-edits-change")).toBe("renamed");
+    expect(colour("/repo/after.ts")).toContain("text-warn");
+    expect(colour("/repo/a.ts")).toContain("text-warn");
+    expect(colour("/repo/new.ts")).toContain("text-ok");
+    expect(colour("/repo/old.ts")).toContain("text-destructive");
+  });
+
   it("still opens the Review at the file's whole path", () => {
     mount(turn(edit("e1", "/repo/.claude/worktrees/fix-a/a.ts", "a", "b")), false, WORKTREES);
     fireEvent.click(cards()[0]!.querySelector("[data-turn-edits-file]")!);
