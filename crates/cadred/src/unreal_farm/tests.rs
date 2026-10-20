@@ -183,7 +183,7 @@ async fn a_cook_is_forwarded_to_the_named_machine_with_the_caller_s_workspace_by
         .expect("owner may forward");
     assert_eq!(value["machineId"], json!("m-2"));
     assert_eq!(value["wrote"], json!(true));
-    // The result is the peer's own payload, untouched.
+    // The result is the peer's own payload (only its `next` hint is retargeted, below).
     assert_eq!(value["result"]["run"]["runId"], json!("run-1"));
 
     let forwarded = harness.forwarded();
@@ -205,6 +205,33 @@ async fn a_cook_is_forwarded_to_the_named_machine_with_the_caller_s_workspace_by
         request.params,
         json!({"projectId": "Game", "platform": "Linux"})
     );
+}
+
+/// The peer's start methods answer with a `next` naming **its own** tools ("poll
+/// unreal_build__build_status"). Followed from here, that polls this machine's Unreal Build, which has
+/// never heard of the run. The hint has to point back at the farm, with the machine it is on.
+#[tokio::test]
+async fn the_peer_s_next_hint_points_at_the_farm_tools_and_the_machine() {
+    let harness = Harness::new();
+    *harness.peer.answer.lock().unwrap() = Some(Ok(json!({
+        "run": {"runId": "run-1"},
+        "next": "Poll unreal_build__build_status with runId run-1 every 20-60 seconds; read \
+                 unreal_build__build_errors when it finishes. Do not start it again while it runs.",
+    })));
+    let value = harness
+        .call(
+            OWNER,
+            "cook.start",
+            json!({"machineId": "m-2", "projectId": "Game"}),
+        )
+        .await
+        .expect("owner may forward");
+    let next = value["result"]["next"].as_str().expect("a next hint");
+    assert!(!next.contains("unreal_build__"), "{next}");
+    assert!(next.contains("unreal_farm__build_status"), "{next}");
+    assert!(next.contains("unreal_farm__build_errors"), "{next}");
+    assert!(next.contains("m-2"), "{next}");
+    assert_eq!(value["result"]["run"]["runId"], json!("run-1"));
 }
 
 #[tokio::test]
