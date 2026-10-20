@@ -241,7 +241,10 @@ fn retarget_tool_names(text: &str) -> String {
     while let Some(at) = rest.find(PEER_TOOL_PREFIX) {
         // A whole name on the left too: `x_unreal_build__build` is somebody else's identifier.
         let joined_left = rest[..at].chars().next_back().is_some_and(in_name)
-            || out.chars().next_back().is_some_and(|c| at == 0 && in_name(c));
+            || out
+                .chars()
+                .next_back()
+                .is_some_and(|c| at == 0 && in_name(c));
         out.push_str(&rest[..at]);
         let after = &rest[at + PEER_TOOL_PREFIX.len()..];
         let len = after.find(|c: char| !in_name(c)).unwrap_or(after.len());
