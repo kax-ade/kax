@@ -6,7 +6,7 @@ import { cn } from "../../lib/utils.js";
 import { useOptionalSessionState } from "../../react/context.js";
 import { Button } from "../ui/button.js";
 import { FOCUS_RING_INSET } from "../ui/focus.js";
-import { splitDisplayPath, type SessionEdits, type TurnEdits } from "../../diff/fileEdits.js";
+import { splitDisplayPath, type FileDiff, type SessionEdits, type TurnEdits } from "../../diff/fileEdits.js";
 import { scopeTurnFiles, type ScopedFile } from "../../diff/editScope.js";
 import type { Round } from "../transcript/rounds.js";
 import type { TurnSummarySectionProps } from "../transcript/TurnSummary.js";
@@ -165,6 +165,14 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
 const NO_PROJECTS: ReadonlyMap<string, ProjectInfo> = new Map();
 const NO_WORKTREES: ReadonlyMap<string, WorktreeInfo[]> = new Map();
 
+/** A file name's colour by the turn's change: new green, edited yellow, deleted red. */
+const CHANGE_COLOR: Record<FileDiff["change"], string> = {
+  added: "text-ok",
+  modified: "text-warn",
+  renamed: "text-warn",
+  deleted: "text-destructive",
+};
+
 function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: string; scope: { kind: "turn"; key: string } }) {
   const t = useT();
   const { file } = entry;
@@ -180,7 +188,10 @@ function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: st
       >
         <span className="min-w-0 flex-1 truncate font-mono">
           <span className="text-muted-foreground">{dir}</span>
-          <span>{name}</span>
+          {/* Coloured by what **this turn** did to the file (owner, 2026-10-21), not by its VCS
+              state now: the card is a record of the turn, and a file committed since would read as
+              untouched. The words beside it still say added/deleted, so colour is never the only cue. */}
+          <span className={CHANGE_COLOR[file.change]} data-turn-edits-change={file.change}>{name}</span>
         </span>
         {entry.temp && <span className="shrink-0 text-muted-foreground" data-turn-edits-temp="">{t("session.review.card.temp")}</span>}
         {file.change === "added" && <span className="shrink-0 text-ok">{t("session.review.added")}</span>}
