@@ -214,23 +214,57 @@ impl Router {
 ///
 /// The peer's answers carry a `next` hint naming **its own** tools ("poll
 /// unreal_build__build_status"). Followed from this side, that hint polls this machine's Unreal
-/// Build, which has never heard of the run. `build_info` has no farm twin and is left alone.
+/// Build, which has never heard of the run.
+///
+/// Matched as **whole tool names**, not substrings: `build` is a prefix of `build_status`,
+/// `build_errors` and `build_log`, so a substring replace would depend on table order. A peer tool
+/// with no farm twin (`build_info`, which describes the peer's engine) is left as it is.
 const NEXT_TOOLS: &[(&str, &str)] = &[
-    ("unreal_build__build_status", "unreal_farm__build_status"),
-    ("unreal_build__build_errors", "unreal_farm__build_errors"),
-    ("unreal_build__build_log", "unreal_farm__build_log"),
-    ("unreal_build__list_builds", "unreal_farm__list_runs"),
-    ("unreal_build__cancel_build", "unreal_farm__cancel_build"),
+    ("build", "build"),
+    ("cook", "cook"),
+    ("package", "package"),
+    ("build_status", "build_status"),
+    ("build_errors", "build_errors"),
+    ("build_log", "build_log"),
+    ("list_builds", "list_runs"),
+    ("cancel_build", "cancel_build"),
 ];
+
+const PEER_TOOL_PREFIX: &str = "unreal_build__";
+const FARM_TOOL_PREFIX: &str = "unreal_farm__";
+
+/// `text` with every `unreal_build__<tool>` that has a farm twin renamed to it, by whole name.
+fn retarget_tool_names(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(PEER_TOOL_PREFIX) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + PEER_TOOL_PREFIX.len()..];
+        let len = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        let name = &after[..len];
+        match NEXT_TOOLS.iter().find(|(peer, _)| *peer == name) {
+            Some((_, farm)) => {
+                out.push_str(FARM_TOOL_PREFIX);
+                out.push_str(farm);
+            }
+            None => {
+                out.push_str(PEER_TOOL_PREFIX);
+                out.push_str(name);
+            }
+        }
+        rest = &after[len..];
+    }
+    out.push_str(rest);
+    out
+}
 
 /// `result` with its top-level `next` hint pointed at the farm tools and the machine the run is on.
 fn retarget_next(mut result: Value, machine_id: &str) -> Value {
     if let Some(next) = result.get_mut("next") {
         if let Some(text) = next.as_str() {
-            let mut text = text.to_owned();
-            for (peer, farm) in NEXT_TOOLS {
-                text = text.replace(peer, farm);
-            }
+            let text = retarget_tool_names(text);
             *next = Value::String(format!(
                 "{text} The run is on machine {machine_id}: pass machineId {machine_id} to every \
                  unreal_farm__ call about it."
