@@ -10,6 +10,7 @@ import { resetPluginHostRuntime } from "../plugins/hostRuntime.js";
 import "../fonts.js";
 import "../styles.css";
 import "./styles.css";
+import "../mobile/mobile.css";
 
 function ScenarioIndex({ unknownId }: { unknownId?: string }) {
   return (

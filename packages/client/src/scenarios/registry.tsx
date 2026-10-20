@@ -114,6 +114,8 @@ import {
 } from "../components/composer-chrome.js";
 import { PermissionsSection } from "../components/machine/PermissionsSection.js";
 import { SettingsModal } from "../components/SettingsModal.js";
+import { MachineSettingsDialog } from "../components/machine/MachineSettingsDialog.js";
+import { openMachineSettingsDialog } from "../components/machine/machineSettingsDialogStore.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
 import { ArchivedPage } from "../components/workspacePages/ArchivedPage.js";
@@ -14681,11 +14683,11 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "settings-connection-machine-name",
-    title: "Settings - This machine > General, this machine's name",
+    title: "Machine settings - This machine > General, this machine's name",
     description:
-      "The machine page's General section, rendered for this box inside the app dialog (design "
-      + "2026-09-07): the daemon-side default every workspace that has not renamed the box follows, "
-      + "then the folders. The same component the machine page draws, from the same section list.",
+      "This box's Machine settings dialog on General, as App settings' Machine settings… door opens "
+      + "it (owner, 2026-10-20): the daemon-side default every workspace that has not renamed the box "
+      + "follows, then the folders.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
@@ -14701,17 +14703,17 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="machine" onClose={() => {}} />,
+        (openMachineSettingsDialog({ machineId: LOCAL_MACHINE.machineId, machineName: LOCAL_MACHINE.name, section: "general" }), <MachineSettingsDialog />),
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
   },
   {
     id: "settings-this-machine-providers",
-    title: "Settings - This machine > Providers > Claude",
+    title: "Machine settings - This machine > Providers > Claude",
     description:
-      "One agent's Providers page for this box, inside the app dialog: the rail nests Claude, Codex "
-      + "and Gemini under Providers under This machine, and the page is the machine page's own.",
+      "One agent's Providers page for this box, in the Machine settings dialog (App settings opens it "
+      + "for this machine): the rail nests Claude, Codex and Gemini under Providers.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
@@ -14732,14 +14734,14 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="providers" onClose={() => {}} />,
+        (openMachineSettingsDialog({ machineId: LOCAL_MACHINE.machineId, machineName: LOCAL_MACHINE.name, section: "providers", vendor: "claude" }), <MachineSettingsDialog />),
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
   },
   {
     id: "settings-connection-node-runtime",
-    title: "Settings - This machine > Node.js, a system runtime",
+    title: "Machine settings - This machine > Node.js, a system runtime",
     description:
       "Which Node.js the local daemon runs plugin services with. Here the daemon found one on PATH, so "
       + "the section names it, offers the path field for a different one, and the download as a spare.",
@@ -14777,14 +14779,14 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="node" onClose={() => {}} />,
+        (openMachineSettingsDialog({ machineId: LOCAL_MACHINE.machineId, machineName: LOCAL_MACHINE.name, section: "node" }), <MachineSettingsDialog />),
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
   },
   {
     id: "settings-connection-node-missing",
-    title: "Settings - This machine > Node.js, none found",
+    title: "Machine settings - This machine > Node.js, none found",
     description:
       "The daemon found no acceptable Node: a configured path that is too old is named with why, PATH "
       + "had nothing, and the download is the fix on offer.",
@@ -14816,14 +14818,14 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="node" onClose={() => {}} />,
+        (openMachineSettingsDialog({ machineId: LOCAL_MACHINE.machineId, machineName: LOCAL_MACHINE.name, section: "node" }), <MachineSettingsDialog />),
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
   },
   {
     id: "settings-node-bundled",
-    title: "Settings - This machine > Node.js, the bundled one chosen",
+    title: "Machine settings - This machine > Node.js, the bundled one chosen",
     description:
       "The selection that needs no protocol change (design 2026-09-06 §D6): with a system Node also "
       + "present, Bundled is reached by pointing the configured path at the downloaded binary, "
@@ -14861,7 +14863,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        <SettingsModal open initialSection="node" onClose={() => {}} />,
+        (openMachineSettingsDialog({ machineId: LOCAL_MACHINE.machineId, machineName: LOCAL_MACHINE.name, section: "node" }), <MachineSettingsDialog />),
         scenarioDaemon(daemonRunning("app", true)),
       );
     },

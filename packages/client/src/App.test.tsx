@@ -37,6 +37,8 @@ vi.mock("./components/settings/EngineSettings.js", async (importOriginal) => {
 });
 
 import { App } from "./App.js";
+import { openMachineSettings } from "./components/workspacePages/route.js";
+import { resetMachineSettingsDialog } from "./components/machine/machineSettingsDialogStore.js";
 import { AppProvider } from "./react/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createSessionStore } from "./store/store.js";
@@ -432,5 +434,53 @@ describe("App mount", () => {
     // The panel's own diagnosis is what is on screen, and the port change is still reachable.
     expect(screen.getByText(/in use by pid 4216/)).toBeDefined();
     expect(screen.getByLabelText("change daemon port")).toBeDefined();
+  });
+});
+
+/**
+ * **One dialog at a time** (owner, 2026-10-20): App settings and Machine settings, and every door
+ * to each, are never drawn together.
+ */
+describe("the two settings dialogs", () => {
+  function mountApp(store = createSessionStore()) {
+    store.getState().setConnection("connected");
+    store.getState().setMachines([{ machineId: "local", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-10-08" }], "local");
+    store.getState().setQuickSetup({ version: 1, state: "completed" });
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <LocalDaemonProvider daemon={unstartableDaemon()}><App /></LocalDaemonProvider>
+      </AppProvider>,
+    );
+    return store;
+  }
+
+  it("opening Machine settings closes App settings", async () => {
+    resetMachineSettingsDialog();
+    mountApp();
+    fireEvent.click(screen.getByLabelText("open settings"));
+    expect(await screen.findByRole("dialog", { name: "Settings" })).toBeDefined();
+    act(() => openMachineSettings({ machineId: "local", machineName: "This machine", section: "general" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Machine settings — This machine" })).toBeDefined();
+  });
+
+  it("opening App settings closes Machine settings", async () => {
+    resetMachineSettingsDialog();
+    mountApp();
+    act(() => openMachineSettings({ machineId: "local", machineName: "This machine", section: "general" }));
+    expect(await screen.findByRole("dialog", { name: "Machine settings — This machine" })).toBeDefined();
+    fireEvent.click(screen.getByLabelText("open settings"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Machine settings — This machine" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeDefined();
+  });
+
+  /** A machine's settings do not outlive the workspace they were opened in. */
+  it("closes Machine settings when the active workspace changes", async () => {
+    resetMachineSettingsDialog();
+    const store = mountApp();
+    act(() => openMachineSettings({ machineId: "local", machineName: "This machine", section: "general" }));
+    expect(await screen.findByRole("dialog", { name: "Machine settings — This machine" })).toBeDefined();
+    act(() => store.getState().setActiveScope({ contextId: "relay-1" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Machine settings — This machine" })).toBeNull());
   });
 });

@@ -1,4 +1,5 @@
 import type { MachinePluginBrokenMsg, MachinePluginStateMsg, MachinePluginUnreadableMsg, NodeRuntimeResolutionMsg, PluginInstalledMsg, SessionSummary } from "@cadre/protocol";
+import { getMachineSettingsDialog, resetMachineSettingsDialog } from "../machine/machineSettingsDialogStore.js";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { changeLocale } from "../../i18n/index.js";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";
@@ -306,6 +307,7 @@ beforeEach(() => {
     controller: base,
   }));
   resetWorkspacePage();
+  resetMachineSettingsDialog();
   pluginEditor.open.mockReset();
   pluginEditor.open.mockResolvedValue(undefined);
   pluginEditor.register.mockReset();
@@ -359,7 +361,7 @@ describe("PluginStorePage", () => {
     // Only the plugin with a service: the pet needs no Node and says nothing about it.
     expect(screen.getAllByRole("note")).toHaveLength(1);
     await userEvent.setup().click(screen.getByRole("button", { name: "open Settings to choose or download Node.js" }));
-    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "m-1", section: "node" });
+    expect(getMachineSettingsDialog()).toMatchObject({ machineId: "m-1", section: "node" });
 
     // A Node found later takes the flag away.
     act(() => store.getState().setMachineNodeRuntime("m-1", SYSTEM_NODE));

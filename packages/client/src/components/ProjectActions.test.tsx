@@ -1,4 +1,5 @@
 import { emptyConfigStore } from "../store/configStore.js";
+import { getMachineSettingsDialog, resetMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -383,6 +384,7 @@ describe("permissions", () => {
   it("asks for machine settings for the machine chosen, after the menu closes", async () => {
     const user = userEvent.setup();
     resetWorkspacePage();
+    resetMachineSettingsDialog();
     const store = relayStore();
     store.getState().setActiveMachineId("m-1");
     renderSidebar(store);
@@ -391,8 +393,7 @@ describe("permissions", () => {
     await user.click(screen.getByLabelText("permissions for Laptop"));
 
     expect(screen.queryByLabelText("permissions for Laptop")).toBeNull();
-    expect(getWorkspaceRoute()).toMatchObject({
-      page: "machine",
+    expect(getMachineSettingsDialog()).toMatchObject({
       machineName: "Laptop",
       section: "permissions",
     });

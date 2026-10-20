@@ -1,4 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
+import { resetMachineSettingsDialog } from "../machine/machineSettingsDialogStore.js";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,13 +23,11 @@ vi.mock("./WorkspaceSettingsPage.js", () => ({
     <div data-section={section ?? ""}>settings body</div>
   ),
 }));
-vi.mock("./MachineSettingsPage.js", () => ({
-  MachineSettingsPage: () => <div>machine body</div>,
-}));
 vi.mock("./PluginStorePage.js", () => ({ PluginStorePage: () => <div>plugin store body</div> }));
 
 beforeEach(() => {
   resetWorkspacePage();
+  resetMachineSettingsDialog();
 });
 
 function Probe() {
@@ -215,42 +214,15 @@ describe("WorkspacePageHost", () => {
   });
 
   /*
-    One machine's settings used to be the page that went *up* rather than to the chat, because it is
-    the only one reachable from another page. The chrome is one format now, so it closes like the
-    rest: the opener's section is not consulted and the conversation comes back.
+    Machine settings is a dialog now (owner, 2026-10-20), not a page this host frames: asking for it
+    leaves the editor area exactly as it was. The dialog's own closing is `MachineSettingsDialog`'s.
   */
-  it("closes a machine page to the conversation, whichever section opened it", async () => {
-    const store = mount();
-    act(() => store.getState().setActiveSession("s-1"));
-    act(() =>
-      openMachineSettings({
-        machineId: "m-1",
-        machineName: "Studio",
-        section: "permissions",
-      }),
-    );
-
-    await userEvent.setup().click(screen.getByLabelText("close, back to the conversation"));
-
-    expect(page()).toBe("none");
-  });
-
-  /** Escape is the same gesture as the close button, so it does the same thing. */
-  it("closes a machine page on Escape too", () => {
+  it("frames nothing for machine settings, which is a dialog", () => {
     mount();
-    act(() =>
-      openMachineSettings({
-        machineId: "m-1",
-        machineName: "Studio",
-        section: "permissions",
-      }),
-    );
-
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-    });
-
+    act(() => openMachineSettings({ machineId: "m-1", machineName: "Studio", section: "permissions" }));
     expect(getWorkspaceRoute()).toBeUndefined();
+    expect(screen.queryByRole("region")).toBeNull();
+    resetMachineSettingsDialog();
   });
 
   it("closes on Escape", () => {

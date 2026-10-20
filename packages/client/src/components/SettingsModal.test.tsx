@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { normalizeSection, SettingsModal, type SettingsSection } from "./SettingsModal.js";
+import { getMachineSettingsDialog, resetMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller, MachineNameSnapshot } from "../store/controller.js";
@@ -56,35 +57,23 @@ function shownSection(): string | null {
 
 
 describe("SettingsModal", () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => { localStorage.clear(); resetMachineSettingsDialog(); });
   afterEach(() => localStorage.clear());
 
-  it("defaults to General, lists it before Engine, and switches pages via the rail", () => {
+  it("defaults to Daemon, keeps only the engine and a door under This machine, and switches pages via the rail", () => {
     renderModal(true);
-    expect(shownSection()).toBe("General");
-    expect(screen.queryByLabelText("daemon url")).toBeNull();
+    expect(shownSection()).toBe("Daemon");
+    expect(screen.getByLabelText("daemon url")).toBeDefined();
     /*
-      The group leads the rail, for the reason Connection led it before: it is where a fresh install
-      has something to do. "This machine" itself is **not** in this list -- it is a heading rather
-      than a destination, exactly as the machine page's Providers group is, because the parent has
-      nothing of its own to show.
-
-      Its children are General, Engine, then **this machine's own sections** -- the same Providers
-      and Node.js the machine page draws, from the same list (design 2026-09-07 §D1/§D4). Permissions
-      and View are not among them: one is the relay's, the other this window's, and the dialog says
-      "this machine's configuration".
+      This machine's own sections are the Machine settings dialog's alone now (owner, 2026-10-20):
+      the group keeps the engine, which is this app's, and a door to that dialog. "This machine"
+      itself is a heading rather than a destination.
     */
     const rail = [...document.querySelectorAll("[aria-label='settings sections'] button")].map((b) => b.textContent);
-    // Gemini carries its Experimental chip inside the row (#752), so the row's text includes it.
-    expect(rail).toEqual(["General", "Daemon", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Appearance", "Notifications", "Keybindings", "Account", "Experiments", "About"]);
+    expect(rail).toEqual(["Daemon", "Machine settings…", "Appearance", "Notifications", "Keybindings", "Account", "Experiments", "About"]);
     expect(screen.getByText("This machine").tagName).not.toBe("BUTTON");
-    expect(screen.getByText("Agents").tagName).not.toBe("BUTTON");
-    // And the grouped pages are announced as a group, so the nesting is not only visual.
     const group = document.querySelector("[aria-label='settings sections'] [role='group']");
-    expect([...(group?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["General", "Daemon", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement"]);
-
-    fireEvent.click(screen.getByRole("button", { name: "Daemon" }));
-    expect(screen.getByLabelText("daemon url")).toBeDefined();
+    expect([...(group?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Daemon", "Machine settings…"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
     expect(screen.getByLabelText("theme")).toBeDefined();
@@ -106,7 +95,7 @@ describe("SettingsModal", () => {
   it("offers no display-name field anywhere in the dialog", () => {
     renderModal(true);
     expect(screen.queryByLabelText("display name")).toBeNull();
-    for (const name of ["General", "Claude", "Node runtime", "Appearance", "Keybindings", "Account", "About"]) {
+    for (const name of ["Daemon", "Appearance", "Keybindings", "Account", "About"]) {
       fireEvent.click(screen.getByRole("button", { name }));
       expect(screen.queryByLabelText("display name")).toBeNull();
     }
@@ -160,64 +149,32 @@ describe("SettingsModal", () => {
   });
 
   /**
-   * A rail entry must never open onto a header and a close button.
-   *
-   * With no local machine on the roster (the web build, a daemon that has not connected) This
-   * machine's sections have nothing to be about. Rendering nothing there was an apparently broken
-   * destination the moment Node.js became a page of its own, raised by an independent review; the
-   * same sentence now covers every section under the heading.
+   * With no local machine on the roster (the web build, a daemon that has not connected) there is no
+   * machine for the door to open: refused, reachably, rather than a click that does nothing.
    */
-  it("says why a This machine page is empty rather than showing an empty page", () => {
+  it("refuses the Machine settings door when there is no local machine", () => {
     renderModal(true);
-    for (const name of ["Node runtime", "General", "Claude"]) {
-      fireEvent.click(screen.getByRole("button", { name }));
-      expect(shownSection()).toBe(name);
-      expect(screen.getByText(/no daemon on this machine/)).toBeDefined();
-      // And it points at the page that fixes it, which is the one next to it in the rail.
-      expect(screen.getByText(/Start one under Daemon/)).toBeDefined();
-    }
+    const door = screen.getByRole("button", { name: "Machine settings…" });
+    expect(door.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(door);
+    expect(getMachineSettingsDialog()).toBeUndefined();
   });
 
   /**
-   * **The sections are the machine page's, for this box** (design 2026-09-07). General carries the
-   * daemon's default name -- which used to be a field of the Engine page, addressed at this box by a
-   * component of its own -- and the write goes to the *local machine's* id through the same command
-   * the machine page uses for any other machine.
+   * **This machine's settings are their own dialog** (owner, 2026-10-20). The door opens it for the
+   * local machine; `AppShell` closes this one when it does, so only one dialog is ever up.
    */
-  it("edits this machine's own name from General, through the machine command", async () => {
-    const controller = renderWithLocalMachine();
-    fireEvent.click(screen.getByRole("button", { name: "General" }));
-    const field = (await screen.findByLabelText("default machine name")) as HTMLInputElement;
-    expect(field.placeholder).toBe("DESKTOP-4K7QH2");
-    expect(controller.readMachineName).toHaveBeenCalledWith("local");
-    // The crumb names the scope, as the machine page's Providers header does.
-    expect(screen.getByText("This machine › General")).toBeDefined();
-    expect(document.querySelector("#machine-folders-heading")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Browse…" })).toBeNull();
-
-    fireEvent.change(field, { target: { value: "build box" } });
-    fireEvent.click(screen.getByLabelText("save default machine name"));
-    await waitFor(() => { expect(controller.writeMachineName).toHaveBeenCalledWith("local", "build box", "v1"); });
+  it("opens this machine's Machine settings dialog from the door", () => {
+    renderWithLocalMachine();
+    fireEvent.click(screen.getByRole("button", { name: "Machine settings…" }));
+    expect(getMachineSettingsDialog()).toMatchObject({ machineId: "local", machineName: "This machine", section: "general" });
   });
 
-  it("opens one agent's Providers page for this machine, and asks the machine once across the three", async () => {
-    const controller = renderWithLocalMachine();
-    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
-    expect(shownSection()).toBe("Codex");
-    expect(screen.getByText("This machine › Agents › Codex")).toBeDefined();
-    expect(await screen.findByLabelText("how Codex sessions authenticate")).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Gemini Experimental" }));
-    fireEvent.click(screen.getByRole("button", { name: "Claude" }));
-    expect(await screen.findByLabelText("how Claude sessions authenticate")).toBeDefined();
-    // One element for the group, so one read -- the rule `MachineSettingsPage` keeps, kept here.
-    expect((controller.readMachineProviders as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
-  });
-
-  it("renders the Node.js section for the local machine", async () => {
-    const controller = renderWithLocalMachine({}, "node");
-    expect(shownSection()).toBe("Node runtime");
-    expect(await screen.findByTestId("node-runtime-settings")).toBeDefined();
-    expect(controller.readMachineNode).toHaveBeenCalledWith("local");
+  it("no longer draws this machine's sections itself", () => {
+    renderWithLocalMachine({}, "node");
+    expect(shownSection()).toBe("Daemon");
+    expect(screen.queryByTestId("node-runtime-settings")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Claude" })).toBeNull();
   });
 
   it("invokes onClose from the close button", () => {
@@ -240,16 +197,18 @@ describe("SettingsModal", () => {
  */
 describe("normalizeSection", () => {
   it("resolves the retired name to the page that replaced it", () => {
-    expect(normalizeSection("connection")).toEqual({ page: "engine", section: "general" });
+    expect(normalizeSection("connection")).toEqual({ page: "engine" });
   });
 
-  /** Node.js was a page of its own under This machine; it is one of this machine's sections now. */
-  it("resolves the Node.js alias to this machine's Node.js section", () => {
-    expect(normalizeSection("node")).toEqual({ page: "machine", section: "node" });
+  /** This machine's sections left App settings; the old aliases land on the group's one page. */
+  it("resolves the This machine aliases to Engine", () => {
+    for (const alias of ["machine", "node", "providers"] as const) {
+      expect(normalizeSection(alias).page).toBe("engine");
+    }
   });
 
   it("passes every real page through untouched", () => {
-    for (const page of ["engine", "machine", "appearance", "notifications", "keybindings", "account", "about"] as const) {
+    for (const page of ["engine", "appearance", "notifications", "keybindings", "account", "about"] as const) {
       expect(normalizeSection(page).page).toBe(page);
     }
   });

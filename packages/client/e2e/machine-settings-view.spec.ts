@@ -21,9 +21,9 @@ import { gotoScenario } from "./_ready";
  * `fullyParallel`.
  */
 test("the sidebar row opens machine settings, and View carries the order and horizon", async ({ page }) => {
-  // The **whole app**, not `sidebarFrame()`: `WorkspacePageHost` is mounted in `AppShell`, so a
-  // sidebar-only scenario would set the route and paint nothing, and this test would be asserting
-  // against the scenario's frame rather than against the product.
+  // The **whole app**, not `sidebarFrame()`: `MachineSettingsDialog` is mounted in `AppShell`, so a
+  // sidebar-only scenario would open the dialog store and paint nothing, and this test would be
+  // asserting against the scenario's frame rather than against the product.
   await gotoScenario(page, "machine-settings-from-row");
 
   const trigger = page.getByLabel("Switch machine");
@@ -45,9 +45,9 @@ test("the sidebar row opens machine settings, and View carries the order and hor
   await expect(page.getByRole("menu")).toHaveCount(0);
   await page.getByRole("navigation", { name: "workspace", exact: true }).getByRole("button", { name: "Machine settings" }).click();
 
-  // The page, by the stable handle `WorkspacePageHost` puts on every one of them, rather than by a
-  // translated title.
-  const settings = page.locator("[data-cadre-workspace-page='machine']");
+  // The dialog (owner, 2026-10-20), by the stable handle `MachineSettingsDialog` puts on it, rather
+  // than by a translated title.
+  const settings = page.locator("[data-cadre-machine-settings]");
   await expect(settings).toBeVisible();
   // It names the machine. A settings page that never says which of six boxes it is changing is the
   // defect the rail heading used to answer, and the header answers now.
@@ -102,7 +102,7 @@ test("the sidebar row opens machine settings, and View carries the order and hor
   await expect(settings.getByLabel("machine name", { exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: /Open Settings/ })).toHaveCount(0);
 
-  // And Escape puts the chat back, like every other workspace page.
+  // And Escape closes the dialog, like every other dialog.
   await page.keyboard.press("Escape");
   await expect(settings).toHaveCount(0);
 });
