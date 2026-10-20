@@ -58,7 +58,7 @@ use cadre_crypto::{generate_signing_key_pair, SigningKeyPairB64};
 use cadre_daemon::{AdapterRegistry, Deps, SessionManager};
 use cadre_forwarder::host::ForwarderHost;
 use cadre_forwarder::{MachineIdentity, RelayForwarder, RelayForwarderOptions};
-use cadre_protocol::generated::{FrameScope, KeyGrant, RelayFrame, SessionListResult};
+use cadre_protocol::generated::{DaemonEvent, FrameScope, KeyGrant, RelayFrame, SessionListResult};
 use cadre_relay_client::{RelayClient, RelayClientOptions, RelayEvent, RelayEvents, StaticToken};
 use ed25519_dalek::{Signer as _, SigningKey};
 use sha2::{Digest as _, Sha256};
@@ -1425,13 +1425,13 @@ impl HttpTransport for ClientRest {
                 "token": token(&self.key, &self.kid, "user", self.user),
             }));
         }
-        if request.url.ends_with("/keys") {
+        if request.url.ends_with("/keys") || request.url.ends_with("/machines") {
             let bearer = request
                 .headers
                 .iter()
                 .find(|(name, _)| name == "authorization")
                 .map(|(_, value)| value.trim_start_matches("Bearer ").to_owned())
-                .expect("the grant fetch carries a bearer");
+                .expect("the read carries a bearer");
             let url = format!("{}{}", self.origin, &request.url[self.origin.len()..]);
             return loopback_get(&url, &bearer)
                 .await
@@ -3793,4 +3793,213 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
     second_client.close().await;
     manager.stop_all().await;
     cadre_archive::revoke_writer_lease(GOLDEN_MACHINE);
+}
+
+// ------------------------------------------------------- peer calls (the farm's bridge, 5b deferred)
+
+/// A [`ForwarderHost`] that answers one `plugin.call`.
+///
+/// [`TestHost`] cannot: its `echo` replays a **fixed** event, so it would answer a peer call with a
+/// `session.list.result` and no `requestId` at all — which the bridge discards, leaving the call to
+/// time out. This host answers with the id the call carries, the way
+/// `asset_studio::router::reply` does, and records each call so the test can assert what arrived.
+struct PeerServiceHost {
+    /// `(machineId, method, workspacePath, sender the relay stamped)` per call, in order.
+    seen: Mutex<Vec<(String, String, Option<String>, Option<String>)>>,
+    /// The answer body, or `None` to answer with `plugin.error` instead.
+    answer: Mutex<Option<serde_json::Value>>,
+}
+
+impl PeerServiceHost {
+    fn new(answer: serde_json::Value) -> Arc<Self> {
+        Arc::new(Self {
+            seen: Mutex::new(Vec::new()),
+            answer: Mutex::new(Some(answer)),
+        })
+    }
+}
+
+impl ForwarderHost for PeerServiceHost {
+    fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
+        Vec::new()
+    }
+
+    fn subscribe_events(
+        &self,
+        _handler: cadre_transport::host::EventHandler,
+    ) -> cadre_transport::host::Subscription {
+        cadre_transport::host::Subscription::noop()
+    }
+
+    fn handle<'a>(
+        &'a self,
+        command: cadre_protocol::generated::ClientCommand,
+        caller: &'a cadre_forwarder::Caller,
+    ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let cadre_protocol::generated::ClientCommand::PluginCall(call) = command else {
+                return;
+            };
+            self.seen.lock().expect("seen mutex").push((
+                call.context.machine_id.clone(),
+                call.method.clone(),
+                call.context.workspace_path.clone(),
+                // **The relay's stamp**, not what the payload claimed: this is the identity the peer
+                // would resolve a role for.
+                caller.identity().map(|id| id.user_id.clone()),
+            ));
+            match self.answer.lock().expect("answer mutex").clone() {
+                Some(value) => caller.reply(DaemonEvent::PluginResult(
+                    cadre_protocol::generated::PluginResult {
+                        r#type: cadre_protocol::generated::PluginResult::TYPE.to_owned(),
+                        request_id: call.request_id.clone(),
+                        context: call.context.clone(),
+                        plugin_id: call.plugin_id.clone(),
+                        contribution_id: call.contribution_id.clone(),
+                        instance_id: call.instance_id.clone(),
+                        result: Some(value),
+                    },
+                )),
+                None => caller.reply(DaemonEvent::PluginError(
+                    cadre_protocol::generated::PluginError {
+                        r#type: cadre_protocol::generated::PluginError::TYPE.to_owned(),
+                        request_id: call.request_id.clone(),
+                        context: call.context.clone(),
+                        plugin_id: call.plugin_id.clone(),
+                        contribution_id: call.contribution_id.clone(),
+                        instance_id: call.instance_id.clone(),
+                        message: "that machine has no such service".to_owned(),
+                    },
+                )),
+            }
+        })
+    }
+}
+
+/// **One machine's daemon calling a service on another, through the real relay.**
+///
+/// This is the whole of Phase 5b's deferred half, and every part of it is a claim only a real relay
+/// can settle:
+///
+/// ```text
+///   mm-b      --uplink.key.grant-->              relay     (a real machine publishes a grant)
+///   bridge    --hello(user token)-->             relay
+///   bridge    --room{machine.join mm-b}-->       relay     --CanRead(u-owner on mm-b)--> admitted
+///   bridge    --frame{sealed machine, plugin.call}-->relay --+senderUserId--> uplink:mm-b
+///   mm-b      --frame{sealed, targetUserId}-->   relay     --machineMayReach--> user:u-owner
+/// ```
+///
+/// The middle hops are what the farm rests on and what no fake can prove: that the relay admits a
+/// **user principal** to a machine room, forwards its frame to that machine's uplink, and delivers
+/// the machine's **targeted** reply back to the same connection rather than to the daemon's own
+/// uplink. A bridge that received nothing would have looked exactly like an offline machine.
+#[tokio::test]
+async fn a_machine_calls_a_service_on_another_through_the_real_relay() {
+    use cadre_forwarder::peer::{PeerBridge, PeerIdentity, PeerRequest};
+
+    let binary = relay_or_skip!("a_machine_calls_a_service_on_another_through_the_real_relay");
+    let relay = Relay::start_with_fixture(&binary, "live-peer", TWO_MACHINE_FIXTURE).await;
+    let owner = generate_signing_key_pair();
+
+    // ---- the answering machine: mm-b, owned by u-owner, up before the caller (the order a farm
+    // meets it in — the build box has been running all along).
+    let service = PeerServiceHost::new(serde_json::json!({
+        "ok": true,
+        "value": { "run": { "runId": "run-from-b", "state": "running" } },
+    }));
+    let machine_identity = generate_signing_key_pair();
+    let fence_dir = common::TempDir::new_public("live-peer-mm-b-fence");
+    let mut options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-peer-mm-b",
+        MachineIdentity {
+            machine_id: MM_B.to_owned(),
+            public_key: machine_identity.public_key.clone(),
+            secret_key: machine_identity.secret_key.clone(),
+        },
+        Arc::clone(&service) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            machine: MM_B.to_owned(),
+            machine_public_key: machine_identity.public_key.clone(),
+            owner: SigningKeyPairB64 {
+                public_key: owner.public_key.clone(),
+                secret_key: owner.secret_key.clone(),
+            },
+            second_device: None,
+        }) as Arc<dyn HttpTransport>,
+        Arc::new(SessionKeyStore::new()),
+    );
+    options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-peer-mm-b".to_owned()),
+    });
+    options.log = Some(Arc::new(|line: &str| eprintln!("forwarder[mm-b]: {line}")));
+    let forwarder = RelayForwarder::new(options);
+    forwarder
+        .start()
+        .await
+        .expect("the build box's uplink starts against the real relay");
+
+    // ---- the calling machine, as the **user** its daemon is signed in as.
+    let bridge = PeerBridge::new(
+        PeerIdentity {
+            relay_url: relay.http_url(),
+            user_id: OWNER.to_owned(),
+            public_key: owner.public_key.clone(),
+            secret_key: owner.secret_key.clone(),
+        },
+        Arc::new(ClientRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            origin: relay.http_url(),
+            user: OWNER,
+        }) as Arc<dyn HttpTransport>,
+        None,
+    );
+
+    let workspace = "D:/build/Game";
+    let answer = bridge
+        .call(
+            PeerRequest::new(
+                MM_B,
+                "cadre.unreal-build",
+                "cadre.unreal-build.service",
+                "cook.start",
+                serde_json::json!({"projectId": "Game", "platform": "Linux"}),
+            )
+            .in_workspace(workspace),
+        )
+        .await
+        .expect("the build box answered");
+    assert_eq!(answer["run"]["runId"], serde_json::json!("run-from-b"));
+
+    // What arrived, as the answering side saw it — not as the caller believes it sent it.
+    let seen = service.seen.lock().expect("seen mutex").clone();
+    assert_eq!(
+        seen.len(),
+        1,
+        "exactly one call reached the build box: {seen:?}"
+    );
+    let (machine_id, method, workspace_path, sender) = &seen[0];
+    assert_eq!(machine_id, MM_B, "the context names the answering machine");
+    assert_eq!(method, "cook.start");
+    assert_eq!(workspace_path.as_deref(), Some(workspace));
+    assert_eq!(
+        sender.as_deref(),
+        Some(OWNER),
+        "the peer sees the relay's stamp, which is the identity it resolves a role for"
+    );
+
+    // ---- and the roster, off the real `GET /machines` the relay serves from its fixture.
+    let machines = bridge.machines().await.expect("the roster reads");
+    let mut ids: Vec<String> = machines
+        .into_iter()
+        .map(|machine| machine.machine_id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec![MM_A.to_owned(), MM_B.to_owned()]);
+
+    forwarder.stop().await;
 }

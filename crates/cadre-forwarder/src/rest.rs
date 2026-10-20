@@ -512,6 +512,44 @@ impl RelayRest {
             .collect())
     }
 
+    /// `GET /machines` — every machine this **user** can see.
+    ///
+    /// The one REST call in this file a *user* principal makes: every other route here is scoped to
+    /// the `machine_id` this client was built for, and `RelayRest` is normally built by a machine
+    /// uplink. A client-side caller (the desktop, and the daemon's farm bridge) builds one with the
+    /// account's keys and reads the roster through it — `cadre-cli`'s `fetch_machines` is the same
+    /// call written against `HttpTransport` directly, and this is the version that shares the token
+    /// cache, so a roster read and the calls that follow it present one credential.
+    ///
+    /// Rows are parsed **per element**, like [`Self::shares`] and for the same reason: one machine
+    /// a newer relay grew a member of must not cost the roster every other row. A row that fails is
+    /// dropped rather than failing the list.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayRestError`] when the request did not happen, no token could be minted, or the relay
+    /// refused the list. Unlike [`Self::key_grants`] an ordinary refusal is not `Ok(vec![])`: the
+    /// farm's roster is the answer to "which machines can I cook on", and an empty answer produced
+    /// by a `500` would read as "none" rather than as "the relay did not answer".
+    pub async fn machines(
+        &self,
+    ) -> Result<Vec<cadre_protocol::generated::MachineInfo>, RelayRestError> {
+        const ROUTE: &str = "GET /machines";
+        let url = format!("{}/machines", self.relay_url);
+        let response = self.authorized_get(ROUTE, &url).await?;
+        if !response.ok() {
+            return Err(RelayRestError::Status {
+                route: ROUTE,
+                status: response.status,
+            });
+        }
+        let rows: Vec<serde_json::Value> = parse(ROUTE, &response.body)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| serde_json::from_value(row).ok())
+            .collect())
+    }
+
     /// `GET /ice-servers`, with the shared token and its one re-authentication on a `401`.
     ///
     /// An empty list on any failure, as the TypeScript does: host candidates only is a degraded
