@@ -234,6 +234,26 @@ async fn the_peer_s_next_hint_points_at_the_farm_tools_and_the_machine() {
     assert_eq!(value["result"]["run"]["runId"], json!("run-1"));
 }
 
+/// Every peer tool with a farm twin is renamed by its **whole** name: `build` is a prefix of
+/// `build_status`, `build_errors` and `build_log`, and none of them may come out as a mangled
+/// `unreal_farm__build_status`-and-a-tail. A tool with no twin keeps the peer's name.
+#[test]
+fn every_peer_tool_name_is_renamed_whole_and_one_without_a_twin_is_kept() {
+    let renamed = super::retarget_tool_names(
+        "unreal_build__build, unreal_build__cook, unreal_build__package; poll \
+         unreal_build__build_status, read unreal_build__build_errors and unreal_build__build_log. \
+         unreal_build__list_builds lists them, unreal_build__cancel_build stops one, and \
+         unreal_build__build_info is that machine's own.",
+    );
+    assert_eq!(
+        renamed,
+        "unreal_farm__build, unreal_farm__cook, unreal_farm__package; poll \
+         unreal_farm__build_status, read unreal_farm__build_errors and unreal_farm__build_log. \
+         unreal_farm__list_runs lists them, unreal_farm__cancel_build stops one, and \
+         unreal_build__build_info is that machine's own."
+    );
+}
+
 #[tokio::test]
 async fn remote_workspace_overrides_the_default_and_is_still_not_forwarded() {
     let harness = Harness::new();
