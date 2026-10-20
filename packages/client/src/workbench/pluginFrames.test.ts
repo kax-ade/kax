@@ -140,6 +140,8 @@ describe("the bundled packages and the data family (#1113)", () => {
       // workspace the daemon hands over, because `data:files` is not served; their panel sections
       // call only those services. Nothing in them asks the data family for anything.
       "cadre.unreal-build", "cadre.unreal-project", "cadre.unreal-test",
+      "cadre.unreal-assets", "cadre.unreal-content-audit", "cadre.unreal-crash-triage", "cadre.unreal-datatable",
+      "cadre.unreal-insights", "cadre.unreal-live",
     ];
     const admitted = ["cadre.git-panel", "cadre.core"];
     for (const id of refused) {

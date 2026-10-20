@@ -185,8 +185,12 @@ URL, or the registry's catalog, and none of that is behind an experiment switch.
 starts with the **Zero theme** and the **Desktop Pet**; the studio plugins (Gear Zero, Godot Play,
 UI Studio, Asset Studio and the 3D previewer) are bundled but start off, because they were built for
 the maintainers' own studio work and are not part of the supported alpha. An install that already
-had any of them keeps them. The Unreal plugins (Unreal Project, Unreal Build, Unreal Test) are
-bundled and start off too; they have been run against Unreal Engine 5.7 on Windows only.
+had any of them keeps them. The Unreal plugins (Unreal Project, Build, Test, Crash Triage, Content
+Audit, DataTable, Insights, Assets and Live) are bundled and start off too; they have been run
+against Unreal Engine 5.7 on Windows only. Unreal Live talks to the editor over the engine's own
+Python Remote Execution. While it is on, any process on the same computer can drive that editor too;
+with the engine's defaults (bound to 127.0.0.1, multicast TTL 0) nothing beyond the computer can, but
+a project that changes those settings exposes it to its network.
 
 **Plugin tools for agents have four limits.**
 

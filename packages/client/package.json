@@ -45,6 +45,7 @@
     "@cadre/transport": "workspace:*",
     "@cadre/ui-studio-plugin": "workspace:*",
     "@cadre/unreal-build-plugin": "workspace:*",
+    "@cadre/unreal-datatable-plugin": "workspace:*",
     "@cadre/unreal-project-plugin": "workspace:*",
     "@codingame/monaco-vscode-api": "36.0.0",
     "@codingame/monaco-vscode-configuration-service-override": "36.0.0",
