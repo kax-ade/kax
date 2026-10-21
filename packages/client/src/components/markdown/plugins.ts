@@ -36,6 +36,290 @@ interface MdNode {
 /** A remark plugin: a factory returning a tree transformer. */
 type MdPlugin = () => (tree: MdNode) => void;
 
+/** Where a node sits in the source, as far as the two source-reading plugins below look. */
+interface MdPosition {
+  start: { offset?: number };
+  end: { offset?: number };
+}
+
+/** The document being parsed, as unified hands it to a transformer. */
+interface MdFile {
+  value: unknown;
+}
+
+/** The node's span of the source, or `undefined` when it has none (a node a plugin invented). */
+function offsets(node: MdNode): { start: number; end: number } | undefined {
+  const position = node.position as MdPosition | undefined;
+  const start = position?.start.offset;
+  const end = position?.end.offset;
+  return typeof start === "number" && typeof end === "number" && end >= start ? { start, end } : undefined;
+}
+
+function sourceOf(file: MdFile | undefined): string | undefined {
+  const value = file?.value;
+  if (typeof value === "string") return value;
+  // A VFile may hold its document as bytes; react-markdown hands it a string, but this is cheap.
+  return value instanceof Uint8Array ? new TextDecoder().decode(value) : undefined;
+}
+
+/**
+ * Where a GFM **literal** autolink should have stopped, in a run of CJK prose (#1375).
+ *
+ * GFM ends `http://…` at whitespace or `<`, which suits English and fails Chinese: a Chinese
+ * sentence has no space after the address, so `试玩 http://127.0.0.1:56885/，方向键走` linked
+ * `http://127.0.0.1:56885/，方向键走`, and the `**` an agent put round a bold address became part of
+ * it too. The browser was then handed an address that does not exist.
+ *
+ * The stop set is the request in that issue, made concrete:
+ *
+ * - **CJK ideographs, kana and hangul**, and the CJK punctuation and full-width forms blocks;
+ * - **the curly quotes, dashes and ellipsis** that Chinese typesetting uses from General
+ *   Punctuation (`“”‘’—…`);
+ * - **`*`**, which no address an agent writes contains, and which is how `**bold**` gets swallowed.
+ *
+ * What this costs is stated rather than hidden: a literal address whose *path* is written in Chinese
+ * (`https://zh.wikipedia.org/wiki/中文`) is cut at its first Chinese character. Such an address still
+ * links whole when it is written as `<https://…>` or `[label](https://…)`, which are not literals and
+ * which this never touches.
+ */
+const AUTOLINK_STOP =
+  /[*\u2014-\u201f\u2026\u2e80-\u2fdf\u3000-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]/u;
+
+/** What GFM trims off the end of a literal, plus quotes - applied again after a cut. */
+const AUTOLINK_TRAILING = /[.,:;!?'"_~]+$/u;
+
+/**
+ * The end of a cut literal, trimmed the way GFM trims one: trailing punctuation, and a closing `)`
+ * that has no `(` to match it - `(https://x/a)然后` is `https://x/a`, not `https://x/a)`.
+ */
+function trimAutolinkEnd(value: string): string {
+  let kept = value;
+  for (;;) {
+    const before = kept;
+    kept = kept.replace(AUTOLINK_TRAILING, "");
+    if (kept.endsWith(")")) {
+      const open = (kept.match(/\(/gu) ?? []).length;
+      const close = (kept.match(/\)/gu) ?? []).length;
+      if (close > open) kept = kept.slice(0, -1);
+    }
+    if (kept === before) return kept;
+  }
+}
+
+/**
+ * End GFM literal autolinks where CJK prose begins (#1375). See {@link AUTOLINK_STOP}.
+ *
+ * ## Why it re-parses rather than splitting the link node
+ *
+ * Splitting the node fixes the address and leaves the *rest of the sentence* wrong: by the time the
+ * tree exists, the `**` that closed `**http://…/**` was consumed by the link, so the opening `**` is
+ * stranded as literal text and nothing after the address is parsed as markdown at all. So this finds
+ * every literal that needs cutting, rewrites **only those spans** of the source as CommonMark angle
+ * autolinks (`<http://…/>`, which end at `>` by definition), and parses the document again. Emphasis
+ * then forms around the link exactly as the author meant it.
+ *
+ * The rewrite is confined: only spans that the first parse already identified as literal autolinks
+ * are touched, a span whose source is not exactly the link's own text is left alone, and an address
+ * that `<…>` cannot carry (one with no scheme, the `www.` form, or one containing `>`) is cut at the
+ * node instead - correct address, unrepaired emphasis, which is still strictly better than before.
+ *
+ * `file.value` is replaced with the rewritten source so that later plugins reading positions
+ * ({@link remarkWindowsBackslashes}) read the text the tree was parsed from. Two characters per cut
+ * are inserted on one line, so line numbers - the only part `lineMap.ts` uses - are unchanged.
+ */
+export const remarkAutolinkBoundaries = function (this: { parse(document: string): unknown }) {
+  const parse = (document: string) => this.parse(document) as MdNode;
+  /**
+   * One pass: cut what can only be cut at the node, and return the spans that want the source
+   * rewritten. Run twice when there are any - the re-parsed tree still holds the `www.` literals,
+   * which the first pass cut on a tree that has since been thrown away.
+   */
+  const pass = (tree: MdNode, source: string): { start: number; end: number }[] => {
+    const cuts: { start: number; end: number }[] = [];
+    const walk = (node: MdNode): void => {
+      const children = node.children;
+      if (!children) return;
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        const child = children[index]!;
+        if (child.type !== "link") {
+          walk(child);
+          continue;
+        }
+        const span = offsets(child);
+        const label = child.children?.length === 1 ? child.children[0] : undefined;
+        const text = label?.type === "text" ? (label.value ?? "") : undefined;
+        const url = child.url ?? "";
+        // A literal is the only link whose source *is* its text: `[x](y)` starts with `[`, `<y>` with `<`.
+        if (span === undefined || text === undefined || source.slice(span.start, span.end) !== text) continue;
+        if (!url.endsWith(text)) continue;
+        const stop = AUTOLINK_STOP.exec(text)?.index;
+        if (stop === undefined) continue;
+        const kept = trimAutolinkEnd(text.slice(0, stop));
+        const scheme = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]/iu.test(kept);
+        if (!scheme && !/^www\.[^./]/iu.test(kept)) continue;
+        if (scheme && !kept.includes(">")) {
+          cuts.push({ start: span.start, end: span.start + kept.length });
+          continue;
+        }
+        // Not expressible as `<…>`: cut the node itself and keep the rest of the text as text.
+        const prefix = url.slice(0, url.length - text.length);
+        children.splice(
+          index,
+          1,
+          { ...child, url: prefix + kept, children: [{ type: "text", value: kept }] },
+          { type: "text", value: text.slice(kept.length) },
+        );
+      }
+    };
+    walk(tree);
+    return cuts;
+  };
+
+  return (tree: MdNode, file?: MdFile): void => {
+    const source = sourceOf(file);
+    if (source === undefined) return;
+    let cuts = pass(tree, source);
+    if (cuts.length === 0) return;
+    let current = source;
+    let again: MdNode = tree;
+    /*
+      Until nothing is left to cut: a rewrite can expose a literal the first parse had swallowed
+      (`https://a/中https://b/中文` is one literal until the first is fenced off). Every round fences
+      at least one more literal and the source is finite, so this ends; the cap is only a backstop.
+    */
+    for (let round = 0; cuts.length > 0 && round < 64; round += 1) {
+      cuts.sort((a, b) => a.start - b.start);
+      let rewritten = "";
+      let cursor = 0;
+      for (const cut of cuts) {
+        rewritten += `${current.slice(cursor, cut.start)}<${current.slice(cut.start, cut.end)}>`;
+        cursor = cut.end;
+      }
+      rewritten += current.slice(cursor);
+      current = rewritten;
+      again = parse(current);
+      cuts = pass(again, current);
+    }
+    tree.children = again.children ?? [];
+    if (file) file.value = current;
+  };
+};
+
+/** CommonMark's backslash-escapable characters: ASCII punctuation, and nothing else. */
+const ESCAPABLE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/gu;
+
+function unescapeMarkdown(raw: string): string {
+  return raw.replace(ESCAPABLE, "$1");
+}
+
+/**
+ * Does this run of characters use `\` as a **path separator** rather than as markdown's escape?
+ *
+ * Rooted Windows spellings say so outright: `C:\…` and a UNC `\\server\…`. Otherwise one backslash
+ * in front of a character markdown cannot escape (`games\rust`) is the evidence: there it can only
+ * be a separator, so the author is writing a path and every backslash in the run is one.
+ *
+ * **Except when the author escaped them.** An agent that writes `C:\\Users\\a.png` meant one
+ * backslash each, and CommonMark already reads it that way, so a doubled backslash anywhere past a
+ * UNC prefix's own pair means the run is markdown, not a raw path.
+ */
+function usesBackslashSeparators(run: string): boolean {
+  if (/\\\\/u.test(run.slice(2))) return false;
+  if (/^(?:[A-Za-z]:\\|\\\\)/u.test(run)) return true;
+  return /\\(?![!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])./u.test(run);
+}
+
+/**
+ * The destination exactly as written in `[label](dest)`, `![alt](dest)` or `[label]: dest`.
+ *
+ * Found by reading the source, then **checked** by unescaping what was read and comparing it with
+ * the URL the parser produced: a mismatch (an entity reference, say, or a label containing `](`)
+ * returns `undefined`, and the caller leaves the node as the parser built it.
+ */
+function rawDestination(source: string, url: string, opener: "](" | "]:"): string | undefined {
+  for (let at = source.indexOf(opener); at >= 0; at = source.indexOf(opener, at + 1)) {
+    let cursor = at + 2;
+    while (cursor < source.length && /[ \t\r\n]/u.test(source[cursor]!)) cursor += 1;
+    let raw: string;
+    if (source[cursor] === "<") {
+      const close = source.indexOf(">", cursor + 1);
+      if (close < 0) continue;
+      raw = source.slice(cursor + 1, close);
+    } else {
+      let depth = 0;
+      let end = cursor;
+      for (; end < source.length; end += 1) {
+        const char = source[end]!;
+        if (/\s/u.test(char)) break;
+        if (char === "\\") {
+          end += 1;
+          continue;
+        }
+        if (char === "(") depth += 1;
+        if (char === ")") {
+          if (depth === 0) break;
+          depth -= 1;
+        }
+      }
+      raw = source.slice(cursor, end);
+    }
+    if (unescapeMarkdown(raw) !== url) continue;
+    // The node's *own* destination ends the node: after it, only an optional title and `)` (or, for
+    // a definition, an optional title). A `](` inside a code span in the label is not that.
+    const after = source.slice(rawEnd(source, cursor, raw));
+    const tail =
+      opener === "]("
+        ? /^\s*(?:(?:"[^"]*"|'[^']*'|\([^)]*\))\s*)?\)$/u
+        : /^\s*(?:(?:"[^"]*"|'[^']*'|\([^)]*\))\s*)?$/u;
+    if (tail.test(after)) return raw;
+  }
+  return undefined;
+}
+
+/** Where a destination read at `cursor` ends in the source, including its angle brackets. */
+function rawEnd(source: string, cursor: number, raw: string): number {
+  return source[cursor] === "<" ? cursor + raw.length + 2 : cursor + raw.length;
+}
+
+/**
+ * Put back the backslashes markdown took out of a Windows path (#1374).
+ *
+ * CommonMark lets `\` escape any ASCII punctuation, so `C:\Users\me\project\.tools\shot.png` parses
+ * as `C:\Users\me\project.tools\shot.png`: `\.` was read as "a literal dot". An agent on Windows
+ * writes exactly that, and the result named a file that does not exist - "cannot find this image"
+ * for an image that is plainly there. GitHub renders the same text the same wrong way; this is not
+ * a parser bug, it is the wrong grammar for a path.
+ *
+ * So for text, image and link destinations, and link definitions, a **run that uses backslashes as
+ * separators** ({@link usesBackslashSeparators}) is restored to its raw spelling from the source.
+ * Everything else keeps CommonMark's meaning - `\*not bold\*` is still two asterisks.
+ *
+ * Chat only. A `.md` file is a document written for a markdown renderer, whose author meant
+ * CommonMark; an agent's reply is prose with paths in it.
+ *
+ * Runs **directly after the parser**, before anything that splits or invents nodes, because it can
+ * only trust a node whose position still spans its own source. Any disagreement between the source
+ * and the parsed value that is not an escape (an entity reference, for one) leaves the node alone.
+ */
+export const remarkWindowsBackslashes: MdPlugin = () => (tree, file?: MdFile) => {
+  const source = sourceOf(file);
+  if (source === undefined) return;
+  const walk = (node: MdNode): void => {
+    const span = offsets(node);
+    if (span !== undefined) {
+      const raw = source.slice(span.start, span.end);
+      if (node.type === "text" && raw.includes("\\") && unescapeMarkdown(raw) === node.value) {
+        node.value = raw.replace(/\S+/gu, (run) => (usesBackslashSeparators(run) ? run : unescapeMarkdown(run)));
+      } else if ((node.type === "image" || node.type === "link" || node.type === "definition") && node.url) {
+        const written = rawDestination(raw, node.url, node.type === "definition" ? "]:" : "](");
+        if (written !== undefined && usesBackslashSeparators(written)) node.url = written;
+      }
+    }
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(tree);
+};
+
 /**
  * mdast containers whose children must be *block* content.
  *

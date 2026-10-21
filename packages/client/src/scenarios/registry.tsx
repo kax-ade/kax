@@ -199,6 +199,10 @@ import {
   mentionTranscriptSample,
   foreignMentionTranscriptSample,
   filePathTranscriptSample,
+  cjkLinkTranscriptSample,
+  CJK_LINK_DOC_PATH,
+  CJK_LINK_GIF_PATH,
+  CJK_LINK_IMAGE_PATH,
 } from "./seed.js";
 import { codexEditsTranscript, editsTranscript, scopedEditsTranscript } from "./editsFixture.js";
 import { DEFAULT_SUMMARY_CARD_PREFS } from "../components/summary/summaryModel.js";
@@ -780,6 +784,19 @@ function installMemoryFileSystem(
    * about the runner rather than about the machines the fixtures describe (#33).
    */
   setWorkbenchPathStyles((machineId) => pathStylesOf(activeScenarioStore?.getState().machines)(machineId));
+}
+
+/** The files `cjkLinkTranscriptSample` names, and nothing at the one it says was deleted. */
+function cjkLinkFiles(): { text: Record<string, string>; binary: Record<string, Uint8Array> } {
+  return {
+    text: { [CJK_LINK_DOC_PATH]: "# 锈镇\n" },
+    binary: { [CJK_LINK_IMAGE_PATH]: markdownFixturePng(), [CJK_LINK_GIF_PATH]: markdownFixturePng() },
+  };
+}
+
+function installCjkLinkFileSystem(): void {
+  const files = cjkLinkFiles();
+  installMemoryFileSystem(files.text, files.binary);
 }
 
 /**
@@ -3732,6 +3749,8 @@ function workbenchScenario(
      * resolved against the session's cwd, so a regression there shows up as nothing opening.
      */
     fileLinkTranscript?: boolean;
+    /** The Chinese reply of `session-cjk-links`, and its files, so its image link can be clicked. */
+    cjkLinkTranscript?: boolean;
     /** A round that produced images, and the files behind them. See `chatImagesTranscript`. */
     imageTranscript?: boolean;
     /**
@@ -4207,6 +4226,7 @@ function workbenchScenario(
             { kind: "assistant_text" as const, data: { text: `Step ${i} compiles one package and checks its types. `.repeat(5) } },
           ]).flat()
         : []),
+      ...(options.cjkLinkTranscript ? cjkLinkTranscriptSample().slice(1) : []),
       ...(options.fileLinkTranscript
         ? [
             {
@@ -4482,6 +4502,7 @@ function workbenchScenario(
       // list is part of what these scenarios exercise, and one file does not make a project.
       [EDITOR_MARKDOWN_PATH]: EDITOR_MARKDOWN_SOURCE,
       ...(options.imageTranscript ? chatImageFiles() : {}),
+      ...(options.cjkLinkTranscript ? cjkLinkFiles().text : {}),
       ...(options.secondRoot
         ? { [WORKTREE_FILE_PATH]: EDITOR_FILE_SOURCE, [SIDECAR_FILE_PATH]: SIDECAR_FILE_SOURCE }
         : {}),
@@ -4490,6 +4511,7 @@ function workbenchScenario(
     // string the fixture happened to be able to hold.
     {
       [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng(),
+      ...(options.cjkLinkTranscript ? cjkLinkFiles().binary : {}),
       ...(options.pbrEnabled ? threeDPreviewerFixtureFiles(EDITOR_CWD) : {}),
     },
   );
@@ -9437,6 +9459,42 @@ export const SCENARIOS: Scenario[] = [
         "C:/Temp/cadre-scratch/report.md": "# Scratch\n",
       });
       const sessionId = seedActiveTranscript(store, "session-claude", filePathTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **A Chinese reply on a Windows machine** (#1374, #1375, #1378). What to look at:
+     *
+     * - the address in the first line is bold and underlined **up to the slash** and no further -
+     *   the `**`, the full-width comma and the words after it are prose again;
+     * - the image is drawn: it is referenced as `C:\work\cadre\.tools\…`, and the `\.` used to be
+     *   read as an escaped dot, so the app looked for `cadre.tools` and said it could not find it;
+     * - `games\rust-town\art\walk_loop.gif` and `games/rust-town/README.md` are underlined although
+     *   the sentence puts Chinese right against both ends of them;
+     * - the last image really is missing, and its tile names the full path it was looked for at.
+     */
+    id: "session-cjk-links",
+    title: "Session - links in a Chinese reply on Windows",
+    description:
+      "A bold address followed by Chinese, an image referenced by a Windows path with a dot-folder, "
+      + "and file paths written against Chinese text: each link ends where the address or path ends.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      installCjkLinkFileSystem();
+      const sessionId = seedActiveTranscript(store, "session-claude", cjkLinkTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /** The same reply under the dark tokens, where the underline is the only thing marking a link. */
+    id: "session-cjk-links-dark",
+    title: "Session - links in a Chinese reply on Windows (dark)",
+    description: "The Chinese reply above under the dark tokens.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      installCjkLinkFileSystem();
+      const sessionId = seedActiveTranscript(store, "session-claude", cjkLinkTranscriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
@@ -15742,6 +15800,21 @@ export const SCENARIOS: Scenario[] = [
       + "it in a right group that did not exist a moment earlier.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", fileLinkTranscript: true });
+    },
+  },
+  {
+    /**
+     * An image path in a Chinese reply, with nothing open beside it (#1378). `e2e/chat-cjk-links.spec.ts`
+     * presses `walk_loop.gif` and expects the image preview to open in the right group - a picture,
+     * not a text editor saying the file is binary.
+     */
+    id: "buddy-image-link",
+    title: "Buddy - an image path in a Chinese reply",
+    description:
+      "The Chinese reply from session-cjk-links in buddy mode. Clicking the .gif path opens the image "
+      + "preview in a right group.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", cjkLinkTranscript: true });
     },
   },
   {
