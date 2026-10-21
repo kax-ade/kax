@@ -191,11 +191,24 @@ pub const BATCH_SHIM_EXTENSIONS: [&str; 2] = [".cmd", ".bat"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpawnVia {
     /// [`std::process::Command`] — and so also `tokio::process::Command` and `async_process`,
-    /// which are both built on it and inherit its batch escaping. Every stdio driver in this
-    /// repository (the Claude SDK, `codex app-server`, the ACP agent) is one of these.
+    /// which are both built on it and inherit its batch escaping. `codex app-server`, the ACP
+    /// agent, and the `node` that runs the Claude host are started this way — but **not** the
+    /// `claude` that host starts, which is [`Self::NodeChildProcess`].
     StdProcess,
     /// `portable_pty::CommandBuilder` — `pty` mode and the shell subsystem.
     PortablePty,
+    /// Node's `child_process.spawn` **without a shell** — how `@anthropic-ai/claude-agent-sdk`
+    /// starts `pathToClaudeCodeExecutable`, and so how the Claude host (`packages/claude-host`)
+    /// starts the path this search hands back. The Rust side only starts `node`; the program it
+    /// resolves here is spawned by Node.
+    ///
+    /// Node's CVE-2024-27980 fix (18.20.2, 20.12.2, 21.7.3 and every later line) makes that call
+    /// refuse a `.bat`/`.cmd` on Windows outright: it throws `spawn EINVAL` before any process
+    /// exists. The SDK exposes no `shell` option to opt back in, and opting in would reintroduce
+    /// the re-parse `PortablePty` is refused for. So a shim is as unusable here as in a terminal,
+    /// for a different reason — and an npm-installed Claude Code resolving to `claude.cmd` was
+    /// #1367 (GC-21): every Claude session on such a machine died with a bare `spawn EINVAL`.
+    NodeChildProcess,
 }
 
 impl SpawnVia {
@@ -206,10 +219,12 @@ impl SpawnVia {
     #[must_use]
     pub fn refuses(self, platform: Platform) -> &'static [&'static str] {
         match (self, platform) {
-            (Self::PortablePty, Platform::Windows) => &BATCH_SHIM_EXTENSIONS,
+            (Self::PortablePty | Self::NodeChildProcess, Platform::Windows) => {
+                &BATCH_SHIM_EXTENSIONS
+            }
             // Safe: `std`'s batch escaper *is* the CVE-2024-24576 fix, and it refuses an argument
             // it cannot escape rather than mis-escaping it.
-            (Self::StdProcess, _) | (Self::PortablePty, Platform::Posix) => &[],
+            (Self::StdProcess, _) | (_, Platform::Posix) => &[],
         }
     }
 
@@ -333,6 +348,31 @@ pub(crate) fn find_refused_shim(
 }
 
 fn search(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Option<String> {
+    search_with(name, deps, exclude, Some)
+}
+
+/// Walk `PATH` hits for `name` in the order [`find_executable_on_path`] considers them —
+/// directory-major, `PATHEXT`-minor — **including** what any spawn method refuses, and stop at the
+/// first one `pick` maps to `Some`. Lazy on purpose: a later `PATH` entry can be a disconnected
+/// share whose `stat` takes seconds, and an early answer must not wait for it.
+///
+/// Crate-private for [`find_refused_shim`]'s reason: it ignores the spawn method, so only a
+/// resolver that re-applies `via` to every hit may use it. The Claude resolver does, to expand
+/// npm's shim *at its position* on `PATH` rather than after every other directory.
+pub(crate) fn find_first_on_path<T>(
+    name: &str,
+    deps: &PathSearchDeps,
+    pick: impl FnMut(String) -> Option<T>,
+) -> Option<T> {
+    search_with(name, deps, &[], pick)
+}
+
+fn search_with<T>(
+    name: &str,
+    deps: &PathSearchDeps,
+    exclude: &[&str],
+    mut pick: impl FnMut(String) -> Option<T>,
+) -> Option<T> {
     let raw = deps
         .env_any(&["PATH", "Path", "path"])
         .unwrap_or("")
@@ -360,7 +400,9 @@ fn search(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Option<String>
                 continue;
             }
             if (deps.is_executable)(&full) {
-                return Some(full);
+                if let Some(picked) = pick(full) {
+                    return Some(picked);
+                }
             }
         }
     }

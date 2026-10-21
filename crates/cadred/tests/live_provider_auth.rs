@@ -248,7 +248,7 @@ async fn a_stored_profile_is_the_only_credential_a_session_needs() {
     }
     if ad::claude::resolve_claude_executable(
         &ad::path_search::PathSearchDeps::host(),
-        ad::path_search::SpawnVia::StdProcess,
+        ad::claude_host::CLAUDE_SPAWN,
     )
     .is_err()
     {
