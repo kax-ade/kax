@@ -223,7 +223,14 @@ fn ungated_consequence(mode: &str) -> &'static str {
 /// it settles as `cancelled`, which agrees with the daemon's own settle, and it is the one thing that
 /// re-settles the session when the killed tool's late `tool_result` has put it back to `running`.
 /// The daemon refuses or queues every send while an interrupt is in flight, so a send cannot land
-/// between the request and its outcome; a failed interrupt clears the state anyway.
+/// between the request and its outcome, and each interrupt clears what an earlier one left.
+///
+/// **What this does not cover, stated rather than guessed at.** The daemon's flush writes the new
+/// `user_message` before it calls `send`, and between the two it may change the reasoning effort
+/// (a control round trip); an aborted `result` landing in that window is relayed and reads as the
+/// new round being cancelled until its first output. And a turn that finished *naturally* while
+/// being interrupted, whose `result` arrives after the next send, still settles the new turn —
+/// telling the two apart needs per-turn correlation the host does not carry today.
 #[derive(Debug, Default)]
 struct RequestedInterrupts(Mutex<InterruptPhase>);
 
@@ -249,8 +256,12 @@ impl RequestedInterrupts {
         was
     }
 
-    /// An interrupt was acknowledged. A newer one restarts the story: until a send follows it, its
-    /// own `result` must be relayed.
+    /// An interrupt is being requested; nothing an earlier one left behind applies to it.
+    fn cleared(&self) {
+        self.set(|_| InterruptPhase::None);
+    }
+
+    /// An interrupt was acknowledged. Until a send follows it, its own `result` must be relayed.
     fn interrupted(&self) {
         self.set(|_| InterruptPhase::Interrupted);
     }
@@ -650,6 +661,10 @@ impl AgentSession for ClaudeHostSession {
     }
 
     async fn interrupt(&self) -> Result<cadre_protocol::lifecycle::InterruptOutcome, AdapterError> {
+        // A new interrupt starts the story afresh, so whatever an earlier one left behind cannot
+        // swallow a `result` that arrives while this one is in flight — if it then fails, that
+        // `result` is the only thing that settles the turn.
+        self.interrupts.cleared();
         self.control("interrupt", json!({ "control": "interrupt" }), "interrupt")
             .await?;
         // Only once acknowledged: a refused interrupt settled nothing in the daemon, so whatever
@@ -1112,6 +1127,36 @@ mod tests {
         )
         .await;
         let out = relayed(&transport, &mut events, aborted_result()).await;
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].data["interrupted"], json!(true));
+    }
+
+    /// What an earlier interrupt left behind cannot swallow the `result` of a later one that is still
+    /// in flight: if that one then fails, its `result` is the only thing that settles the turn
+    /// (the second independent review's case).
+    #[tokio::test]
+    async fn a_stale_interrupt_cannot_swallow_a_result_during_a_later_one() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        // An interrupt that found nothing running, then a send: the state says "superseded".
+        acknowledged_interrupt(&session, &transport).await;
+        accepted_send(&session, &transport).await;
+        // Interrupting that turn: its aborted result beats a reply that refuses.
+        let answer = answer_next(
+            &transport,
+            json!({ "ok": false, "unsupported": true, "reason": "no" }),
+            Some(aborted_result()),
+        );
+        session
+            .interrupt()
+            .await
+            .expect_err("a refused interrupt is an error");
+        answer.await.expect("the feeder task");
+        let mut out = Vec::new();
+        while let Ok(Some(event)) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), events.recv()).await
+        {
+            out.push(event);
+        }
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(out[0].data["interrupted"], json!(true));
     }
