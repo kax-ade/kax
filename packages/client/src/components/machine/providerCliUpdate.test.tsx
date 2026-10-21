@@ -83,6 +83,15 @@ function mount(vendor: "claude" | "gemini", over: Partial<Controller> = {}) {
   store.getState().setMachines([
     { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-27T00:00:00.000Z" },
   ]);
+  // One of the plan's two chats is on this client's roster and one is not, so the dialog shows
+  // both ways a chat is named: its title, and its id when there is no row to read one from.
+  store.setState({
+    sessions: new Map([["s-1", {
+      sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/Users/u/src/atlas",
+      name: "Fix the login bug", status: "running", startedAt: "2026-08-27T00:00:00.000Z",
+      lastSeq: -1, state: "alive" as const,
+    }]]),
+  });
   render(
     <AppProvider value={{ store, controller }}>
       <ProvidersSection machineId="m-1" machineName="Studio" vendor={vendor} />
@@ -102,9 +111,15 @@ describe("updating a provider's CLI", () => {
     expect(controller.updateProviderCli).not.toHaveBeenCalled();
     expect(within(dialog).getByText("/usr/local/bin/claude update")).toBeTruthy();
     expect(within(dialog).getByText(/2 CADRE chats using Claude will be stopped/)).toBeTruthy();
+    // Which chats, by name, and that the next message carries each one on (#1371).
+    expect(within(dialog).getByText(/your next message in each resumes it on the new version/)).toBeTruthy();
+    const chats = within(within(dialog).getByRole("list", { name: "CADRE chats using Claude that will be stopped" }))
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+    expect(chats).toEqual(["Fix the login bug", "s-2"]);
     // One row per process: the program and its release, the folder it works in, and its PID. The
     // program's own path is only the tooltip -- the working folder is what tells two chats apart.
-    const rows = within(within(dialog).getByRole("list")).getAllByRole("listitem");
+    const rows = within(within(dialog).getByRole("list", { name: /processes will be closed/ })).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(rows[0]!.textContent).toBe("claudev2.1.251/Users/u/src/atlasPID 2008");
     expect(rows[0]!.getAttribute("title")).toBe("/Users/u/src/atlas\n/Users/u/.local/share/claude/versions/2.1.251");

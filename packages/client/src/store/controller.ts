@@ -1988,6 +1988,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     };
   }
 
+  /**
+   * The daemon's refusal, in words the reader can act on where the daemon's own are a dead end.
+   *
+   * **`unknown session <id>` is the one rewritten (#1371).** It is true and useless: the reader is
+   * looking at the conversation the daemon says does not exist, and sending again only earns the
+   * same sentence. What it means is that the daemon on that machine no longer has the conversation
+   * at all (an engine older than the CLI-update fix retired it outright), so nothing typed into this
+   * pane will ever arrive - the way forward is a new conversation, carrying the text the notice
+   * hands back. Every other refusal is quoted verbatim, as before.
+   */
+  function refusalReason(message: string): string {
+    return /^unknown session \S+$/.test(message.trim())
+      ? translate("spawn.sendFailure.unknownSession")
+      : message;
+  }
+
   function rememberSentText(sessionId: string, clientMsgId: string, text: string, pluginOrigin?: PluginTurnOrigin): void {
     sentText.set(clientMsgId, { sessionId, text, ...(pluginOrigin === undefined ? {} : { pluginOrigin }) });
     while (sentText.size > MAX_REMEMBERED_SENDS) {
@@ -4795,7 +4811,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           */
           store.getState().setSendFailure(
             refused.sessionId,
-            undelivered(refused.sessionId, refused.text, refused.pluginOrigin, message),
+            undelivered(refused.sessionId, refused.text, refused.pluginOrigin, refusalReason(message)),
           );
         }
       } else if (!modelsRefused && event.sessionId === VCS_SESSION_ID) {
