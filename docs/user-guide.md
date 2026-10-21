@@ -222,6 +222,17 @@ active Node.js version is below the machine's minimum.
 In a narrow settings pane, choose a section from the menu at the top. Wider panes show the
 navigation rail.
 
+### File status from version control
+
+An open file's tab carries a letter for its version-control state: **M** modified (yellow), **A**
+added and **R** renamed (green), **D** deleted and **!** conflicted (red), **U** untracked (grey).
+An ignored file's tab carries no letter: a checkout can ignore thousands of files, so the badges
+leave them out. The colours are the theme's own. The state comes from the plugin for the
+checkout's version control: **Git** for a git checkout, **Perforce** for a Perforce workspace —
+Perforce counts files opened in any changelist, files changed on disk without `p4 edit`, and files
+waiting on a resolve. With the plugin turned off, a git checkout falls back to CADRE's built-in git
+reader, and a Perforce workspace shows no file status.
+
 ### Letting the agent use your plugins
 
 Plugins can give the agent in a chat tools of their own. For example, Claude or Codex can list your
@@ -422,10 +433,13 @@ panel as a diff, one file after another. Click a file in the card to open the di
 The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
 its project. Each path is shown from the top of its own checkout. When all of a turn's files are in
 another worktree, the card names that worktree once, e.g. "in feat-sidebar". When a turn edited more
-than one checkout, the files are grouped under each checkout's name. Files outside the workspace —
-a config in your home folder, a scratch script — sit under a folded **N files outside the
-workspace** row, and files in the system's temp folder are marked **temp** there. The Review still
-shows every file. The
+than one checkout, the files are grouped under each checkout's name. Each file name is coloured by
+what that turn did to it: green when it created the file, yellow when it edited or renamed it, red
+when it deleted it. Files outside the workspace — a config in your home folder, a scratch script —
+and files the checkout's version control ignores (build output, a `.gitignore`d log) sit under a
+folded **N other files** row, marked **temp** or **ignored** where that applies. A file is not
+folded just because its name starts with a dot: `.github/` is real work. The Review still shows
+every file. The
 menu at the top of the Review tab switches to an earlier turn, or to every change the session has
 made. An edit in the chat shows the same thing for one change: open its line to see the change as a
 small diff, or use the panel button on the line to open just that change in the Review tab. The

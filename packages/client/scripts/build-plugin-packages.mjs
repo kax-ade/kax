@@ -134,6 +134,12 @@ const SERVICES = {
     files: ["service.mjs", "p4.mjs", "bindings.mjs"],
     required: () => [],
   },
+  // The Git plugin's file-status service (`cadre.vcsStatusProvider@1`): dependency-free, it shells
+  // out to `git`, as the Perforce one does to `p4`.
+  "cadre.git-panel": {
+    files: ["service.mjs", "status.mjs"],
+    required: () => [],
+  },
 };
 
 /** `{ id, dir, manifest }` for every `plugins/<dir>/manifest.json`. */

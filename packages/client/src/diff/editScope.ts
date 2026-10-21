@@ -33,12 +33,21 @@ export interface ScopedFile {
   checkout?: Checkout;
   /** Under the operating system's temp directory. Only ever set outside the workspace. */
   temp: boolean;
+  /**
+   * Inside a checkout, but ignored by its VCS (a `.gitignore` rule, a P4 ignore): build output, a
+   * cache, a local scratch file. Folded with the files outside the workspace (owner, 2026-10-21) --
+   * a hidden file is *not* treated this way on its name alone, since `.github/` is real work.
+   */
+  ignored?: boolean;
 }
 
 export interface TurnScope {
   /** Files in a checkout, in the turn's order. */
   workspace: ScopedFile[];
-  /** Every other file: the ones that are not temp first, then the temp ones, each in turn order. */
+  /**
+   * Every other file -- outside the workspace, or ignored by its checkout's VCS: the ones outside
+   * first, then the ignored ones, then the temp ones, each in turn order.
+   */
   outside: ScopedFile[];
   /**
    * The checkouts the workspace files lie in, in first-seen order. One that is not the session's
@@ -58,6 +67,8 @@ export interface ScopeContext {
   /** This machine's projects. */
   projects: readonly ProjectInfo[];
   worktrees: ReadonlyMap<string, WorktreeInfo[]>;
+  /** Whether a path, relative to `checkout`, is ignored by that checkout's VCS. Absent: nothing is. */
+  isIgnored?: (checkout: Checkout, relative: string) => boolean;
 }
 
 /**
@@ -148,6 +159,7 @@ export function scopeTurnFiles(files: readonly FileDiff[], context: ScopeContext
   const home = context.cwd === undefined ? undefined : locateFolder(context.cwd, checkouts);
   const workspace: ScopedFile[] = [];
   const kept: ScopedFile[] = [];
+  const ignoredFiles: ScopedFile[] = [];
   const temp: ScopedFile[] = [];
   const used: Checkout[] = [];
   for (const file of files) {
@@ -161,7 +173,9 @@ export function scopeTurnFiles(files: readonly FileDiff[], context: ScopeContext
     }
     const path = relative ? resolveAgainst(context.cwd!, file.path) : file.path;
     const found = locate(path, checkouts);
-    if (found) {
+    if (found && context.isIgnored?.(found.checkout, found.display)) {
+      ignoredFiles.push({ file, display: found.display, checkout: found.checkout, temp: false, ignored: true });
+    } else if (found) {
       workspace.push({ file, display: found.display, checkout: found.checkout, temp: false });
       if (!used.includes(found.checkout)) used.push(found.checkout);
     } else if (isTempPath(path)) {
@@ -170,7 +184,7 @@ export function scopeTurnFiles(files: readonly FileDiff[], context: ScopeContext
       kept.push({ file, display: path, temp: false });
     }
   }
-  return { workspace, outside: [...kept, ...temp], checkouts: used, ...(home ? { home } : {}) };
+  return { workspace, outside: [...kept, ...ignoredFiles, ...temp], checkouts: used, ...(home ? { home } : {}) };
 }
 
 /** The innermost checkout a folder is in, or is. */

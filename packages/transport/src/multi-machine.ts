@@ -412,6 +412,8 @@ export class MultiMachineTransport implements SessionTransport {
       // type as well as from the value. `sessionIds` is a filter applied *inside* one machine's
       // history, never the address of the request; the daemon answers for its own transcripts only.
       case "session.search":
+      // A root's VCS file status (owner, 2026-10-21) names a folder on one machine, like `fs.*`.
+      case "vcs.status":
         return route(this.clients.get(command.machineId), command);
       // A plugin call names its machine inside `context` -- the session it is *for* lives there,
       // and the daemon that answers is that machine's, which resolves the caller's role and runs

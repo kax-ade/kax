@@ -26,7 +26,7 @@ import { MachineCodexDaemonResult } from "./codex-daemon.js";
 import { MachineProviderCliOutput, MachineProviderCliPlan, MachineProviderCliUpdated } from "./provider-cli.js";
 import { MachinePromptEnhancementResult, PromptEnhanceResult } from "./prompt-enhance.js";
 import {
-  FileStatusEntry, ProjectInfo, VcsDiffResult, VcsRemoteResult, VcsSummaryResult,
+  FileStatusEntry, ProjectInfo, VcsDiffResult, VcsRemoteResult, VcsStatusResult, VcsSummaryResult,
   WorktreeInfo, WorktreeStatus,
 } from "./vcs.js";
 
@@ -2406,6 +2406,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   VcsSummaryResult,
   VcsDiffResult,
   VcsRemoteResult,
+  VcsStatusResult,
   DaemonProtocolMismatch,
   RequestCancelled,
   // Additive, and safe to drop: a client built before the plugin system existed never asked

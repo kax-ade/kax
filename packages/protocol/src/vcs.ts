@@ -105,6 +105,12 @@ export type WorktreeInfo = z.infer<typeof WorktreeInfo>;
 
 export const FileEntryStatus = z.enum([
   "modified", "added", "untracked", "deleted", "renamed", "conflicted", "clean",
+  /**
+   * Excluded from the VCS on purpose (a `.gitignore` rule, a P4 ignore). Only a provider that can
+   * say so reports it; the edited-files card folds these into its "Other files" group, because a
+   * build artefact an agent rewrote is not something to review.
+   */
+  "ignored",
 ]);
 export type FileEntryStatus = z.infer<typeof FileEntryStatus>;
 
@@ -113,6 +119,38 @@ export const FileStatusEntry = z.object({
   status: FileEntryStatus,
 });
 export type FileStatusEntry = z.infer<typeof FileStatusEntry>;
+
+/**
+ * `vcs.status`: every changed file under one checkout root, from whichever VCS status provider
+ * answers for its kind -- a plugin (`cadre.vcsStatusProvider@1`), or the daemon's built-in git.
+ *
+ * Its own message rather than a field of `worktree.status` because a root need not be a registered
+ * worktree: a project's main checkout, a folder a session runs in, a path on a remote machine.
+ * Paths are relative to `root`, as `FileStatusEntry` always is.
+ */
+export const VcsStatusRequest = z.object({
+  type: z.literal("vcs.status"),
+  requestId: RequestId,
+  machineId: MachineId,
+  root: z.string().min(1),
+  /** Ask for ignored files too. Off by default: a big checkout can ignore thousands. */
+  ignored: z.boolean().optional(),
+});
+export type VcsStatusRequest = z.infer<typeof VcsStatusRequest>;
+
+export const VcsStatusResult = z.object({
+  type: z.literal("vcs.status.result"),
+  requestId: RequestId,
+  root: z.string().min(1),
+  /** Which kind answered, as `ProjectInfo.vcs.kind` spells it (`git`, `perforce`, ...) or `none`. */
+  kind: z.string(),
+  /** `false` when no provider knows this root; `files` is then empty. */
+  available: z.boolean(),
+  files: z.array(FileStatusEntry),
+  /** A provider that could not answer, with why: a missing `p4`, an unreachable server. */
+  error: z.string().optional(),
+});
+export type VcsStatusResult = z.infer<typeof VcsStatusResult>;
 
 /* ------------------------------------------------------------------ *
  * `vcs.summary`, `vcs.diff`, `vcs.remote` — a session's git info, read

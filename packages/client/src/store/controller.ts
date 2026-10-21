@@ -50,6 +50,7 @@ import type {
   SpawnTargetMsg,
   VcsDiffResultMsg,
   VcsRemoteResultMsg,
+  VcsStatusResult,
   VcsSummaryResultMsg,
   Vendor,
   WorkspaceInviteResponse,
@@ -1204,6 +1205,12 @@ export interface Controller {
   readVcsDiff(sessionId: string, target: string, maxBytes?: number): Promise<VcsDiffResultMsg>;
   /** Best-effort GitHub data for the session's remote. `unavailable` when `gh` cannot answer. */
   readVcsRemote(sessionId: string): Promise<VcsRemoteResultMsg>;
+  /**
+   * Every changed file under one checkout root on `machineId`, from the VCS plugin that claims the
+   * root's kind (owner, 2026-10-21). `ignored` asks for ignored files too. A root no VCS knows
+   * resolves `available: false`; a provider that failed rejects with its sentence.
+   */
+  readVcsStatus(machineId: string, root: string, ignored?: boolean): Promise<VcsStatusResult>;
   /**
    * One **byte-bounded** page of a session's transcript, for the plugin data family.
    *
@@ -3452,6 +3459,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const pendingVcsSummary = new Map<string, Pending<VcsSummaryResultMsg>>();
   const pendingVcsDiff = new Map<string, Pending<VcsDiffResultMsg>>();
   const pendingVcsRemote = new Map<string, Pending<VcsRemoteResultMsg>>();
+  const pendingVcsStatus = new Map<string, Pending<VcsStatusResult>>();
 
   function settleVcs<T extends { requestId: string; error?: string | undefined }>(
     map: Map<string, Pending<T>>,
@@ -4372,6 +4380,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingVcsSummary,
         pendingVcsDiff,
         pendingVcsRemote,
+        pendingVcsStatus,
         pendingWorktree,
         pendingRemove,
       ];
@@ -4619,6 +4628,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "vcs.remote.result") {
       settleVcs(pendingVcsRemote, event);
+    }
+    if (event.type === "vcs.status.result") {
+      settleVcs(pendingVcsStatus, event);
     }
     if (event.type === "machine.name.result") {
       settleName(event.requestId, {
@@ -7017,6 +7029,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }),
         pendingVcsDiff,
       );
+    },
+    readVcsStatus(machineId, root, ignored) {
+      const what = `vcs.status ${root}`;
+      return new Promise<VcsStatusResult>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => {
+          pendingVcsStatus.delete(requestId);
+          reject(new Error(`${what} timeout`));
+        }, fsTimeoutMs);
+        pendingVcsStatus.set(requestId, { timer, reject, machineId, resolve });
+        const sent = engine.send({ type: "vcs.status", requestId, machineId, root, ...(ignored ? { ignored } : {}) });
+        if (!sent) {
+          pendingVcsStatus.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error(`${what} was not sent: no connection to this machine`));
+        }
+      });
     },
     readVcsRemote(sessionId) {
       return askVcs<VcsRemoteResultMsg>(
