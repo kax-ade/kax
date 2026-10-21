@@ -27,7 +27,7 @@ use serde_json::json;
 use crate::availability::{AdapterAvailability, AvailabilityProbe};
 use crate::claude::executable::resolve_claude_executable;
 use crate::jsonrpc::{ClientHandlers, JsonRpcClient, Transport};
-use crate::path_search::{PathSearchDeps, SpawnVia};
+use crate::path_search::PathSearchDeps;
 use crate::queue;
 use crate::types::{AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, SpawnOptions};
 use crate::version::VersionProbe;
@@ -124,7 +124,7 @@ impl ClaudeHostAdapter {
     fn resolved_executable(&self) -> Result<String, String> {
         match &self.executable {
             Some(path) => Ok(path.clone()),
-            None => resolve_claude_executable(&PathSearchDeps::host(), SpawnVia::StdProcess),
+            None => resolve_claude_executable(&PathSearchDeps::host(), super::CLAUDE_SPAWN),
         }
     }
 
@@ -134,7 +134,7 @@ impl ClaudeHostAdapter {
     /// the memo — this exists only to avoid re-entering its registry on every `daemon.info`.
     fn availability(&self) -> &'static AvailabilityProbe {
         self.probe
-            .get_or_init(|| crate::claude::support::claude_availability(SpawnVia::StdProcess))
+            .get_or_init(|| crate::claude::support::claude_availability(super::CLAUDE_SPAWN))
     }
 
     /// Spawn the host child.
