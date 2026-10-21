@@ -554,7 +554,7 @@ function PlanSection({ plan }: { plan: readonly BoardPlanEntry[] }) {
                 aria-hidden
                 className={cn(
                   "mt-0.5 size-3.5 shrink-0",
-                  isCurrent ? "text-primary" : "text-muted-foreground",
+                  isCurrent ? "text-primary-ink" : "text-muted-foreground",
                 )}
               />
               <span className="sr-only">{planStatusWord(entry.status, t)}</span>

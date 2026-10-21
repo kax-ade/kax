@@ -8,10 +8,10 @@ import { describe, expect, it } from "vitest";
 const config = (await import(pathToFileURL(resolve("tailwind.config.js")).href)).default;
 const EXPECTED_TOKENS: Record<string, string> = {
   background: "--background", foreground: "--foreground", card: "--card", "card-foreground": "--card-foreground",
-  popover: "--popover", "popover-foreground": "--popover-foreground", primary: "--primary", "primary-foreground": "--primary-foreground",
+  popover: "--popover", "popover-foreground": "--popover-foreground", primary: "--primary", "primary-foreground": "--primary-foreground", "primary-ink": "--primary-ink",
   secondary: "--secondary", "secondary-foreground": "--secondary-foreground", muted: "--muted", "muted-foreground": "--muted-foreground",
   accent: "--accent", "accent-foreground": "--accent-foreground", destructive: "--destructive", "destructive-foreground": "--destructive-foreground",
-  border: "--border", divider: "--divider", input: "--input", ring: "--ring", ok: "--color-ok", warn: "--color-warn",
+  "row-hover": "--row-hover", "row-selected": "--row-selected", border: "--border", divider: "--divider", input: "--input", ring: "--ring", ok: "--color-ok", warn: "--color-warn",
 };
 function sourceFiles(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -71,7 +71,7 @@ describe("runtime palette utilities", () => {
     }
   });
   it("covers the known hover and selection alpha uses", () => {
-    for (const canary of ["hover:bg-primary/90", "bg-destructive/10", "bg-primary/25", "hover:bg-foreground/[0.08]", "bg-foreground/[0.16]"]) expect(uses.has(canary), canary).toBe(true);
+    for (const canary of ["hover:bg-primary/90", "bg-destructive/10", "bg-primary/25"]) expect(uses.has(canary), canary).toBe(true);
   });
   it("emits the intended alpha for every palette modifier used in the app", () => {
     const wrong: string[] = [];

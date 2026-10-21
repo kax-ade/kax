@@ -40,7 +40,7 @@ describe("composer focus outline", () => {
 
   it("is the palette accent, which is what made it read as blue", () => {
     const theme = readFileSync(resolve(process.cwd(), "src/workbench/theme.ts"), "utf8");
-    expect(theme).toMatch(/\["--primary",\s*"focusBorder"\]/);
+    expect(theme).toMatch(/\["--primary-ink",\s*"focusBorder"\]/);
   });
 
   it("is un-applied for the composer card, on the hook the card carries", () => {
@@ -76,7 +76,7 @@ describe("composer focus outline", () => {
     // And the two halves that carry it instead are actually in the string rather than merely
     // described. `composer-edge.spec.ts` measures what the browser does with them.
     expect(COMPOSER_CARD).toContain(
-      "has-[textarea:focus]:border-[color-mix(in_srgb,var(--border)_85%,var(--foreground))]",
+      "has-[textarea:focus]:border-[color-mix(in_srgb,var(--input)_85%,var(--foreground))]",
     );
     expect(COMPOSER_CARD).toContain("has-[textarea:focus]:shadow-[inset_0_1px_2px_");
   });

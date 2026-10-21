@@ -2659,7 +2659,7 @@ function ModelsGroup({
                   className={cn(
                     "rounded-full border px-2 py-0.5 text-2xs",
                     on
-                      ? "border-primary/40 bg-primary/10 text-foreground"
+                      ? "border-primary-ink/40 bg-primary/10 text-foreground"
                       : "border-border text-muted-foreground line-through",
                     FOCUS_RING,
                   )}

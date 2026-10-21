@@ -384,13 +384,18 @@ const ACCENT_SCALES = [1, 1.5, 2, 2.75] as const;
  */
 const ACCENT_SOURCES = ["fg", "accent", "muted"] as const;
 
-/** The palette {@link resolveAccent} reads: two surfaces to measure against, three sources to wash. */
+/**
+ * The palette {@link resolveAccent} reads: two surfaces to measure against, three sources to wash,
+ * and an optional fourth tried ahead of them.
+ */
 export interface AccentPalette {
   fg: string;
   bg: string;
   surface: string;
   accent: string;
   muted: string;
+  /** A hue to try ahead of the others; `theme/resolve.ts` passes the palette's `wash` for list rows. */
+  wash?: string;
 }
 
 /**
@@ -490,9 +495,13 @@ export function resolveAccent(palette: AccentPalette): string {
   }
   const measured = surfaces as Rgba[];
   const fg = quantize(parseColor(palette.fg));
-  const sources = ACCENT_SOURCES.map((key) => quantize(parseColor(palette[key]))).filter(
-    (color): color is Rgba => color !== undefined,
-  );
+  /**
+   * A `wash`, when given, goes first, ahead of `fg`: it is the hue the caller asked for. It is
+   * measured like the rest, so a tint too faint to see escalates or yields to `fg`.
+   */
+  const sources = [palette.wash, ...ACCENT_SOURCES.map((key) => palette[key])]
+    .map((value) => (value === undefined ? undefined : quantize(parseColor(value))))
+    .filter((color): color is Rgba => color !== undefined);
   /**
    * The two neutrals, tried after every palette colour has failed.
    *
@@ -716,7 +725,13 @@ export function resolveRaisedSurface(palette: RaisedSurfacePalette): string {
   return chosen.color;
 }
 
-export function resolveFocusRing(palette: { accent: string; fg: string; bg: string; surface: string }): FocusRing {
+export function resolveFocusRing(palette: {
+  accent: string;
+  accentInk?: string;
+  fg: string;
+  bg: string;
+  surface: string;
+}): FocusRing {
   const surfaces = [parseRgb(palette.bg), parseRgb(palette.surface)];
   /**
    * **Both** surfaces, or nothing.
@@ -731,7 +746,10 @@ export function resolveFocusRing(palette: { accent: string; fg: string; bg: stri
   const clears = (color: Rgb): boolean =>
     measured.every((surface) => contrastRatio(color, surface) >= MIN_RING_CONTRAST);
 
-  for (const candidate of [palette.accent, palette.fg]) {
+  // `accentInk` between the two: a palette whose accent is a light fill names there the accent that
+  // reads on the page, which is what a ring is.
+  for (const candidate of [palette.accent, palette.accentInk, palette.fg]) {
+    if (candidate === undefined) continue;
     const parsed = parseRgb(candidate);
     // Emitted as hex rather than as the author's own string. Preserving the notation is a nicety;
     // emitting a value that CSS might reject is a hazard, because `outline: 2px solid <invalid>` is
@@ -783,6 +801,21 @@ export interface AuditPalette {
   ok: string;
   warn: string;
   err: string;
+  /** Optional; read through {@link auditColor}, which falls back to `border`. */
+  input?: string;
+  /** Optional; read through {@link auditColor}, which falls back to `accent`. */
+  accentInk?: string;
+}
+
+/**
+ * The colour a pairing measures for `key`: the palette's own, or for an optional field the one it
+ * falls back to in `theme/resolve.ts`. So a palette without `input` or `accentInk` is audited on
+ * exactly the colours it was audited on before those fields existed.
+ */
+export function auditColor(palette: AuditPalette, key: keyof AuditPalette): string {
+  if (key === "input") return palette.input ?? palette.border;
+  if (key === "accentInk") return palette.accentInk ?? palette.accent;
+  return palette[key];
 }
 
 /**
@@ -807,6 +840,15 @@ export interface AuditPalette {
  *   `ui/switch.tsx` paints the *unchecked track* `bg-input`, and a switch whose off state is the
  *   same value as the surface behind it has no off state.
  *
+ *   **Two optional fields move these floors rather than lifting them.** A palette that names an
+ *   `input` has its field edges and switch tracks measured on that, and its `border` is then a
+ *   hairline with no floor (a divider, a card outline). A palette that names an `accentInk` has the
+ *   focus-ring floor measured on the ink, and its `accent` is then a fill that must carry an
+ *   `accentFg` label legible at 4.5 - which still is measured - rather than stand out from the page
+ *   by itself. SC 1.4.11 asks that of a control's *identifying* visual, and a labelled button is
+ *   identified by its label; Alaya Lab's cyan fill is 1.68 on its light page by design. Without
+ *   either field, {@link auditColor} reads `border` and `accent` exactly as this list always has.
+ *
  *   `border` is also the edge of a text field again, and the floor is load-bearing for two readers
  *   rather than one. `ui/input.tsx` is still filled (`bg-accent`) and separates by fill - but
  *   `composer-chrome.ts` draws the composer card's edge from this token and *fades* it, 45% towards
@@ -822,16 +864,18 @@ export interface AuditPalette {
  * ## What this list assumes, and where it stops
  *
  * It reads the palette, not the DOM, so it is only as true as the mapping in `theme/resolve.ts` -
- * `--primary` is `accent`, `--input` and `--border` are both `border`, and so on. That mapping is
+ * `--primary` is `accent`, `--input` is `input` falling back to `border`, and so on. That mapping is
  * pinned by `resolve.test.ts`, which is what keeps these pairings pointed at the tokens they claim
  * to be about. What it cannot see is a *component* that paints something else behind the text, and
  * the next section is the case where that happens.
  *
  * ## Four pairings that look like they belong here and do not
  *
- * - **`accent` as text.** It is never body text - `text-primary` appears only on the scenario
- *   index, which is a dev page - so holding the brand colour to 4.5 against the window would darken
- *   every accent in the app to fix nothing.
+ * - **`accent` as text, unless the palette names an ink.** This used to say the accent was never
+ *   body text; it is now `--primary-ink` on links and highlighted labels, which falls back to
+ *   `accent`. The three other built-ins sit at 3.8-4.3 there, a calibration this list did not make
+ *   and does not reopen, so the 4.5 floor is {@link ACCENT_INK_PAIRS}, applied only to a palette
+ *   that states an `accentInk` - the one case where the colour exists *in order* to be read.
  * - **The derived tokens.** The `--accent` wash and `--ring` are measured at runtime by
  *   {@link resolveAccent} and {@link resolveFocusRing}; a fixed audit of them would restate those
  *   ladders rather than check them.
@@ -888,10 +932,23 @@ export const PALETTE_PAIRS: readonly PalettePair[] = [
   { source: "err", behind: "bg", floor: MIN_BODY_TEXT_CONTRAST, why: "text-destructive on the window" },
   { source: "err", behind: "surface", floor: MIN_BODY_TEXT_CONTRAST, why: "text-destructive on a card" },
   { source: "accentFg", behind: "accent", floor: MIN_BODY_TEXT_CONTRAST, why: "the primary button label, and the user's own chat bubbles" },
-  { source: "border", behind: "bg", floor: MIN_UI_COMPONENT_CONTRAST, why: "--input, the unchecked switch track on the window" },
-  { source: "border", behind: "surface", floor: MIN_UI_COMPONENT_CONTRAST, why: "--input, the unchecked switch track on a card" },
-  { source: "accent", behind: "bg", floor: MIN_UI_COMPONENT_CONTRAST, why: "the primary button against the window, and the focus ring" },
-  { source: "accent", behind: "surface", floor: MIN_UI_COMPONENT_CONTRAST, why: "the primary button on a card, and the focus ring" },
+  { source: "input", behind: "bg", floor: MIN_UI_COMPONENT_CONTRAST, why: "--input, the unchecked switch track on the window" },
+  { source: "input", behind: "surface", floor: MIN_UI_COMPONENT_CONTRAST, why: "--input, the unchecked switch track on a card" },
+  { source: "accentInk", behind: "bg", floor: MIN_UI_COMPONENT_CONTRAST, why: "the primary button against the window, and the focus ring" },
+  { source: "accentInk", behind: "surface", floor: MIN_UI_COMPONENT_CONTRAST, why: "the primary button on a card, and the focus ring" },
+] as const;
+
+/**
+ * The floor a palette takes on only by naming an `accentInk`: that field *is* the accent as text
+ * (`--primary-ink` paints links, a speaker's name, a highlighted label), so it is body text.
+ *
+ * Not in {@link PALETTE_PAIRS}, because there it would read through to `accent` for every palette
+ * without one, and the three other built-ins put their accent at 3.8-4.3 on their surfaces - a
+ * calibration made when the accent was never text, which this does not reopen.
+ */
+export const ACCENT_INK_PAIRS: readonly PalettePair[] = [
+  { source: "accentInk", behind: "bg", floor: MIN_BODY_TEXT_CONTRAST, why: "--primary-ink, link text on the window" },
+  { source: "accentInk", behind: "surface", floor: MIN_BODY_TEXT_CONTRAST, why: "--primary-ink, link text on a card" },
 ] as const;
 
 /** A pairing that misses its floor, or one this cannot read. `ratio` is absent when unmeasurable. */
@@ -925,9 +982,10 @@ export interface ContrastFailure extends PalettePair {
  */
 export function paletteContrastFailures(palette: AuditPalette): ContrastFailure[] {
   const failures: ContrastFailure[] = [];
-  for (const pair of PALETTE_PAIRS) {
-    const source = parseColor(palette[pair.source]);
-    const behind = parseColor(palette[pair.behind]);
+  const pairs = palette.accentInk === undefined ? PALETTE_PAIRS : [...PALETTE_PAIRS, ...ACCENT_INK_PAIRS];
+  for (const pair of pairs) {
+    const source = parseColor(auditColor(palette, pair.source));
+    const behind = parseColor(auditColor(palette, pair.behind));
     if (source === undefined || behind === undefined) {
       failures.push({ ...pair });
       continue;

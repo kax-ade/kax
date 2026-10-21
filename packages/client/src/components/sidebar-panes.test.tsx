@@ -1289,8 +1289,8 @@ describe("chat list rows", () => {
  * which one.
  */
 describe("chat list highlighting", () => {
-  const ACTIVE = "bg-foreground/[0.16]";
-  const HOVER = "hover:bg-foreground/[0.08]";
+  const ACTIVE = "bg-row-selected";
+  const HOVER = "hover:bg-row-hover";
 
   /** The row's wash lives on the `li`, not on the button that carries the label. */
   function washOf(label: RegExp | string): string {

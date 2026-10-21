@@ -48,7 +48,7 @@ export function PluginPanelContent({ document, namespace, onAction }: {
         className={cn(highlight && "bg-accent font-medium text-foreground", muted && "text-muted-foreground")}
         ariaCurrent={highlight ? "step" : undefined}
       >
-        {Icon === undefined ? null : <Icon aria-hidden className={cn("size-3.5 shrink-0", item.iconTone === "positive" ? "text-ok" : item.iconTone === "negative" ? "text-destructive" : highlight ? "text-primary" : "text-muted-foreground")} />}
+        {Icon === undefined ? null : <Icon aria-hidden className={cn("size-3.5 shrink-0", item.iconTone === "positive" ? "text-ok" : item.iconTone === "negative" ? "text-destructive" : highlight ? "text-primary-ink" : "text-muted-foreground")} />}
         <span className="min-w-0 flex-1">
           <span className={cn("block truncate", item.mono && "font-mono", struck && "line-through")}>{text(item.text)}</span>
           {item.status === undefined ? null : <span className="sr-only">{text(item.status)}</span>}

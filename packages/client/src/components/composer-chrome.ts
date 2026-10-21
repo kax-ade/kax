@@ -34,6 +34,10 @@ import { FOCUS_RING } from "./ui/focus.js";
  *
  * # Focus is an edge that firms and a bevel that presses in
  *
+ * The edge is `--input`, the token for the edge of a field, rather than `--border`: identical for a
+ * palette without an `input` of its own, and for one with (Alaya Lab) `--border` is a hairline too
+ * faint to mark a field once faded. "`--border`" below means that token.
+ *
  * At rest the card is exactly what it was before anyone clicked it: the edge is `--border` faded
  * 45% towards `--card`, and there is no shadow at all. While the field has focus the edge is
  * `--border` carried 15% towards `--foreground` and a `box-shadow` arrives -- a 1px inset bevel
@@ -113,8 +117,8 @@ import { FOCUS_RING } from "./ui/focus.js";
  */
 export const COMPOSER_CARD =
   "cadre-composer-card rounded-xl border transition-[border-color,box-shadow] duration-150 " +
-  "border-[color-mix(in_srgb,var(--border)_45%,var(--card))] " +
-  "has-[textarea:focus]:border-[color-mix(in_srgb,var(--border)_85%,var(--foreground))] " +
+  "border-[color-mix(in_srgb,var(--input)_45%,var(--card))] " +
+  "has-[textarea:focus]:border-[color-mix(in_srgb,var(--input)_85%,var(--foreground))] " +
   "has-[textarea:focus]:shadow-[inset_0_1px_2px_color-mix(in_srgb,var(--foreground)_8%,transparent),0_1px_3px_color-mix(in_srgb,#000_16%,transparent)] " +
   "bg-card";
 

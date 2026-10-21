@@ -943,7 +943,7 @@ function SpeakerName({
   userId?: string;
   visible?: boolean;
 }) {
-  const label = <span data-turn-speaker className={visible ? "px-1 text-xs font-medium text-primary" : "sr-only"}>{name}</span>;
+  const label = <span data-turn-speaker className={visible ? "px-1 text-xs font-medium text-primary-ink" : "sr-only"}>{name}</span>;
   /*
     **Only the visible heading opens a card**, and the asymmetry is deliberate rather than an
     oversight. This name is `sr-only` on most turns -- the reader's own, and every continuation of a
@@ -2403,7 +2403,7 @@ export function TranscriptComposer({
           // does not follow the shape it is marking. Inset also means it cannot reflow the composer
           // when it appears, and a field that shifts under a file the user is still holding is a
           // field they miss.
-          "data-[dragging=true]:ring-2 data-[dragging=true]:ring-inset data-[dragging=true]:ring-primary",
+          "data-[dragging=true]:ring-2 data-[dragging=true]:ring-inset data-[dragging=true]:ring-primary-ink",
         )}
       >
         {/*

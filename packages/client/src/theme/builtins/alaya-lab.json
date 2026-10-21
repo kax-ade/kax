@@ -5,6 +5,8 @@
   "radius": "0.5rem",
   "density": "comfortable",
   "fonts": { "display": "Geologica", "body": "Geologica" },
-  "light": { "bg": "#e5ecee", "surface": "#f1f5f5", "fg": "#131d20", "muted": "#3d5257", "border": "#5b747a", "accent": "#086d83", "accentFg": "#ffffff", "ok": "#00653d", "warn": "#7a5000", "err": "#a12824" },
-  "dark": { "bg": "#131d20", "surface": "#202e31", "fg": "#d4e2e5", "muted": "#a5babe", "border": "#667f85", "accent": "#80eaff", "accentFg": "#131d20", "ok": "#3ecb8a", "warn": "#e0a84a", "err": "#ef6a5e" }
+  "surface": { "borderWidth": "1px", "keepShadows": true },
+  "weights": { "normal": 250, "medium": 400, "semibold": 400, "bold": 450 },
+  "light": { "bg": "#f5f9fa", "surface": "#ffffff", "fg": "#2b3134", "muted": "#646b6e", "border": "#d3d9dc", "input": "#7f8b8f", "accent": "#4fd8f5", "accentFg": "#06323d", "accentInk": "#1a7690", "wash": "#27a6c0", "ok": "#11784f", "warn": "#8a5c00", "err": "#c0392b" },
+  "dark": { "bg": "#131d20", "surface": "#202e31", "fg": "#d4e2e5", "muted": "#a5babe", "border": "#364447", "input": "#667f85", "accent": "#80eaff", "accentFg": "#131d20", "ok": "#3ecb8a", "warn": "#e0a84a", "err": "#ef6a5e" }
 }

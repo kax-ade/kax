@@ -50,9 +50,9 @@ const COLOR_MAP: ReadonlyArray<readonly [string, string]> = [
   ["--accent", "editor.selectionBackground"],
   // `editor.inactiveSelectionBackground` is deliberately absent: it is *derived* from the value
   // above rather than mapped from a token. See `inactiveSelectionWash`.
-  ["--primary", "editorCursor.foreground"],
-  ["--primary", "focusBorder"],
-  ["--primary", "tab.activeBorderTop"],
+  ["--primary-ink", "editorCursor.foreground"],
+  ["--primary-ink", "focusBorder"],
+  ["--primary-ink", "tab.activeBorderTop"],
   ["--popover", "editorWidget.background"],
   ["--popover", "menu.background"],
   ["--popover", "quickInput.background"],
