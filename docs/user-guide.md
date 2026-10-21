@@ -647,7 +647,8 @@ A proxy that serves many vendors' models lists only the ones each agent can run:
 ids naming Claude (`claude-…`, `sonnet`, `opus`, `haiku`) and Codex the ones naming OpenAI
 (`gpt-…`, `o3`, `codex-…`). When an endpoint names none of an agent's models, as an alias-only
 gateway or a third party's Claude-compatible endpoint does, that agent keeps its other ids and
-drops only the ones naming the other agent. CADRE tells them apart by the id alone, so if it hides
+drops only the ones naming the other agent, and an endpoint whose ids all name other agents keeps
+them all. CADRE tells them apart by the id alone, so if it hides
 a model you can use, add the id yourself on the machine's **Models** list.
 
 There is no separate 1M-context switch. When the CLI offers a 1M version of a model, such as
