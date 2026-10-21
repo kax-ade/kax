@@ -433,6 +433,21 @@ impl ForwarderHost for RelayFsHost {
                 self.fs.cancel(cancel, RelayFsContext::of(caller).as_ref());
                 return;
             }
+            // `fs.openNative` opens a window on *this* machine's screen, which a relay caller is
+            // not sitting at — whatever role it holds. Answered here, refused, rather than passed
+            // inward to a session manager that would drop it and leave the caller waiting out its
+            // deadline. `local: false` is what makes `native_open` refuse it.
+            if let cadre_protocol::generated::ClientCommand::FsOpenNativeCmd(cmd) = &command {
+                crate::native_open::answer(
+                    cmd,
+                    RelayFsContext::of(caller).as_ref(),
+                    false,
+                    self.fs.authorizer().map(AsRef::as_ref),
+                    &crate::native_open::SystemLauncher,
+                )
+                .await;
+                return;
+            }
             match cadre_fs::FsCommand::from_client(command) {
                 Ok(fs_command) => self.fs.handle(fs_command, RelayFsContext::of(caller)).await,
                 // Awaited, not spawned: `ForwarderHost::handle` is async precisely so a connection's
@@ -1161,6 +1176,47 @@ mod tests {
                 path: path.to_string_lossy().into_owned(),
             },
         )
+    }
+
+    /// `fs.openNative` over a binding is **answered, refused**: a relay caller is not at this
+    /// machine's screen, whatever its role. Not passed inward, where the session manager would drop
+    /// it and leave the caller waiting out its deadline.
+    #[tokio::test]
+    async fn a_relay_caller_is_refused_fs_open_native_on_a_granted_file() {
+        let dir = tempdir("relay-open-native");
+        std::fs::write(dir.join("art.png"), b"x").expect("write");
+        let host = RelayFsHost::new(
+            Arc::new(InnerHost::default()) as Arc<dyn ForwarderHost>,
+            relay_fs(&dir, "u-collab"),
+        );
+        let wire = Arc::new(RelayWire::default());
+        let caller = wire.caller("u-collab");
+        host.handle(
+            cadre_protocol::generated::ClientCommand::FsOpenNativeCmd(
+                cadre_protocol::generated::FsOpenNativeCmd {
+                    action: cadre_protocol::generated::FsNativeAction::Open,
+                    allow_executable: None,
+                    machine_id: "m1".into(),
+                    path: dir.join("art.png").to_string_lossy().into_owned(),
+                    request_id: "r1".into(),
+                    session_id: None,
+                    r#type: cadre_protocol::generated::FsOpenNativeCmd::TYPE.into(),
+                },
+            ),
+            &caller,
+        )
+        .await;
+        let events = wire.events.lock().unwrap();
+        let denied = events.iter().find_map(|e| match e {
+            DaemonEvent::FsOpenNativeResult(r) => Some(
+                r.error_detail
+                    .as_ref()
+                    .and_then(|e| e.denied.as_ref())
+                    .map(ToString::to_string),
+            ),
+            _ => None,
+        });
+        assert_eq!(denied, Some(Some("not-local".to_string())));
     }
 
     /// **The `fs.readFile`-over-a-binding fix.** A relay caller's content comes back as binary

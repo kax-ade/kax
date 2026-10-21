@@ -12,8 +12,8 @@ import {
 } from "./shell.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
-  FsDeleteResult, FsListDirResult, FsMkdirResult, FsReadFileResult, FsRenameResult, FsRootsResult,
-  FsStatResult, FsWriteFileResult,
+  FsDeleteResult, FsListDirResult, FsMkdirResult, FsOpenNativeResult, FsReadFileResult, FsRenameResult,
+  FsRootsResult, FsStatResult, FsWriteFileResult,
 } from "./fs.js";
 import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
@@ -2382,6 +2382,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   FsMkdirResult,
   FsDeleteResult,
   FsRenameResult,
+  FsOpenNativeResult,
   // Additive: a client that predates it drops what it cannot parse, and a daemon whose reply
   // is dropped has already done the work — which is why the client's coverage report treats a
   // machine that never answers as "did not search" rather than as "found nothing".

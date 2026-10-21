@@ -200,10 +200,13 @@ import {
   foreignMentionTranscriptSample,
   filePathTranscriptSample,
   cjkLinkTranscriptSample,
+  fileActionsTranscriptSample,
+  FILE_ACTIONS_SCRIPT_PATH,
   CJK_LINK_DOC_PATH,
   CJK_LINK_GIF_PATH,
   CJK_LINK_IMAGE_PATH,
 } from "./seed.js";
+import { setNativeShellForScenarios } from "../components/transcript/fileActions.js";
 import {
   CHAT_MEDIA_HUGE_PATH,
   CHAT_MEDIA_STALLED_PATH,
@@ -805,6 +808,12 @@ function installCjkLinkFileSystem(): void {
   installMemoryFileSystem(files.text, files.binary);
 }
 
+/** The CJK fixtures plus the script `fileActionsTranscriptSample` names. */
+function installFileActionsFileSystem(): void {
+  const files = cjkLinkFiles();
+  installMemoryFileSystem({ ...files.text, [FILE_ACTIONS_SCRIPT_PATH]: "@echo off\r\n" }, files.binary);
+}
+
 /**
  * The chat-image fixtures behind the workbench seam, with one path refused the way the daemon
  * refuses a read outside the viewer's roots — `EACCES`, carried on `.code` — so the "no permission"
@@ -1001,6 +1010,8 @@ function answerCommandsList(mock: MockSessionTransport, commands: readonly Slash
 const SCENARIO_UPGRADED_BEFORE = "9999-12-31T00:00:00.000Z";
 
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
+  // A plain browser has no desktop shell; only the file-toolbar scenarios pretend otherwise.
+  setNativeShellForScenarios(undefined);
   const store = createSessionStore();
   store.setState({ remoteFeaturesExperiment: !options.localOnly });
   store.getState().setQuickSetup({ version: 1, state: options.freshQuickSetup ? "pending" : "legacy" });
@@ -9533,6 +9544,45 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext();
       installCjkLinkFileSystem();
       const sessionId = seedActiveTranscript(store, "session-claude", cjkLinkTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **The file toolbar (#1378, #1379, #1386).** Hover a path in the reply, or an image tile, and a
+     * small toolbar offers Open in Cadre, Show in folder, Open with default app and Copy path. The
+     * scenario pretends to be the desktop app (`setNativeShellForScenarios`) on the session's own
+     * machine, so the two native buttons are live; the mock daemon refuses to *open* the `.bat`
+     * until the "Run it?" dialog is answered. `screenshots.spec.ts` hovers the link and the tile.
+     */
+    id: "session-file-actions",
+    title: "Session - the file toolbar on a link and an image",
+    description:
+      "Hovering a file path or an image tile shows Open in Cadre, Show in folder, Open with default app and "
+      + "Copy path. The session is on this machine, so all four are live.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      installFileActionsFileSystem();
+      setNativeShellForScenarios(true);
+      const sessionId = seedActiveTranscript(store, "session-claude", fileActionsTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /** The same toolbar for a session on another machine: the native pair is drawn grey, with why. */
+    id: "session-file-actions-remote",
+    title: "Session - the file toolbar for a file on another machine",
+    description:
+      "The same reply on Travel Laptop, viewed from Studio Workstation: Show in folder and Open with default app "
+      + "are greyed out, and their tooltip says the file opens on that machine, not here.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      installFileActionsFileSystem();
+      setNativeShellForScenarios(true);
+      const sessionId = seedActiveTranscript(store, "session-claude", fileActionsTranscriptSample(), {
+        machineId: "machine-laptop",
+      });
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
