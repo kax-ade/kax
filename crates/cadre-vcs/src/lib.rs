@@ -67,7 +67,7 @@ pub use none_provider::NoneProvider;
 pub use p4_run::{P4RunOptions, P4RunResult, P4Runner, RealP4Runner};
 pub use perforce_provider::{parse_ztag, PerforceProvider};
 pub use provider::{
-    CreateWorktreeParams, DetectResult, MergeParams, MergeResult, ProviderWorktree,
+    CreateWorktreeParams, DetectResult, DiscardVerdict, MergeParams, MergeResult, ProviderWorktree,
     RemoveWorktreeParams, VcsProvider,
 };
 pub use registry::{VcsDetection, VcsRegistry};

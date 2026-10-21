@@ -230,9 +230,12 @@ impl ProjectManager {
                     request_id: None,
                 }));
             }
-            ProjectCommand::WorktreeList { project_id } => {
+            ProjectCommand::WorktreeList { project_id, sizes } => {
                 let project = self.require_project(&project_id)?;
-                let worktrees = self.manager_for(&project)?.list(&project).await?;
+                let worktrees = self
+                    .manager_for(&project)?
+                    .list_judged(&project, sizes)
+                    .await?;
                 self.reconcile(&project, &worktrees);
                 // A missing checkout has no directory to watch, and notify refuses to watch one —
                 // which used to fail the whole listing (#1138).
@@ -265,11 +268,12 @@ impl ProjectManager {
                 worktree_id,
                 delete_ref,
                 force,
+                only_if_idle,
                 request_id,
             } => {
                 let (project, manager) = self.find_worktree(&worktree_id).await?;
                 let worktree = manager
-                    .remove(&project, &worktree_id, delete_ref, force)
+                    .remove(&project, &worktree_id, delete_ref, force, only_if_idle)
                     .await?;
                 self.stop_watcher(&worktree_id).await;
                 self.project_by_worktree_id
