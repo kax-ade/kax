@@ -7,7 +7,7 @@ from the vendored tarballs themselves rather than maintained by hand, so a versi
 vendored package shows up here as a diff.
 
 **Scope.** One entry per vendored tarball a plugin depends on, third-party source kept in
-`plugins/`, `packages/assistant-ui-base/` and the REUI desktop components, and every Rust crate admitted under a non-permissive licence (the last section).
+`plugins/`, `packages/assistant-ui-base/` and the REUI desktop components, the Claude Agent SDK the Claude host inlines, and every Rust crate admitted under a non-permissive licence (the last section).
 Transitive npm dependencies are **not enumerated here, but some of them do ship**: a
 plugin whose `Ships` line names `plugin-bundles/` is installed with its whole production
 dependency tree into that directory, native per-platform binaries included, and that tree is
@@ -354,6 +354,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## The Claude Agent SDK
+
+- **Package**: `@anthropic-ai/claude-agent-sdk` 0.3.296
+- **Ships**: inlined by esbuild into `claude-host/host.mjs`, a `bundle.resources` entry of the desktop installer
+- **Declared licence**: its own `LICENSE.md`, reproduced below
+
+```
+© Anthropic PBC. All rights reserved. Use is subject to the Legal Agreements outlined here: https://code.claude.com/docs/en/legal-and-compliance.
 ```
 
 ## Rust crates under a non-permissive licence

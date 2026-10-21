@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Cpu, FolderOpen, GitBranch } from "lucide-react";
 import { useSessionState } from "../../react/context.js";
 import { ProviderLabel } from "../ProviderIcon.js";
-import type { Vendor, WorktreeInfo } from "@cadre/protocol";
+import { PROVIDERS, type Vendor, type WorktreeInfo } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
 import {
@@ -333,12 +333,28 @@ export function DraftControls({
                 disabled={!verdict.selectable}
                 // The reason stays readable: the item fades its label, not the explanation of why.
                 className="data-[disabled]:opacity-100 [&[data-disabled]>span:last-child>span:first-child]:opacity-50"
+                // `aside={null}` is what makes `SelectItem` announce the description as the option's
+                // `aria-describedby`; without it a screen reader heard a disabled "claude" and none of
+                // why. Only on a refused row, so a usable one keeps its single-line layout. Raised by
+                // an independent review.
+                {...(verdict.reason === undefined ? {} : { aside: null })}
                 description={
-                  verdict.reason === undefined ? undefined : (
-                    <span className="text-xs text-muted-foreground">
-                      {verdict.reason === "testing"
-                        ? t("spawn.draft.vendorTesting")
-                        : verdict.detail ?? t("spawn.draft.vendorUnusable")}
+                  verdict.reason === undefined ? undefined : verdict.reason === "testing" ? (
+                    <span className="text-xs text-muted-foreground">{t("spawn.draft.vendorTesting")}</span>
+                  ) : (
+                    /*
+                      **Named as unavailable, then why** (#1366). A row that only faded, with the
+                      daemon's sentence under it, read as "this build has no Claude" to people who
+                      met it on an installer missing its Claude host: nothing on the row said the
+                      vendor was *refused here*, and the sentence was easy to take for a hint. The
+                      headline says what it is; the sentence below it is the daemon's own, which
+                      names the fix.
+                    */
+                    <span className="flex flex-col text-xs">
+                      <span className="font-medium text-warn">
+                        {t("spawn.draft.vendorUnavailable", { vendor: PROVIDERS[vendor].label })}
+                      </span>
+                      <span className="text-muted-foreground">{verdict.detail ?? t("spawn.draft.vendorUnusable")}</span>
                     </span>
                   )
                 }
@@ -355,9 +371,13 @@ export function DraftControls({
             nothing to configure from here, and a permanent extra row would make the common case
             noisier to serve the rare one.
           */}
-          {DRAFT_VENDORS.some(
-            (vendor) => vendorSelectable(machine, providers, vendor).reason === "failed",
-          ) ? (
+          {DRAFT_VENDORS.some((vendor) => {
+            // `cannot-launch` too (#1366): its fix is on the Providers page as well — install or
+            // point at the CLI, or read why the machine refuses it — so a refusal without this row
+            // was a dead end.
+            const reason = vendorSelectable(machine, providers, vendor).reason;
+            return reason === "failed" || reason === "cannot-launch";
+          }) ? (
             <SelectItem value={CONFIGURE_PROVIDERS_VALUE}>
               {t("spawn.draft.configureProviders")}
             </SelectItem>

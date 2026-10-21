@@ -33,8 +33,8 @@ pub struct Paths {
     pub plugin_root: Option<String>,
     /// The bundled Claude host's resource directory, handed to the daemon as `CADRE_CLAUDE_HOST`.
     /// `null` in dev (the daemon finds the checkout's `packages/claude-host/src/host.mjs` itself)
-    /// and in any build packed without `CADRE_BUNDLE_CLAUDE_HOST` — see
-    /// [`resolve_claude_host_bundle`] for why that is opt-in rather than the default.
+    /// and in a local build packed with `CADRE_BUNDLE_CLAUDE_HOST=0` — see
+    /// [`resolve_claude_host_bundle`].
     pub claude_host: Option<String>,
     /// The OS login name (`$USER`, or `$USERNAME` on Windows), which the app uses as the person's
     /// display name until they have one. `null` when neither is set.
@@ -231,12 +231,13 @@ pub fn resolve_plugin_bundle(
 /// the plugin registry lists; the host is CADRE's own code and must not be replaceable by an
 /// installed plugin id; and the host wants a non-empty check of its own on a release build.
 ///
-/// The switch is `CADRE_BUNDLE_CLAUDE_HOST` at pack time rather than a default, because shipping the
-/// vendor's SDK inside an installer is a **redistribution decision** —
-/// `@anthropic-ai/claude-agent-sdk` is (c) Anthropic PBC under its Commercial Terms. The bundle
-/// script builds it and `pack-sidecar.mjs` copies it when asked; until the owner decides, the
-/// default is not to ship it, and this returns `None` so the daemon reports a missing host rather
-/// than a host that is silently absent.
+/// **Every installer ships it.** Shipping the vendor's SDK inside an installer was a
+/// redistribution decision — `@anthropic-ai/claude-agent-sdk` is (c) Anthropic PBC under its
+/// Commercial Terms — and the owner approved it (#1366). The opt-in switch that stood in for the
+/// decision is why 0.2.20 to 0.2.22 shipped without the host; it is now an opt-out
+/// (`CADRE_BUNDLE_CLAUDE_HOST=0`) for local builds only. This still returns `None` when the file is
+/// absent, so the daemon reports a missing host rather than being pointed at a directory that does
+/// not hold one.
 ///
 /// `is_dev` returns `None` for [`resolve_plugin_bundle`]'s reason: in a checkout the daemon finds
 /// `packages/claude-host/src/host.mjs` itself and a stale bundle beside the binary would shadow it.

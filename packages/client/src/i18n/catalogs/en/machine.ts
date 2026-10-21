@@ -427,6 +427,12 @@ export const machine = {
     lead: "How {{machine}} signs in to each agent, and which models it can start them with.",
     /** Beside the Experimental chip on Gemini's page (#752): the alpha's agents are Claude and Codex. */
     experimentalVendor: "{{vendor}} support is experimental in this alpha. Claude and Codex are the supported agents; {{vendor}} may not sign in or start reliably.",
+    /**
+     * The machine refused this vendor (#1366): the headline over the daemon's own sentence, which
+     * says why and how to fix it. Shown at the top of the vendor's page.
+     */
+    unavailableTitle: "{{vendor}} unavailable on {{machine}}",
+    unavailableAria: "{{vendor}} unavailable",
 
     loading: "Reading this machine's providers…",
     /** A read that never answered, with the daemon's or the timeout's own sentence. */
