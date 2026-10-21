@@ -10,15 +10,16 @@
  *
  * # No layout jump
  *
- * A tile's height is fixed by its size (`h-60` inline, `h-24` in the strip) before a byte has
- * arrived, and the image is contained inside it at its own aspect ratio, never upscaled. The loading,
- * error and drawn states are all the same box, so an image arriving never moves the transcript under
- * the reader.
+ * A tile's height is fixed by its size (`h-60` inline, `h-44` in an answer's row, `h-24` in the
+ * strip) before a byte has arrived, and the image is contained inside it at its own aspect ratio,
+ * never upscaled. The loading, error and drawn states are all the same box, so an image arriving
+ * never moves the transcript under the reader.
  */
 
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { ChevronLeft, ChevronRight, Download, Image as ImageIcon, ImageOff, Maximize2, Minimize2, PanelRight, X } from "lucide-react";
 import {
+  Fragment,
   forwardRef,
   useCallback,
   useEffect,
@@ -37,11 +38,18 @@ import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import { pinned, useImage, type GalleryImage, type ImageFailure, type ImageState, type LoadedImage } from "./source.js";
 import { openImageInPanel } from "./openImageInPanel.js";
 
-export type TileSize = "inline" | "thumb";
+export type TileSize = "inline" | "thumb" | "row";
 
 export const FRAME: Record<TileSize, string> = {
   inline: "h-60 min-w-40 max-w-full",
   thumb: "h-24 min-w-24 max-w-64",
+  /**
+   * A tile in an answer's image row (#1381). The tiles **share** the line (`flex-1 basis-0`) rather
+   * than taking their pictures' widths, so three screenshots fit across a chat column instead of
+   * wrapping one per line at the inline tile's height; `min-w-44` is where a line gives up and
+   * wraps, and `max-w-96` stops a last tile alone on its line stretching across the column.
+   */
+  row: "h-44 min-w-44 max-w-96 flex-1 basis-0",
 };
 
 /** What a tile shows, for the words of its failures: a missing MP4 is not a missing image. */
@@ -129,7 +137,9 @@ export function ChatImageTile({
             onClick={onOpen}
             aria-label={t("session.images.open", { name: label })}
             title={image.name}
-            className={cn("flex h-full max-w-full items-center justify-center", FOCUS_RING_ALWAYS)}
+            // The whole tile in a row, whose tiles are wider than their pictures: a click beside the
+            // picture is still a click on it.
+            className={cn("flex h-full max-w-full items-center justify-center", size === "row" && "w-full", FOCUS_RING_ALWAYS)}
           >
             <img
               src={state.image.url}
@@ -219,7 +229,7 @@ export function TileStatus({
       <span className={size === "thumb" ? "sr-only" : "line-clamp-3 max-w-64"}>{failureText(state, machine, media)}</span>
       {/* The full path a file was looked for at, not only its name (#1374): "cannot find this
           image" is only actionable when it says where it looked. */}
-      {size === "inline" ? (
+      {size !== "thumb" ? (
         <span
           data-chat-image-path=""
           title={path ?? name}
@@ -257,23 +267,69 @@ export function ImageStrip({
   label: string;
   className?: string;
 }) {
+  return (
+    <MediaRow
+      items={images.map((image) => ({ kind: "image", image }))}
+      size={size}
+      label={label}
+      className={className}
+    />
+  );
+}
+
+/** One thing in a {@link MediaRow}: an image the lightbox walks, or anything else drawn in its place. */
+export type MediaRowItem =
+  | { kind: "image"; image: GalleryImage }
+  /** A video with its own player, or an image this surface will not read (a remote one). */
+  | { kind: "other"; key: string; node: ReactNode };
+
+/**
+ * Tiles side by side, wrapping when the row runs out of width, with one lightbox for the images.
+ *
+ * The lightbox walks the **images only**, in row order: a video keeps its own player and its own
+ * full-screen control, and a remote image that has not been fetched has nothing to show larger.
+ * Both still sit in the row where the author put them.
+ */
+export function MediaRow({
+  items,
+  size = "row",
+  label,
+  className,
+}: {
+  items: readonly MediaRowItem[];
+  size?: TileSize;
+  label: string;
+  className?: string;
+}) {
   const [open, setOpen] = useState<number | undefined>(undefined);
-  // What each tile drew, so the lightbox walks the same versions the strip shows.
+  // What each tile drew, so the lightbox walks the same versions the row shows.
   const drawn = useRef(new Map<string, LoadedImage>());
-  if (images.length === 0) return null;
+  if (items.length === 0) return null;
+  const images = items.flatMap((item) => (item.kind === "image" ? [item.image] : []));
   const shown = images.map((image) => pinned(image, drawn.current.get(image.key)));
+  let gallery = 0;
+  // The same file shown twice in one row is two tiles, so a repeat takes a suffix; the first keeps
+  // the image's own key, so a strip that grows does not remount the tiles it already drew.
+  const seen = new Map<string, number>();
   return (
     <div role="group" aria-label={label} data-image-strip="" className={cn("flex flex-wrap gap-2", className)}>
-      {images.map((image, index) => (
-        <ChatImageTile
-          key={image.key}
-          image={image}
-          size={size}
-          onOpen={() => setOpen(index)}
-          onOpenInPanel={(at) => void openImageInPanel(at)}
-          onLoaded={(loaded) => drawn.current.set(image.key, loaded)}
-        />
-      ))}
+      {items.map((item) => {
+        if (item.kind === "other") return <Fragment key={`other:${item.key}`}>{item.node}</Fragment>;
+        const index = gallery++;
+        const { image } = item;
+        const repeat = seen.get(image.key) ?? 0;
+        seen.set(image.key, repeat + 1);
+        return (
+          <ChatImageTile
+            key={repeat === 0 ? image.key : `${image.key}#${repeat}`}
+            image={image}
+            size={size}
+            onOpen={() => setOpen(index)}
+            onOpenInPanel={(at) => void openImageInPanel(at)}
+            onLoaded={(loaded) => drawn.current.set(image.key, loaded)}
+          />
+        );
+      })}
       <ImageLightbox images={shown} index={open} onIndexChange={setOpen} />
     </div>
   );
