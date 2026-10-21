@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionStore } from "./store.js";
+import { emptyContext } from "./context.js";
 import { createController, HISTORY_PREFETCH_DELAY_MS } from "./controller.js";
 
 /**
@@ -162,5 +163,60 @@ describe("background history reader", () => {
     await expect(first).resolves.toEqual({ fetched: 1, hasMore: false });
     await expect(second).resolves.toEqual({ fetched: 1, hasMore: false });
     controller.dispose?.();
+  });
+
+  it("keeps a read queued again while a failing page was in flight", async () => {
+    const { engine, store, controller, historyCommands, answer } = harness();
+    engine.emit(roster("s-1"));
+    controller.attach("s-1");
+    await tick();
+    // The connection comes back while the first page is still out: the roster queues it again.
+    engine.emit(roster("s-1"));
+    answer(historyCommands()[0], { seqs: [], hasMore: false, error: "connection lost" });
+    await tick();
+    expect(historyCommands()).toHaveLength(2);
+    expect(store.getState().historyReading.has("s-1")).toBe(true);
+    controller.dispose?.();
+  });
+
+  it("gives a session re-queued during its page one turn, not two", async () => {
+    const { engine, controller, historyCommands, answer } = harness();
+    engine.emit(roster("s-1"));
+    engine.emit(roster("s-2"));
+    controller.attach("s-1");
+    controller.attach("s-2");
+    await tick();
+    expect(historyCommands().map((cmd) => cmd.sessionId)).toEqual(["s-1"]);
+    engine.emit(roster("s-1"));
+    answer(historyCommands()[0], { seqs: [900], cursor: "c1", hasMore: true });
+    await tick();
+    answer(historyCommands()[1], { seqs: [900], cursor: "c1", hasMore: true });
+    await tick();
+    expect(historyCommands().map((cmd) => cmd.sessionId)).toEqual(["s-1", "s-2", "s-1"]);
+    controller.dispose?.();
+  });
+
+  it("applies a page to the context it was asked for in", async () => {
+    const { engine, store, controller, historyCommands, answer } = harness();
+    engine.emit(roster("s-1"));
+    const page = controller.loadOlderHistory("s-1");
+    const asked = store.getState().active.contextId;
+    store.setState({ contexts: new Map([...store.getState().contexts, ["other", emptyContext("relay", "other")]]) });
+    store.getState().patchContext("other", (ctx) => { ctx.sessions.set("s-1", { sessionId: "s-1", machineId: "m-1" } as never); });
+    store.setState({ active: { contextId: "other" } } as never);
+    answer(historyCommands()[0], { seqs: [5], hasMore: false });
+    await page;
+    expect(store.getState().contexts.get(asked)?.history.get("s-1")?.events).toHaveLength(1);
+    expect(store.getState().contexts.get("other")?.history.has("s-1")).toBe(false);
+    controller.dispose?.();
+  });
+
+  it("says nothing is being read once the controller is disposed", async () => {
+    const { engine, store, controller } = harness();
+    engine.emit(roster("s-1"));
+    controller.attach("s-1");
+    expect(store.getState().historyReading.has("s-1")).toBe(true);
+    controller.dispose?.();
+    expect(store.getState().historyReading.size).toBe(0);
   });
 });

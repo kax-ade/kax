@@ -17,11 +17,16 @@
  *   so in practice only the largest few per cent of chats stop short of their start. A session that
  *   reaches it is marked `capped`: nothing reads further back, the seam bar stays up, and the
  *   Summary's plan reader says history was not read to the start rather than claiming no plan.
- * - **Across sessions, {@link HISTORY_TOTAL_MAX_BYTES}.** Four full sessions. When a page would take
- *   the total over it, whole sessions are dropped, **least recently viewed first** (`viewedAt`, set
- *   when a panel opens the session), never the one the page belongs to. A dropped session becomes a
- *   tombstone (`evicted`) so the background reader does not fetch it straight back; opening it again
- *   clears the tombstone and the reading starts over.
+ * - **Across sessions, {@link HISTORY_TOTAL_MAX_BYTES}.** Four full sessions. When a page takes the
+ *   total over it, whole sessions are dropped, **least recently viewed first** (`viewedAt`, set when
+ *   a panel opens the session) — but only sessions **no panel has open**, and never the one the page
+ *   belongs to. A dropped session becomes a tombstone (`evicted`) so nothing fetches it straight
+ *   back; opening it again clears the tombstone and the reading starts over.
+ *
+ *   **An open session is never evicted for another open session.** Doing so would empty a panel the
+ *   reader is looking at, and scrolling it back would evict the next one: open chats taking turns
+ *   to lose their history. When only open sessions remain to drop, the session being read is
+ *   `capped` instead, so the total over open chats overshoots by at most the page that found it.
  *
  * # What "bytes" means here
  *
@@ -61,30 +66,31 @@ export function historySliceBytes(slice: SessionHistorySlice | undefined): numbe
 
 /**
  * The sessions to evict so `history` fits {@link HISTORY_TOTAL_MAX_BYTES}, least recently viewed
- * first, never `keep`. Pure, so the order is a table test rather than something read off a store.
+ * first, never `keep` and never a session in `open`. Pure, so the order is a table test rather than
+ * something read off a store.
  *
- * Returns nothing when the map already fits. When even evicting every other session would not make
- * it fit — only possible if `keep` alone is over the total, which the per-session bound prevents —
- * it evicts every other session and stops: the session being read is the one somebody is looking at.
+ * `overBudget` is true when evicting every candidate still leaves the total over the limit — the
+ * sessions left are open ones — and the caller caps `keep` rather than growing it further.
  */
 export function historyEvictions(
   history: ReadonlyMap<string, SessionHistorySlice>,
   keep: string,
   limit: number = HISTORY_TOTAL_MAX_BYTES,
-): string[] {
+  open: ReadonlySet<string> = new Set(),
+): { evict: string[]; overBudget: boolean } {
   let total = 0;
   for (const slice of history.values()) total += historySliceBytes(slice);
-  if (total <= limit) return [];
+  if (total <= limit) return { evict: [], overBudget: false };
   const candidates = [...history]
-    .filter(([sessionId, slice]) => sessionId !== keep && historySliceBytes(slice) > 0)
+    .filter(([sessionId, slice]) => sessionId !== keep && !open.has(sessionId) && historySliceBytes(slice) > 0)
     .sort(([, a], [, b]) => (a.viewedAt ?? 0) - (b.viewedAt ?? 0));
-  const out: string[] = [];
+  const evict: string[] = [];
   for (const [sessionId, slice] of candidates) {
     if (total <= limit) break;
-    out.push(sessionId);
+    evict.push(sessionId);
     total -= historySliceBytes(slice);
   }
-  return out;
+  return { evict, overBudget: total > limit };
 }
 
 /** The tombstone an evicted session's slice becomes. See {@link SessionHistorySlice.evicted}. */

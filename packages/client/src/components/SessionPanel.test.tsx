@@ -2600,3 +2600,52 @@ describe("older history that cannot be loaded (#750)", () => {
     quiet.mockRestore();
   });
 });
+
+describe("history read in the background", () => {
+  function scrollToTop(container: HTMLElement): void {
+    const viewport = container.querySelector<HTMLElement>("[data-transcript-viewport]");
+    if (!viewport) throw new Error("the transcript rendered no viewport");
+    Object.defineProperty(viewport, "scrollHeight", { value: 4000, configurable: true });
+    Object.defineProperty(viewport, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(viewport, "scrollTop", { value: 0, configurable: true, writable: true });
+    fireEvent.wheel(viewport);
+    fireEvent.scroll(viewport);
+  }
+
+  it("does not move the transcript until the reader scrolls up, and then shows what is held without a fetch", async () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    const controller = noop();
+    const load = vi.fn(async () => ({ fetched: 0, hasMore: false }));
+    controller.loadOlderHistory = load;
+    const { container } = render(
+      <AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>,
+    );
+    // A background page lands: older than the live event, by its own (vendor) clock.
+    act(() => {
+      store.getState().applyHistoryPage("s-1", {
+        events: [{ type: "session.event", sessionId: "s-1", seq: 40, ts: "2026-06-09T09:00:00Z", event: { kind: "assistant_text", data: { text: "from long ago" } } }],
+        hasMore: false,
+      });
+    });
+    expect(container.textContent).not.toContain("from long ago");
+    expect(container.textContent).toContain("hello world");
+
+    scrollToTop(container);
+    await waitFor(() => expect(container.textContent).toContain("from long ago"));
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("shows the history already held when the panel opens", () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    store.getState().applyHistoryPage("s-1", {
+      events: [{ type: "session.event", sessionId: "s-1", seq: 40, ts: "2026-06-09T09:00:00Z", event: { kind: "assistant_text", data: { text: "read before it opened" } } }],
+      hasMore: false,
+    });
+    const { container } = render(
+      <AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>,
+    );
+    expect(container.textContent).toContain("read before it opened");
+  });
+});

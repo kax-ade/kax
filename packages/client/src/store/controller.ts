@@ -5921,8 +5921,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       historyPumping = false;
     }
     if (disposed) return;
-    if (!failed && historyWanted(sessionId)) historyQueue.push(sessionId);
-    else dropHistory(sessionId);
+    // A roster or a second attach may have queued it again while the page was in flight (a
+    // reconnect does exactly that), and that entry is a fresh request to read it: keep it.
+    const requeued = historyQueue.includes(sessionId);
+    if (!failed && historyWanted(sessionId)) {
+      if (!requeued) historyQueue.push(sessionId);
+    } else if (!requeued) {
+      store.getState().setHistoryReading(sessionId, false);
+    }
     scheduleHistory();
   }
 
@@ -6069,6 +6075,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       attachCounts.set(sessionId, (attachCounts.get(sessionId) ?? 0) + 1);
       // Opened now: most recently viewed for the history budget, and its history read in the
       // background so the Summary's plan does not depend on the reader scrolling to the top.
+      store.getState().setHistoryOpen(sessionId, true);
       store.getState().touchHistory(sessionId);
       queueHistory(sessionId);
       /*
@@ -6095,6 +6102,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       attachCounts.delete(sessionId);
       pendingResume.delete(sessionId);
       dropHistory(sessionId);
+      store.getState().setHistoryOpen(sessionId, false);
       engine.send({ type: "session.detach", sessionId });
     },
     sendInput,
@@ -6866,6 +6874,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           return Promise.resolve({ fetched: 0, hasMore: true });
         }
         const machineId = state.sessions.get(sessionId)?.machineId;
+        // The context and the cursor this page is asked for in: a reply is applied to *them*, not
+        // to whichever context is active when it lands. See `applyHistoryPage`'s `before`.
+        const contextId = store.getState().active.contextId;
+        const before = held?.cursor;
         if (machineId === undefined) {
           return Promise.reject(new Error(`session.history: no machine is known for ${sessionId}`));
         }
@@ -6900,7 +6912,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
                 events,
                 ...(result.cursor === undefined ? {} : { cursor: result.cursor }),
                 hasMore: result.hasMore,
-              });
+                ...(before === undefined ? {} : { before }),
+              }, contextId);
               resolve({ fetched: events.length, hasMore: result.hasMore });
             },
           });
@@ -7161,6 +7174,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (historyTimer !== undefined) clearTimeout(historyTimer);
       historyTimer = undefined;
       historyQueue.length = 0;
+      // Nothing will read these any more, so nothing may go on saying it is.
+      for (const sessionId of store.getState().historyReading) store.getState().setHistoryReading(sessionId, false);
       ownedFsClient?.dispose();
       ownedSearchClient?.dispose();
     },
