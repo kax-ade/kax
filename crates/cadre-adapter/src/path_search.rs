@@ -348,13 +348,28 @@ pub(crate) fn find_refused_shim(
 }
 
 fn search(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Option<String> {
+    search_all(name, deps, exclude).into_iter().next()
+}
+
+/// Every `PATH` hit for `name`, in the order [`find_executable_on_path`]
+/// would consider them — directory-major, `PATHEXT`-minor — **including** what `via` refuses.
+///
+/// Crate-private for [`find_refused_shim`]'s reason: it ignores the spawn method, so only a
+/// resolver that re-applies `via` to every entry may use it. The Claude resolver does, to expand
+/// npm's shim *at its position* on `PATH` rather than after every other directory.
+pub(crate) fn find_all_on_path(name: &str, deps: &PathSearchDeps) -> Vec<String> {
+    search_all(name, deps, &[])
+}
+
+fn search_all(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Vec<String> {
+    let mut hits = Vec::new();
     let raw = deps
         .env_any(&["PATH", "Path", "path"])
         .unwrap_or("")
         .to_string();
     let names = candidate_names(name, deps, exclude);
     if names.is_empty() {
-        return None;
+        return hits;
     }
     let windows = deps.platform == Platform::Windows;
     let mut seen = HashSet::new();
@@ -375,11 +390,11 @@ fn search(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Option<String>
                 continue;
             }
             if (deps.is_executable)(&full) {
-                return Some(full);
+                hits.push(full);
             }
         }
     }
-    None
+    hits
 }
 
 /// The real-filesystem [`PathSearchDeps::is_executable`].
