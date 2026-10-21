@@ -4719,17 +4719,55 @@ impl SessionManager {
         })
     }
 
-    /// Stop those of `ids` this daemon is still executing for `vendor`, through the same teardown a
-    /// person's Stop takes, so each ends recorded rather than as a crashed agent. A session started
-    /// since `ids` was read is not among them and keeps running. Returns how many were stopped.
+    /// End the agent of those of `ids` this daemon is still executing for `vendor`, and leave each
+    /// conversation **resting** rather than retired. A session started since `ids` was read is not
+    /// among them and keeps running. Returns how many were ended.
+    ///
+    /// # Why not [`Self::stop`] (#1371)
+    ///
+    /// This is what a CLI update calls, and the update's whole point is that the conversation
+    /// carries on under the new build. `stop` retires a session: it drops the summary, the
+    /// conversation row and the binding, so the id the reader's open pane still holds stops meaning
+    /// anything to this daemon. Every message typed into that pane afterwards was refused with
+    /// `unknown session <id>` -- forever, because nothing would ever make the id known again (a
+    /// Codex rollout is rediscovered under its thread id, not under CADRE's). The reader's only way
+    /// out was a new conversation.
+    ///
+    /// Ending only the agent leaves the conversation exactly where a CLI that exited on its own
+    /// leaves it: on the roster, `dead`, its native id recorded. The next message awakens it -- a
+    /// resume at the same id, so one entry and one history -- and that resume starts the CLI the
+    /// update has just installed.
     pub async fn stop_sessions(&self, vendor: Vendor, ids: &[String]) -> usize {
         let current = self.executing_for(vendor);
         let mut stopped = 0;
         for id in current.iter().filter(|id| ids.contains(id)) {
-            self.stop(id).await;
+            self.end_agent(id).await;
             stopped += 1;
         }
         stopped
+    }
+
+    /// Stop a session's agent and wait for its pump to record the end, **keeping** the
+    /// conversation: summary, conversation row and binding all stay, so it reads `dead` and the
+    /// next message awakens it. The teardown a CLI exiting on its own gets, caused deliberately.
+    /// See [`Self::stop_sessions`] for why that, and not [`Self::stop`], is what an update needs.
+    pub(crate) async fn end_agent(&self, session_id: &str) {
+        // A rebind in flight owns this session's agent, exactly as in `stop`.
+        self.settle_rebind(session_id).await;
+        let handle = self.inner.with_state(|state| {
+            let session = state.sessions.get(session_id)?;
+            let handle = (Arc::clone(&session.agent), session.epoch);
+            // The turn in flight is settled by the operation that ended it, as a person's Stop
+            // settles it, so a client sees the work stop before it sees the session end.
+            state.note_operation(session_id, LifecycleOperation::Stop);
+            Some(handle)
+        });
+        let Some((agent, epoch)) = handle else { return };
+        let _ = agent.stop().await;
+        // The pump's `finish_session` marks the summary ended, withdraws the questions the agent
+        // held, records a late native id (Codex) and retires the terminal row. Awaited, so the
+        // caller's next step -- the update command replacing the binary -- finds the process gone.
+        self.inner.await_pump(session_id, epoch).await;
     }
 
     /// Tear down every session. Sets `stopping_all` **before** awaiting anything, so work queued

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { MachineProviderCliPlanMsg, Vendor } from "@cadre/protocol";
-import { useController } from "../../react/context.js";
+import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog.js";
@@ -10,6 +10,7 @@ import { FOCUS_RING_FIELD } from "../ui/focus.js";
 import { ProviderIcon } from "../ProviderIcon.js";
 import { VENDOR_LABELS } from "./sections.js";
 import { CLI_COMMANDS, describeCliProcess } from "./cliProcess.js";
+import { sessionTitle } from "../session-list.js";
 
 /**
  * **Update {{vendor}}**, done by the vendor's own CLI rather than by sending the reader to a web
@@ -47,6 +48,17 @@ export function ProviderCliUpdate({
   const logView = useRef<HTMLPreElement>(null);
   /** Whether the log follows new output: until the reader scrolls up to read something earlier. */
   const following = useRef(true);
+  const sessions = useSessionState((s) => s.sessions);
+  const transcripts = useSessionState((s) => s.transcripts);
+  /**
+   * **Which chats the update interrupts, by name (#1371).** A count told the reader how many, not
+   * which, and the one they were typing into was then found "cancelled" afterwards. An id this
+   * client has no row for is still listed - by id - rather than silently left out of the count.
+   */
+  const stoppedChats = (plan?.sessionIds ?? []).map((id) => {
+    const session = sessions.get(id);
+    return { id, title: session === undefined ? id : sessionTitle(session, transcripts) };
+  });
 
   useEffect(() => {
     const pre = logView.current;
@@ -135,7 +147,19 @@ export function ProviderCliUpdate({
                 {plan.command.join(" ")}
               </code>
               {plan.sessions > 0 ? (
-                <p>{t("machine.providers.cliUpdate.sessions", { count: plan.sessions, vendor: label })}</p>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <p>{t("machine.providers.cliUpdate.sessions", { count: plan.sessions, vendor: label })}</p>
+                  {stoppedChats.length > 0 ? (
+                    <ul
+                      aria-label={t("machine.providers.cliUpdate.chats", { vendor: label })}
+                      className="max-h-32 list-disc overflow-y-auto pl-5 text-muted-foreground"
+                    >
+                      {stoppedChats.map((chat) => (
+                        <li key={chat.id} className="truncate" title={chat.id}>{chat.title}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
               ) : null}
               {plan.processes.length === 0 ? (
                 <p className="text-muted-foreground">{t("machine.providers.cliUpdate.none", { vendor: label })}</p>

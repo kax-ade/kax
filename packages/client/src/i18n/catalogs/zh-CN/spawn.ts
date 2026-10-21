@@ -122,6 +122,7 @@ export const spawn = {
 
   sendFailure: {
     keyRefused: "{{machine}} 尚未向您下发密钥，因此发送给它的内容都无法送达。请让它的所有者授予您访问权限。",
+    unknownSession: "这个对话已经结束，引擎里已经没有它，无法在这里继续。请新建一个对话接着做。",
     message: "您的消息未发送",
     questionAnswer: "您的答案未发送",
     questionSkip: "您的跳过未发送",
