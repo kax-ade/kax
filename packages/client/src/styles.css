@@ -19,9 +19,10 @@
 /* Pop surfaces (the Zero theme). A raised surface opts in with `surface-pop`. Its border is
    `--surface-border-width` (0px unless a theme sets one; Alaya Lab's 1px is how it outlines its
    panels), and the shadow rule is gated on the `data-surface` attribute `theme/apply.ts` writes,
-   which only a `popShadow` sets - so `shadow-sm`/`shadow-md`/`shadow-lg` keep painting everywhere
-   else. The gate is what keeps the other themes pixel-identical: a Tailwind `shadow-*` utility
-   sets `--tw-shadow`, and whichever rule is later in the stylesheet wins regardless of class order.
+   which a `surface` block sets unless it asks to `keepShadows` - so `shadow-sm`/`shadow-md`/
+   `shadow-lg` keep painting everywhere else. The gate keeps the other themes pixel-identical: a
+   Tailwind `shadow-*` utility sets `--tw-shadow`, and whichever rule is later in the stylesheet wins
+   regardless of class order.
    The unlayered theme override takes precedence over Tailwind 4's utility layer only when the
    attribute is present. The colour comes from
    `* { border-color: var(--border) }` below, so border and shadow always agree with the palette. */
@@ -161,7 +162,7 @@
     --secondary: #e5e6e6; --secondary-foreground: #2b3134;
     --muted: #e5e6e6; --muted-foreground: #646b6e;
     --accent: #2b313414; --accent-foreground: #2b3134;
-    --destructive: #c0392b; --destructive-foreground: #06323d;
+    --destructive: #c0392b; --destructive-foreground: #ffffff;
     --border: #d3d9dc; --input: #7f8b8f; --ring: #1a7690;
     /* The hairline between a piece of chrome and the content under it. See the note above the
        `.dark` twin. */
@@ -616,15 +617,17 @@
   position: relative;
 }
 
-/* The same hairline `.surface-pop` draws round the sidebar's card, so an outlining theme (Alaya Lab)
-   outlines both panels alike; a 0px border, and therefore nothing, in every other theme.
+/* The same hairline `.surface-pop` draws round the sidebar's card, so an outlining theme (Alaya Lab,
+   `surface.keepShadows`) outlines both panels alike; a 0px border, and therefore nothing, in a theme
+   with no `surface` block. Not in a pop theme: the Zero theme has always left the editor group
+   unbordered, and its sticker look is the shadow, which this would not draw.
 
    An overlay rather than the group's own border or outline. A border would take a pixel out of the
    box the workbench measured; an outline is painted *under* the positioned title strip and editor
    that cover the group (it showed only where neither reached), and VS Code already uses `outline` on
    this element for its focus and drop states. Above both of VS Code's own edge overlays (z 9, 10),
    and inert to the pointer. */
-.monaco-workbench .part.editor > .content .editor-group-container::after {
+html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor-group-container::after {
   content: "";
   position: absolute;
   inset: 0;

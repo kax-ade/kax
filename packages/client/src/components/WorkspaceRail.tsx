@@ -229,7 +229,7 @@ function RailButton({
 }) {
   return (
     <div className="relative flex w-full justify-center">
-      {active ? <span className="absolute left-0 top-1/2 h-7 w-0.5 -translate-y-1/2 rounded-r bg-primary" aria-hidden /> : null}
+      {active ? <span className="absolute left-0 top-1/2 h-7 w-0.5 -translate-y-1/2 rounded-r bg-primary-ink" aria-hidden /> : null}
       <button
         type="button"
         aria-label={ariaLabel}

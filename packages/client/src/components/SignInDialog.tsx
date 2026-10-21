@@ -310,7 +310,7 @@ export function SignInDialog({
 
         {step.kind === "enrolling" ? (
           <div className="flex items-center gap-3 py-6" role="status">
-            <span className="h-2 w-2 animate-pulse rounded-full bg-primary" aria-hidden />
+            <span className="h-2 w-2 animate-pulse rounded-full bg-primary-ink" aria-hidden />
             <span className="text-sm text-muted-foreground">{t("signin.dialog.enrolling")}</span>
           </div>
         ) : null}

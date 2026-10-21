@@ -1,4 +1,4 @@
-import { parseColor, resolveAccent, resolveFocusRing, resolveRaisedSurface, toHex } from "./contrast.js";
+import { contrastRatio, parseColor, resolveAccent, resolveFocusRing, resolveRaisedSurface, toHex } from "./contrast.js";
 import type { Theme, ThemePalette } from "./schema.js";
 
 export type Mode = "light" | "dark";
@@ -105,7 +105,7 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
     "--accent": accent,
     "--accent-foreground": p.fg,
     "--destructive": p.err,
-    "--destructive-foreground": p.accentFg,
+    "--destructive-foreground": destructiveForeground(p),
     "--border": p.border,
     "--input": p.input ?? p.border,
     "--ring": ring.color,
@@ -115,6 +115,24 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
     "--color-warn": p.warn,
     ...resolveRows(p),
   };
+}
+
+/**
+ * The label on a destructive button: the palette's `accentFg`, as it has always been - unless the
+ * palette names an `accentInk`.
+ *
+ * Naming one says the accent is a pale fill and `accentFg` is the *dark ink for that fill* (Alaya
+ * Lab's `#06323d` on cyan), which says nothing about red: that ink on Alaya Lab's light `err` is
+ * 2.52:1, on Delete Account, Delete Project and Remove Worktree. So such a palette gets whichever of
+ * white and black reads better on its `err`. Palettes without an ink are untouched, including the
+ * dark built-ins' known 3.05 that `PALETTE_PAIRS` documents and leaves alone.
+ */
+function destructiveForeground(p: ThemePalette): string {
+  const err = p.accentInk === undefined ? undefined : parseColor(p.err);
+  if (err === undefined) return p.accentFg;
+  const white = { r: 255, g: 255, b: 255 };
+  const black = { r: 0, g: 0, b: 0 };
+  return contrastRatio(white, err) >= contrastRatio(black, err) ? "#ffffff" : "#000000";
 }
 
 /**
@@ -161,9 +179,9 @@ export function resolveSurface(theme: Pick<Theme, "surface">): Record<string, st
   return {
     "--surface-border-width": width ?? "0px",
     "--shadow-pop": offset ? `${offset} ${offset} 0 0 var(--border)` : "0 0 #0000",
-    // Only the shadow opts in to the pop gate. A border alone outlines the surfaces and leaves their
-    // own `shadow-*` utilities painting; gating on it would swap every soft shadow for "none".
-    "--surface-style": offset ? "pop" : "flat",
+    // Either half opts in to the pop gate, which replaces the soft `shadow-*` utilities - unless the
+    // theme asks to keep them, which turns a border into a plain outline (Alaya Lab's hairlines).
+    "--surface-style": offset || (width && !theme.surface?.keepShadows) ? "pop" : "flat",
   };
 }
 

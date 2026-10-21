@@ -54,9 +54,10 @@ export const ThemeFonts = z.object({
  * Zero theme's sticker look). Both are CSS lengths; the colour is always the palette's `border`.
  * Absent means flat -- `resolve.ts` emits a 0px border and a transparent shadow.
  *
- * The two halves are separable. `popShadow` is what makes a theme "pop" and replaces the soft
- * shadows; a `borderWidth` on its own only outlines the raised surfaces (panels, menus, dialogs,
- * filled buttons) and keeps their shadows, which is how Alaya Lab draws its cards as hairlines.
+ * Either half opts the theme into the pop style, which replaces the soft shadows. `keepShadows`
+ * opts a `borderWidth` back out of that: the raised surfaces (panels, menus, dialogs, filled
+ * buttons) are outlined and keep their own shadows, which is how Alaya Lab draws its cards as
+ * hairlines. It has no effect beside a `popShadow`, which always pops.
  */
 /**
  * A CSS length in `px` or `rem` only, matching `PluginThemeLength` on the wire.
@@ -72,6 +73,8 @@ export const ThemeSurface = z.object({
   borderWidth: SurfaceLength.optional(),
   /** The shadow's offset: `4px` paints `4px 4px 0 0 var(--border)`. */
   popShadow: SurfaceLength.optional(),
+  /** With a `borderWidth` and no `popShadow`: outline the surfaces, keep their soft shadows. */
+  keepShadows: z.boolean().optional(),
 });
 
 /**

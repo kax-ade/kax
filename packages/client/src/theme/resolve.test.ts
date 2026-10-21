@@ -5,6 +5,7 @@ import { describe, it, expect } from "vitest";
 import { resolveSurface, resolveTheme, resolveWeights, type Mode } from "./resolve.js";
 import { BUILTIN_THEMES } from "./builtins/index.js";
 import {
+  BUTTON_HOVER_DARKEN,
   MIN_ACCENT_CONTRAST,
   MIN_RAISED_SURFACE_CONTRAST,
   composite,
@@ -309,12 +310,19 @@ describe("the surface tokens", () => {
     expect(vars["--surface-style"]).toBe("pop");
   });
 
-  it("count only the shadow as popping -- a border alone outlines and keeps the soft shadows", () => {
-    expect(resolveSurface({ surface: { borderWidth: "2px" } })["--surface-style"]).toBe("flat");
-    expect(resolveSurface({ surface: { borderWidth: "2px" } })["--surface-border-width"]).toBe("2px");
+  it("count either half of the surface block as opting in", () => {
+    expect(resolveSurface({ surface: { borderWidth: "2px" } })["--surface-style"]).toBe("pop");
     expect(resolveSurface({ surface: { popShadow: "3px" } })["--surface-style"]).toBe("pop");
     expect(resolveSurface({ surface: {} })["--surface-style"]).toBe("flat");
     expect(resolveSurface({})["--surface-style"]).toBe("flat");
+  });
+
+  it("outline without popping when a border asks to keep the soft shadows, and pop beside an offset regardless", () => {
+    const outline = resolveSurface({ surface: { borderWidth: "1px", keepShadows: true } });
+    expect(outline["--surface-style"]).toBe("flat");
+    expect(outline["--surface-border-width"]).toBe("1px");
+    expect(outline["--shadow-pop"]).toBe("0 0 #0000");
+    expect(resolveSurface({ surface: { borderWidth: "2px", popShadow: "4px", keepShadows: true } })["--surface-style"]).toBe("pop");
   });
 
   it("match the first-paint defaults styles.css hard-codes, which are the default theme's", () => {
@@ -338,6 +346,19 @@ describe("the optional palette roles", () => {
     expect(vars["--border"]).toBe(THEME.light.border);
     expect(vars["--primary-ink"]).toBe("#06c");
     expect(vars["--primary"]).toBe(THEME.light.accent);
+  });
+
+  it("keep accentFg as the destructive label, unless a named ink says accentFg is only for a pale fill", () => {
+    expect(resolveTheme(THEME, "light")["--destructive-foreground"]).toBe(THEME.light.accentFg);
+    // Alaya Lab light: its ink `#06323d` on `#c0392b` was 2.52:1 on Delete Account and its kin.
+    const alaya = BUILTIN_THEMES.find((theme) => theme.id === "alaya-lab")!;
+    const v = resolveTheme(alaya, "light");
+    expect(v["--destructive-foreground"]).toBe("#ffffff");
+    const label = parseColor(v["--destructive-foreground"]!)!;
+    const fill = parseColor(v["--destructive"]!)!;
+    expect(contrastRatio(label, fill)).toBeGreaterThanOrEqual(4.5);
+    // And hovered, where `ui/button.tsx` mixes the fill 12% towards black.
+    expect(contrastRatio(label, composite({ r: 0, g: 0, b: 0 }, 1 - BUTTON_HOVER_DARKEN, fill))).toBeGreaterThanOrEqual(4.5);
   });
 
   it("paint list rows with the foreground washes they always had, until a palette names a wash", () => {
