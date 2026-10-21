@@ -313,6 +313,26 @@ describe("the daemon-backed seam, end to end", () => {
     await expect(fs.readFile(path)).resolves.toBe(content);
   }, DAEMON_TEST_TIMEOUT_MS);
 
+  /**
+   * #1376: a 13.8 MB GIF in a chat drew "could not load this image". The chat tile reads its bytes
+   * through exactly this call, so this is the reporter's file size through the shipping chunk size,
+   * read as bytes rather than text - a GIF is not UTF-8, which `readFile` would refuse.
+   */
+  it("reads a 13.8 MB binary file through readFileBytes, byte for byte", async () => {
+    const root = join(dir, "large-gif");
+    await mkdir(root, { recursive: true });
+    const bytes = new Uint8Array(13_800_000);
+    bytes.set([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]); // "GIF89a"
+    for (let i = 6; i < bytes.length; i += 1) bytes[i] = (i * 2654435761) >>> 24;
+    const path = join(root, "walk-full-sequence.gif");
+    await writeFile(path, bytes);
+    const { fs } = await connect();
+
+    const read = await fs.readFileBytes!(path);
+    expect(read.byteLength).toBe(bytes.byteLength);
+    expect(Buffer.from(read).equals(Buffer.from(bytes))).toBe(true);
+  }, DAEMON_TEST_TIMEOUT_MS);
+
   it("writes a file back through binary frames, including an empty one", async () => {
     const root = join(dir, "writes");
     await mkdir(root, { recursive: true });

@@ -136,6 +136,19 @@ for (const id of SCENARIO_IDS) {
     if (id === "settings-about-notices") await page.getByLabel("third-party notices").waitFor();
     // Chat images read asynchronously; photograph the images, not their loading tiles.
     await expect(page.locator("[data-chat-image=loading]")).toHaveCount(0);
+    await expect(page.locator("[data-chat-video=loading]")).toHaveCount(0);
+    // A video photographs its first frame, not the black box before it has decoded one.
+    await page.locator("[data-chat-video-element]").evaluateAll((videos) =>
+      Promise.all(videos.map((video) => {
+        const element = video as HTMLVideoElement;
+        if (element.readyState >= 2) return undefined;
+        // A decode failure replaces the element with its error tile, which is worth photographing too.
+        return new Promise((done) => {
+          element.addEventListener("loadeddata", done, { once: true });
+          element.addEventListener("error", done, { once: true });
+        });
+      })),
+    );
     await page.screenshot({ path: `screenshots/${id}.png`, fullPage: false });
     if (id === "machine-settings-providers-codex-file") {
       await page.getByRole("button", { name: "Restart Codex app-server daemon", exact: true }).click();
@@ -146,6 +159,15 @@ for (const id of SCENARIO_IDS) {
       await page.locator("[data-turn-summary-section=images] [data-chat-image=ready] button:not([data-chat-image-panel])").nth(1).click();
       await page.locator("[data-lightbox-image]").waitFor();
       await page.screenshot({ path: `screenshots/${id}-lightbox.png`, fullPage: false });
+    }
+    if (id === "chat-media") {
+      // The loop toggle pressed, on a hovered video; then the two failure tiles of #1376.
+      const video = page.locator("[data-chat-video=ready]");
+      await video.hover();
+      await video.getByRole("button", { name: "Loop" }).click();
+      await page.screenshot({ path: `screenshots/${id}-loop.png`, fullPage: false });
+      await page.locator("[data-chat-video=error]").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `screenshots/${id}-failures.png`, fullPage: false });
     }
     if (id === "buddy-chat-images") {
       const tile = page.locator("[data-turn-summary-section=images] [data-chat-image=ready]").nth(1);
