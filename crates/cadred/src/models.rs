@@ -341,6 +341,11 @@ fn bounded_detail(text: String) -> String {
 fn model_family(id: &str) -> Option<Vendor> {
     let id = id.to_ascii_lowercase();
     let last = id.rsplit('/').next().unwrap_or(&id);
+    // Bedrock spells the vendor with a dot rather than a slash (`openai.gpt-oss-120b-1:0`,
+    // `anthropic.claude-…`); the slash form is OpenRouter's (`openai/o3`).
+    if id.starts_with("openai/") || id.starts_with("openai.") {
+        return Some(Vendor::Codex);
+    }
     let starts_word = |word: &str| {
         last.strip_prefix(word).is_some_and(|rest| {
             rest.is_empty()
@@ -353,7 +358,8 @@ fn model_family(id: &str) -> Option<Vendor> {
     }
     let o_series = last.strip_prefix('o').is_some_and(|rest| {
         let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-        digits.len() < rest.len() && (digits.is_empty() || digits.starts_with(['-', '.', '_']))
+        digits.len() < rest.len()
+            && (digits.is_empty() || digits.starts_with(['-', '.', '_', ':', '@']))
     });
     if o_series
         || ["gpt", "chatgpt", "codex"]
@@ -383,6 +389,7 @@ fn model_family(id: &str) -> Option<Vendor> {
 ///    on purpose (DeepSeek and Kimi both publish one). Filtering by family there would leave only
 ///    `default`, which is a worse menu than the one the user configured — while a `gpt-*` id is
 ///    still wrong for Claude, so it still goes.
+/// 3. If both rules together leave nothing, the whole answer is kept — see the body.
 ///
 /// It is a heuristic about spelling, and it fails in a known direction: a usable id the rules drop
 /// can still be added by hand under the machine's custom models, which this never touches.
@@ -392,7 +399,7 @@ fn served_for_vendor(
 ) -> Vec<&crate::discovery::DiscoveredModel> {
     let families: Vec<Option<Vendor>> = models.iter().map(|m| model_family(&m.id)).collect();
     let own = families.contains(&Some(vendor));
-    models
+    let kept: Vec<&crate::discovery::DiscoveredModel> = models
         .iter()
         .zip(families)
         .filter(|(_, family)| match family {
@@ -400,7 +407,16 @@ fn served_for_vendor(
             None => !own,
         })
         .map(|(model, _)| model)
-        .collect()
+        .collect();
+    // 3. **If that would leave nothing, nothing is dropped.** An endpoint that serves only other
+    //    engines' ids to this one is a translating router (claude-code-router pointed at GPT,
+    //    say), not an aggregator — the spelling cannot tell the two apart, and a menu reduced to
+    //    `default` is useless against a gateway that requires an explicit model. The aggregator
+    //    #1373 reported always names this engine's own models too, so rule 1 still covers it.
+    if kept.is_empty() {
+        return models.iter().collect();
+    }
+    kept
 }
 
 /// What an endpoint's answer becomes in the machine's model list.
@@ -446,6 +462,39 @@ fn endpoint_models(vendor: Vendor, found: &crate::discovery::Discovered) -> Vec<
         });
     }
     out
+}
+
+/// The harvest note for an endpoint answer, and how many of its ids were listed.
+///
+/// The vendor filter and the cap each say what they dropped, separately, so a menu shorter than
+/// the gateway's catalogue reads as a decision rather than a lost answer -- and a capped list is
+/// never blamed on the filter. (Today `crate::discovery`'s own cap equals [`MAX_ENDPOINT_MODELS`],
+/// so the second clause is a fence for the day they differ.)
+fn endpoint_note(
+    vendor: Vendor,
+    found: &crate::discovery::Discovered,
+    listed: &[MachineModel],
+) -> (String, usize) {
+    let not_sentinel = |id: &str| id != crate::paths::DEFAULT_MODEL_SENTINEL;
+    // Less the prepended `default`, which the endpoint did not serve.
+    let count = listed.iter().filter(|m| not_sentinel(&m.id)).count();
+    let served = found.models.iter().filter(|m| not_sentinel(&m.id)).count();
+    let kept = served_for_vendor(vendor, &found.models)
+        .into_iter()
+        .filter(|m| not_sentinel(&m.id))
+        .count();
+    let mut note = format!("{count} from {}", found.endpoint);
+    if kept < served {
+        note.push_str(&format!(
+            " ({} of the {served} it serves are not {} models)",
+            served - kept,
+            vendor_wire_name(vendor)
+        ));
+    }
+    if count < kept {
+        note.push_str(&format!(" (capped at {MAX_ENDPOINT_MODELS})"));
+    }
+    (note, count)
 }
 
 /// The catalog key prefix an endpoint's list is filed under: `endpoint:<redacted url>`.
@@ -623,23 +672,7 @@ async fn harvest_endpoint_half(
             }
             Ok(found) => {
                 let listed = endpoint_models(vendor, &found);
-                // Less the prepended `default`, which the endpoint did not serve.
-                let count = listed
-                    .iter()
-                    .filter(|model| model.id != crate::paths::DEFAULT_MODEL_SENTINEL)
-                    .count();
-                let served = found.models.len();
-                // Said when the vendor filter dropped something, so a menu shorter than the
-                // gateway's catalogue reads as a decision rather than a lost answer.
-                let note = if count < served {
-                    format!(
-                        "{count} of {served} from {} (the rest are not {} models)",
-                        found.endpoint,
-                        vendor_wire_name(vendor)
-                    )
-                } else {
-                    format!("{count} from {}", found.endpoint)
-                };
+                let (note, count) = endpoint_note(vendor, &found, &listed);
                 // Keyed by the **redacted** URL, so nothing that could carry a credential enters a map
                 // whose keys are iterated for the advertisement. Replacing every other endpoint's list,
                 // so a switched profile does not leave the old gateway's ids in the menu.
@@ -3650,6 +3683,9 @@ mod tests {
             ("codex-mini-latest", Some(Vendor::Codex)),
             ("o3", Some(Vendor::Codex)),
             ("o4-mini", Some(Vendor::Codex)),
+            ("o3:online", Some(Vendor::Codex)),
+            ("openai.gpt-oss-120b-1:0", Some(Vendor::Codex)),
+            ("anthropic.claude-opus-4-1-v1:0", Some(Vendor::Claude)),
             ("omni-moderation", None),
             ("o", None),
             ("gemini-2.5-pro", Some(Vendor::Gemini)),
@@ -3733,7 +3769,54 @@ mod tests {
             panic!("the endpoint answered");
         };
         assert_eq!(count, 3);
-        assert!(note.starts_with("3 of 4 from "), "{note}");
+        assert!(note.starts_with("3 from "), "{note}");
+        assert!(
+            note.contains("(1 of the 4 it serves are not claude models)"),
+            "{note}"
+        );
+        assert!(!note.contains("capped"), "{note}");
+    }
+
+    /// A list the **cap** shortened says so, and is not blamed on the vendor filter.
+    #[test]
+    fn the_harvest_note_tells_the_cap_from_the_filter() {
+        let ids: Vec<String> = (0..=MAX_ENDPOINT_MODELS)
+            .map(|n| format!("claude-x-{n}"))
+            .collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let found = discovered(&refs);
+        let listed = endpoint_models(Vendor::Claude, &found);
+        let (note, count) = endpoint_note(Vendor::Claude, &found, &listed);
+        assert_eq!(count, MAX_ENDPOINT_MODELS);
+        assert!(!note.contains("are not"), "{note}");
+        assert!(note.contains("capped"), "{note}");
+    }
+
+    /// **An endpoint serving only other engines' ids keeps them all** -- a translating router --
+    /// rather than leaving a menu of `default` alone.
+    #[test]
+    fn an_endpoint_serving_only_other_engines_ids_is_not_emptied() {
+        assert_eq!(
+            listed_ids(Vendor::Claude, &["gpt-5", "gemini-2.5-pro"]),
+            ["gpt-5", "gemini-2.5-pro"]
+        );
+    }
+
+    /// Other OpenAI spellings stay in a Codex list that also names `gpt-5`.
+    #[test]
+    fn decorated_openai_ids_stay_beside_plain_ones() {
+        assert_eq!(
+            listed_ids(
+                Vendor::Codex,
+                &[
+                    "gpt-5",
+                    "openai.gpt-oss-120b-1:0",
+                    "openai/o3:online",
+                    "claude-opus-5"
+                ]
+            ),
+            ["gpt-5", "openai.gpt-oss-120b-1:0", "openai/o3:online"]
+        );
     }
 
     /// A composed detail longer than the wire allows is **truncated, not dropped**.
