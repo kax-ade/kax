@@ -14,12 +14,13 @@
  * What this module *does* insist on is narrower, and it is what makes an agent-authored `src` safe
  * to act on without a click:
  *
- * - **Only image extensions are read** (`imageMimeType`'s allowlist). `![](~/.ssh/id_ed25519)` is
- *   never a read, because the key has no image extension; the caller classifies before it asks.
- * - **A stat comes first**, and anything over {@link MAX_IMAGE_BYTES} — or a directory — is refused
- *   before a byte moves.
+ * - **Only image and video extensions are read** (`chatMediaMimeType`'s allowlist).
+ *   `![](~/.ssh/id_ed25519)` is never a read, because the key has neither; the caller classifies
+ *   before it asks.
+ * - **A stat comes first**, and anything over {@link MAX_CHAT_MEDIA_BYTES} — or a directory — is
+ *   refused before a byte moves. Inline bytes keep the smaller {@link MAX_IMAGE_BYTES}.
  * - **The MIME is the allowlist's, not the file's.** The bytes land in a `blob:` typed by extension,
- *   and an `<img>` never runs script, SVG included.
+ *   and neither an `<img>` nor a `<video>` runs script, SVG included.
  *
  * # `blob:`, not `data:`
  *
@@ -31,7 +32,7 @@
  */
 
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { MAX_IMAGE_BYTES } from "../markdown/images.js";
+import { MAX_CHAT_MEDIA_BYTES, MAX_IMAGE_BYTES } from "../markdown/images.js";
 
 /** What a tile is asked to draw. */
 export type ImageSource =
@@ -64,7 +65,16 @@ export interface GalleryImage {
   readonly machineName?: string;
 }
 
-export type ImageFailure = "denied" | "missing" | "tooLarge" | "unavailable" | "failed";
+export type ImageFailure =
+  | "denied"
+  | "missing"
+  | "tooLarge"
+  | "unavailable"
+  /** The machine did not answer in time — usually an engine that is busy or stuck (#1376). */
+  | "timedOut"
+  /** The bytes arrived but this webview cannot decode them: a video codec it does not have. */
+  | "unplayable"
+  | "failed";
 
 /** A refusal with a reason a tile can say in words. */
 export class ImageLoadError extends Error {
@@ -107,8 +117,8 @@ export const daemonImageReader: ImageReader = {
   async version(machineId, path) {
     const stat = await (await machineFs(machineId)).stat(path);
     if (stat.isDir) throw new ImageLoadError("failed", `${path} is a directory`);
-    if (stat.size > MAX_IMAGE_BYTES) {
-      throw new ImageLoadError("tooLarge", `${path} is ${stat.size} bytes, over ${MAX_IMAGE_BYTES}`);
+    if (stat.size > MAX_CHAT_MEDIA_BYTES) {
+      throw new ImageLoadError("tooLarge", `${path} is ${stat.size} bytes, over ${MAX_CHAT_MEDIA_BYTES}`);
     }
     return `${stat.mtime ?? ""}:${stat.size}`;
   },
@@ -125,7 +135,7 @@ export function useImageReader(): ImageReader {
   return useContext(ReaderContext);
 }
 
-/** Map whatever the seam threw onto the five things a tile can say. */
+/** Map whatever the seam threw onto the things a tile can say. */
 export function failureOf(error: unknown): ImageFailure {
   if (error instanceof ImageLoadError) return error.reason;
   // `.code` is what the daemon client sets (`FsRequestError`); a seam that only writes the errno
@@ -135,6 +145,9 @@ export function failureOf(error: unknown): ImageFailure {
   if (code === "EACCES" || code === "EPERM") return "denied";
   if (code === "ENOENT" || code === "ENOTDIR") return "missing";
   if (code === "EFBIG") return "tooLarge";
+  // The fs client's own deadline (`fs/daemonClient.ts`). Said as such, not as "could not load": a
+  // read that timed out names an engine that is not answering, and retrying later is the remedy.
+  if (code === "ETIMEDOUT") return "timedOut";
   if ((error as { name?: unknown } | undefined)?.name === "DaemonUnavailableError") return "unavailable";
   return "failed";
 }
@@ -194,8 +207,11 @@ async function load(source: ImageSource, reader: ImageReader, version?: string):
     }
     case "file": {
       const bytes = await reader.read(source.machineId, source.path);
-      if (bytes.byteLength > MAX_IMAGE_BYTES) throw new ImageLoadError("tooLarge", `${source.path} is over the ceiling`);
-      return { url: objectUrl(bytes, source.mime), mime: source.mime, bytes, ...(version === undefined ? {} : { version }) };
+      if (bytes.byteLength > MAX_CHAT_MEDIA_BYTES) throw new ImageLoadError("tooLarge", `${source.path} is over the ceiling`);
+      // A video keeps only its blob: the bytes are for the lightbox's download, which a video never
+      // reaches, and holding both would be up to twice the 64 MiB ceiling for as long as it lingers.
+      const kept = source.mime.startsWith("video/") ? {} : { bytes };
+      return { url: objectUrl(bytes, source.mime), mime: source.mime, ...kept, ...(version === undefined ? {} : { version }) };
     }
   }
 }
@@ -344,7 +360,10 @@ export type ImageState =
  * `attempt` is the retry: bumping it re-acquires, and since a failure is never cached that is a
  * fresh read.
  */
-export function useImage(source: ImageSource | undefined, attempt = 0): ImageState & { markBroken(): void } {
+export function useImage(
+  source: ImageSource | undefined,
+  attempt = 0,
+): ImageState & { markBroken(reason?: Extract<ImageFailure, "failed" | "unplayable">): void } {
   const reader = useImageReader();
   const key = source === undefined ? "" : sourceKey(source);
   const [state, setState] = useState<{ key: string; state: ImageState }>({ key, state: { status: "loading" } });
@@ -380,9 +399,14 @@ export function useImage(source: ImageSource | undefined, attempt = 0): ImageSta
 
   // The `<img>`'s own `onError`: bytes that arrived but do not decode. Shown as the error tile, not
   // as the browser's broken-image glyph, and never cached as ready.
-  const markBroken = () => {
+  const markBroken = (reason: Extract<ImageFailure, "failed" | "unplayable"> = "failed") => {
+    // Out of the cache **and** let go: the error tile that replaces the element holds nothing, so
+    // the blob - up to 64 MiB for a video the webview cannot decode - is revoked now rather than
+    // when the tile unmounts. The effect's own cleanup releasing it again is a no-op.
     handle.current?.invalidate();
-    setState({ key, state: { status: "error", reason: "failed", detail: "the image could not be decoded" } });
+    handle.current?.release();
+    handle.current = undefined;
+    setState({ key, state: { status: "error", reason, detail: "the file could not be decoded" } });
   };
   if (source === undefined) return { status: "error", reason: "unavailable", detail: "", markBroken };
   return { ...(state.key === key ? state.state : { status: "loading" as const }), markBroken };

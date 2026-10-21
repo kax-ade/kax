@@ -445,6 +445,15 @@ with either slash (`C:\Users\me\.tools\a.png` or `C:/Users/me/.tools/a.png`), an
 are kept, so a folder like `\.tools` stays `.tools`. Click a path to open it: an image opens in an
 image tab in the right panel, and any other file opens in Cadre's editor.
 
+Animated GIFs play in the chat like any other image. A video the agent puts in its answer the same
+way, as `![playtest](out/playtest.mp4)`, plays in place: MP4, WebM, MOV, M4V and OGV files are
+recognised, the player has the usual play, pause, seek, volume and full-screen controls, and the
+loop button on the video repeats it. Nothing plays until you press play. Ask the agent to "show
+the video in the chat" if it only names the file. A video whose format your system cannot decode
+says so in its place. An image or video larger than 64 MB is not shown in the chat; open it from
+the file explorer instead. If the engine on that machine is busy or stuck, the tile says the engine
+did not answer in time, and **Retry** reads it again once it responds.
+
 ### Branching a chat into a new one
 
 Hover your message or its action area to reveal its sent time, **Copy**, and **Branch in new chat**.

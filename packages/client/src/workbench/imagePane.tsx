@@ -92,7 +92,7 @@ function ImagePaneBody({ image }: { image: GalleryImage }) {
             src={state.image.url}
             alt={label}
             data-image-pane-img=""
-            onError={state.markBroken}
+            onError={() => state.markBroken()}
             onClick={() => setActual((value) => !value)}
             className={actual ? "m-auto block max-w-none cursor-zoom-out" : "max-h-full max-w-full cursor-zoom-in object-contain"}
           />

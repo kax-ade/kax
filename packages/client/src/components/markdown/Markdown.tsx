@@ -29,15 +29,17 @@ import { FileLink, useFileLinkHost } from "../transcript/fileLinks.js";
 import { resolveFilePath } from "../transcript/pathScope.js";
 import { baseName } from "../transcript/turnImages.js";
 import { SingleImage } from "../chatImages/ChatImages.js";
+import { ChatVideo } from "../chatImages/ChatVideo.js";
 import { remarkSourceLines, sourceLineProps, type SourceLineProps } from "./lineMap.js";
 import { tokenizeFence } from "./tokenize.js";
 import {
   chatImagePath,
+  chatMediaMimeType,
   classifyImage,
   fetchRemoteImage,
-  imageMimeType,
   keepsImageSrc,
   toDataUrl,
+  videoMimeType,
   type MarkdownImageLoader,
 } from "./images.js";
 import type { MathPlugins } from "./math.js";
@@ -499,7 +501,7 @@ function Image({
 }
 
 /**
- * An image in a chat turn.
+ * An image — or a video — in a chat turn.
  *
  * A machine path (`![](out/chart.png)`, `![](/tmp/a.png)`, `![](C:\\x.png)`) is drawn as a tile
  * read from the **session's machine** through the daemon, resolved against the session's cwd —
@@ -512,21 +514,21 @@ function ChatMarkdownImage({ alt, src, title }: { alt?: string; src?: unknown; t
   const raw = typeof src === "string" ? src : "";
   const written = chatImagePath(raw);
   const path = written === undefined || host === undefined ? undefined : resolveFilePath({ path: written }, host.scope);
-  const mime = path === undefined ? undefined : imageMimeType(path);
+  const mime = path === undefined ? undefined : chatMediaMimeType(path);
   if (host === undefined || path === undefined || mime === undefined) {
     return <Image alt={alt} src={src} title={title} allowLocal={false} />;
   }
-  return (
-    <SingleImage
-      image={{
-        key: `md:${path}`,
-        name: baseName(path),
-        ...(alt ? { alt } : {}),
-        machineName: host.machineName,
-        source: { kind: "file", machineId: host.machineId, path, mime },
-      }}
-    />
-  );
+  const media = {
+    key: `md:${path}`,
+    name: baseName(path),
+    ...(alt ? { alt } : {}),
+    machineName: host.machineName,
+    source: { kind: "file" as const, machineId: host.machineId, path, mime },
+  };
+  // A video plays in place (#1377); everything else on this path is an image, a GIF included.
+  // Keyed on the path, so a destination that changes under the same position is a new tile with
+  // its own loop and retry state rather than the previous file's.
+  return videoMimeType(path) !== undefined ? <ChatVideo key={path} video={media} /> : <SingleImage image={media} />;
 }
 
 /**

@@ -1710,9 +1710,22 @@ export const session = {
     loading: "Loading image",
     denied: "No permission to read this image on {{machine}}",
     missing: "Image not found on {{machine}}",
-    tooLarge: "Image is too large to show",
+    tooLarge: "Too large to show in the chat",
     unavailable: "This machine is not reachable, so the image cannot be read",
+    /** The read timed out: the engine is usually busy or stuck (#1376). */
+    timedOut: "The engine on {{machine}} did not answer in time. It may be busy or stuck",
+    /** A video the webview cannot decode (#1377). */
+    unplayable: "This video cannot be played here: its format is not supported",
     failed: "Could not load this image",
+    /** Videos in the chat (#1377). */
+    loadingVideo: "Loading video",
+    /** The image failures above, for a video: a missing MP4 must not say "image". */
+    videoDenied: "No permission to read this video on {{machine}}",
+    videoMissing: "Video not found on {{machine}}",
+    videoUnavailable: "This machine is not reachable, so the video cannot be read",
+    videoFailed: "Could not load this video",
+    video: "Video: {{name}}",
+    loop: "Loop",
     retry: "Retry",
     open: "Open {{name}} larger",
     openInPanel: "Open in right panel",

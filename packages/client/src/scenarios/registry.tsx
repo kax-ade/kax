@@ -204,6 +204,12 @@ import {
   CJK_LINK_GIF_PATH,
   CJK_LINK_IMAGE_PATH,
 } from "./seed.js";
+import {
+  CHAT_MEDIA_HUGE_PATH,
+  CHAT_MEDIA_STALLED_PATH,
+  chatMediaFiles,
+  chatMediaTranscript,
+} from "./chatMediaFixture.js";
 import { codexEditsTranscript, editsTranscript, scopedEditsTranscript } from "./editsFixture.js";
 import { DEFAULT_SUMMARY_CARD_PREFS } from "../components/summary/summaryModel.js";
 
@@ -8746,6 +8752,39 @@ function chatImagesScenario(themeMode: "light" | "dark"): ReactElement {
   );
 }
 
+/**
+ * `chat-media`: a GIF and a video played in place (#1377), and the two failures the reporter met
+ * (#1376) as the tiles now word them - one file stat'ed past the chat's ceiling, one whose read
+ * times out the way the fs client reports a stuck engine (`ETIMEDOUT`, carried on `.code`).
+ */
+function chatMediaScenario(): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: "light" });
+  const sessionId = "session-chat-media";
+  seedMachines(store, [MACHINES[0]]);
+  seedSession(store, claudeSession(sessionId, EDITOR_CWD, { machineId: "machine-studio", lastSeq: 4 }), { active: true });
+  seedTranscript(store, sessionId, chatMediaTranscript());
+  installMemoryFileSystem({}, chatMediaFiles());
+  const base = memoryFileSystem({}, chatMediaFiles());
+  const fs = {
+    ...base,
+    async stat(path: string) {
+      if (path === CHAT_MEDIA_HUGE_PATH) return { size: 80_000_000, isDir: false, mtime: 1_760_000_000_000 };
+      if (path === CHAT_MEDIA_STALLED_PATH) {
+        throw Object.assign(new Error(`ETIMEDOUT: fs.stat timed out for '${path}'`), { code: "ETIMEDOUT", path });
+      }
+      return base.stat(path);
+    },
+  };
+  setWorkbenchFileSystems(() => fs);
+  return renderComponent(
+    store,
+    controller,
+    <PlatformProvider value={scenarioPlatform()}>
+      <SessionPanel sessionId={sessionId} />
+    </PlatformProvider>,
+  );
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "plugin-sidebar-isolation",
@@ -11480,6 +11519,18 @@ export const SCENARIOS: Scenario[] = [
       + "generation and a screenshot block - as a strip in the per-turn summary.",
     render() {
       return chatImagesScenario("light");
+    },
+  },
+  {
+    id: "chat-media",
+    title: "Chat video and GIF",
+    description:
+      "Media played in the chat (#1377): an animated GIF and a video an agent referenced in its "
+      + "answer, read from the session's machine and played in place with the webview's own controls "
+      + "plus a loop toggle; a file over the 64 MiB ceiling, and a read that timed out because the "
+      + "engine did not answer (#1376), each worded as such.",
+    render() {
+      return chatMediaScenario();
     },
   },
   {
