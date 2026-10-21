@@ -310,3 +310,99 @@ describe("the per-turn summary", () => {
     expect(container.querySelector("[data-turn-summary]")?.childElementCount).toBe(0);
   });
 });
+
+describe("a video or GIF in a chat turn (#1377)", () => {
+  const VIDEO = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
+
+  it("plays a video path in place: a <video> with controls over a blob: of the machine's bytes", async () => {
+    const reader = readerOf(async () => VIDEO);
+    const { container } = mountMarkdown("The playtest:\n\n![playtest](out/run.mp4)", reader);
+
+    await waitFor(() => expect(container.querySelector("[data-chat-video=ready]")).not.toBeNull());
+    expect(reader.read).toHaveBeenCalledWith("m-remote", "/srv/work/out/run.mp4");
+    const video = container.querySelector("video")!;
+    expect(video.getAttribute("src")).toBe("blob:test/1");
+    expect(video.hasAttribute("controls")).toBe(true);
+    expect(video.hasAttribute("autoplay")).toBe(false);
+    expect(video.getAttribute("aria-label")).toBe("Video: playtest");
+    // Typed by the allowlist, never by the file: the blob the element plays is `video/mp4`.
+    const blob = vi.mocked(URL.createObjectURL).mock.calls[0]![0] as Blob;
+    expect(blob.type).toBe("video/mp4");
+    // Not an image tile, and not the inert placeholder a non-image `src` used to be.
+    expect(container.querySelector("[data-chat-image]")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("loops only when asked, and says so on the toggle", async () => {
+    const { container } = mountMarkdown("![run](C:\\\\work\\\\run.webm)", readerOf(async () => VIDEO), host({
+      scope: { cwd: "C:\\work", roots: [{ kind: "project", path: "C:\\work" }], pathStyle: "windows" },
+    }));
+    await waitFor(() => expect(container.querySelector("video")).not.toBeNull());
+    const video = container.querySelector("video")!;
+    const toggle = screen.getByRole("button", { name: "Loop" });
+    expect(video.loop).toBe(false);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    expect(video.loop).toBe(true);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(toggle);
+    expect(video.loop).toBe(false);
+  });
+
+  it("draws a codec the webview cannot decode as an unplayable tile, not a black box", async () => {
+    const { container } = mountMarkdown("![clip](out/clip.mov)", readerOf(async () => VIDEO));
+    await waitFor(() => expect(container.querySelector("video")).not.toBeNull());
+    fireEvent.error(container.querySelector("video")!);
+    await waitFor(() => expect(container.querySelector("[data-chat-video=error]")).not.toBeNull());
+    expect(screen.getByRole("alert").textContent).toContain("This video cannot be played here");
+    // A second read would decode no better.
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("says 'video', not 'image', when a video cannot be read", async () => {
+    const reader = readerOf(async () => {
+      throw Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" });
+    });
+    const { container } = mountMarkdown("![run](out/gone.mp4)", reader);
+    await waitFor(() => expect(container.querySelector("[data-chat-video=error]")).not.toBeNull());
+    expect(screen.getByRole("alert").textContent).toContain("Video not found on build-box");
+  });
+
+  it("lets go of a video's blob as soon as it fails to decode", async () => {
+    const { container } = mountMarkdown("![clip](out/clip.webm)", readerOf(async () => VIDEO));
+    await waitFor(() => expect(container.querySelector("video")).not.toBeNull());
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    fireEvent.error(container.querySelector("video")!);
+    await waitFor(() => expect(container.querySelector("[data-chat-video=error]")).not.toBeNull());
+    // Still mounted, as an error tile - and the blob is already gone.
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:test/1");
+  });
+
+  it("draws a GIF as an image tile, which animates by itself", async () => {
+    const GIF = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+    const { container } = mountMarkdown("![walk](out/walk.gif)", readerOf(async () => GIF));
+    await waitFor(() => expect(container.querySelector("[data-chat-image-img]")).not.toBeNull());
+    expect((vi.mocked(URL.createObjectURL).mock.calls[0]![0] as Blob).type).toBe("image/gif");
+    expect(container.querySelector("video")).toBeNull();
+  });
+});
+
+describe("a read the engine did not answer (#1376)", () => {
+  it("names the stuck engine instead of 'could not load', and offers a retry that reads again", async () => {
+    let calls = 0;
+    const reader = readerOf(async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw Object.assign(new Error("ETIMEDOUT: fs.readFile.result timed out for '/srv/work/out/walk.gif'"), { code: "ETIMEDOUT" });
+      }
+      return new Uint8Array([0x47, 0x49, 0x46]);
+    });
+    const { container } = mountMarkdown("![walk](out/walk.gif)", reader);
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The engine on build-box did not answer in time"));
+    expect(screen.getByRole("alert").textContent).not.toContain("Could not load");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(container.querySelector("[data-chat-image-img]")).not.toBeNull());
+    expect(reader.read).toHaveBeenCalledTimes(2);
+  });
+});

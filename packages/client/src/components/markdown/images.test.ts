@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chatImagePath, classifyImage, fetchRemoteImage, imageMimeType, keepsImageSrc, toDataUrl, MAX_IMAGE_BYTES } from "./images.js";
+import {
+  chatImagePath,
+  chatMediaMimeType,
+  classifyImage,
+  fetchRemoteImage,
+  imageMimeType,
+  keepsImageSrc,
+  toDataUrl,
+  videoMimeType,
+  MAX_IMAGE_BYTES,
+} from "./images.js";
 
 /**
  * The classifier is where an image's fate is decided, so most of this file is about the third
@@ -126,6 +136,19 @@ describe("mime types", () => {
     expect(imageMimeType("a.svg")).toBe("image/svg+xml");
     expect(imageMimeType("a.exe")).toBeUndefined();
     expect(imageMimeType("a")).toBeUndefined();
+  });
+
+  it("maps the video extensions a chat plays (#1377), apart from the image ones", () => {
+    expect(videoMimeType("run.mp4")).toBe("video/mp4");
+    expect(videoMimeType("run.M4V")).toBe("video/mp4");
+    expect(videoMimeType("run.webm")).toBe("video/webm");
+    expect(videoMimeType("run.mov")).toBe("video/quicktime");
+    expect(videoMimeType("run.ogv")).toBe("video/ogg");
+    expect(videoMimeType("run.gif")).toBeUndefined(); // an image, animated as one
+    expect(imageMimeType("run.mp4")).toBeUndefined();
+    expect(chatMediaMimeType("walk.gif")).toBe("image/gif");
+    expect(chatMediaMimeType("run.webm")).toBe("video/webm");
+    expect(chatMediaMimeType("run.mkv")).toBeUndefined();
   });
 });
 
@@ -295,6 +318,10 @@ describe("chat image paths", () => {
     ["C:/work/shot.jpg", "C:/work/shot.jpg"],
     ["file:///tmp/a.png", "/tmp/a.png"],
     ["file:///C:/work/a.png", "C:/work/a.png"],
+    // Videos are media paths too (#1377), Windows spellings included.
+    ["out/playtest.mp4", "out/playtest.mp4"],
+    ["C:\\work\\capture.webm", "C:\\work\\capture.webm"],
+    ["/tmp/walk.gif", "/tmp/walk.gif"],
   ])("reads %s as the path %s", (src, path) => {
     expect(chatImagePath(src)).toBe(path);
     expect(keepsImageSrc(src)).toBe(true);
@@ -302,6 +329,7 @@ describe("chat image paths", () => {
 
   it.each([
     ["a file with no image extension", "/home/me/.ssh/id_ed25519"],
+    ["a file with an extension that is neither image nor video", "/tmp/build.zip"],
     ["a home-relative path", "~/Pictures/a.png"],
     ["a network-path reference", "//other-machine/c:/a.png"],
     ["a file URL naming another host", "file://other-host/tmp/a.png"],

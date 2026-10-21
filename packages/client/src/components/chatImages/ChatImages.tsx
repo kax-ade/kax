@@ -34,33 +34,50 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { Button } from "../ui/button.js";
 import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
-import { pinned, useImage, type GalleryImage, type ImageState, type LoadedImage } from "./source.js";
+import { pinned, useImage, type GalleryImage, type ImageFailure, type ImageState, type LoadedImage } from "./source.js";
 import { openImageInPanel } from "./openImageInPanel.js";
 
-type TileSize = "inline" | "thumb";
+export type TileSize = "inline" | "thumb";
 
-const FRAME: Record<TileSize, string> = {
+export const FRAME: Record<TileSize, string> = {
   inline: "h-60 min-w-40 max-w-full",
   thumb: "h-24 min-w-24 max-w-64",
 };
 
-/** The words for a failure, with the machine named where it matters. */
-function useFailureText(): (state: Extract<ImageState, { status: "error" }>, machine: string) => string {
+/** What a tile shows, for the words of its failures: a missing MP4 is not a missing image. */
+export type TileMedia = "image" | "video";
+
+/** The words for a failure, with the machine named where it matters. Shared with `ChatVideo`. */
+export function useFailureText(): (
+  state: Extract<ImageState, { status: "error" }>,
+  machine: string,
+  media?: TileMedia,
+) => string {
   const t = useT();
-  return (state, machine) => {
+  return (state, machine, media = "image") => {
+    const video = media === "video";
     switch (state.reason) {
       case "denied":
-        return t("session.images.denied", { machine });
+        return video ? t("session.images.videoDenied", { machine }) : t("session.images.denied", { machine });
       case "missing":
-        return t("session.images.missing", { machine });
+        return video ? t("session.images.videoMissing", { machine }) : t("session.images.missing", { machine });
       case "tooLarge":
         return t("session.images.tooLarge");
       case "unavailable":
-        return t("session.images.unavailable");
+        return video ? t("session.images.videoUnavailable") : t("session.images.unavailable");
+      case "timedOut":
+        return t("session.images.timedOut", { machine });
+      case "unplayable":
+        return t("session.images.unplayable");
       case "failed":
-        return t("session.images.failed");
+        return video ? t("session.images.videoFailed") : t("session.images.failed");
     }
   };
+}
+
+/** The failures a second read may cure: the machine was away or slow, or the read went wrong. */
+export function retryable(reason: ImageFailure): boolean {
+  return reason === "unavailable" || reason === "timedOut" || reason === "failed";
 }
 
 /**
@@ -85,7 +102,6 @@ export function ChatImageTile({
   onLoaded?: (loaded: LoadedImage) => void;
 }) {
   const t = useT();
-  const failureText = useFailureText();
   const [attempt, setAttempt] = useState(0);
   const state = useImage(image.source, attempt);
   const ready = state.status === "ready" ? state.image : undefined;
@@ -120,7 +136,7 @@ export function ChatImageTile({
               alt={label}
               draggable={false}
               data-chat-image-img=""
-              onError={state.markBroken}
+              onError={() => state.markBroken()}
               className="block max-h-full max-w-full object-contain"
             />
           </button>
@@ -142,41 +158,85 @@ export function ChatImageTile({
             </Button>
           ) : null}
         </>
-      ) : state.status === "loading" ? (
-        <span role="status" className="flex flex-col items-center gap-1 px-2 text-xs text-muted-foreground">
-          <ImageIcon aria-hidden className="h-4 w-4 animate-pulse motion-reduce:animate-none" />
-          <span className="sr-only">{t("session.images.loading")}</span>
-        </span>
       ) : (
-        <span
-          role="alert"
-          title={image.name + (state.detail ? ` - ${state.detail}` : "")}
-          className="flex max-w-full flex-col items-center gap-1 px-2 text-center text-xs text-destructive"
-        >
-          <ImageOff aria-hidden className="h-4 w-4 shrink-0" />
-          <span className={size === "thumb" ? "sr-only" : "line-clamp-3"}>{failureText(state, machine)}</span>
-          {/* The full path a file was looked for at, not only its name (#1374): "cannot find this
-              image" is only actionable when it says where it looked. */}
-          {size === "inline" ? (
-            <span
-              data-chat-image-path=""
-              title={image.source.kind === "file" ? image.source.path : image.name}
-              className="line-clamp-2 max-w-full break-all font-mono text-2xs text-muted-foreground"
-            >
-              {image.source.kind === "file" ? image.source.path : image.name}
-            </span>
-          ) : null}
-          {state.reason === "unavailable" || state.reason === "failed" ? (
-            <button
-              type="button"
-              onClick={() => setAttempt((n) => n + 1)}
-              className={cn("rounded-sm text-xs text-foreground underline underline-offset-2", FOCUS_RING)}
-            >
-              {t("session.images.retry")}
-            </button>
-          ) : null}
-        </span>
+        <TileStatus
+          state={state}
+          name={image.name}
+          path={image.source.kind === "file" ? image.source.path : undefined}
+          machine={machine}
+          size={size}
+          loading={t("session.images.loading")}
+          onRetry={() => setAttempt((n) => n + 1)}
+        />
       )}
+    </span>
+  );
+}
+
+/**
+ * A tile that is not drawing yet: loading, or the reason it cannot. Shared by the image and the
+ * video tile (`ChatVideo.tsx`), so both say the same things the same way in the same box.
+ */
+export function TileStatus({
+  state,
+  name,
+  path,
+  machine,
+  size,
+  loading,
+  media = "image",
+  onRetry,
+}: {
+  state: Exclude<ImageState, { status: "ready" }>;
+  name: string;
+  /** The full path a file source was looked for at, shown in place of the name (#1374). */
+  path?: string;
+  machine: string;
+  size: TileSize;
+  /** The words a screen reader hears while it loads: "Loading image", "Loading video". */
+  loading: string;
+  media?: TileMedia;
+  onRetry: () => void;
+}) {
+  const t = useT();
+  const failureText = useFailureText();
+  if (state.status === "loading") {
+    return (
+      <span role="status" className="flex flex-col items-center gap-1 px-2 text-xs text-muted-foreground">
+        <ImageIcon aria-hidden className="h-4 w-4 animate-pulse motion-reduce:animate-none" />
+        <span className="sr-only">{loading}</span>
+      </span>
+    );
+  }
+  return (
+    <span
+      role="alert"
+      title={name + (state.detail ? ` - ${state.detail}` : "")}
+      className="flex max-w-full flex-col items-center gap-1 px-2 text-center text-xs text-destructive"
+    >
+      <ImageOff aria-hidden className="h-4 w-4 shrink-0" />
+      {/* Capped, so a long reason wraps inside a tile-sized box instead of widening the tile. */}
+      <span className={size === "thumb" ? "sr-only" : "line-clamp-3 max-w-64"}>{failureText(state, machine, media)}</span>
+      {/* The full path a file was looked for at, not only its name (#1374): "cannot find this
+          image" is only actionable when it says where it looked. */}
+      {size === "inline" ? (
+        <span
+          data-chat-image-path=""
+          title={path ?? name}
+          className="line-clamp-2 max-w-full break-all font-mono text-2xs text-muted-foreground"
+        >
+          {path ?? name}
+        </span>
+      ) : null}
+      {retryable(state.reason) ? (
+        <button
+          type="button"
+          onClick={onRetry}
+          className={cn("rounded-sm text-xs text-foreground underline underline-offset-2", FOCUS_RING)}
+        >
+          {t("session.images.retry")}
+        </button>
+      ) : null}
     </span>
   );
 }
@@ -374,7 +434,7 @@ export function ImageLightbox({
                 alt={label}
                 data-lightbox-image=""
                 data-lightbox-zoom={actual ? "actual" : "fit"}
-                onError={state.markBroken}
+                onError={() => state.markBroken()}
                 onClick={() => setActual((value) => !value)}
                 className={cn(
                   actual ? "m-auto block max-w-none cursor-zoom-out" : "max-h-full max-w-full cursor-zoom-in object-contain",
