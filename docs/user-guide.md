@@ -123,6 +123,35 @@ A relay is either the official one or one somebody hosts themselves
 workspaces and the org model, and `cadre-relay` for machine and session registration, presence,
 and forwarding encrypted frames.
 
+### The environment check
+
+This machine's page (the home page CADRE opens on) runs an **environment check** every time it
+opens, so a setup problem shows up before a chat fails on it. It lists what it found, problems
+first, each with the engine's or the agent's own words beneath it and at most one button. An agent
+you simply have not installed is not reported while another one is installed.
+
+| What it finds | The button |
+|---|---|
+| No usable Node.js, or a Node.js path you chose that no longer runs | **Open Node.js settings** |
+| A Claude/Codex/Gemini path you chose (or a `CADRE_*_PATH` variable) that points at nothing, or a program that will not run | **Open Agents settings** |
+| An agent that starts through npm's `.cmd` shim rather than a native executable (Windows) | **Open Agents settings** |
+| A program whose name and `--version` do not look like the agent | **Open Agents settings** |
+| An agent's own settings file (`~/.claude.json`, `~/.codex/config.toml`) that does not parse | **Open Agents settings** |
+| An installed agent whose sign-in CADRE cannot see (a note: an API key in your shell, or Codex on its default provider, is invisible to it) | **Copy** its sign-in command |
+| A test message that failed, naming the endpoint when it came from a settings file (for example an `ANTHROPIC_BASE_URL` nothing answers on) | **Test again** |
+| No agent installed at all | **Install instructions** for Claude Code and Codex |
+| An agent older than the version CADRE was tested with | **Open Agents settings** (a note, not a problem) |
+
+**Check again** reads the machine again. **Test again** sends that agent one real test message —
+the same test as the Agents settings page, which costs a small turn and records its verdict in
+CADRE's own state folder. Neither installs, removes or edits any software or configuration of
+yours: fixing a problem is always done on the settings page the button opens, or in a terminal.
+While the engine is still running an agent's `--version` the page says it is checking, and reads
+again until it knows.
+
+It does not yet look inside Codex's model catalogue, MCP server definitions, other configuration
+keys, or proxy variables in the environment; those problems still surface when a chat fails.
+
 ### Appearance
 
 **Alaya Lab** is the default for new settings; existing saved theme and font choices are retained.
