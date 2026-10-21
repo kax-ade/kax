@@ -26,7 +26,9 @@
  *   **An open session is never evicted for another open session.** Doing so would empty a panel the
  *   reader is looking at, and scrolling it back would evict the next one: open chats taking turns
  *   to lose their history. When only open sessions remain to drop, the session being read is
- *   `capped` instead, so the total over open chats overshoots by at most the page that found it.
+ *   `capped` instead. Each open session can therefore add **one page** (the daemon's 1 MiB default
+ *   window) after the total is reached before it is capped, so the overshoot is at most one page
+ *   per open chat — a handful of MiB for the panels a person actually has on screen.
  *
  * # What "bytes" means here
  *

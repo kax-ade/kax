@@ -3060,16 +3060,27 @@ export function createSessionStore(options: {
    */
   function enforceHistoryBudget(target: ContextId, sessionId: string): void {
     const state = get();
-    const keyOf = (contextId: ContextId, id: string) => `${contextId}\u0001${id}`;
+    /*
+      Keyed by an opaque index into `pairs` rather than by an encoded "context + session" string: a
+      session id is any non-empty string, so no delimiter is safe to split on.
+    */
+    const pairs: (readonly [ContextId, string])[] = [];
     const all = new Map<string, SessionHistorySlice>();
+    let keep = "";
+    const open = new Set<string>();
     for (const [contextId, ctx] of state.contexts) {
-      for (const [id, slice] of ctx.history) all.set(keyOf(contextId, id), slice);
+      for (const [id, slice] of ctx.history) {
+        const key = String(pairs.length);
+        pairs.push([contextId, id]);
+        all.set(key, slice);
+        if (contextId === target && id === sessionId) keep = key;
+        if (contextId === state.active.contextId && state.historyOpen.has(id)) open.add(key);
+      }
     }
-    const open = new Set([...state.historyOpen].map((id) => keyOf(state.active.contextId, id)));
-    const { evict, overBudget } = historyEvictions(all, keyOf(target, sessionId), HISTORY_TOTAL_MAX_BYTES, open);
+    const { evict, overBudget } = historyEvictions(all, keep, HISTORY_TOTAL_MAX_BYTES, open);
     const byContext = new Map<ContextId, string[]>();
     for (const key of evict) {
-      const [contextId, id] = key.split("\u0001") as [ContextId, string];
+      const [contextId, id] = pairs[Number(key)]!;
       byContext.set(contextId, [...(byContext.get(contextId) ?? []), id]);
     }
     for (const [contextId, ids] of byContext) {

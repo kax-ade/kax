@@ -284,9 +284,8 @@ reading in full rather than skimming:
   memory, so it is capped: **24 MiB of events per chat**, and **96 MiB across all chats in every
   workspace**. Past the total, a chat you have closed gives its older history back, least recently
   viewed first (opening it again reads it again); a chat that is still open never does, so with
-  several very long chats open at once the one being read stops short instead. Scrolling up shows
-  what has been read a step at a time, so a page read in the background never moves the
-  conversation under you. A chat larger than the per-chat budget — on one developer's machine, about 1% of
+  several very long chats open at once the one being read stops short instead. A page read in
+  the background while you are scrolled up lands above what you are reading without moving it. A chat larger than the per-chat budget — on one developer's machine, about 1% of
   transcripts — keeps its "earlier messages not loaded" marker at the top and cannot be scrolled
   back past it, and its Goals list says an older plan may exist instead of claiming there is none.
   A chat on an engine that cannot page history at all is not read in the background either.
