@@ -73,8 +73,32 @@ export interface FileRef {
   readonly column?: number;
 }
 
-/** Characters a path is never cut on, so a candidate is a run of everything else. */
-const CANDIDATE = /[^\s"'`<>|*?]+/gu;
+/**
+ * Characters a path is cut on, so a candidate is a run of everything else.
+ *
+ * Besides whitespace and the characters no filename can hold, that is **CJK punctuation** - the CJK
+ * Symbols and Punctuation block, the full-width forms, and the curly quotes, dashes and ellipsis
+ * Chinese typesetting takes from General Punctuation. A Chinese sentence puts no space round a path
+ * (`见 games/a.gif。` is written `见games/a.gif。`), so without these the full stop was part of the
+ * candidate and its last segment, `a.gif。`, named no known file (#1378). The cost: a filename that
+ * really contains a full-width bracket is cut there.
+ */
+const CANDIDATE = /[^\s"'`<>|*?\u2014-\u201f\u2026\u3000-\u303f\uff00-\uffef]+/gu;
+
+/**
+ * A run of CJK ideographs, kana or hangul at either end of a candidate - the words of the sentence
+ * the path sits in, not part of it (`见games/a.gif里` is `games/a.gif`).
+ *
+ * Only removed where the run **touches the path without a separator**: a leading run directly before
+ * a letter, digit, `~` or `_`, and a trailing run directly after anything but `/` or `\`. So a Chinese
+ * *directory* (`游戏/截图.png`) and a Chinese *filename* (`截图.png`) stay whole. What it costs is
+ * a relative path whose first directory begins in Chinese and continues in ASCII (`文档v2/a.md`),
+ * which is read as `v2/a.md`. Usually that names nothing and stays prose; but if `v2/a.md` also
+ * exists, the link opens *that* file, and asking the machine cannot tell the two apart.
+ */
+const CJK_RUN = "[\\u2e80-\\u2fdf\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff]+";
+const CJK_LEADING = new RegExp(`^${CJK_RUN}(?=[A-Za-z0-9~_])`, "u");
+const CJK_TRAILING = new RegExp(`(?<=[^/\\\\])${CJK_RUN}$`, "u");
 
 /** Punctuation an English sentence puts after a path and does not mean as part of it. */
 const TRAILING = /[.,;:!?)\]}]+$/u;
@@ -262,8 +286,7 @@ export function filePathSpans(text: string): PathSpan[] {
   CANDIDATE.lastIndex = 0;
   for (let match = CANDIDATE.exec(text); match !== null; match = CANDIDATE.exec(text)) {
     const raw = match[0];
-    const lead = LEADING.exec(raw)?.[0].length ?? 0;
-    const tail = TRAILING.exec(raw.slice(lead))?.[0].length ?? 0;
+    const { lead, tail } = surround(raw);
     const core = raw.slice(lead, raw.length - tail);
     if (core.length === 0) continue;
     const ref = parseFileRef(core);
@@ -272,6 +295,26 @@ export function filePathSpans(text: string): PathSpan[] {
     spans.push({ start, end: start + core.length, ref });
   }
   return spans;
+}
+
+/**
+ * How much of a candidate is the sentence around the path: brackets and punctuation (`LEADING`,
+ * `TRAILING`) and the CJK words either side (`CJK_LEADING`, `CJK_TRAILING`), peeled alternately so
+ * `(见a.gif里).` comes down to `a.gif` whichever order the two kinds nest in.
+ */
+function surround(raw: string): { lead: number; tail: number } {
+  let start = 0;
+  let end = raw.length;
+  for (let changed = true; changed && start < end; ) {
+    const before = [start, end];
+    const head = raw.slice(start, end);
+    start += LEADING.exec(head)?.[0].length ?? 0;
+    start += CJK_LEADING.exec(raw.slice(start, end))?.[0].length ?? 0;
+    end -= TRAILING.exec(raw.slice(start, end))?.[0].length ?? 0;
+    end -= CJK_TRAILING.exec(raw.slice(start, end))?.[0].length ?? 0;
+    changed = before[0] !== start || before[1] !== end;
+  }
+  return { lead: start, tail: raw.length - Math.max(start, end) };
 }
 
 /** Split a run of text into plain and path segments — {@link filePathSpans}, cut up. */

@@ -1064,6 +1064,44 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
 }
 
 /**
+ * The three ways a Chinese reply on a Windows machine used to draw its links wrong (#1374, #1375,
+ * #1378), in the words the reporter's own sessions used.
+ *
+ * - a **bold address followed by Chinese**, which used to link `http://127.0.0.1:56885/**，方向键走，F3`;
+ * - an **image by Windows path** with a `\.tools` directory, which markdown read as `.tools` and so
+ *   looked for at a path that does not exist;
+ * - **file paths in Chinese prose**, with no space either side, which never became links at all;
+ * - and one image that really is **missing**, so the tile says where it looked.
+ *
+ * Every path is under {@link EDITOR_CWD}, which is the session's cwd in both scenarios that use this.
+ */
+// Spelled out rather than built from `EDITOR_CWD`, which is declared further down this module.
+export const CJK_LINK_IMAGE_PATH = "C:/work/cadre/.tools/archive/viewer-now3.png";
+export const CJK_LINK_GIF_PATH = "C:/work/cadre/games/rust-town/art/walk_loop.gif";
+export const CJK_LINK_DOC_PATH = "C:/work/cadre/games/rust-town/README.md";
+
+export function cjkLinkTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    {
+      kind: "user_message",
+      data: { userId: "gui-scenario", name: "You", text: "锈镇的试玩版好了吗？" },
+    },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "试玩版已经启动，打开 **http://127.0.0.1:56885/**，方向键走，F3 打开调速滑条。\n\n"
+          + "![抽帧工具实测](C:\\work\\cadre\\.tools\\archive\\viewer-now3.png)\n\n"
+          + "走路循环在games\\rust-town\\art\\walk_loop.gif里，说明见games/rust-town/README.md。\n\n"
+          + "旧的截图已经删掉了：\n\n"
+          + "![旧截图](C:\\work\\cadre\\.tools\\archive\\old-shot.png)",
+      },
+    },
+  ];
+}
+
+/**
  * A mention of somebody this client cannot resolve, beside one it can.
  *
  * The two non-`linked` states, which are the ones a reader has to be able to tell apart: `departed`
