@@ -23,7 +23,7 @@ signs in for you and never stores your vendor credentials. Install at least one:
 
 | Agent | Install | CADRE looks for |
 | --- | --- | --- |
-| **Claude Code** | <https://docs.claude.com/en/docs/claude-code/setup> | `claude` on your `PATH`, the native `~/.local/bin` install, or an absolute path in `CADRE_CLAUDE_PATH` |
+| **Claude Code** | <https://docs.claude.com/en/docs/claude-code/setup> | `claude` on your `PATH`, the native `~/.local/bin` install, or an absolute path in `CADRE_CLAUDE_PATH`. On Windows an `npm i -g @anthropic-ai/claude-code` install works as-is: the app starts the `claude.exe` that npm's `claude.cmd` runs, because it cannot start the `.cmd` itself |
 | **Codex CLI** | <https://developers.openai.com/codex/cli/> | `codex` on your `PATH` (or an absolute path in `CADRE_CODEX_PATH`) |
 
 Each has a minimum supported build, and newer builds are fine. The minimums, and what CADRE does
