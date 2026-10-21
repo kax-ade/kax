@@ -34,8 +34,9 @@ subscription or API key it uses is what CADRE's sessions use. Gemini also appear
 is **experimental** in this alpha: see [known limitations](./known-limitations.md#vendors).
 
 You **do** need Node.js 22 or newer for Claude sessions: CADRE drives Claude through Anthropic's
-Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. CADRE does not
-bundle Node. It uses the one on your `PATH`, or the setup tutorial's **Node runtime** page fetches
+Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. The installer
+ships the SDK itself (as `claude-host/host.mjs`, beside the app), so there is nothing else to
+install for Claude beyond Claude Code and Node. CADRE does not bundle Node. It uses the one on your `PATH`, or the setup tutorial's **Node runtime** page fetches
 one into CADRE's own state directory for CADRE alone, leaving your system untouched. You can change
 which Node it uses at any time under **Settings → This machine → Node runtime**.
 Its executable selector follows the same format as the agent providers: choose automatic
@@ -359,6 +360,11 @@ $ cadre daemon stop
 executable it found for it. A supported vendor whose CLI it cannot find is reported on a separate
 line, with the reason.
 
+If Claude is reported unavailable because "the Claude host script was not found", the install is missing the part of CADRE that drives Claude. Installers 0.2.20 to 0.2.22
+shipped without it; reinstall from a newer installer. The desktop app shows the same reason under
+**Claude unavailable** in the new-chat provider menu and at the top of **Settings → This machine →
+Agents → Claude**.
+
 **Nothing supervises an engine started this way.** If it dies, it stays dead. `cadre daemon
 enable` registers it to start at login. Read the `restarts` line it prints, because what it
 promises differs by platform, and `cadre daemon status` prints it again.
@@ -380,8 +386,11 @@ To build an installer:
 pnpm --filter @cadre/client tauri build
 ```
 
-That builds the web bundle, builds and packs the `cadre` sidecar, and writes the installers under
-`packages/client/src-tauri/target/release/bundle/`. A local build has **no updater**: that needs
+That builds the web bundle, builds and packs the `cadre` sidecar and the Claude host
+(`claude-host/host.mjs`, with Anthropic's Agent SDK inlined), and writes the installers under
+`packages/client/src-tauri/target/release/bundle/`. The release build fails if the Claude host is
+missing from the bundle, because an app without it runs with Claude disabled. To build without it
+locally, set `CADRE_BUNDLE_CLAUDE_HOST=0`; a build carrying the release feed URL refuses that. A local build has **no updater**: that needs
 the feed URL and public key that only the release workflow supplies, and without them the app
 contacts nothing. The first Windows build downloads the WiX and NSIS toolchains from
 `github.com`. On a network that cannot reach it, the build fails with a bare `failed to bundle

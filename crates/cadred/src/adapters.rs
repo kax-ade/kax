@@ -1154,11 +1154,7 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
 
     fn probe(&self) -> Option<ad::AdapterAvailability> {
         Some(ad::AdapterAvailability::Unavailable {
-            reason: format!(
-                "the Claude host script was not found; set {} to it, or reinstall so it ships \
-                 beside the daemon",
-                ad::claude_host::HOST_ENV
-            ),
+            reason: missing_claude_host_reason(),
         })
     }
 
@@ -1173,11 +1169,21 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
         &self,
         _opts: ad::SpawnOptions,
     ) -> Result<(Box<dyn ad::AgentSession>, ad::Events), ad::AdapterError> {
-        Err(ad::AdapterError::Unavailable(format!(
-            "the Claude host script was not found; set {} to it",
-            ad::claude_host::HOST_ENV
-        )))
+        Err(ad::AdapterError::Unavailable(missing_claude_host_reason()))
     }
+}
+
+/// The sentence a client shows under "Claude unavailable" (#1366), so it names **what** is missing
+/// and **both** fixes in terms a person who installed the app can act on. Every official installer
+/// ships the host now, so the first fix is the ordinary one; the variable is for a hand-built or
+/// relocated install.
+fn missing_claude_host_reason() -> String {
+    format!(
+        "the Claude host script was not found (claude-host/host.mjs), so Claude cannot start. \
+         Reinstall Gear Cadre from an official installer, which ships it, or set {} to the \
+         script's path and restart the engine",
+        ad::claude_host::HOST_ENV
+    )
 }
 
 /// The two read-only transcript mirrors, for [`crate::mirror`].
@@ -1314,6 +1320,29 @@ mod tests {
         assert!(
             matches!(adapter.probe(), Some(ad::AdapterAvailability::Unavailable { reason })
             if reason.contains("Claude host script was not found"))
+        );
+    }
+
+    /// #1366: the client shows this sentence under "Claude unavailable", so it has to say what is
+    /// missing and both ways to fix it, in words a person who installed the app can act on. The
+    /// phrase `Claude host script was not found` is also what `scripts/smoke-packaged.mjs` matches
+    /// to fail a release that lost the host, so it must stay contiguous.
+    #[test]
+    fn missing_claude_host_reason_names_the_file_and_both_fixes() {
+        use ad::AgentAdapter;
+        let reason = missing_claude_host_reason();
+        assert!(
+            reason.contains("Claude host script was not found"),
+            "{reason}"
+        );
+        assert!(reason.contains("claude-host/host.mjs"), "{reason}");
+        assert!(reason.contains("Reinstall"), "{reason}");
+        assert!(reason.contains(ad::claude_host::HOST_ENV), "{reason}");
+        let refused =
+            futures::executor::block_on(MissingClaudeHostAdapter.start(Default::default()));
+        assert!(
+            matches!(&refused, Err(ad::AdapterError::Unavailable(sent)) if *sent == reason),
+            "a spawn is refused with the same sentence the roster shows"
         );
     }
 

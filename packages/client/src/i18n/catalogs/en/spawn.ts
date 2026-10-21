@@ -92,6 +92,11 @@ export const spawn = {
      * inventing a specific reason is the thing this whole feature exists to stop.
      */
     vendorUnusable: "Not usable on this machine",
+    /**
+     * The headline over a vendor the machine cannot launch (#1366), above the daemon's own sentence
+     * saying why and how to fix it. `{{vendor}}` is the product name, untranslated.
+     */
+    vendorUnavailable: "{{vendor}} unavailable",
     configureProviders: "Configure providers…",
     modelAria: "model",
     modelPlaceholder: "Model",
