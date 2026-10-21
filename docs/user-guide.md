@@ -708,13 +708,18 @@ On a machine's **Models** list, an endpoint listing that model does not add a se
 is tagged **CLI**, **Upstream** (your endpoint) or **User**, and the **Show** filter hides a model
 only when none of its sources is shown.
 
-A proxy that serves many vendors' models lists only the ones each agent can run: Claude shows the
-ids naming Claude (`claude-…`, `sonnet`, `opus`, `haiku`) and Codex the ones naming OpenAI
-(`gpt-…`, `o3`, `codex-…`). When an endpoint names none of an agent's models, as an alias-only
-gateway or a third party's Claude-compatible endpoint does, that agent keeps its other ids and
-drops only the ones naming the other agent, and an endpoint whose ids all name other agents keeps
-them all. CADRE tells them apart by the id alone, so if it hides
-a model you can use, add the id yourself on the machine's **Models** list.
+A proxy that serves many vendors' models, such as one that routes Claude, GPT, Gemini and DeepSeek
+on one endpoint, lists all of them for every agent, because a proxy that translates between vendors
+can run any of them. The menu puts each agent's own models first, then other vendors' models under
+headings such as **OpenAI models** and **Gemini models**, then **Other models** for ids CADRE does not
+recognise. On the machine's **Models** list, a row naming another vendor's model carries a badge
+such as **OpenAI** or **Other**. CADRE reads the vendor from the id alone (`claude-…`, `sonnet`,
+`opus` and `haiku` are Claude; `gpt-…`, `o3` and `codex-…` are OpenAI; `gemini-…` is Gemini).
+
+To stop offering a model your endpoint lists, press **Hide** on its row in the machine's **Models**
+list. That hides it from that agent's menus for that machine, on this computer only. It stays
+hidden when you refresh the list, and the **Hidden** list under the models has a **Restore** button
+for each one. A model a chat is already using stays in that chat's menu.
 
 There is no separate 1M-context switch. When the CLI offers a 1M version of a model, such as
 **Sonnet (1M context)**, it is a row of its own in the menu.

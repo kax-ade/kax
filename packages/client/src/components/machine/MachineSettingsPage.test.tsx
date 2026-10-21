@@ -922,6 +922,44 @@ describe("MachineSettingsPage - providers", () => {
     expect(document.querySelectorAll('[data-model-tag="builtin"]')).toHaveLength(0);
   });
 
+  /**
+   * **#1373, as the owner settled it.** An aggregating proxy serves GPT to Claude and the proxy
+   * translates, so the row is listed — badged as another vendor's — and a person who does not want
+   * it hides it here, per machine, and gets it back from the Hidden list.
+   */
+  it("badges an endpoint's cross-vendor model, hides it per machine, and restores it", async () => {
+    const proxied: MachineModel[] = [
+      // The CLI's `sonnet` runs `claude-sonnet-5`, which the endpoint lists too: one row, the CLI's
+      // model, so no Hide on it.
+      ...MODELS.map((entry) => (entry.id === "sonnet" ? { ...entry, origin: "cli" as const } : entry)),
+      model({ vendor: "claude", id: "claude-sonnet-5", origin: "endpoint" }),
+      model({ vendor: "claude", id: "claude-fable-5-1", origin: "endpoint" }),
+      model({ vendor: "claude", id: "gpt-5", origin: "endpoint" }),
+      model({ vendor: "claude", id: "kimi-k3", origin: "endpoint" }),
+    ];
+    const store = seed();
+    renderProviders(store, withProviders({ readMachineProviders: vi.fn(async () => snapshot({ models: proxied })) }));
+    expect(await screen.findByText("gpt-5")).toBeTruthy();
+    // Another vendor's id says so; this engine's own and the CLI's rows wear no such badge.
+    expect(document.querySelector('[data-model-family="codex"]')?.textContent).toBe("OpenAI");
+    expect(document.querySelector('[data-model-family="other"]')?.textContent).toBe("Other");
+    expect(document.querySelectorAll("[data-model-family]")).toHaveLength(2);
+    // Hide is offered on rows only the endpoint lists: not on one the CLI also reports.
+    expect(screen.queryByLabelText("hide claude-sonnet-5 from Claude's model menus")).toBeNull();
+    expect(screen.getByLabelText("hide claude-fable-5-1 from Claude's model menus")).toBeTruthy();
+    await userEvent.click(screen.getByLabelText("hide gpt-5 from Claude's model menus"));
+    expect(store.getState().hiddenModels).toEqual({ "m-1": { claude: ["gpt-5"] } });
+    const hidden = screen.getByTestId("hidden-models-claude");
+    expect(within(hidden).getByText("Hidden (1)")).toBeTruthy();
+    expect(within(hidden).getByText("gpt-5")).toBeTruthy();
+    // Gone from the list itself.
+    expect(screen.getAllByText("gpt-5")).toHaveLength(1);
+    await userEvent.click(within(hidden).getByLabelText("restore gpt-5 to Claude's model menus"));
+    expect(store.getState().hiddenModels).toEqual({});
+    expect(screen.queryByTestId("hidden-models-claude")).toBeNull();
+    expect(screen.getByLabelText("hide gpt-5 from Claude's model menus")).toBeTruthy();
+  });
+
   it("tells a harvest that ran and failed apart from one that never ran", async () => {
     renderProviders(seed(), withProviders());
     // Claude's timed out. Rendering that as "Nothing harvested yet" was the lie this page stops
