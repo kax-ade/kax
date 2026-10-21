@@ -2600,3 +2600,18 @@ describe("older history that cannot be loaded (#750)", () => {
     quiet.mockRestore();
   });
 });
+
+describe("history read in the background", () => {
+  it("shows the history already held when the panel opens", () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    store.getState().applyHistoryPage("s-1", {
+      events: [{ type: "session.event", sessionId: "s-1", seq: 40, ts: "2026-06-09T09:00:00Z", event: { kind: "assistant_text", data: { text: "read before it opened" } } }],
+      hasMore: false,
+    });
+    const { container } = render(
+      <AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>,
+    );
+    expect(container.textContent).toContain("read before it opened");
+  });
+});

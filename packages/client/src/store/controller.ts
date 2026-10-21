@@ -1298,7 +1298,21 @@ export interface Controller {
   forgetRelayCache?(serverId: string): Promise<void>;
 }
 
+/**
+ * The pause between two background history pages. Long enough that a page (up to 1 MiB of
+ * transcript resolved on the machine, then folded into the store) does not crowd the live stream,
+ * short enough that a p95 session (8 MiB, about eight pages) is read in a few seconds.
+ */
+export const HISTORY_PREFETCH_DELAY_MS = 250;
+
 export interface ControllerOptions {
+  /**
+   * Read every attached session's history to its start in the background. Default `true`; a test
+   * that asserts the exact frames an attach sends turns it off.
+   */
+  historyPrefetch?: boolean;
+  /** The pause before each background history page. Default {@link HISTORY_PREFETCH_DELAY_MS}. */
+  historyPrefetchDelayMs?: number;
   fsTimeoutMs?: number;
   /**
    * How long a branch (#1027) may take to be created: a transcript read, and a vendor process
@@ -5182,6 +5196,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "session.list.result" && (pendingResume.size > 0 || pendingPtyResume.size > 0)) {
       resumeAttachments(event.sessions.map((session) => session.sessionId));
     }
+    // A roster is what gives an attached session a machine to read its history from, so a panel
+    // opened before the connection could route it starts its background read here.
+    if (event.type === "session.list.result") {
+      for (const session of event.sessions) if (attachCounts.has(session.sessionId)) queueHistory(session.sessionId);
+    }
     /**
      * What the local daemon says it can execute, filed on the one machine a local context has.
      *
@@ -5834,7 +5853,102 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return exported.seed;
   }
 
-  return {
+  // -- background history reader -------------------------------------------
+
+  /**
+   * One `session.history` request per session in flight, shared by the background reader and the
+   * scroll-to-top reader. See `loadOlderHistory`.
+   */
+  const historyInFlight = new Map<string, Promise<{ fetched: number; hasMore: boolean }>>();
+  /**
+   * The sessions whose history is being read in the background, in turn.
+   *
+   * **Attached sessions only, one page at a time across all of them.** A session is queued when a
+   * panel attaches it and when a roster arrives naming it (the attach may have happened before the
+   * connection could route it), and it leaves the queue when it is detached, reaches the start of
+   * its conversation, hits the memory budget (`historyBudget.ts`), is evicted, or a page fails. The
+   * queue is round-robin, so a 60 MiB session does not hold up a short one opened after it.
+   *
+   * A failed page is not retried here: a daemon that predates `session.history` answers with a
+   * timeout every time, and retrying would spend a request every ten seconds for ever. The next
+   * attach or roster tries again.
+   */
+  const historyQueue: string[] = [];
+  let historyPumping = false;
+  let historyTimer: ReturnType<typeof setTimeout> | undefined;
+  const historyPrefetch = options.historyPrefetch ?? true;
+  const historyPrefetchDelayMs = options.historyPrefetchDelayMs ?? HISTORY_PREFETCH_DELAY_MS;
+
+  /** Whether the background reader has anything left to read for this session. */
+  function historyWanted(sessionId: string): boolean {
+    if (!attachCounts.has(sessionId)) return false;
+    const state = store.getState();
+    if (state.sessions.get(sessionId)?.machineId === undefined) return false;
+    const held = state.history.get(sessionId);
+    return held === undefined || (held.hasMore && held.capped !== true && held.evicted !== true);
+  }
+
+  function queueHistory(sessionId: string): void {
+    if (!historyPrefetch || disposed || !historyWanted(sessionId)) return;
+    if (!historyQueue.includes(sessionId)) historyQueue.push(sessionId);
+    // Reading from the moment it is queued, not from its first request: a Summary opened in the
+    // pause before that request would otherwise be told this session's history is not being read.
+    store.getState().setHistoryReading(sessionId, true);
+    scheduleHistory();
+  }
+
+  function dropHistory(sessionId: string): void {
+    const index = historyQueue.indexOf(sessionId);
+    if (index >= 0) historyQueue.splice(index, 1);
+    store.getState().setHistoryReading(sessionId, false);
+  }
+
+  /**
+   * The next page, after a pause. The pause is what makes this a *background* reader: a page is up
+   * to 1 MiB of transcript resolved on the machine and folded into the store, and back-to-back
+   * pages would compete with the live stream and with the reader's own typing.
+   */
+  function scheduleHistory(): void {
+    if (historyPumping || historyTimer !== undefined || historyQueue.length === 0 || disposed) return;
+    historyTimer = setTimeout(() => {
+      historyTimer = undefined;
+      void pumpHistory();
+    }, historyPrefetchDelayMs);
+  }
+
+  async function pumpHistory(): Promise<void> {
+    if (historyPumping || disposed) return;
+    const sessionId = historyQueue.shift();
+    if (sessionId === undefined) return;
+    if (!historyWanted(sessionId)) {
+      dropHistory(sessionId);
+      scheduleHistory();
+      return;
+    }
+    historyPumping = true;
+    store.getState().setHistoryReading(sessionId, true);
+    let failed = false;
+    try {
+      await controller.loadOlderHistory(sessionId);
+    } catch {
+      // Background work: the scroll-to-top reader owns the visible failure card. See the queue.
+      failed = true;
+    } finally {
+      historyPumping = false;
+    }
+    if (disposed) return;
+    // A roster or a second attach may have queued it again while the page was in flight (a
+    // reconnect does exactly that), and that entry is a fresh request to read it: keep it.
+    const requeued = historyQueue.includes(sessionId);
+    if (!failed && historyWanted(sessionId)) {
+      if (!requeued) historyQueue.push(sessionId);
+    } else if (!requeued) {
+      store.getState().setHistoryReading(sessionId, false);
+    }
+    scheduleHistory();
+  }
+
+  const controller: Controller = {
     connect: connectLocal,
     exportBranch,
     connectRelay: connectRelayMachine,
@@ -5975,6 +6089,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     setLoop: loopSet,
     attach(sessionId) {
       attachCounts.set(sessionId, (attachCounts.get(sessionId) ?? 0) + 1);
+      // Opened now: most recently viewed for the history budget, and its history read in the
+      // background so the Summary's plan does not depend on the reader scrolling to the top.
+      store.getState().setHistoryOpen(sessionId, true);
+      store.getState().touchHistory(sessionId);
+      queueHistory(sessionId);
       /*
         A cached conversation is the only thing that can fill this pane while the relay is down: the
         attach below has no transport to reach that machine on, so no transcript will ever arrive.
@@ -5998,6 +6117,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       }
       attachCounts.delete(sessionId);
       pendingResume.delete(sessionId);
+      dropHistory(sessionId);
+      store.getState().setHistoryOpen(sessionId, false);
       engine.send({ type: "session.detach", sessionId });
     },
     sendInput,
@@ -6738,69 +6859,97 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     },
     loadOlderHistory(sessionId) {
-      const state = store.getState();
-      const held = state.history.get(sessionId);
-      // The start of the conversation has already been reached, so there is nothing to ask for and
-      // asking would cost a round trip to be told so again. `hasMore` can only be false here once a
-      // page has said so; a session with no page yet has no entry at all.
-      if (held !== undefined && !held.hasMore) {
-        return Promise.resolve({ fetched: 0, hasMore: false });
-      }
-      const machineId = state.sessions.get(sessionId)?.machineId;
-      if (machineId === undefined) {
-        return Promise.reject(new Error(`session.history: no machine is known for ${sessionId}`));
-      }
-      return new Promise<{ fetched: number; hasMore: boolean }>((resolve, reject) => {
-        const requestId = nextRequestId();
-        const what = `session.history ${sessionId}`;
-        const timer = setTimeout(() => {
-          pendingHistory.delete(requestId);
-          reject(new Error(`${what} timeout`));
-        }, fsTimeoutMs);
-        pendingHistory.set(requestId, {
-          timer,
-          reject,
-          machineId,
-          resolve: (result) => {
-            /*
-              Converted to `session.event` frames on the way in, so everything downstream of the
-              store -- the transcript converter, the tool pairing, the announcer -- reads one shape.
+      /*
+        **One page per session in flight, shared by everybody who asks.** The background reader and a
+        reader scrolling to the top both page through the same cursor, and two requests sent from the
+        same cursor fetch the same window twice. The second caller is handed the first one's answer.
+      */
+      const running = historyInFlight.get(sessionId);
+      if (running !== undefined) return running;
+      const request = requestOlderHistory().finally(() => historyInFlight.delete(sessionId));
+      historyInFlight.set(sessionId, request);
+      return request;
 
-              `ts` is carried verbatim: it is the stamp the *vendor* wrote, so a page resolved today
-              out of a three-week-old transcript is not dated today. That is issue #455 applied to a
-              paged read, and it is what leaves the transcript's day separators something to find.
-            */
-            const events: SessionEventMsg[] = result.events.map((page) => ({
-              type: "session.event" as const,
-              sessionId,
-              seq: page.seq,
-              ts: page.ts,
-              event: page.event,
-            }));
-            store.getState().applyHistoryPage(sessionId, {
-              events,
-              ...(result.cursor === undefined ? {} : { cursor: result.cursor }),
-              hasMore: result.hasMore,
-            });
-            resolve({ fetched: events.length, hasMore: result.hasMore });
-          },
-        });
-        const sent = engine.send({
-          type: "session.history",
-          machineId,
-          requestId,
-          sessionId,
-          // The window bounds are left to the daemon's defaults: the client has no reason to differ
-          // yet, and a second place that decides how big a page is would be a second thing to keep
-          // in step with the protocol's ceilings.
-          ...(held?.cursor === undefined ? {} : { before: held.cursor }),
-        });
-        if (!sent) {
-          pendingHistory.delete(requestId);
-          clearTimeout(timer);
-          reject(new Error(`${what} was not sent: no connection to this machine`));
+      function requestOlderHistory(): Promise<{ fetched: number; hasMore: boolean }> {
+        const state = store.getState();
+        let held = state.history.get(sessionId);
+        // An evicted session asked for again starts over from the newest window. See `touchHistory`.
+        if (held?.evicted === true) {
+          state.touchHistory(sessionId);
+          held = store.getState().history.get(sessionId);
         }
-      });
+        // The start of the conversation has already been reached, so there is nothing to ask for and
+        // asking would cost a round trip to be told so again. `hasMore` can only be false here once a
+        // page has said so; a session with no page yet has no entry at all.
+        if (held !== undefined && !held.hasMore) {
+          return Promise.resolve({ fetched: 0, hasMore: false });
+        }
+        // The per-session memory budget was reached: this client holds no more of this session's
+        // history, however it is asked. See `historyBudget.ts`.
+        if (held?.capped === true) {
+          return Promise.resolve({ fetched: 0, hasMore: true });
+        }
+        const machineId = state.sessions.get(sessionId)?.machineId;
+        // The context and the cursor this page is asked for in: a reply is applied to *them*, not
+        // to whichever context is active when it lands. See `applyHistoryPage`'s `before`.
+        const contextId = store.getState().active.contextId;
+        const before = held?.cursor;
+        if (machineId === undefined) {
+          return Promise.reject(new Error(`session.history: no machine is known for ${sessionId}`));
+        }
+        return new Promise<{ fetched: number; hasMore: boolean }>((resolve, reject) => {
+          const requestId = nextRequestId();
+          const what = `session.history ${sessionId}`;
+          const timer = setTimeout(() => {
+            pendingHistory.delete(requestId);
+            reject(new Error(`${what} timeout`));
+          }, fsTimeoutMs);
+          pendingHistory.set(requestId, {
+            timer,
+            reject,
+            machineId,
+            resolve: (result) => {
+              /*
+                Converted to `session.event` frames on the way in, so everything downstream of the
+                store -- the transcript converter, the tool pairing, the announcer -- reads one shape.
+
+                `ts` is carried verbatim: it is the stamp the *vendor* wrote, so a page resolved today
+                out of a three-week-old transcript is not dated today. That is issue #455 applied to a
+                paged read, and it is what leaves the transcript's day separators something to find.
+              */
+              const events: SessionEventMsg[] = result.events.map((page) => ({
+                type: "session.event" as const,
+                sessionId,
+                seq: page.seq,
+                ts: page.ts,
+                event: page.event,
+              }));
+              store.getState().applyHistoryPage(sessionId, {
+                events,
+                ...(result.cursor === undefined ? {} : { cursor: result.cursor }),
+                hasMore: result.hasMore,
+                ...(before === undefined ? {} : { before }),
+              }, contextId);
+              resolve({ fetched: events.length, hasMore: result.hasMore });
+            },
+          });
+          const sent = engine.send({
+            type: "session.history",
+            machineId,
+            requestId,
+            sessionId,
+            // The window bounds are left to the daemon's defaults: the client has no reason to differ
+            // yet, and a second place that decides how big a page is would be a second thing to keep
+            // in step with the protocol's ceilings.
+            ...(held?.cursor === undefined ? {} : { before: held.cursor }),
+          });
+          if (!sent) {
+            pendingHistory.delete(requestId);
+            clearTimeout(timer);
+            reject(new Error(`${what} was not sent: no connection to this machine`));
+          }
+        });
+      }
     },
     readTaskOutput(sessionId, taskId, offset) {
       const machineId = store.getState().sessions.get(sessionId)?.machineId;
@@ -7038,8 +7187,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       snapshotTimer = undefined;
       for (const timer of transcriptTimers.values()) clearTimeout(timer);
       transcriptTimers.clear();
+      if (historyTimer !== undefined) clearTimeout(historyTimer);
+      historyTimer = undefined;
+      historyQueue.length = 0;
+      // Nothing will read these any more, so nothing may go on saying it is.
+      for (const sessionId of store.getState().historyReading) store.getState().setHistoryReading(sessionId, false);
       ownedFsClient?.dispose();
       ownedSearchClient?.dispose();
     },
   };
+  return controller;
 }

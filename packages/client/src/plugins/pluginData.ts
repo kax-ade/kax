@@ -43,6 +43,7 @@ import { pluginLevelOf, type PluginAnchors, type PluginScopeLevel } from "@cadre
 import { normalize } from "../fs/sandbox.js";
 import { liveActivity, liveSubagents, subagentsOf } from "../store/subagents.js";
 import type { SessionState } from "../store/store.js";
+import type { SessionHistorySlice } from "../store/context.js";
 import type {
   FileStatusEntry,
   PresenceViewer,
@@ -109,6 +110,13 @@ export interface PluginDataSource {
   presence: ReadonlyMap<string, readonly PresenceViewer[]>;
   turns: ReadonlyMap<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: ReadonlyMap<string, readonly SessionEventMsg[]>;
+  /**
+   * Paged-in history, and which sessions the background reader is still reading. Optional so a
+   * hand-built source in a test that never asks for a plan need not carry them; absent reads as
+   * "nothing paged in, nothing being read".
+   */
+  history?: ReadonlyMap<string, Pick<SessionHistorySlice, "events" | "hasMore" | "capped" | "evicted">>;
+  historyReading?: ReadonlySet<string>;
 }
 
 /** What a plugin may know about a machine: reachability, and what it can run. */
@@ -125,7 +133,8 @@ export interface PluginMachineRow {
 
 /** Narrow the real store to {@link PluginDataSource}. Passes the maps through by reference. */
 export function pluginDataSourceOf(
-  state: Pick<SessionState, "sessions" | "projects" | "worktrees" | "worktreeStatuses" | "worktreeFiles" | "machines" | "presence" | "turns" | "transcripts" | "active">,
+  state: Pick<SessionState, "sessions" | "projects" | "worktrees" | "worktreeStatuses" | "worktreeFiles" | "machines" | "presence" | "turns" | "transcripts" | "active">
+    & Partial<Pick<SessionState, "history" | "historyReading">>,
 ): PluginDataSource {
   return { ...state, activeContextId: state.active.contextId };
 }
@@ -532,6 +541,89 @@ function collapse(text: string): string {
 export function pluginSessionRounds(source: PluginDataSource, anchors: PluginDataAnchors, sessionId: string): readonly PluginRound[] {
   if (pluginSession(source, anchors, sessionId) === undefined) return EMPTY_ROUNDS;
   return pluginRounds(source.transcripts.get(sessionId) ?? EMPTY_EVENTS);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Plan
+// ---------------------------------------------------------------------------------------------
+
+/** One entry of a session's plan, as the protocol's `PlanData` writes it. */
+export interface PluginPlanEntry {
+  content: string;
+  status: string;
+  priority?: string;
+}
+
+/**
+ * How much of the session's history the client holds, which is what an absent plan means.
+ *
+ * - `complete` — read to the start of the conversation: no plan here means the session has none.
+ * - `reading` — the background reader is still paging it in; ask again shortly.
+ * - `partial` — the memory budget stopped the reading before the start (or dropped it for a
+ *   session viewed more recently), so an older plan may exist that this client will not hold.
+ * - `unread` — nothing is reading it: the session is not open in a panel, or its machine could not
+ *   page history. A caller that needs certainty reads `plugin.data.sessions.events` itself.
+ */
+export type PluginHistoryCoverage = "complete" | "reading" | "partial" | "unread";
+
+/** A session's newest plan from what the client holds, and how much it holds. */
+export interface PluginSessionPlan {
+  sessionId: string;
+  /** The newest plan, oldest entry first. Absent when no plan is held. */
+  entries?: PluginPlanEntry[];
+  history: PluginHistoryCoverage;
+}
+
+/**
+ * The newest `plan` event's entries in `events`, or `undefined` when it holds none.
+ *
+ * A `plan` is a replacement, so the newest one is the whole plan. An event whose `entries` is not an
+ * array is **skipped**, never read as `[]`: an empty plan means "the plan was cleared", and a
+ * malformed payload must not clear a plan the agent never cleared (the card's `agentBoard` makes the
+ * same decision).
+ */
+function newestPlan(events: readonly SessionEventMsg[]): PluginPlanEntry[] | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!;
+    if (event.event.kind !== "plan") continue;
+    const entries = (event.event.data as { entries?: unknown } | undefined)?.entries;
+    if (!Array.isArray(entries)) continue;
+    const out: PluginPlanEntry[] = [];
+    for (const raw of entries) {
+      const entry = raw as { content?: unknown; status?: unknown; priority?: unknown } | null | undefined;
+      if (entry === null || entry === undefined || typeof entry !== "object" || typeof entry.content !== "string") continue;
+      out.push({
+        content: entry.content,
+        status: typeof entry.status === "string" ? entry.status : "pending",
+        ...(typeof entry.priority === "string" ? { priority: entry.priority } : {}),
+      });
+    }
+    return out;
+  }
+  return undefined;
+}
+
+/**
+ * The session's plan as the host's own Summary card sees it, or `undefined` when the caller may not
+ * read the session.
+ *
+ * **The live stream first, then paged-in history.** The two are a suffix and the stretch before it
+ * (`joinHistory`), so a plan in the live stream is newer than any in history, and a plan found in
+ * either is the newest the session has — whatever {@link PluginSessionPlan.history} says. Only an
+ * *absent* plan needs the coverage to be read.
+ */
+export function pluginSessionPlan(source: PluginDataSource, anchors: PluginDataAnchors, sessionId: string): PluginSessionPlan | undefined {
+  if (pluginSession(source, anchors, sessionId) === undefined) return undefined;
+  const slice = source.history?.get(sessionId);
+  const entries = newestPlan(source.transcripts.get(sessionId) ?? EMPTY_EVENTS) ?? newestPlan(slice?.events ?? EMPTY_EVENTS);
+  const history: PluginHistoryCoverage = slice !== undefined && !slice.hasMore
+    ? "complete"
+    : source.historyReading?.has(sessionId) === true
+      ? "reading"
+      : slice?.capped === true || slice?.evicted === true
+        ? "partial"
+        : "unread";
+  return { sessionId, ...(entries === undefined ? {} : { entries }), history };
 }
 
 // ---------------------------------------------------------------------------------------------

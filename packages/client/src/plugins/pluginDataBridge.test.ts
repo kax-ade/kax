@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PresenceViewer, SessionEventMsg, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
 import {
   PLUGIN_DATA_EVENTS_MAX_BYTES,
+  PLUGIN_DATA_PLAN_ENTRY_CHARS,
   PLUGIN_DATA_VCS_DIFF_DEFAULT_BYTES,
   PLUGIN_DATA_VCS_DIFF_MAX_BYTES,
   PLUGIN_DATA_METHODS,
@@ -647,5 +648,59 @@ describe("redaction covers both sources", () => {
       const leaked = absolutePathsIn(answer ?? null, method);
       expect(leaked, `${method} answers with an absolute path: ${leaked.join(", ")}`).toEqual([]);
     }
+  });
+});
+
+describe("sessions.plan: the plan as the host holds it", () => {
+  const planEvent = (seq: number, contents: string[]): SessionEventMsg => ({
+    type: "session.event",
+    sessionId: SESSION,
+    seq,
+    ts: "2026-10-20T10:00:00Z",
+    event: { kind: "plan", data: { entries: contents.map((content) => ({ content, status: "pending" })) } },
+  } as SessionEventMsg);
+  const slice = (events: SessionEventMsg[], over: Record<string, unknown> = {}) => ({ events, hasMore: false, ...over });
+
+  it("answers the newest plan, the live stream's before paged-in history's", async () => {
+    const answer = await call(PLUGIN_DATA_METHODS.sessionsPlan, { sessionId: SESSION }, deps({}, {
+      transcripts: new Map([[SESSION, [planEvent(1, ["live"])]]]),
+      history: new Map([[SESSION, slice([planEvent(900, ["older"])])]]),
+    } as never));
+    expect(answer).toEqual({ sessionId: SESSION, entries: [{ content: "live", status: "pending" }], history: "complete" });
+  });
+
+  it("falls back to paged-in history when the live stream holds no plan", async () => {
+    const answer = await call(PLUGIN_DATA_METHODS.sessionsPlan, { sessionId: SESSION }, deps({}, {
+      history: new Map([[SESSION, slice([planEvent(900, ["older"])], { hasMore: true })]]),
+      historyReading: new Set([SESSION]),
+    } as never));
+    expect(answer).toMatchObject({ entries: [{ content: "older" }], history: "reading" });
+  });
+
+  it.each([
+    ["complete", { history: new Map([[SESSION, slice([])]]) }],
+    ["reading", { historyReading: new Set([SESSION]) }],
+    ["partial", { history: new Map([[SESSION, slice([], { hasMore: true, capped: true })]]) }],
+    ["partial", { history: new Map([[SESSION, slice([], { hasMore: true, evicted: true })]]) }],
+    ["unread", {}],
+  ])("says how much history is held when there is no plan: %s", async (coverage, over) => {
+    const answer = await call(PLUGIN_DATA_METHODS.sessionsPlan, { sessionId: SESSION }, deps({}, over as never));
+    expect(answer).toEqual({ sessionId: SESSION, history: coverage });
+  });
+
+  it("fits a plan inside the bridge envelope and says it was cut", async () => {
+    const huge = Array.from({ length: 200 }, (_, index) => `${index}:${"x".repeat(5000)}`);
+    const answer = await call(PLUGIN_DATA_METHODS.sessionsPlan, { sessionId: SESSION }, deps({}, {
+      transcripts: new Map([[SESSION, [planEvent(1, huge)]]]),
+    } as never)) as { entries: { content: string }[]; truncated?: boolean };
+    expect(answer.truncated).toBe(true);
+    expect(answer.entries.length).toBeGreaterThan(0);
+    expect(answer.entries.length).toBeLessThan(200);
+    expect(answer.entries[0]!.content.length).toBe(PLUGIN_DATA_PLAN_ENTRY_CHARS);
+    expect(new TextEncoder().encode(JSON.stringify(answer)).byteLength).toBeLessThanOrEqual(PLUGIN_DATA_EVENTS_MAX_BYTES);
+  });
+
+  it("refuses a session outside the caller's scope", async () => {
+    await expect(call(PLUGIN_DATA_METHODS.sessionsPlan, { sessionId: "s-other" }, deps())).rejects.toThrow(/sessionId/);
   });
 });

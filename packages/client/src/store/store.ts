@@ -49,6 +49,7 @@ import {
   type RelayReachability,
   type SessionHistorySlice,
 } from "./context.js";
+import { evictedHistorySlice, historyEventBytes, historyEvictions, historySliceBytes, HISTORY_SESSION_MAX_BYTES, HISTORY_TOTAL_MAX_BYTES } from "./historyBudget.js";
 import type { RelaySnapshot } from "./relaySnapshot.js";
 import {
   DEFAULT_MACHINE_SESSION_VIEW,
@@ -570,6 +571,17 @@ export interface SessionState {
   history: Map<string, SessionHistorySlice>;
   /** Loaded edits and round prompts for Review, scoped to context and session; not persisted. */
   roundHistoryViews: Map<string, readonly SessionEventMsg[]>;
+  /**
+   * The sessions whose history the background reader is paging in right now — what the Summary
+   * toggle's "reading history" mark and `plugin.data.sessions.plan`'s `reading` answer read. A new
+   * set per change, so a selector on it publishes.
+   */
+  historyReading: ReadonlySet<string>;
+  /**
+   * The sessions a panel has open (the controller's attach count above zero). The history budget
+   * never evicts one of these: see `historyBudget.ts`.
+   */
+  historyOpen: ReadonlySet<string>;
   /** See {@link RelayContext.liveEventAt} - which of the held events are witnesses to activity. */
   liveEventAt: Map<string, string>;
   presence: Map<string, PresenceViewer[]>;
@@ -1319,9 +1331,23 @@ export interface SessionState {
    */
   applyHistoryPage(
     sessionId: string,
-    page: { events: readonly SessionEventMsg[]; cursor?: string; hasMore: boolean },
+    /**
+     * `before` is the cursor the page was asked for with, when it was asked for with one: a page
+     * that no longer continues the slice is dropped. See the implementation.
+     */
+    page: { events: readonly SessionEventMsg[]; cursor?: string; hasMore: boolean; before?: string },
     contextId?: ContextId,
   ): void;
+  /**
+   * A panel opened this session: mark it recently viewed for the history budget's eviction order,
+   * and clear an eviction tombstone so its history is read again. A no-op for a session with no
+   * slice yet — its first page stamps `viewedAt` itself.
+   */
+  touchHistory(sessionId: string, contextId?: ContextId): void;
+  /** Record whether the background reader is reading this session's history now. */
+  setHistoryReading(sessionId: string, reading: boolean): void;
+  /** Record whether a panel has this session open, for the history budget's eviction. */
+  setHistoryOpen(sessionId: string, open: boolean): void;
 
   setKeybindings(bindings: KeyBindings): void;
   /** Push a query onto the recent list, newest first, de-duplicated. Empty text is ignored. */
@@ -3022,8 +3048,63 @@ export function createSessionStore(options: {
   const active: ActiveScope = { contextId: "local" };
   const activeProjection = projectActive(contexts, active);
 
-  return createStore<SessionState>((set, get) => ({
+  return createStore<SessionState>((set, get) => {
+  /**
+   * Hold paged-in history under {@link HISTORY_TOTAL_MAX_BYTES} **across every context**, after a
+   * page for `sessionId` in `target` landed. A context the reader switched away from keeps its
+   * slices in `contexts`, so a per-context total would let each workspace hold its own 96 MiB.
+   *
+   * Closed sessions go first, least recently viewed, as tombstones. The open set is the active
+   * context's (the controller attaches only there). When only open sessions are left to drop, the
+   * session being read is capped instead. See `historyBudget.ts`.
+   */
+  function enforceHistoryBudget(target: ContextId, sessionId: string): void {
+    const state = get();
+    /*
+      Keyed by an opaque index into `pairs` rather than by an encoded "context + session" string: a
+      session id is any non-empty string, so no delimiter is safe to split on.
+    */
+    const pairs: (readonly [ContextId, string])[] = [];
+    const all = new Map<string, SessionHistorySlice>();
+    let keep = "";
+    const open = new Set<string>();
+    for (const [contextId, ctx] of state.contexts) {
+      for (const [id, slice] of ctx.history) {
+        const key = String(pairs.length);
+        pairs.push([contextId, id]);
+        all.set(key, slice);
+        if (contextId === target && id === sessionId) keep = key;
+        if (contextId === state.active.contextId && state.historyOpen.has(id)) open.add(key);
+      }
+    }
+    const { evict, overBudget } = historyEvictions(all, keep, HISTORY_TOTAL_MAX_BYTES, open);
+    const byContext = new Map<ContextId, string[]>();
+    for (const key of evict) {
+      const [contextId, id] = pairs[Number(key)]!;
+      byContext.set(contextId, [...(byContext.get(contextId) ?? []), id]);
+    }
+    for (const [contextId, ids] of byContext) {
+      state.patchContext(contextId, (ctx) => {
+        for (const id of ids) {
+          const slice = ctx.history.get(id);
+          if (slice !== undefined) ctx.history.set(id, evictedHistorySlice(slice));
+        }
+      });
+    }
+    if (overBudget) {
+      state.patchContext(target, (ctx) => {
+        const slice = ctx.history.get(sessionId);
+        if (slice === undefined || !slice.hasMore || slice.capped === true) return UNCHANGED;
+        ctx.history.set(sessionId, { ...slice, capped: true });
+        return undefined;
+      });
+    }
+  }
+
+  return ({
     roundHistoryViews: new Map(),
+    historyReading: new Set<string>(),
+    historyOpen: new Set<string>(),
     quickSetup: initial.quickSetup ?? parseQuickSetup(undefined),
     quickSetupActive: false,
     setQuickSetupActive: (active) => set({ quickSetupActive: active }),
@@ -4737,14 +4818,33 @@ export function createSessionStore(options: {
         should not pay for one.
       */
       if (get().contexts.get(target)?.sessions.has(sessionId) !== true) return;
+      /*
+        **A page asked for from a cursor must still continue the slice it was asked for.** A page
+        is "the stretch below `before`", so it only belongs in front of a slice whose oldest point
+        is still `before`. While it was in flight the slice may have been evicted (a tombstone has
+        no cursor) or started over from the newest window; prepending it then would leave a gap
+        between the newest events and this old page that nothing ever fills, and a `hasMore: false`
+        would report a history read to its start that was not.
+      */
+      const current = get().contexts.get(target)?.history.get(sessionId);
+      if (page.before !== undefined && (current === undefined || current.evicted === true || current.cursor !== page.before)) return;
       get().patchContext(target, (ctx) => {
-        const held = ctx.history.get(sessionId);
+        // A tombstone holds nothing, so a page landing on one starts the slice over (it is the
+        // newest window again: the reader that asked for it had no cursor to send).
+        const previous = ctx.history.get(sessionId);
+        const held = previous?.evicted === true ? undefined : previous;
         const known = new Set((held?.events ?? []).map((event) => event.seq));
         const fresh = page.events.filter((event) => !known.has(event.seq));
+        let bytes = historySliceBytes(held);
+        for (const event of fresh) bytes += historyEventBytes(event);
         const next: SessionHistorySlice = {
           events: fresh.length === 0 ? (held?.events ?? []) : [...fresh, ...(held?.events ?? [])],
           cursor: page.cursor,
           hasMore: page.hasMore,
+          bytes,
+          // The per-session budget: once reached, nothing reads further back. See `historyBudget.ts`.
+          ...(page.hasMore && bytes >= HISTORY_SESSION_MAX_BYTES ? { capped: true } : {}),
+          viewedAt: previous?.viewedAt ?? Date.now(),
         };
         // An empty page whose flags say nothing new is a publish with nothing to publish, and a
         // publish notifies every mounted selector synchronously. That is the shape of the last page
@@ -4754,12 +4854,41 @@ export function createSessionStore(options: {
           && fresh.length === 0
           && held.cursor === next.cursor
           && held.hasMore === next.hasMore
+          && held.capped === next.capped
         ) {
           return UNCHANGED;
         }
         ctx.history.set(sessionId, next);
         return undefined;
       });
+      enforceHistoryBudget(target, sessionId);
+    },
+    touchHistory: (sessionId, contextId) => {
+      const target = contextId ?? get().active.contextId;
+      if (get().contexts.get(target)?.history.has(sessionId) !== true) return;
+      get().patchContext(target, (ctx) => {
+        const held = ctx.history.get(sessionId)!;
+        // Opening an evicted session is asking for its history back: drop the tombstone so the
+        // reader starts again from the newest window.
+        if (held.evicted === true) ctx.history.delete(sessionId);
+        else ctx.history.set(sessionId, { ...held, viewedAt: Date.now() });
+      });
+    },
+    setHistoryReading: (sessionId, reading) => {
+      const current = get().historyReading;
+      if (current.has(sessionId) === reading) return;
+      const next = new Set(current);
+      if (reading) next.add(sessionId);
+      else next.delete(sessionId);
+      set({ historyReading: next });
+    },
+    setHistoryOpen: (sessionId, open) => {
+      const current = get().historyOpen;
+      if (current.has(sessionId) === open) return;
+      const next = new Set(current);
+      if (open) next.add(sessionId);
+      else next.delete(sessionId);
+      set({ historyOpen: next });
     },
     applyEvent: (event, contextId) => {
       /**
@@ -4979,5 +5108,6 @@ export function createSessionStore(options: {
           break;
       }
     },
-  }));
+  });
+  });
 }

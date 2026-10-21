@@ -420,6 +420,7 @@ export const PLUGIN_DATA_EFFECTS: Readonly<Record<string, PluginEffectClass>> = 
   "plugin.data.sessions.list": "read",
   "plugin.data.sessions.summary": "read",
   "plugin.data.sessions.events": "read",
+  "plugin.data.sessions.plan": "read",
   "plugin.data.sessions.rounds": "read",
   "plugin.data.sessions.subagents": "read",
   "plugin.data.presence": "read",
