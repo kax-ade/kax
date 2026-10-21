@@ -93,7 +93,7 @@ import { DEFAULT_THEME } from "../theme/builtins/index.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
 import { DEFAULT_NOTIFICATION_MODE, isNotificationMode, type NotificationMode } from "../notifications/mode.js";
-import { loadHiddenModelSources, type HiddenModelSources, type ModelSourceTag } from "../components/modelSources.js";
+import { loadHiddenModelSources, loadHiddenModels, withHiddenModels, type HiddenModelSources, type HiddenModels, type ModelSourceTag } from "../components/modelSources.js";
 import { DEFAULT_EFFORT, loadEffortByVendor, type EffortByVendor } from "../components/effort.js";
 import { keepsUpgradedFolders, keptFolderAdditions } from "../components/keptFolders.js";
 import {
@@ -894,6 +894,12 @@ export interface SessionState {
    */
   hiddenModelSources: HiddenModelSources;
   /**
+   * Single models hidden from a machine's model menus, per machine and engine, by identity (#1373).
+   * Persisted per device like {@link hiddenModelSources}; see `HiddenModels` for why it lives here
+   * rather than on the machine.
+   */
+  hiddenModels: HiddenModels;
+  /**
    * The reasoning effort each vendor's new chats start at: the level last picked for that vendor,
    * in a chat or on the new-chat card. Persisted per device, like the model preferences beside it.
    * Absent leaves the level to the vendor.
@@ -1255,6 +1261,8 @@ export interface SessionState {
   setNotificationMode(mode: NotificationMode): void;
   /** See {@link SessionState.hiddenModelSources}. Set from a machine's Models list. */
   setHiddenModelSources(vendor: Vendor, hidden: readonly ModelSourceTag[]): void;
+  /** See {@link SessionState.hiddenModels}. Set from a machine's Models list. */
+  setHiddenModels(machineId: string, vendor: Vendor, ids: readonly string[]): void;
   /**
    * Pick a reasoning effort for `vendor`: for the chat `sessionId` when there is one, and as what the
    * vendor's next new chat starts at either way. See {@link SessionState.effortByVendor}.
@@ -1481,6 +1489,7 @@ interface PersistedSettings {
   sessionSidebarHidden: boolean;
   notificationMode: NotificationMode;
   hiddenModelSources: HiddenModelSources;
+  hiddenModels: HiddenModels;
   effortByVendor: EffortByVendor;
   summaryCard: SummaryCardPrefs;
   /** See {@link SessionState.summaryCardSections}. */
@@ -1635,6 +1644,7 @@ function defaultSettings(): PersistedSettings {
     notificationMode: DEFAULT_NOTIFICATION_MODE,
     // Every source shown. See {@link SessionState.hiddenModelSources}.
     hiddenModelSources: {},
+    hiddenModels: {},
     // The vendor's own level. See {@link SessionState.effortByVendor}.
     effortByVendor: {},
     // Pinned when there is room, behind the toggle when there is not. See {@link SessionState.summaryCard}.
@@ -2143,6 +2153,8 @@ function parseSettings(raw: string | null | undefined): {
         : fallback.notificationMode,
       // Entry by entry: an unknown vendor or tag costs that entry alone.
       hiddenModelSources: loadHiddenModelSources(persistedFields.hiddenModelSources),
+      // Machine by machine and vendor by vendor, like the map above.
+      hiddenModels: loadHiddenModels(persistedFields.hiddenModels),
       // Entry by entry, like the map above.
       effortByVendor: loadEffortByVendor(persistedFields.effortByVendor),
       // Validated per mode: a hand-edited non-boolean takes that mode's default alone.
@@ -2640,6 +2652,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     sessionSidebarHidden: s.sessionSidebarHidden,
     notificationMode: s.notificationMode,
     hiddenModelSources: s.hiddenModelSources,
+    hiddenModels: s.hiddenModels,
     effortByVendor: s.effortByVendor,
     summaryCard: s.summaryCard,
     summaryCardSections: s.summaryCardSections,
@@ -3058,6 +3071,7 @@ export function createSessionStore(options: {
     sessionSidebarHidden: initial.sessionSidebarHidden,
     notificationMode: initial.notificationMode,
     hiddenModelSources: initial.hiddenModelSources,
+    hiddenModels: initial.hiddenModels,
     effortByVendor: initial.effortByVendor,
     sessionEfforts: {},
     summaryCard: initial.summaryCard,
@@ -4197,6 +4211,10 @@ export function createSessionStore(options: {
       if (hidden.length === 0) delete next[vendor];
       else next[vendor] = [...hidden];
       set({ hiddenModelSources: next });
+      saveSettings(currentSettings(get));
+    },
+    setHiddenModels: (machineId, vendor, ids) => {
+      set({ hiddenModels: withHiddenModels(get().hiddenModels, machineId, vendor, ids) });
       saveSettings(currentSettings(get));
     },
     setEffort: (vendor, sessionId, effort) => {
