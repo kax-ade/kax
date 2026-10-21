@@ -48,9 +48,10 @@ import { selectViewerUserId, type ContextId } from "../store/context.js";
 import { sessionTitle } from "../components/session-list.js";
 import { t } from "../i18n/index.js";
 import type { NotificationMode } from "./mode.js";
+import { stalledMinutes } from "../components/transcript/stall.js";
 
 /** What a notification is about. */
-export type NotificationKind = "done" | "error" | "approval" | "question" | "mention";
+export type NotificationKind = "done" | "error" | "approval" | "question" | "mention" | "stalled";
 
 /** One notification, as the notifier hands it to a sink. */
 export interface NotificationRequest {
@@ -88,6 +89,8 @@ export interface NotifierOptions {
   now?: () => number;
   /** For tests. */
   setTimer?: (fn: () => void, ms: number) => unknown;
+  /** For tests; the partner of {@link setTimer}. */
+  clearTimer?: (handle: unknown) => void;
 }
 
 /**
@@ -104,6 +107,14 @@ export const SEED_WINDOW_MS = 5_000;
  */
 export const FRESH_MS = 120_000;
 
+/**
+ * The least a stall notification waits after its watch is armed, even when the silence is already
+ * long past the threshold. A replay arrives in more than one frame, so an old `running` edge must
+ * give the `idle` behind it time to land before the turn is called stuck - and so must the events
+ * a reconnect resumes.
+ */
+export const STALL_SETTLE_MS = 5_000;
+
 /** How long a permission or a question waits for an answer that would make it moot. */
 export const SETTLE_MS = 400;
 
@@ -119,6 +130,23 @@ export function createNotifier(options: NotifierOptions): () => void {
   const { store, engine, sink, navigate } = options;
   const now = options.now ?? Date.now;
   const setTimer = options.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clearTimer = options.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  /**
+   * The stalled-step watch (#1396): per session whose turn is `running`, the newest event of it and
+   * one timer, re-armed on every event - a subagent's included, since that is progress too - and
+   * dropped when the turn settles or waits on a person. So a session holds at most one timer, never
+   * one per event. The entry outlives its timer, so a threshold changed in Settings can re-arm it.
+   */
+  const stallWatch = new Map<string, { handle: unknown; seq: number; from: number; contextId: string; sessionId: string; generation: number }>();
+  /**
+   * Stamped on each timer as it is armed and checked when it fires, so a timer that was cleared -
+   * or one a host could not clear - is inert whatever the handle did.
+   */
+  let generation = 0;
+  /** Sessions whose newest `state_update` of their own said `running` - narrower than {@link working}. */
+  const running = new Set<string>();
+  /** The highest seq the watch has taken per session, so a replay cannot rewrite what it knows. */
+  const stallSeq = new Map<string, number>();
   /** Requests answered or withdrawn, so a held notification for one is dropped. */
   const settled = new Set<string>();
 
@@ -203,6 +231,7 @@ export function createNotifier(options: NotifierOptions): () => void {
     const data = event.event.data as Record<string, unknown> | null | undefined;
     let wasWorking = false;
 
+    watchForStall(contextId, event);
     // A subagent's own text and turn boundaries are tagged and are not the session's: its "done" is
     // not the parent's, and its words are not what the parent said last. Approval prompts are never
     // tagged (`SUBAGENT_ID_KEY` in `cadre_protocol::lifecycle`) — whoever raised one, the session is
@@ -290,6 +319,116 @@ export function createNotifier(options: NotifierOptions): () => void {
     }
   }
 
+  function unwatch(key: string): void {
+    const held = stallWatch.get(key);
+    if (held !== undefined) clearTimer(held.handle);
+    stallWatch.delete(key);
+  }
+
+  /** Forget every watch, for good: the notifier is going away. */
+  function unwatchAll(): void {
+    for (const key of [...stallWatch.keys()]) unwatch(key);
+    running.clear();
+    stallSeq.clear();
+  }
+
+  /**
+   * Stop every timer and keep what they measure, while there is no connection to see a turn end on.
+   *
+   * Not forgotten, because the re-attach resumes *after* the last seq this client had: a turn that
+   * was mid-call when the link dropped replays no `running` edge, and a watch cleared here could then
+   * never be re-armed (found by an independent review of an earlier version that did clear it). On
+   * reconnect each is re-armed, and the floor in {@link arm} gives the resumed events time to say
+   * the turn finished before anything is posted.
+   */
+  function suspendAll(): void {
+    for (const entry of stallWatch.values()) {
+      clearTimer(entry.handle);
+      entry.handle = undefined;
+      entry.generation = ++generation;
+    }
+  }
+
+  /** (Re)start `key`'s timer against the threshold as it is set *now*. */
+  function arm(key: string): void {
+    const entry = stallWatch.get(key);
+    if (entry === undefined) return;
+    clearTimer(entry.handle);
+    entry.handle = undefined;
+    entry.generation = ++generation;
+    const limit = store.getState().stallMinutes * 60_000;
+    if (limit <= 0) return;
+    const seq = entry.seq;
+    const armed = entry.generation;
+    entry.handle = setTimer(() => {
+      const current = stallWatch.get(key);
+      if (current?.generation !== armed) return;
+      current.handle = undefined;
+      const threshold = store.getState().stallMinutes * 60_000;
+      if (threshold <= 0) return;
+      // Raised since this was armed, or a clock that ran early: wait out the rest.
+      if (now() - current.from < threshold) {
+        arm(key);
+        return;
+      }
+      // A watch from a workspace the window has since left: its session map is not this one.
+      if (store.getState().active.contextId !== current.contextId) return;
+      const summary = store.getState().sessions.get(current.sessionId);
+      if (quiet(summary)) return;
+      if (!rememberKey(`stalled:${key}:${seq}`)) return;
+      post(
+        "stalled",
+        { contextId: current.contextId, sessionId: current.sessionId },
+        t("notifications.stalledTitle", { session: titleOf(summary) }),
+        t("notifications.stalledBody", { minutes: stalledMinutes(now() - current.from) }),
+      );
+    }, Math.max(STALL_SETTLE_MS, entry.from + limit - now()));
+  }
+
+  /**
+   * Take `event` into the session's stall watch.
+   *
+   * Measured from the event's own `ts`, not from when it reached this client, so a session attached
+   * long after it went quiet is called stuck at once rather than ten minutes later - that is the
+   * reader returning to the forty-minute case, and it is exactly when they need telling. The
+   * delivered key is the event's seq, so a replay of the same quiet spell never posts twice, and an
+   * event at or below the newest one already taken is ignored outright: a replayed `idle` must not
+   * cancel a live turn's watch, nor a replayed `running` revive a finished one.
+   *
+   * A subagent's event is progress, never lifecycle: its `idle` is the child finishing, not the
+   * parent, so it re-arms a running parent's watch and changes nothing else.
+   */
+  function watchForStall(contextId: string, event: SessionEventMsg): void {
+    if (event.seq < 0) return;
+    const key = keyOf(contextId, event.sessionId);
+    if (event.seq <= (stallSeq.get(key) ?? -1)) return;
+    remember(stallSeq, key, event.seq, MAX_KEYS);
+    const data = event.event.data as Record<string, unknown> | null | undefined;
+    const child = typeof data?.subagentId === "string";
+    if (event.event.kind === "state_update" && !child) {
+      if (data?.state === "running") {
+        running.add(key);
+        if (running.size > MAX_KEYS) running.delete(running.values().next().value as string);
+      } else running.delete(key);
+    }
+    if (!running.has(key)) {
+      unwatch(key);
+      return;
+    }
+    const at = Date.parse(event.ts);
+    unwatch(key);
+    stallWatch.set(key, { handle: undefined, seq: event.seq, from: Number.isNaN(at) ? now() : at, contextId, sessionId: event.sessionId, generation: ++generation });
+    arm(key);
+  }
+
+  /** A threshold changed in Settings applies to the silences already being timed. */
+  let lastStallMinutes = store.getState().stallMinutes;
+  const unsubscribeStallSetting = store.subscribe((state) => {
+    if (state.stallMinutes === lastStallMinutes) return;
+    lastStallMinutes = state.stallMinutes;
+    for (const key of stallWatch.keys()) arm(key);
+  });
+
   function mentionedRecently(key: string): boolean {
     const posted = mentionPostedAt.get(key);
     return posted !== undefined && now() - posted < SEED_WINDOW_MS;
@@ -300,6 +439,10 @@ export function createNotifier(options: NotifierOptions): () => void {
     if (status === lastStatus) return;
     lastStatus = status;
     connectedAt = status === "connected" ? now() : undefined;
+    // A pending stall timer for a connection that dropped would post about a turn this client can no
+    // longer see finish. See `suspendAll` for why the watches are kept and re-armed on reconnect.
+    if (status === "connected") for (const key of stallWatch.keys()) arm(key);
+    else suspendAll();
     mentionCounts.clear();
   }
 
@@ -337,6 +480,8 @@ export function createNotifier(options: NotifierOptions): () => void {
   });
 
   return () => {
+    unwatchAll();
+    unsubscribeStallSetting();
     unsubscribeEngine();
     unsubscribeStatus();
     unsubscribeClicks();

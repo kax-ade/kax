@@ -604,6 +604,21 @@ export function agentThinkingTranscript(secondsIn = 12): SeedTranscriptEvent[] {
 }
 
 /**
+ * A turn stuck on one step (#1396): `sleep 900` started `minutesIn` minutes ago, and nothing since.
+ * Stamped relative to the moment it is seeded, because the stall notice compares the two.
+ */
+export function agentStalledTranscript(minutesIn = 12): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  const started = minutesIn * 60;
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Run the long soak test and tell me what it prints." }, ts: ago(started + 8) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(started + 7) },
+    { kind: "assistant_text", data: { text: "Starting the soak test now." }, ts: ago(started + 2) },
+    { kind: "tool_call", data: { toolCallId: "tool-sleep", name: "Bash", input: { command: "sleep 900" } }, ts: ago(started) },
+  ];
+}
+
+/**
  * A short human turn, a long agent one, and a tool call between them.
  *
  * The lengths are the point: a chat layout is only legible if a one-line question and a paragraph

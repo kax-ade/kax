@@ -912,6 +912,26 @@ export const session = {
      */
     stopAria: "{{hint}}, stop the agent",
     stopHint: "esc to interrupt",
+    /*
+     * The stalled-step notice (#1396). `{{minutes}}` is a whole number of minutes, `{{step}}` the
+     * activity line's own phrase (`Running sleep…`), and `{{tool}}` the vendor's tool name, untranslated.
+     */
+    noProgress: "no progress for {{minutes}} min",
+    stalledAria: "stalled step",
+    stalled: "{{step}} has made no progress for {{minutes}} min.",
+    stalledAfter: "Nothing has happened for {{minutes}} min since the {{tool}} call finished.",
+    stalledIdle: "Nothing has happened for {{minutes}} min.",
+    stalledHint: "The agent may be stuck. Interrupt and continue stops this step and asks it to carry on.",
+    stalledHintPty: "The agent may be stuck. Interrupt stops this step; then tell it what to do next.",
+    interruptAndContinue: "Interrupt and continue",
+    interruptOnly: "Interrupt",
+    interrupting: "Interrupting…",
+    keepWaiting: "Keep waiting",
+    /** Sent to the agent as the person's own message, so it is in their language. */
+    continuePrompt:
+      "The previous step made no progress for {{minutes}} minutes, so I interrupted it. Please continue "
+      + "the task from where you left off. If you still need that step's result, first check whether it "
+      + "actually finished before running it again.",
     boardAria: "plan and sub-agents",
     boardExpand: "Show the plan and sub-agents",
     boardCollapse: "Hide the plan and sub-agents",

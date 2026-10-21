@@ -54,4 +54,30 @@ describe("NotificationSettings", () => {
       expect(createSessionStore({ settings }).getState().notificationMode).toBe("background");
     }
   });
+
+  /** #1396: when a running chat with no progress is called stuck. Ten minutes unless chosen. */
+  it("offers the stalled-step threshold, ten minutes out of the box, and saves a choice", async () => {
+    const store = mount();
+    expect(store.getState().stallMinutes).toBe(10);
+    const user = userEvent.setup();
+    const trigger = screen.getByRole("combobox", { name: /Warn when a step makes no progress/ });
+    expect(trigger.textContent).toContain("After 10 min");
+    await user.click(trigger);
+    await user.click(await screen.findByRole("option", { name: "Never" }));
+    expect(store.getState().stallMinutes).toBe(0);
+    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    expect(createSessionStore({ settings: saved }).getState().stallMinutes).toBe(0);
+  });
+
+  it("reads a threshold it does not offer as the default", () => {
+    for (const value of [7, -1, "10", null, 1e9]) {
+      const settings = settingsFromDocument(JSON.stringify({ stallMinutes: value }));
+      expect(createSessionStore({ settings }).getState().stallMinutes).toBe(10);
+    }
+    {
+      const store = createSessionStore();
+      store.getState().setStallMinutes(7);
+      expect(store.getState().stallMinutes).toBe(10);
+    }
+  });
 });
