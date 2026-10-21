@@ -18,9 +18,11 @@ import { FOCUS_RING_ALWAYS, FOCUS_RING } from "../ui/focus.js";
 import {
   FILE_PATH_ATTRIBUTE,
   FILE_PATH_TAG,
+  IMAGE_ROW_TAG,
   remarkAutolinkBoundaries,
   remarkFilePaths,
   remarkHtmlAsText,
+  remarkImageRows,
   remarkSoftBreaks,
   remarkWindowsBackslashes,
 } from "./plugins.js";
@@ -28,7 +30,9 @@ import { filePathSpans, parseFileRef } from "../transcript/filePaths.js";
 import { FileLink, useFileLinkHost } from "../transcript/fileLinks.js";
 import { resolveFilePath } from "../transcript/pathScope.js";
 import { baseName } from "../transcript/turnImages.js";
-import { SingleImage } from "../chatImages/ChatImages.js";
+import { MediaRow, SingleImage, type MediaRowItem } from "../chatImages/ChatImages.js";
+import type { GalleryImage } from "../chatImages/source.js";
+import { useT } from "../../i18n/index.js";
 import { ChatVideo } from "../chatImages/ChatVideo.js";
 import { remarkSourceLines, sourceLineProps, type SourceLineProps } from "./lineMap.js";
 import { tokenizeFence } from "./tokenize.js";
@@ -510,25 +514,82 @@ function Image({
  * with no session behind it (an archive read in the page), which has nowhere to be read from.
  */
 function ChatMarkdownImage({ alt, src, title }: { alt?: string; src?: unknown; title?: string }) {
-  const host = useFileLinkHost();
-  const raw = typeof src === "string" ? src : "";
-  const written = chatImagePath(raw);
-  const path = written === undefined || host === undefined ? undefined : resolveFilePath({ path: written }, host.scope);
-  const mime = path === undefined ? undefined : chatMediaMimeType(path);
-  if (host === undefined || path === undefined || mime === undefined) {
-    return <Image alt={alt} src={src} title={title} allowLocal={false} />;
-  }
-  const media = {
-    key: `md:${path}`,
-    name: baseName(path),
-    ...(alt ? { alt } : {}),
-    machineName: host.machineName,
-    source: { kind: "file" as const, machineId: host.machineId, path, mime },
-  };
+  const media = useChatMediaResolver()(alt, src);
+  if (media === undefined) return <Image alt={alt} src={src} title={title} allowLocal={false} />;
   // A video plays in place (#1377); everything else on this path is an image, a GIF included.
   // Keyed on the path, so a destination that changes under the same position is a new tile with
   // its own loop and retry state rather than the previous file's.
-  return videoMimeType(path) !== undefined ? <ChatVideo key={path} video={media} /> : <SingleImage image={media} />;
+  return media.video ? <ChatVideo key={media.path} video={media.item} /> : <SingleImage image={media.item} />;
+}
+
+/** What a chat image `src` reads as: a file on the session's machine, or `undefined` for {@link Image}. */
+interface ChatMedia {
+  item: GalleryImage;
+  path: string;
+  video: boolean;
+}
+
+/** The resolver behind {@link ChatMarkdownImage} and {@link ChatImageRow}, so both read a path alike. */
+function useChatMediaResolver(): (alt: string | undefined, src: unknown) => ChatMedia | undefined {
+  const host = useFileLinkHost();
+  return (alt, src) => {
+    const raw = typeof src === "string" ? src : "";
+    const written = chatImagePath(raw);
+    const path = written === undefined || host === undefined ? undefined : resolveFilePath({ path: written }, host.scope);
+    const mime = path === undefined ? undefined : chatMediaMimeType(path);
+    if (host === undefined || path === undefined || mime === undefined) return undefined;
+    return {
+      path,
+      video: videoMimeType(path) !== undefined,
+      item: {
+        key: `md:${path}`,
+        name: baseName(path),
+        ...(alt ? { alt } : {}),
+        machineName: host.machineName,
+        source: { kind: "file" as const, machineId: host.machineId, path, mime },
+      },
+    };
+  };
+}
+
+/** The slice of a hast element {@link ChatImageRow} reads: an `<img>` and its attributes. */
+interface HastChild {
+  type: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+}
+
+/**
+ * Consecutive images in an answer, side by side (#1381) — the element `remarkImageRows` makes.
+ *
+ * Reads its images from the hast node rather than rendering its children, because the row's one
+ * lightbox has to know every image in it, in order, before any tile draws. Each `src` is resolved
+ * exactly as {@link ChatMarkdownImage} resolves a lone one: a file on the session's machine is a
+ * tile the lightbox walks, a video keeps its own player, and anything else is {@link Image}'s.
+ */
+function ChatImageRow({ node, children }: { node?: { children?: HastChild[] }; children?: ReactNode }) {
+  const t = useT();
+  const resolve = useChatMediaResolver();
+  const images = (node?.children ?? []).filter((child) => child.type === "element" && child.tagName === "img");
+  if (images.length === 0) return <div className="mt-2 flex flex-wrap gap-2">{children}</div>;
+  const items = images.map((image, index): MediaRowItem => {
+    const props = image.properties ?? {};
+    const alt = typeof props.alt === "string" ? props.alt : undefined;
+    const title = typeof props.title === "string" ? props.title : undefined;
+    const media = resolve(alt, props.src);
+    if (media !== undefined && !media.video) return { kind: "image", image: media.item };
+    return {
+      kind: "other",
+      key: `${index}`,
+      node:
+        media !== undefined ? (
+          <ChatVideo key={media.path} video={media.item} size="row" />
+        ) : (
+          <Image alt={alt} src={props.src} title={title} allowLocal={false} />
+        ),
+    };
+  });
+  return <MediaRow items={items} label={t("session.images.rowLabel")} className="not-prose mt-2" />;
 }
 
 /**
@@ -765,6 +826,8 @@ function componentsFor(variant: MarkdownVariant): Components {
     // A chat's own images are the exception, and a narrow one: a machine path with an image
     // extension, read through the daemon under the viewer's role. See `ChatMarkdownImage`.
     img: (props) => (compact ? <ChatMarkdownImage {...props} /> : <Image {...props} allowLocal />),
+    // A run of images in an answer, put side by side by `remarkImageRows` (chat only).
+    [IMAGE_ROW_TAG]: (props: { node?: { children?: HastChild[] }; children?: ReactNode }) => <ChatImageRow {...props} />,
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     em: ({ children }) => <em className="italic">{children}</em>,
     del: ({ children }) => <del className="line-through">{children}</del>,
@@ -921,6 +984,7 @@ const CHAT_PLUGINS = [
   remarkHtmlAsText,
   remarkSoftBreaks,
   remarkFilePaths(filePathSpans),
+  remarkImageRows,
 ];
 /**
  * `remarkSourceLines` runs **last**, so it stamps the tree the renderer will actually walk - in

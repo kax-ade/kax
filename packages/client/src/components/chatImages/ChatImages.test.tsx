@@ -277,6 +277,76 @@ function roundWith(images: Round["images"]): Round {
   };
 }
 
+describe("consecutive images in one answer (#1381)", () => {
+  const rowOf = (container: HTMLElement) => container.querySelector("[data-markdown] [data-image-strip]");
+
+  it("lays images in separate paragraphs side by side in one row, sharing one lightbox", async () => {
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown(
+      "Three angles:\n\n![front](out/front.png)\n\n![side](out/side.png)\n\n![back](out/back.png)\n\nDone.",
+      reader,
+    );
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(3));
+
+    const row = rowOf(container);
+    expect(row).not.toBeNull();
+    expect(row!.getAttribute("role")).toBe("group");
+    expect(row!.getAttribute("aria-label")).toBe("Images in this answer");
+    expect(row!.className).toContain("flex-wrap");
+    expect(row!.querySelectorAll("[data-chat-image]")).toHaveLength(3);
+    // The prose around the run is untouched.
+    expect(container.querySelectorAll("p")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open side larger" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("2 of 3");
+    fireEvent.keyDown(dialog, { key: "ArrowRight" });
+    expect(screen.getByRole("dialog").textContent).toContain("back");
+    expect(screen.getByRole("dialog").textContent).toContain("3 of 3");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "ArrowLeft" });
+    expect(screen.getByRole("dialog").textContent).toContain("2 of 3");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("groups images on consecutive lines of one paragraph too", async () => {
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown("![a](a.png)\n![b](b.png) ![c](c.png)", reader);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(3));
+    expect(rowOf(container)!.querySelectorAll("[data-chat-image]")).toHaveLength(3);
+    expect(container.querySelector("br")).toBeNull();
+  });
+
+  it("keeps a video's own player in the row, and the lightbox walks only the images", async () => {
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown("![one](one.png)\n\n![clip](clip.mp4)\n\n![two](two.png)", reader);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(2));
+    const row = rowOf(container)!;
+    expect(row.querySelector("[data-chat-video]")).not.toBeNull();
+    // In the author's order: image, video, image.
+    expect([...row.children].map((tile) => (tile.hasAttribute("data-chat-video") ? "video" : "image"))).toEqual([
+      "image",
+      "video",
+      "image",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Open two larger" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain("2 of 2");
+  });
+
+  it("leaves a lone image, and an image in a sentence, where they are", async () => {
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown("![solo](solo.png)\n\nSee ![inline](inline.png) and ![more](more.png) here.", reader);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(3));
+    expect(rowOf(container)).toBeNull();
+  });
+
+  it("does not group images in a document, whose author lays it out", () => {
+    const { container } = render(<MarkdownContent variant="document" text={"![a](a.png)\n\n![b](b.png)"} />);
+    expect(container.querySelector("cadre-image-row, [data-image-strip]")).toBeNull();
+    expect(container.querySelectorAll("p")).toHaveLength(2);
+  });
+});
+
 describe("the per-turn summary", () => {
   it("shows the turn's generated images as a strip, read from the session's machine", async () => {
     const reader = readerOf(async () => PNG);
