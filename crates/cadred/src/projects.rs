@@ -870,6 +870,7 @@ mod tests {
                 worktree_id: worktree.worktree_id.clone(),
                 delete_ref: Some(true),
                 force: Some(true),
+                only_if_idle: None,
                 request_id: Some("req-rm".to_string()),
             }),
             &observer.caller("u-observer"),

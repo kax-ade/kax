@@ -100,6 +100,31 @@ export const WorktreeInfo = z.object({
    * as they always did.
    */
   missing: z.boolean().optional(),
+  /**
+   * **Idle: removing this checkout loses nothing, and nobody is using it** (#1385). `true` only;
+   * absent means "not idle" *or* "not judged", and a client must not tell those apart.
+   *
+   * The daemon sets it, on a `worktree.list` answer, when all of these hold at the moment it lists:
+   *
+   * - it is a linked worktree (never the main checkout) whose directory exists;
+   * - every conversation that ran in it has ended: no live or occupied session, and no terminal
+   *   panel, has its cwd inside it;
+   * - nothing is uncommitted or untracked — **in its initialised submodules too**, recursively;
+   * - no commit reachable from its `HEAD` is missing from both the project's default ref and every
+   *   remote-tracking branch, and no commit in a submodule is missing from that submodule's remotes.
+   *
+   * A reading, not a promise: a client draws it as "can be discarded", and `worktree.remove` with
+   * `onlyIfIdle` is what re-checks it at the moment of removal. A provider that cannot answer the
+   * last two questions (Perforce, none) never reports it.
+   */
+  idle: z.boolean().optional(),
+  /**
+   * Roughly how many bytes the checkout's directory holds, ignored build output included. Only on a
+   * `worktree.list{sizes: true}` answer, and only on an {@link idle} row: walking a tree is not
+   * free, so it is measured for the rows a cleanup is about to offer and nowhere else (#1385).
+   * Symbolic links are not followed; a hard-linked file is counted once per link.
+   */
+  diskBytes: z.number().int().nonnegative().optional(),
 });
 export type WorktreeInfo = z.infer<typeof WorktreeInfo>;
 
