@@ -1822,6 +1822,13 @@ impl SessionManager {
             // The level of the turn this send starts: its own, or — when it carries waiting messages
             // in front of it and chose none — the newest one they chose, as a flush would.
             let mut turn_effort = effort.clone();
+            // The reply language this message pinned (#1383), defanged once here because it becomes
+            // prompt text. Chosen like the effort: its own, or the newest one a carried queue chose.
+            let reply_language = command
+                .reply_language
+                .as_deref()
+                .and_then(crate::reply_language::sanitize);
+            let mut turn_language = reply_language.clone();
             if let Some(refusal) = command
                 .plugin_origin
                 .as_ref()
@@ -1992,7 +1999,10 @@ impl SessionManager {
                                 &command.text,
                                 &now,
                                 command.plugin_origin.clone(),
-                                effort.clone(),
+                                crate::session::TurnChoices {
+                                    effort: effort.clone(),
+                                    reply_language: reply_language.clone(),
+                                },
                             )
                         });
                         match queued {
@@ -2129,6 +2139,12 @@ impl SessionManager {
                 if turn_effort.is_none() {
                     turn_effort = queued.iter().rev().find_map(|message| message.effort.clone());
                 }
+                if turn_language.is_none() {
+                    turn_language = queued
+                        .iter()
+                        .rev()
+                        .find_map(|message| message.reply_language.clone());
+                }
                 if let Some(session) = state.sessions.get_mut(&session_id) {
                     if session.clear_pending(&who.user_id) {
                         state.emit_mention_state(&session_id);
@@ -2193,6 +2209,16 @@ impl SessionManager {
                     // turn that is really typed into the CLI, and this text is.
                     let to_send = match crate::queue::carry_line(&queued) {
                         Some(carry) => format!("{carry}{to_send}"),
+                        None => to_send,
+                    };
+                    // **The reply-language reminder goes last, on the same line** (#1383): a newline
+                    // would submit the prompt. Not parked with the author, like the carry above — the
+                    // mirror strips it, so the plain text is what comes back to be matched.
+                    let to_send = match turn_language
+                        .as_deref()
+                        .and_then(crate::reply_language::suffix_line)
+                    {
+                        Some(reminder) => format!("{to_send}{reminder}"),
                         None => to_send,
                     };
                     // No `user_message` was logged (R2, above), so a refusal has nothing on this
@@ -2267,6 +2293,22 @@ impl SessionManager {
                     }
                     None => to_send,
                 };
+                // **The reply-language reminder, last** (#1383): after the person's words and after
+                // any carry, so it is the newest thing in context when the model starts writing.
+                // Declared like every other injection, so the bubble still shows what was typed.
+                let to_send = match turn_language
+                    .as_deref()
+                    .and_then(crate::reply_language::suffix)
+                {
+                    Some(reminder) => {
+                        spans.push(json!({
+                            "kind": InjectedSpanKind::ReplyLanguage.as_str(),
+                            "chars": reminder.chars().count(),
+                        }));
+                        format!("{to_send}{reminder}")
+                    }
+                    None => to_send,
+                };
                 let mut data = crate::automation::user_message_author(
                     &who.user_id,
                     &who.name,
@@ -2301,7 +2343,9 @@ impl SessionManager {
                 // three people wrote rather than as one merged blob attributed to whoever typed
                 // last — which is the same reason the multi-author case labels them for the model.
                 // Emitted before this message's `user_message` so the log order is the send order.
-                let queued_text = state.emit_queued(&session_id, &queued);
+                // `None`: this message, logged next, is the last thing in the turn and carries the
+                // reply-language reminder itself.
+                let queued_text = state.emit_queued(&session_id, &queued, None);
                 state.emit_session_event(&session_id, EventKind::UserMessage, data);
                 /*
                   **The held carry stays at the very front, ahead of the queued batch**, so the send
@@ -3244,7 +3288,14 @@ impl SessionManager {
                 .iter()
                 .rev()
                 .find_map(|message| message.effort.clone());
-            let queued_text = state.emit_queued(session_id, &queued);
+            // The newest message that pinned a reply language decides the turn's, as for the effort;
+            // the reminder rides the last message, which is the end of the turn (#1383).
+            let reminder = queued
+                .iter()
+                .rev()
+                .find_map(|message| message.reply_language.as_deref())
+                .and_then(crate::reply_language::suffix);
+            let queued_text = state.emit_queued(session_id, &queued, reminder.as_deref());
             let to_send = match crate::mentions::carry_block(&carried, omitted) {
                 Some(carry) => format!("{carry}{queued_text}"),
                 None => queued_text,
@@ -3371,6 +3422,19 @@ impl SessionManager {
                 state.emit_error(session_id, &format!("unknown session {session_id}"), None);
                 return Plan::Refused;
             };
+            // **Not while its CLI is being replaced (#1371).** See `State::vendors_updating`.
+            if state.vendors_updating.contains(&summary.vendor) {
+                let label = cadre_protocol::providers::descriptor(summary.vendor).label;
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    &format!(
+                        "{label} is being updated on this machine; send your message again once the update has finished"
+                    ),
+                    None,
+                );
+                return Plan::Refused;
+            }
             let who = identity_of(ctx, None);
             if state.refuse_observer(ctx, session_id, &who.user_id, None) {
                 return Plan::Refused;
@@ -4719,17 +4783,72 @@ impl SessionManager {
         })
     }
 
-    /// Stop those of `ids` this daemon is still executing for `vendor`, through the same teardown a
-    /// person's Stop takes, so each ends recorded rather than as a crashed agent. A session started
-    /// since `ids` was read is not among them and keeps running. Returns how many were stopped.
+    /// Mark `vendor`'s CLI as being updated, so no conversation of it is awakened until
+    /// [`Self::end_vendor_update`]. Taken by the update **before** [`Self::stop_sessions`] and
+    /// released after the update command has exited, which is the whole window in which a resumed
+    /// chat would start the old binary. See `State::vendors_updating`.
+    pub fn begin_vendor_update(&self, vendor: Vendor) {
+        self.inner.with_state(|state| {
+            state.vendors_updating.insert(vendor);
+        });
+    }
+
+    /// Release [`Self::begin_vendor_update`].
+    pub fn end_vendor_update(&self, vendor: Vendor) {
+        self.inner.with_state(|state| {
+            state.vendors_updating.remove(&vendor);
+        });
+    }
+
+    /// End the agent of those of `ids` this daemon is still executing for `vendor`, and leave each
+    /// conversation **resting** rather than retired. A session started since `ids` was read is not
+    /// among them and keeps running. Returns how many were ended.
+    ///
+    /// # Why not [`Self::stop`] (#1371)
+    ///
+    /// This is what a CLI update calls, and the update's whole point is that the conversation
+    /// carries on under the new build. `stop` retires a session: it drops the summary, the
+    /// conversation row and the binding, so the id the reader's open pane still holds stops meaning
+    /// anything to this daemon. Every message typed into that pane afterwards was refused with
+    /// `unknown session <id>` -- forever, because nothing would ever make the id known again (a
+    /// Codex rollout is rediscovered under its thread id, not under CADRE's). The reader's only way
+    /// out was a new conversation.
+    ///
+    /// Ending only the agent leaves the conversation exactly where a CLI that exited on its own
+    /// leaves it: on the roster, `dead`, its native id recorded. The next message awakens it -- a
+    /// resume at the same id, so one entry and one history -- and that resume starts the CLI the
+    /// update has just installed.
     pub async fn stop_sessions(&self, vendor: Vendor, ids: &[String]) -> usize {
         let current = self.executing_for(vendor);
         let mut stopped = 0;
         for id in current.iter().filter(|id| ids.contains(id)) {
-            self.stop(id).await;
+            self.end_agent(id).await;
             stopped += 1;
         }
         stopped
+    }
+
+    /// Stop a session's agent and wait for its pump to record the end, **keeping** the
+    /// conversation: summary, conversation row and binding all stay, so it reads `dead` and the
+    /// next message awakens it. The teardown a CLI exiting on its own gets, caused deliberately.
+    /// See [`Self::stop_sessions`] for why that, and not [`Self::stop`], is what an update needs.
+    pub(crate) async fn end_agent(&self, session_id: &str) {
+        // A rebind in flight owns this session's agent, exactly as in `stop`.
+        self.settle_rebind(session_id).await;
+        let handle = self.inner.with_state(|state| {
+            let session = state.sessions.get(session_id)?;
+            let handle = (Arc::clone(&session.agent), session.epoch);
+            // The turn in flight is settled by the operation that ended it, as a person's Stop
+            // settles it, so a client sees the work stop before it sees the session end.
+            state.note_operation(session_id, LifecycleOperation::Stop);
+            Some(handle)
+        });
+        let Some((agent, epoch)) = handle else { return };
+        let _ = agent.stop().await;
+        // The pump's `finish_session` marks the summary ended, withdraws the questions the agent
+        // held, records a late native id (Codex) and retires the terminal row. Awaited, so the
+        // caller's next step -- the update command replacing the binary -- finds the process gone.
+        self.inner.await_pump(session_id, epoch).await;
     }
 
     /// Tear down every session. Sets `stopping_all` **before** awaiting anything, so work queued

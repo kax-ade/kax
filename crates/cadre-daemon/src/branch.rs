@@ -647,6 +647,7 @@ impl SessionManager {
                 // it to, and inventing one would put a name on a turn nobody asked for.
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             };
             self.input(input, ctx, false).await;
             // Refused before it was logged (a turn held elsewhere, say): the seed is no longer

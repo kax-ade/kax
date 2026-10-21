@@ -1553,6 +1553,8 @@ pub enum ClientCommand {
     VcsDiffCmd(VcsDiffCmd),
     /// `type`: `vcs.remote`
     VcsRemoteCmd(VcsRemoteCmd),
+    /// `type`: `vcs.status`
+    VcsStatusRequest(VcsStatusRequest),
     /// `type`: `request.cancel`
     RequestCancel(RequestCancel),
     /// `type`: `machine.plugins.read`
@@ -1855,6 +1857,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("vcs.remote") => serde_json::from_value(value)
                 .map(Self::VcsRemoteCmd)
                 .map_err(D::Error::custom),
+            Some("vcs.status") => serde_json::from_value(value)
+                .map(Self::VcsStatusRequest)
+                .map_err(D::Error::custom),
             Some("request.cancel") => serde_json::from_value(value)
                 .map(Self::RequestCancel)
                 .map_err(D::Error::custom),
@@ -2134,6 +2139,8 @@ pub enum DaemonEvent {
     VcsDiffResult(VcsDiffResult),
     /// `type`: `vcs.remote.result`
     VcsRemoteResult(VcsRemoteResult),
+    /// `type`: `vcs.status.result`
+    VcsStatusResult(VcsStatusResult),
     /// `type`: `daemon.protocol.mismatch`
     DaemonProtocolMismatch(DaemonProtocolMismatch),
     /// `type`: `request.cancelled`
@@ -2324,6 +2331,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("vcs.remote.result") => serde_json::from_value(value)
                 .map(Self::VcsRemoteResult)
+                .map_err(D::Error::custom),
+            Some("vcs.status.result") => serde_json::from_value(value)
+                .map(Self::VcsStatusResult)
                 .map_err(D::Error::custom),
             Some("daemon.protocol.mismatch") => serde_json::from_value(value)
                 .map(Self::DaemonProtocolMismatch)
@@ -2863,6 +2873,8 @@ pub enum FileEntryStatus {
     Conflicted,
     #[serde(rename = "clean")]
     Clean,
+    #[serde(rename = "ignored")]
+    Ignored,
 }
 
 /// `#/$defs/FileStatusEntry`
@@ -3752,6 +3764,8 @@ pub enum InjectedSpanKind {
     QueuedAttribution,
     /// `branch_context`
     BranchContext,
+    /// `reply_language`
+    ReplyLanguage,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -3764,7 +3778,7 @@ pub enum InjectedSpanKind {
 
 impl InjectedSpanKind {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution", "branch_context"];
+    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution", "branch_context", "reply_language"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -3779,6 +3793,7 @@ impl InjectedSpanKind {
             Self::HumanSideConversation => "human_side_conversation",
             Self::QueuedAttribution => "queued_attribution",
             Self::BranchContext => "branch_context",
+            Self::ReplyLanguage => "reply_language",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -3802,6 +3817,7 @@ impl From<String> for InjectedSpanKind {
             "human_side_conversation" => Self::HumanSideConversation,
             "queued_attribution" => Self::QueuedAttribution,
             "branch_context" => Self::BranchContext,
+            "reply_language" => Self::ReplyLanguage,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -7275,6 +7291,8 @@ pub struct PluginManifest {
     pub settings: Option<Vec<PluginSettingField>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub skills: Option<Vec<PluginAgentSkill>>,
+    #[serde(rename = "vcsStatus", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vcs_status: Option<PluginVcsStatus>,
     pub version: PluginVersion,
 }
 
@@ -7673,6 +7691,16 @@ impl<'de> serde::Deserialize<'de> for PluginUnreadableReason {
     }
 }
 
+
+/// `#/$defs/PluginVcsStatus`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginVcsStatus {
+    pub kinds: Vec<String>,
+    pub method: String,
+    pub version: String,
+}
 
 /// `#/$defs/PluginVersion`
 pub type PluginVersion = String;
@@ -10452,6 +10480,8 @@ pub struct SessionInput {
     pub plugin_origin: Option<PluginTurnOrigin>,
     #[serde(rename = "queueWhenBusy", default = "default_session_input_queue_when_busy")]
     pub queue_when_busy: bool,
+    #[serde(rename = "replyLanguage", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reply_language: Option<String>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     pub text: String,
@@ -13159,6 +13189,59 @@ pub struct VcsRepoSummary {
     pub session_commits_complete: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub upstream: Option<String>,
+}
+
+/// `#/$defs/VcsStatusAnswer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsStatusAnswer {
+    pub applies: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub files: Option<Vec<FileStatusEntry>>,
+}
+
+/// `#/$defs/VcsStatusRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsStatusRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub ignored: Option<bool>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub root: String,
+    pub r#type: String,
+}
+
+impl VcsStatusRequest {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.status";
+}
+
+/// `#/$defs/VcsStatusResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsStatusResult {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    pub files: Vec<FileStatusEntry>,
+    pub kind: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub root: String,
+    pub r#type: String,
+}
+
+impl VcsStatusResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.status.result";
 }
 
 /// `#/$defs/VcsSummaryCmd`

@@ -2,9 +2,19 @@
  * The app's one daemon poller (bundled-daemon design 7.2, 7.5, 7.8).
  *
  * Probes on open, then every {@link DAEMON_POLL_INTERVAL_MS}. That poll is the whole of the
- * liveness machinery: a daemon that dies while the app is open becomes `stopped` on the next tick,
- * with no watcher, no supervisor and no automatic restart (7.8 - a crash loop that reappears
- * silently is worse than one the user can see).
+ * liveness machinery: a daemon that dies while the app is open becomes `stopped` on the next tick.
+ *
+ * # {@link UseLocalDaemonOptions.autoRestart}: bounded, and never silent (#1368)
+ *
+ * 7.8 refused an automatic restart because a crash loop that reappears silently is worse than one
+ * the user can see. Leaving the engine down did not make anything visible, though: the reporter saw
+ * every image and history page fail one by one and had to find the Start button. So a daemon that
+ * was running and is then found `stopped` - by a death, not by a Stop this hook performed - is
+ * started again, **and says so** ({@link LocalDaemonControls.autoRestart}), at most
+ * {@link AUTO_RESTART_LIMIT} times in {@link AUTO_RESTART_WINDOW_MS}. Past that it is left down and
+ * the reader is told it keeps stopping, which is 7.8's crash loop made visible rather than resurrected.
+ * A daemon that is *unresponsive* is never restarted automatically: ending it interrupts the
+ * conversations it is running, and that is the user's call.
  *
  * Three invariants this file exists to hold:
  *
@@ -96,6 +106,9 @@ export interface LocalDaemonControls {
   loadLogs(): void;
   revealLog(): void;
   setMirror(enabled: boolean): void;
+  /** Set when this hook restarted a daemon that had stopped by itself, or gave up doing so. */
+  autoRestart: AutoRestartNotice | null;
+  dismissAutoRestart(): void;
 }
 
 export const INERT_LOCAL_DAEMON: LocalDaemonControls = {
@@ -115,6 +128,8 @@ export const INERT_LOCAL_DAEMON: LocalDaemonControls = {
   loadLogs: () => {},
   revealLog: () => {},
   setMirror: () => {},
+  autoRestart: null,
+  dismissAutoRestart: () => {},
 };
 
 
@@ -137,10 +152,29 @@ export interface UseLocalDaemonOptions {
    * see the header note on why this is not the supervisor 7.8 refused.
    */
   autoStart?: boolean;
+  /**
+   * Start the daemon again when one that was running is found stopped and this hook did not stop it
+   * (#1368). Off by default for the same reason as {@link autoStart}.
+   */
+  autoRestart?: boolean;
 }
 
+/** At most this many automatic restarts inside {@link AUTO_RESTART_WINDOW_MS}. */
+export const AUTO_RESTART_LIMIT = 3;
+export const AUTO_RESTART_WINDOW_MS = 10 * 60_000;
+
+/** The one-time notice an automatic restart leaves, until dismissed. */
+export type AutoRestartNotice = { readonly kind: "restarted"; readonly at: number } | { readonly kind: "gave-up" };
+
 export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonControls {
-  const { daemon, url, onRunning, pollIntervalMs = DAEMON_POLL_INTERVAL_MS, autoStart = false } = options;
+  const {
+    daemon,
+    url,
+    onRunning,
+    pollIntervalMs = DAEMON_POLL_INTERVAL_MS,
+    autoStart = false,
+    autoRestart = false,
+  } = options;
   const port = daemonPortFromUrl(url);
 
   const [status, setStatus] = useState<DaemonStatus | null>(null);
@@ -150,6 +184,7 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   const [logLines, setLogLines] = useState<string[] | null>(null);
   const [mirror, setMirrorValue] = useState<MirrorSetting | null>(null);
   const [mirrorPending, setMirrorPending] = useState(false);
+  const [autoRestartNotice, setAutoRestartNotice] = useState<AutoRestartNotice | null>(null);
 
   const alive = useRef(true);
   const busyRef = useRef<DaemonBusy>(null);
@@ -359,6 +394,8 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
    * supervised one will not keep it stopped. The user decides; the app no longer decides for them.
    */
   const stop = useCallback(() => {
+    // A stop the reader asked for: the `stopped` it produces is not a death to recover from.
+    stoppedByUs.current = true;
     void runAction("stop", (daemonRef) => daemonRef.stop(port));
   }, [port, runAction]);
 
@@ -372,6 +409,45 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   const refresh = useCallback(() => {
     if (daemon) void probe(daemon);
   }, [daemon, probe]);
+
+  /*
+   * The automatic restart (#1368). See the header for why it is bounded and announced.
+   *
+   * `sawRunning` is what makes "stopped" mean *died*: a daemon that was never seen running is the
+   * boot case, which `autoStart` owns. It is cleared on the first `stopped` so one death is one
+   * attempt; a start that fails leaves `failed`, not `running`, and nothing fires again until a
+   * daemon is seen running once more.
+   */
+  const sawRunning = useRef(false);
+  const stoppedByUs = useRef(false);
+  const restartTimes = useRef<number[]>([]);
+  useEffect(() => {
+    if (status?.state === "running") {
+      sawRunning.current = true;
+      stoppedByUs.current = false;
+      return;
+    }
+    if (status?.state !== "stopped" || !sawRunning.current) return;
+    sawRunning.current = false;
+    if (stoppedByUs.current) {
+      stoppedByUs.current = false;
+      return;
+    }
+    // Only a death: a clean stop from anywhere (a terminal's `cadre daemon stop`, another app
+    // session) removes the lock, and must stay stopped.
+    if (!autoRestart || busyRef.current !== null || !canOfferStart(status) || status.uncleanExit !== true) return;
+    const now = Date.now();
+    restartTimes.current = restartTimes.current.filter((at) => now - at < AUTO_RESTART_WINDOW_MS);
+    if (restartTimes.current.length >= AUTO_RESTART_LIMIT) {
+      setAutoRestartNotice({ kind: "gave-up" });
+      return;
+    }
+    restartTimes.current.push(now);
+    setAutoRestartNotice({ kind: "restarted", at: now });
+    start();
+  }, [autoRestart, start, status]);
+
+  const dismissAutoRestart = useCallback(() => setAutoRestartNotice(null), []);
 
   const loadLogs = useCallback(() => {
     if (!daemon) return;
@@ -473,5 +549,7 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     loadLogs,
     revealLog,
     setMirror,
+    autoRestart: autoRestartNotice,
+    dismissAutoRestart,
   };
 }

@@ -3,6 +3,7 @@ import { PLUGIN_SCOPE_LEVELS } from "./plugin-anchors.js";
 import { openEnum } from "./open-enum.js";
 import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
 import { ProviderDescriptor } from "./providers.js";
+import { FileStatusEntry } from "./vcs.js";
 
 /**
  * # Plugins
@@ -561,6 +562,40 @@ export const PluginAgentPrompt = z.object({
 export type PluginAgentPromptMsg = z.infer<typeof PluginAgentPrompt>;
 
 
+/**
+ * The host-owned contract a VCS plugin answers per-file status through (owner, 2026-10-21: VCS
+ * status is the VCS plugins' job). The method it names is called by the **daemon**, not a frame,
+ * with params `{ root, kind, ignored }`, and answers {@link VcsStatusAnswer}.
+ */
+export const VCS_STATUS_CONTRACT = { name: "cadre.vcsStatusProvider", version: "1.0.0" } as const;
+
+/**
+ * Which VCS kinds this package reports file status for, and through which of its own service's
+ * methods. A top-level field rather than a contribution kind, for `skills`' reason: an older daemon
+ * refuses a kind it does not know but drops a field, so a VCS plugin still loads there, without this.
+ */
+export const PluginVcsStatus = z.object({
+  /** `ProjectInfo.vcs.kind` values: `git`, `perforce`, ... */
+  kinds: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,31}$/)).min(1).max(8),
+  /** A `read` method of this package's own `service`. */
+  method: z.string().min(1).max(128),
+  /** The semver range of {@link VCS_STATUS_CONTRACT} it speaks. */
+  version: z.string().min(1).max(64),
+});
+export type PluginVcsStatusMsg = z.infer<typeof PluginVcsStatus>;
+
+/**
+ * A VCS plugin's answer. `applies: false` is "this root is not mine" (not a checkout of my kind, or
+ * my tool is not configured), which lets the next provider -- or the daemon's built-in one -- answer;
+ * an `error` is "it is mine and I could not read it". Paths are relative to `root`.
+ */
+export const VcsStatusAnswer = z.object({
+  applies: z.boolean(),
+  files: z.array(FileStatusEntry).optional(),
+  error: z.string().max(2000).optional(),
+});
+export type VcsStatusAnswerMsg = z.infer<typeof VcsStatusAnswer>;
+
 export const PluginManifest = z.object({
   id: PluginId,
   name: z.string().min(1).max(200),
@@ -589,6 +624,8 @@ export const PluginManifest = z.object({
    */
   skills: z.array(PluginAgentSkill).max(16).optional(),
   prompts: z.array(PluginAgentPrompt).max(32).optional(),
+  /** File status for the VCS kinds this package handles. See {@link PluginVcsStatus}. */
+  vcsStatus: PluginVcsStatus.optional(),
 });
 export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 

@@ -242,6 +242,18 @@
     "ServerNotification|thread/started|result": {
       "present": false
     },
+    "ServerNotification|thread/tokenUsage/updated|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId",
+        "tokenUsage",
+        "turnId"
+      ]
+    },
+    "ServerNotification|thread/tokenUsage/updated|result": {
+      "present": false
+    },
     "ServerNotification|turn/completed|params": {
       "alternatives": 1,
       "present": true,
@@ -937,6 +949,28 @@
       "stringValues": [],
       "types": [
         "string"
+      ]
+    },
+    "ServerNotification|thread/tokenUsage/updated|params|tokenUsage.last.totalTokens": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer"
+      ]
+    },
+    "ServerNotification|thread/tokenUsage/updated|params|tokenUsage.modelContextWindow": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
+    "ServerNotification|thread/tokenUsage/updated|params|tokenUsage.total.totalTokens": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer"
       ]
     },
     "ServerNotification|turn/completed|params|threadId": {

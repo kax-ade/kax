@@ -45,6 +45,11 @@ const COLOR_MAP: ReadonlyArray<readonly [string, string]> = [
   ["--card", "tab.inactiveBackground"],
   ["--muted-foreground", "editorLineNumber.foreground"],
   ["--muted-foreground", "descriptionForeground"],
+  // The VCS status badges on tabs (`fileDecorations.ts`), in the theme's own ok / warn / error,
+  // so a tab's "M" is the yellow of the lists' "M" rather than VS Code's stock one.
+  ["--color-warn", "list.warningForeground"],
+  ["--destructive", "list.errorForeground"],
+  ["--color-ok", "charts.green"],
   ["--muted-foreground", "sideBarTitle.foreground"],
   ["--muted-foreground", "tab.inactiveForeground"],
   ["--accent", "editor.selectionBackground"],

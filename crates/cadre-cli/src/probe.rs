@@ -233,6 +233,64 @@ pub struct ProbeOptions {
     pub info_timeout_ms: Option<u64>,
     /// Shell out to resolve the offending pid/process name for a port conflict (§7.7).
     pub resolve_conflict: bool,
+    /// What `daemon.lock` records, so a daemon that holds its port and has stopped answering is
+    /// recognised as itself rather than reported as a stranger (#1368).
+    pub lock_holder: Option<LockHolder>,
+}
+
+/// The daemon a local `daemon.lock` names. `alive` is measured by the caller, which owns the
+/// process probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockHolder {
+    pub pid: i64,
+    pub port: u16,
+    pub alive: bool,
+}
+
+/// Is a process with this name a `cadre` binary?
+///
+/// `cadre` / `cadre.exe` as installed, and the Tauri sidecar's development spelling
+/// `cadre-<target triple>`. Not `cadre-desktop`, which is the app and never listens on this port.
+#[must_use]
+pub fn is_cadre_process_name(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    name == "cadre"
+        || name.strip_prefix("cadre-").is_some_and(|triple| {
+            ["x86_64-", "aarch64-", "i686-", "arm64-"]
+                .iter()
+                .any(|arch| triple.starts_with(arch))
+        })
+}
+
+/// The pid of a **CADRE daemon** that accepts on `port` but did not answer `daemon.info` (#1368).
+///
+/// Before this, such a daemon was reported as "port … is in use by pid … (cadre), which is not a
+/// CADRE daemon" — false, and fatal to recovery, because a stranger on the port is the one thing
+/// `stop` and `restart` rightly refuse to touch. Two pieces of evidence identify it, either enough:
+///
+/// - the OS names the port's owner and it is a `cadre` binary. Another CADRE daemon on this port
+///   would have answered, so a `cadre` that does not is a wedged one;
+/// - `daemon.lock` records this port and a pid that is still alive, and the OS could not name the
+///   owner. Any owner the OS does name and that is not `cadre` stays a conflict: a lock's pid can
+///   have been reused. A lock-only identification is reported but never killed (`daemon stop`
+///   requires the OS to name a cadre binary).
+#[must_use]
+pub fn unresponsive_daemon_pid(
+    port: u16,
+    conflict: Option<&PortConflict>,
+    lock: Option<&LockHolder>,
+) -> Option<i64> {
+    if let Some(owner) = conflict.filter(|c| is_cadre_process_name(&c.process_name)) {
+        return Some(owner.pid);
+    }
+    // An owner the OS *named* and that is not a cadre binary is a stranger, whatever the lock says:
+    // the lock's pid may have been reused (raised by an independent review).
+    if conflict.is_some() {
+        return None;
+    }
+    lock.filter(|l| l.port == port && port != 0 && l.alive && l.pid > 0)
+        .map(|l| l.pid)
 }
 
 /// # Errors
@@ -266,6 +324,24 @@ pub async fn probe_daemon(options: &ProbeOptions) -> Result<ProbeResult, String>
         } else {
             None
         };
+        if let Some(pid) =
+            unresponsive_daemon_pid(port, conflict.as_ref(), options.lock_holder.as_ref())
+        {
+            return Ok(ProbeResult::Failed {
+                url,
+                kind: DaemonErrorKind::Unresponsive,
+                reason: format!(
+                    "the CADRE daemon on port {port} (pid {pid}) is running but not responding"
+                ),
+                hint: DaemonErrorKind::Unresponsive.hint().to_string(),
+                conflict: Some(conflict.unwrap_or_else(|| PortConflict {
+                    pid,
+                    // Not "cadre": nothing but the lock vouches for it, and `stop` must know that.
+                    process_name: "unknown".to_string(),
+                    port,
+                })),
+            });
+        }
         let owner = conflict.as_ref().map_or_else(
             || "another process".to_string(),
             |c| format!("pid {} ({})", c.pid, c.process_name),
@@ -518,6 +594,123 @@ mod tests {
         .await
         .expect("probe");
         assert!(matches!(result, ProbeResult::Stopped { .. }), "{result:?}");
+    }
+
+    #[test]
+    fn a_cadre_binary_is_recognised_by_name_and_the_app_is_not() {
+        for name in [
+            "cadre",
+            "cadre.exe",
+            "CADRE.EXE",
+            "cadre-x86_64-pc-windows-msvc.exe",
+            "cadre-aarch64-apple-darwin",
+        ] {
+            assert!(is_cadre_process_name(name), "{name}");
+        }
+        for name in [
+            "cadre-desktop",
+            "cadre-desktop.exe",
+            "node",
+            "cadrex",
+            "python",
+        ] {
+            assert!(!is_cadre_process_name(name), "{name}");
+        }
+    }
+
+    /// #1368: the reporter's case, "port 7878 is in use by pid 56132 (cadre), which is not a CADRE
+    /// daemon". It was one; it had stopped answering.
+    #[test]
+    fn a_cadre_process_or_the_locked_pid_that_does_not_answer_is_an_unresponsive_daemon() {
+        let owner = |pid: i64, name: &str| PortConflict {
+            pid,
+            process_name: name.into(),
+            port: 7878,
+        };
+        let lock = |pid: i64, port: u16, alive: bool| LockHolder { pid, port, alive };
+        // Named by the OS.
+        assert_eq!(
+            unresponsive_daemon_pid(7878, Some(&owner(56132, "cadre")), None),
+            Some(56132)
+        );
+        // Named by the lock, with the OS unable to say or agreeing.
+        assert_eq!(
+            unresponsive_daemon_pid(7878, None, Some(&lock(56132, 7878, true))),
+            Some(56132)
+        );
+        // A named non-cadre owner is a stranger even when its pid matches the lock (pid reuse).
+        assert_eq!(
+            unresponsive_daemon_pid(
+                7878,
+                Some(&owner(56132, "node")),
+                Some(&lock(56132, 7878, true))
+            ),
+            None
+        );
+        // Not ours: a stranger, a lock for another port, a dead lock pid, or a lock contradicted by
+        // the OS.
+        assert_eq!(
+            unresponsive_daemon_pid(7878, Some(&owner(9, "node")), None),
+            None
+        );
+        assert_eq!(unresponsive_daemon_pid(7878, None, None), None);
+        assert_eq!(
+            unresponsive_daemon_pid(7878, None, Some(&lock(56132, 7879, true))),
+            None
+        );
+        assert_eq!(
+            unresponsive_daemon_pid(7878, None, Some(&lock(56132, 7878, false))),
+            None
+        );
+        assert_eq!(
+            unresponsive_daemon_pid(
+                7878,
+                Some(&owner(9, "node")),
+                Some(&lock(56132, 7878, true))
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_silent_listener_the_lock_names_is_reported_unresponsive_not_as_a_stranger() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let deaf = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let result = probe_daemon(&ProbeOptions {
+            url: Some(format!("ws://127.0.0.1:{port}")),
+            info_timeout_ms: Some(700),
+            lock_holder: Some(LockHolder {
+                pid: i64::from(std::process::id()),
+                port,
+                alive: true,
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect("probe");
+        deaf.abort();
+        match result {
+            ProbeResult::Failed {
+                kind,
+                reason,
+                conflict,
+                ..
+            } => {
+                assert_eq!(kind, DaemonErrorKind::Unresponsive);
+                assert!(!reason.contains("not a CADRE daemon"), "{reason}");
+                assert!(reason.contains("not responding"), "{reason}");
+                assert_eq!(conflict.map(|c| c.pid), Some(i64::from(std::process::id())));
+            }
+            other => panic!("expected an unresponsive daemon, got {other:?}"),
+        }
     }
 
     #[tokio::test]

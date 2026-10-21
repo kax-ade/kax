@@ -36,6 +36,7 @@ fn input(user: (&str, &str), text: &str, msg_id: &str, mentions: Vec<MentionRef>
         queue_when_busy: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 

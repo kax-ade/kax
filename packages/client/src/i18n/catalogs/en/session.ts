@@ -17,6 +17,13 @@
  *   a bare verb phrase cannot be translated on its own.
  */
 export const session = {
+  /** #1383: suggested once the conversation fills much of the model's context window. */
+  longConversation: {
+    title: "This conversation is using {{percent}}% of the model's context",
+    body: "Instructions from early on, such as which language to reply in, are followed less reliably in a long conversation. Starting a new chat keeps answers focused.",
+    newChat: "New chat",
+    dismiss: "Dismiss",
+  },
   providerFork: {
     title: "Switch provider",
     warning: "Switching to {{vendor}} will fork this chat. The new session will be created when you send your first message.",
@@ -1720,10 +1727,12 @@ export const session = {
       /** After the title when every file lies in one worktree that is not the session's own. */
       checkout: "in {{name}}",
       /** The folded row holding files outside the session's folder and its project's worktrees. */
-      outside_one: "{{count}} file outside the workspace",
-      outside_other: "{{count}} files outside the workspace",
+      outside_one: "{{count}} other file",
+      outside_other: "{{count}} other files",
       /** Beside a file under the system's temp directory. */
       temp: "temp",
+      /** Beside a file its checkout's VCS ignores (a `.gitignore` rule), in the Other files group. */
+      ignored: "ignored",
     },
   },
   /** Images drawn in the chat: inline, in the per-turn strip, in the lightbox and the right panel. */
@@ -1752,6 +1761,8 @@ export const session = {
     openInPanel: "Open in right panel",
     openInPanelFailed: "Could not open the image in the right panel",
     toolImages: "Images from this tool call",
+    /** Consecutive images in one answer, laid out side by side (#1381). */
+    rowLabel: "Images in this answer",
     stripLabel: "Images from this turn",
     stripHeading_one: "{{count}} image",
     stripHeading_other: "{{count}} images",

@@ -13,7 +13,7 @@ import { SessionHistoryCmd } from "./history.js";
 import { SessionRoundsCmd } from "./round-history.js";
 import { SessionBranch, SessionBranchExport } from "./branch.js";
 import { SessionTaskOutputCmd } from "./task-output.js";
-import { VcsDiffCmd, VcsRemoteCmd, VcsSummaryCmd } from "./vcs.js";
+import { VcsDiffCmd, VcsRemoteCmd, VcsStatusRequest, VcsSummaryCmd } from "./vcs.js";
 // `events.ts` does not import this module, so this direction forms no cycle. The two request enums
 // live there beside the statuses they narrow, which is the only place the subset relation is visible.
 import { GoalStatusRequest, LoopSchedule, LoopStatusRequest } from "./events.js";
@@ -323,6 +323,20 @@ export const SessionInput = z.object({
    * before this field sends.
    */
   effort: ModelEffort.optional(),
+  /**
+   * The language the sender wants the agent to reply in, as the client's settings name it — for
+   * example `"Simplified Chinese (简体中文)"` (#1383).
+   *
+   * **Restated on every turn, not set once**, because "once" is what failed: a project's
+   * `CLAUDE.md` saying "always reply in Chinese" sat in a long conversation's context and the model
+   * still drifted into English. The daemon appends a short instruction to the turn the agent
+   * receives (`reply_language` in {@link UserMessageData.injected}), so the reminder is always the
+   * most recent thing in context. The bubble keeps what the person typed.
+   *
+   * Absent sends nothing extra, which is what every client built before this field sends. The daemon
+   * flattens it to one line and caps it, since it becomes prompt text.
+   */
+  replyLanguage: z.string().trim().min(1).max(80).optional(),
 });
 export type SessionInputMsg = z.infer<typeof SessionInput>;
 
@@ -1282,6 +1296,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   VcsSummaryCmd,
   VcsDiffCmd,
   VcsRemoteCmd,
+  VcsStatusRequest,
   RequestCancel,
   // Additive: a daemon that predates the plugin system drops what it cannot parse, and a
   // client that gets no `machine.plugins.result` learns this machine has no plugin roster.

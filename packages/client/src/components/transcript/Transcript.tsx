@@ -346,6 +346,29 @@ export function liveWindowStart(requestedStart: number, count: number, atBottom:
  * Entry 0 can never be a tool entry (`convert.ts` only emits one when it has already emitted the
  * call it folds into), so the walk always terminates on a message.
  */
+/**
+ * Where the window's request goes after `conversation` may have grown at the **front**.
+ *
+ * `head` is the message that headed the window at the last commit. When it is now further down,
+ * messages arrived above it: `prepended` is true, and the request moves down with it so the same
+ * messages stay mounted — unless `accepted`, i.e. the reader asked for the prepend by reaching the
+ * top (the scroll anchor keeps their place) or is at the bottom (following the tail does). Found by
+ * identity, which the converter's memo keeps stable across a prepend.
+ */
+export function followPrepend(
+  conversation: readonly ConverterMessage[],
+  requestedStart: number,
+  head: { message: ConverterMessage; index: number } | undefined,
+  accepted: boolean,
+): { request: number; prepended: boolean } {
+  // Measured from where the head *was committed*, not from the request: a rail reveal lowers the
+  // request without anything arriving, and that must not read as a prepend.
+  if (head === undefined || conversation[head.index] === head.message) return { request: requestedStart, prepended: false };
+  const moved = conversation.indexOf(head.message, head.index);
+  if (moved <= head.index) return { request: requestedStart, prepended: false };
+  return { request: accepted ? requestedStart : requestedStart + (moved - head.index), prepended: true };
+}
+
 export function windowHead(messages: readonly ConverterMessage[], start: number): number {
   let head = start;
   while (head > 0 && messages[head]?.role === "tool") head -= 1;
@@ -565,6 +588,8 @@ export function TranscriptRuntimeProvider({
    */
   const [requestedStart, setRequestedStart] = useState(() => Math.max(0, conversation.length - WINDOW_STEP));
   const atBottom = useRef(true);
+  /** The message that headed the window at the last render, for the prepend rule above `start`. */
+  const headRef = useRef<{ message: ConverterMessage; index: number } | undefined>(undefined);
   /**
    * Whether a rail reveal has been asked for and its scroll has not been observed yet.
    *
@@ -585,8 +610,17 @@ export function TranscriptRuntimeProvider({
    * inline arrow -- which `SessionPanel` does. A ref keeps the identity stable and the callback
    * current, which is the pair a scroll handler needs.
    */
+  /**
+   * Set when the reader reached the top and asked for older transcript, until that prepend is seen.
+   * A prepend the reader asked for is mounted where they are (the scroll anchor in
+   * `WindowedMessages` keeps their place); one nobody asked for is not. See {@link headRef}.
+   */
+  const pulled = useRef(false);
   const reachedStart = useRef(onReachedStart);
-  reachedStart.current = roundHistory?.extend ?? onReachedStart;
+  reachedStart.current = roundHistory?.extend ?? (onReachedStart === undefined ? undefined : () => {
+    pulled.current = true;
+    onReachedStart();
+  });
   /** The conversation this window's state belongs to; see the reset below. */
   const windowedSession = useRef(sessionId);
   /** The last *committed* window start, so `extend` can step from it without re-creating itself. */
@@ -599,11 +633,31 @@ export function TranscriptRuntimeProvider({
    * is a commit too late, and that commit is the expensive one.
    */
   const retargeted = windowedSession.current !== sessionId;
+  /*
+    **A prepend nobody asked for must not change what is mounted.** History is now also read in the
+    background (`Controller`'s history prefetch), so older messages can land at the front of
+    `conversation` while the reader is scrolled half way up. The window counts from the front, so
+    without this the same `requestedStart` would point at different messages and everything on
+    screen would move. So the request follows the message that headed the window: it is found again
+    by identity (the converter's memo keeps message identities stable) and the request moves down by
+    however many messages arrived above it.
+
+    Not at the bottom, where following the tail already keeps the reader's place, and where a short
+    transcript with no scroll at all must still show what arrived. Not for a prepend the reader asked
+    for by reaching the top: that one is mounted, and `WindowedMessages` anchors the scroll for it.
+  */
+  let request = requestedStart;
+  if (roundHistory === undefined && !retargeted) {
+    const followed = followPrepend(conversation, requestedStart, headRef.current, pulled.current || atBottom.current);
+    if (followed.prepended) pulled.current = false;
+    request = followed.request;
+  }
+  if (request !== requestedStart) setRequestedStart(request);
   const start = roundHistory === undefined ? windowHead(
     conversation,
     retargeted
       ? Math.max(0, conversation.length - WINDOW_STEP)
-      : liveWindowStart(requestedStart, conversation.length, atBottom.current),
+      : liveWindowStart(request, conversation.length, atBottom.current),
   ) : 0;
   /**
    * The slice the library sees. Memoized on the slice's own inputs rather than rebuilt per render:
@@ -639,8 +693,10 @@ export function TranscriptRuntimeProvider({
       revealInFlight.current = false;
     }
     committedStart.current = start;
+    const headMessage = conversation[start];
+    headRef.current = headMessage === undefined ? undefined : { message: headMessage, index: start };
     if (start !== requestedStart) setRequestedStart(start);
-  }, [start, requestedStart, sessionId]);
+  }, [start, requestedStart, sessionId, conversation]);
 
   /**
    * Stable across every event, so the viewport's scroll listener is bound once rather than rebound

@@ -3184,6 +3184,28 @@ describe("a refused plugin turn", () => {
     return { store, engine, controller, clientMsgId };
   }
 
+  /**
+   * **#1371.** `unknown session <id>` about the conversation the reader is looking at is true and
+   * useless - sending again only earns it again. The notice says what will help instead, and still
+   * hands the typed text back.
+   */
+  it("an unknown-session refusal says to start a new conversation, and keeps the draft", () => {
+    const { store, engine, clientMsgId } = sent(false);
+    engine.fire(refusal("s-1", clientMsgId, "unknown session s-1"));
+
+    const failure = store.getState().sendFailures.get("s-1");
+    expect(failure?.reason).toMatch(/Start a new conversation to carry on/);
+    expect(failure?.reason).not.toMatch(/unknown session/);
+    expect(failure?.draft).toBe("draw a knight");
+  });
+
+  it("quotes any other refusal verbatim", () => {
+    const { store, engine, clientMsgId } = sent(false);
+    engine.fire(refusal("s-1", clientMsgId, "unknown session s-1 was renamed"));
+
+    expect(store.getState().sendFailures.get("s-1")?.reason).toBe("unknown session s-1 was renamed");
+  });
+
   it("does not come back as a composer draft", () => {
     const { store, engine, clientMsgId } = sent(true);
     engine.fire(refusal("s-1", clientMsgId, "observer role is read-only"));

@@ -33,6 +33,18 @@ describe("AppearanceSettings", () => {
     expect(store.getState().locale).toBe("system");
   });
 
+  it("pins the agent reply language, persisted, and is off until chosen (#1383)", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    render(<AppProvider value={{ store, controller: noop() }}><AppearanceSettings /></AppProvider>);
+    expect(screen.getByLabelText("agent reply language").textContent).toBe("Not set");
+    await user.click(screen.getByLabelText("agent reply language"));
+    await user.click(await screen.findByRole("option", { name: "简体中文" }));
+    expect(store.getState().replyLanguage).toBe("zh-CN");
+    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").replyLanguage).toBe("zh-CN");
+    expect(createSessionStore().getState().replyLanguage).toBe("zh-CN");
+  });
+
   it("offers Alaya Lab and applies its fonts only on explicit request", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();

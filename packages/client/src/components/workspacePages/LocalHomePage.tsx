@@ -1,17 +1,25 @@
-import { AlertTriangle, Download, Settings2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Download, Settings2 } from "lucide-react";
+import type { Vendor } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
-import { useSessionState } from "../../react/context.js";
+import { useController, useSessionState } from "../../react/context.js";
 import { Button } from "../ui/button.js";
 import { Switch } from "../ui/switch.js";
 import { PAGE_TITLE, SECTION_LABEL } from "../ui/typography.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { useOpenNewChat } from "../newChat.js";
-import { setupSteps, isSetUp, agentsToWarnAbout } from "../home/setupSteps.js";
+import { setupSteps, isSetUp } from "../home/setupSteps.js";
+import { runEnvironmentChecks, stillSettling } from "../home/environmentChecks.js";
+import { EnvironmentCheckPanel } from "../home/EnvironmentCheckPanel.js";
 import { useSetupMachine } from "../setup/useSetupMachine.js";
 import { requestQuickSetup } from "../setup/intent.js";
 import { openImportProjects, openMachineSettings } from "./route.js";
 import { useMachineRoster } from "../use-sidebar-tree.js";
 import { CreateProjectAction } from "./StartActions.js";
+
+/** How often, and how many times, Home re-reads while the daemon is still checking a program. */
+const SETTLE_INTERVAL_MS = 2_000;
+const SETTLE_READS = 15;
 
 /** Home stays a work hub. Configuration belongs to the full-app tutorial. */
 export function LocalHomePage() {
@@ -30,7 +38,39 @@ export function LocalHomePage() {
   const autoRegister = useSessionState((s) => s.autoRegisterFolders);
   const setAutoRegister = useSessionState((s) => s.setAutoRegisterFolders);
   const ready = isSetUp(setupSteps({ connected: state.connected, machine: state.machine, node: state.node, providers: state.providers, projectCount: state.projectCount }));
-  const { broken } = agentsToWarnAbout(state.agents);
+  const controller = useController();
+  const findings = runEnvironmentChecks({ machine: state.machine, providers: state.providers, node: state.node, nodeError: state.nodeError, providersError: state.providersError });
+  const [checking, setChecking] = useState(false);
+  /*
+    **Check again** re-reads and waits for the answer to be on screen before it is pressable again;
+    **Test again** first spends one test turn on the vendor named, forcing past the cached verdict.
+    Neither installs, removes or edits anything on the machine.
+  */
+  const recheck = async (vendor?: Vendor) => {
+    const machineId = state.machineId;
+    if (!machineId || checking) return;
+    setChecking(true);
+    try {
+      if (vendor !== undefined) await controller.probeMachineProviders(machineId, { vendors: [vendor], force: true }).catch(() => undefined);
+      await state.reread();
+    } finally {
+      setChecking(false);
+    }
+  };
+  /*
+    The daemon answers a first read before it has run each program's `--version`, and a test turn
+    may be in flight; either way a re-read shortly will say more. So read again while it says so --
+    bounded, because a daemon that never settles must not be polled for the life of the page.
+  */
+  const settling = stillSettling(state.providers);
+  const settleReads = useRef(0);
+  const { refresh, providers } = state;
+  useEffect(() => {
+    if (!settling) { settleReads.current = 0; return; }
+    if (settleReads.current >= SETTLE_READS) return;
+    const timer = setTimeout(() => { settleReads.current += 1; refresh(); }, SETTLE_INTERVAL_MS);
+    return () => clearTimeout(timer);
+  }, [settling, providers, refresh]);
   return (
     <div className="scrollbar-monaco h-full overflow-y-auto">
       <div className="mx-auto flex max-w-xl flex-col gap-4 p-6">
@@ -46,12 +86,16 @@ export function LocalHomePage() {
         </> : <Button className="self-start" onClick={() => requestQuickSetup()}>
           <Settings2 aria-hidden />{t(progress.state === "deferred" || progress.state === "pending" ? "settings.quickSetup.resume" : "settings.quickSetup.full")}
         </Button>}
-        {state.error ? <p role="alert" className="text-sm text-destructive">{state.error}</p> : null}
-        {state.connected && broken.length > 0 ? <section className="flex flex-col gap-2 text-sm" role="alert">
-          <AlertTriangle className="size-4 text-warn" aria-hidden />
-          {broken.map((a) => <p key={a.vendor} className="break-words">{t("workspace.home.agentBroken", { vendor: a.vendor, reason: a.reason ?? "" })}</p>)}
-          <Button variant="outline" className="self-start" onClick={() => requestQuickSetup("agent")}>{t("settings.quickSetup.connection")}</Button>
-        </section> : null}
+        {/* The environment check (#1380): Home is what the app opens on, so it runs at every start. It
+            also carries what this page used to say on its own -- a failed read, a failed test turn. */}
+        {state.connected ? <EnvironmentCheckPanel
+          findings={findings}
+          machine={state.machineId && state.machine ? { machineId: state.machineId, name: state.machine.name } : undefined}
+          checking={checking}
+          pending={!state.settled || state.machine === undefined || settling}
+          onRedetect={() => void recheck()}
+          onRetest={(vendor) => void recheck(vendor)}
+        /> : null}
         {state.connected ? <section aria-label={t("workspace.home.projectsHeading")} data-testid="home-projects" className="flex flex-col gap-3 border-t border-divider pt-3">
           <p className={SECTION_LABEL}>{t("workspace.home.projectsHeading")}</p>
           <div className="flex items-start justify-between gap-4" data-testid="home-auto-register">

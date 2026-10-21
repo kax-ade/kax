@@ -320,6 +320,7 @@ impl Session {
             queue_when_busy: false,
             plugin_origin: None,
             effort: None,
+            reply_language: None,
         }));
     }
 

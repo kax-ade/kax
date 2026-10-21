@@ -525,3 +525,76 @@ export const remarkFilePaths =
     };
     walk(tree);
   };
+
+/** The element a run of images becomes, claimed by the component map in `Markdown.tsx`. */
+export const IMAGE_ROW_TAG = "cadre-image-row";
+
+/** A paragraph that holds images and nothing else but the space and line breaks between them. */
+function imagesOnly(node: MdNode): MdNode[] | undefined {
+  if (node.type !== "paragraph" || !node.children) return undefined;
+  const images: MdNode[] = [];
+  for (const child of node.children) {
+    // `imageReference` is `![alt][label]` with a definition elsewhere; one without a definition
+    // never parses as a reference, so every one here is an image.
+    if (child.type === "image" || child.type === "imageReference") images.push(child);
+    else if (child.type === "break") continue;
+    else if (child.type === "text" && (child.value ?? "").trim() === "") continue;
+    else return undefined;
+  }
+  return images.length > 0 ? images : undefined;
+}
+
+/**
+ * Lay a run of images in an answer side by side (#1381).
+ *
+ * An agent shows three screenshots as three paragraphs, or as three lines of one paragraph, and
+ * each used to take a full-height tile of its own on its own line: the reader scrolled to compare
+ * pictures meant to be compared. A **run** is one or more consecutive paragraphs that hold only
+ * images (and the blank space or line breaks between them); when it holds two or more images it
+ * becomes one `<cadre-image-row>` element whose children are those images, in order, which
+ * `Markdown.tsx` draws as one wrapping row sharing one lightbox.
+ *
+ * An image *in a sentence* is left where it is — it is part of the prose — and so is a lone image,
+ * which has nothing to sit beside. A linked image (`[![](a.png)](…)`) is a link, not an image, and
+ * ends the run. Chat only, like the other chat plugins: a `.md` document is laid out by its author.
+ */
+export const remarkImageRows: MdPlugin = () => (tree) => {
+  const walk = (node: MdNode): void => {
+    const children = node.children;
+    if (!children) return;
+    const out: MdNode[] = [];
+    let run: { paragraphs: MdNode[]; images: MdNode[] } | undefined;
+    const flush = () => {
+      if (run === undefined) return;
+      if (run.images.length >= 2) {
+        // Spanning the paragraphs it replaces, for anything that reads a node's place in the source.
+        const first = run.paragraphs[0]!.position as MdPosition | undefined;
+        const last = run.paragraphs[run.paragraphs.length - 1]!.position as MdPosition | undefined;
+        out.push({
+          type: "cadreImageRow",
+          data: { hName: IMAGE_ROW_TAG },
+          children: run.images,
+          ...(first && last ? { position: { start: first.start, end: last.end } } : {}),
+        });
+      } else {
+        out.push(...run.paragraphs);
+      }
+      run = undefined;
+    };
+    for (const child of children) {
+      const images = imagesOnly(child);
+      if (images) {
+        run ??= { paragraphs: [], images: [] };
+        run.paragraphs.push(child);
+        run.images.push(...images);
+        continue;
+      }
+      flush();
+      walk(child);
+      out.push(child);
+    }
+    flush();
+    children.splice(0, children.length, ...out);
+  };
+  walk(tree);
+};

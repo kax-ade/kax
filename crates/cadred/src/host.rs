@@ -1238,6 +1238,18 @@ impl SessionHost for DaemonHost {
                 });
                 return;
             }
+            // A root's per-file status, from its VCS plugin (owner, 2026-10-21). The local socket
+            // is the owner, who may ask about any root; see `crate::vcs_status` for the relay rule.
+            if let Some(request) = crate::vcs_status::command(&command) {
+                let request = request.clone();
+                let history = Arc::clone(history);
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    let result = history.vcs_status(&request).await;
+                    ctx.reply(&DaemonEvent::VcsStatusResult(result));
+                });
+                return;
+            }
         }
         // `from_client` takes the command by value and **returns it in `Err`** when it is not one of
         // the eight, so asking costs a `match` rather than the clone of a whole `ClientCommand` this

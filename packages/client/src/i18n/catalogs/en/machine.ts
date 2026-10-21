@@ -397,8 +397,9 @@ export const machine = {
       checking: "Checking what is running…",
       title: "Update {{vendor}}",
       lead: "CADRE will close every {{vendor}} process on {{machine}}, then run:",
-      sessions_one: "{{count}} CADRE chat using {{vendor}} will be stopped.",
-      sessions_other: "{{count}} CADRE chats using {{vendor}} will be stopped.",
+      sessions_one: "{{count}} CADRE chat using {{vendor}} will be stopped. A reply in progress is cancelled; your next message there resumes it on the new version:",
+      sessions_other: "{{count}} CADRE chats using {{vendor}} will be stopped. A reply in progress is cancelled; your next message in each resumes it on the new version:",
+      chats: "CADRE chats using {{vendor}} that will be stopped",
       processes: "These {{vendor}} processes will be closed, including ones CADRE did not start, such as a terminal or an editor:",
       none: "No {{vendor}} process is running.",
       processPid: "PID {{pid}}",
@@ -794,6 +795,33 @@ export const machine = {
       tagCustomTitle: "You added this id to this machine.",
       listEmpty: "No models known for {{vendor}} yet.",
       filterEmpty: "No model comes from the sources selected above.",
+      /**
+       * **Which vendor an id names** (#1373). An aggregating proxy serves every vendor's models to
+       * every engine, and one that translates runs them all, so nothing is hidden by vendor: the
+       * menus are sectioned by it instead, and a row here wears a badge when it names another
+       * vendor's model. Read off the id's spelling alone; `codex` is OpenAI's family.
+       */
+      familyClaude: "Claude models",
+      familyCodex: "OpenAI models",
+      familyGemini: "Gemini models",
+      familyOther: "Other models",
+      familyBadgeClaude: "Claude",
+      familyBadgeCodex: "OpenAI",
+      familyBadgeGemini: "Gemini",
+      familyBadgeOther: "Other",
+      familyBadgeTitle: "This id is not named as a {{vendor}} model. A proxy that translates between vendors can still run it for {{vendor}}.",
+      /**
+       * **Hiding one model** from this machine's {{vendor}} menus, on this device only. A view
+       * preference, like the Show chips: it changes nothing on the machine, so it needs no write
+       * role, and a refresh that lists the model again leaves it hidden.
+       */
+      hide: "Hide",
+      hideAria: "hide {{id}} from {{vendor}}'s model menus",
+      hideTitle: "Hide this model from {{vendor}}'s model menus for this machine, on this device. You can restore it below.",
+      hiddenHeading: "Hidden ({{count}})",
+      hiddenLead: "Not offered in {{vendor}}'s model menus for this machine on this device. They stay hidden when the list is refreshed.",
+      restore: "Restore",
+      restoreAria: "restore {{id}} to {{vendor}}'s model menus",
       /**
        * `[1m]` is a **modifier, not a model**: the CLI offers `sonnet` and `sonnet[1m]` for one
        * model and, tellingly, offers no `haiku[1m]` at all. So the suffix is a property of the row
