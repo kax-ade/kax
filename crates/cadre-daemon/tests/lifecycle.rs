@@ -311,6 +311,59 @@ async fn a_chat_is_not_resumed_while_its_cli_is_being_updated() {
     );
 }
 
+/// **#1371 review, second route.** A switch to the terminal on a chat the update ended is a rebind,
+/// and for a conversation CADRE started it reaches a relaunch without passing through `awaken`. It
+/// is refused mid-update too.
+#[tokio::test]
+async fn a_chat_is_not_rebound_while_its_cli_is_being_updated() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let confirmed = h.manager.executing_for(Vendor::Claude);
+    h.manager.begin_vendor_update(Vendor::Claude);
+    h.manager.stop_sessions(Vendor::Claude, &confirmed).await;
+    h.settle().await;
+
+    let out = Sink::new();
+    h.manager
+        .handle(
+            ClientCommand::SessionRebind(cadre_protocol::generated::SessionRebind {
+                r#type: cadre_protocol::generated::SessionRebind::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                to: cadre_protocol::generated::RebindTarget {
+                    mode: Some(SessionMode::Pty),
+                    permission_mode: None,
+                    vendor: None,
+                    model: None,
+                    endpoint: None,
+                    mcp_servers: None,
+                    cols: None,
+                    rows: None,
+                    restart: None,
+                },
+                accept_tier: cadre_protocol::generated::RebindTier::T1,
+                interrupt: false,
+            }),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(
+        h.adapter.starts().len(),
+        1,
+        "nothing was started mid-update"
+    );
+    assert!(
+        out.error_text()
+            .contains("is being updated on this machine"),
+        "the refusal says why: {}",
+        out.error_text()
+    );
+    h.manager.end_vendor_update(Vendor::Claude);
+}
+
 /// The Codex half of #1371, which is the vendor the report came from. A Codex rollout is named
 /// after a thread id the agent reports only once it is running, so resuming on CADRE's session id
 /// would resume nothing: the ended chat has to keep the thread id it learned and resume on that.
