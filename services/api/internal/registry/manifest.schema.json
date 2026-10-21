@@ -1966,6 +1966,9 @@
           "$ref": "#/$defs/FsRenameCmd"
         },
         {
+          "$ref": "#/$defs/FsOpenNativeCmd"
+        },
+        {
           "$ref": "#/$defs/SessionSearchCmd"
         },
         {
@@ -1985,6 +1988,9 @@
         },
         {
           "$ref": "#/$defs/VcsRemoteCmd"
+        },
+        {
+          "$ref": "#/$defs/VcsStatusRequest"
         },
         {
           "$ref": "#/$defs/RequestCancel"
@@ -2345,6 +2351,9 @@
           "$ref": "#/$defs/FsRenameResult"
         },
         {
+          "$ref": "#/$defs/FsOpenNativeResult"
+        },
+        {
           "$ref": "#/$defs/SessionSearchResult"
         },
         {
@@ -2367,6 +2376,9 @@
         },
         {
           "$ref": "#/$defs/VcsRemoteResult"
+        },
+        {
+          "$ref": "#/$defs/VcsStatusResult"
         },
         {
           "$ref": "#/$defs/DaemonProtocolMismatch"
@@ -3044,7 +3056,8 @@
         "deleted",
         "renamed",
         "conflicted",
-        "clean"
+        "clean",
+        "ignored"
       ]
     },
     "FileStatusEntry": {
@@ -3142,7 +3155,9 @@
         "no-binary-channel",
         "too-large",
         "too-many-requests",
-        "incomplete"
+        "incomplete",
+        "not-local",
+        "executable"
       ]
     },
     "FsEntry": {
@@ -3313,6 +3328,82 @@
         "type": {
           "type": "string",
           "const": "fs.mkdir.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "errorDetail": {
+          "$ref": "#/$defs/FsError"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "machineId",
+        "path"
+      ],
+      "additionalProperties": true
+    },
+    "FsNativeAction": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "reveal",
+        "open"
+      ]
+    },
+    "FsOpenNativeCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "fs.openNative"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "action": {
+          "$ref": "#/$defs/FsNativeAction"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "allowExecutable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "path",
+        "requestId",
+        "action"
+      ],
+      "additionalProperties": true
+    },
+    "FsOpenNativeResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "fs.openNative.result"
         },
         "requestId": {
           "$ref": "#/$defs/RequestId"
@@ -7916,6 +8007,9 @@
             "$ref": "#/$defs/PluginAgentPrompt"
           },
           "maxItems": 32
+        },
+        "vcsStatus": {
+          "$ref": "#/$defs/PluginVcsStatus"
         }
       },
       "required": [
@@ -8450,6 +8544,36 @@
         "incompatible-engines",
         "other"
       ]
+    },
+    "PluginVcsStatus": {
+      "type": "object",
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "kinds",
+        "method",
+        "version"
+      ],
+      "additionalProperties": true
     },
     "PluginVersion": {
       "type": "string",
@@ -14320,6 +14444,97 @@
         "isWorktree",
         "commits",
         "changes"
+      ],
+      "additionalProperties": true
+    },
+    "VcsStatusAnswer": {
+      "type": "object",
+      "properties": {
+        "applies": {
+          "type": "boolean"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileStatusEntry"
+          }
+        },
+        "error": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "applies"
+      ],
+      "additionalProperties": true
+    },
+    "VcsStatusRequest": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "vcs.status"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "machineId",
+        "root"
+      ],
+      "additionalProperties": true
+    },
+    "VcsStatusResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "vcs.status.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileStatusEntry"
+          }
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "root",
+        "kind",
+        "available",
+        "files"
       ],
       "additionalProperties": true
     },

@@ -16,6 +16,7 @@
  * never moves the transcript under the reader.
  */
 
+import { TileFileActions } from "./TileFileActions.js";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { ChevronLeft, ChevronRight, Download, Image as ImageIcon, ImageOff, Maximize2, Minimize2, PanelRight, X } from "lucide-react";
 import {
@@ -151,6 +152,7 @@ export function ChatImageTile({
               className="block max-h-full max-w-full object-contain"
             />
           </button>
+          <TileFileActions source={image.source} />
           {onOpenInPanel ? (
             <Button
               type="button"

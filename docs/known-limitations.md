@@ -129,9 +129,13 @@ not offer that yet. A Codex subagent can only be stopped while it is working on 
 
 ## File links in the chat
 
-- **A file path opens in Cadre, not in another program.** An image opens in an image tab and any
-  other file opens in Cadre's editor. There is no way yet to open a file with the program your
-  system uses for it.
+- **Show in folder and Open with default app are for files on this computer, inside the chat's
+  work.** They are greyed out for a chat on another machine and for this machine reached through a
+  server, and hidden in a browser. They refuse a file outside the chat's project, its worktrees and
+  the chat's working folder, even though **Open in Cadre** can open such a file. Use **Copy path**
+  for those.
+- **On Linux, Show in folder opens the folder but does not select the file**, because `xdg-open`
+  has no way to.
 - **Network paths are not opened.** A path to a shared folder (`\\server\share\…`) is not drawn as
   an image or underlined as a link. Neither is a relative path in a chat whose working folder is on
   a network share.

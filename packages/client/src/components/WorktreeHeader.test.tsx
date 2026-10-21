@@ -73,6 +73,7 @@ function noopController(): Controller {
     mergeWorktree: vi.fn(),
     openReview: vi.fn(),
     browseRoots: vi.fn(async () => ({ home: "", roots: [], separator: "/" })),
+    openNative: vi.fn(async () => {}),
     browseDir: vi.fn(async () => ({ machineId: "", path: "", parent: null, entries: [] })),
     makeDir: vi.fn(async () => {}),
     writeFile: vi.fn(async () => {}),

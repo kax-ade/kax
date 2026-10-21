@@ -1966,6 +1966,9 @@
           "$ref": "#/$defs/FsRenameCmd"
         },
         {
+          "$ref": "#/$defs/FsOpenNativeCmd"
+        },
+        {
           "$ref": "#/$defs/SessionSearchCmd"
         },
         {
@@ -2346,6 +2349,9 @@
         },
         {
           "$ref": "#/$defs/FsRenameResult"
+        },
+        {
+          "$ref": "#/$defs/FsOpenNativeResult"
         },
         {
           "$ref": "#/$defs/SessionSearchResult"
@@ -3149,7 +3155,9 @@
         "no-binary-channel",
         "too-large",
         "too-many-requests",
-        "incomplete"
+        "incomplete",
+        "not-local",
+        "executable"
       ]
     },
     "FsEntry": {
@@ -3320,6 +3328,82 @@
         "type": {
           "type": "string",
           "const": "fs.mkdir.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "errorDetail": {
+          "$ref": "#/$defs/FsError"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "machineId",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "FsNativeAction": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "reveal",
+        "open"
+      ]
+    },
+    "FsOpenNativeCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "fs.openNative"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "action": {
+          "$ref": "#/$defs/FsNativeAction"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "allowExecutable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "path",
+        "requestId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "FsOpenNativeResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "fs.openNative.result"
         },
         "requestId": {
           "$ref": "#/$defs/RequestId"
