@@ -155,6 +155,8 @@ import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { effortForMessage } from "../components/effort.js";
+import { hostLanguageTags } from "../i18n/locale.js";
+import { replyLanguageForMessage } from "./replyLanguage.js";
 
 /**
  * One machine's whole Providers page, from one reading.
@@ -2075,6 +2077,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       store.getState().pinSessionEffort(sessionId, resolved.choice);
     }
     const effort = resolved?.send;
+    // Restated with every message, because a rule said once is what drifted in #1383. See
+    // `replyLanguage.ts`.
+    const replyLanguage = replyLanguageForMessage(store.getState().replyLanguage, store.getState().locale, hostLanguageTags());
     send(
       {
         type: "session.input",
@@ -2094,6 +2099,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         queueWhenBusy: fork === undefined,
         ...(pluginOrigin === undefined ? {} : { pluginOrigin }),
         ...(effort === undefined ? {} : { effort }),
+        ...(replyLanguage === undefined ? {} : { replyLanguage }),
       },
       { sessionId, failure: () => undelivered(sessionId, text, pluginOrigin) },
     );

@@ -92,6 +92,7 @@ import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { DEFAULT_THEME } from "../theme/builtins/index.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
+import { DEFAULT_REPLY_LANGUAGE, isReplyLanguageSetting, type ReplyLanguageSetting } from "./replyLanguage.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
 import { DEFAULT_NOTIFICATION_MODE, isNotificationMode, type NotificationMode } from "../notifications/mode.js";
 import { loadHiddenModelSources, loadHiddenModels, withHiddenModels, type HiddenModelSources, type HiddenModels, type ModelSourceTag } from "../components/modelSources.js";
@@ -809,6 +810,11 @@ export interface SessionState {
    */
   autoInstallUpdates: boolean;
   /**
+   * The language agents are asked to reply in, restated with every message (#1383). `off` sends
+   * nothing. See `replyLanguage.ts` for why it is restated and why it is the app's setting.
+   */
+  replyLanguage: ReplyLanguageSetting;
+  /**
    * Whether the local workspace **registers detected folders by itself**: every folder a local
    * session ran in that no project holds becomes a project as soon as it is seen, with no import
    * click, and so does every folder that appears later.
@@ -1255,6 +1261,8 @@ export interface SessionState {
   setLongContext(on: boolean): void;
   /** See {@link SessionState.autoInstallUpdates}. Set from the update banner's third option. */
   setAutoInstallUpdates(on: boolean): void;
+  /** See {@link SessionState.replyLanguage}. Set from Settings › Appearance. */
+  setReplyLanguage(setting: ReplyLanguageSetting): void;
   /** See {@link SessionState.autoRegisterFolders}. Set from the quick setup's import step or the home page; marks it {@link SessionState.autoRegisterChosen}. */
   setAutoRegisterFolders(on: boolean): void;
   /** Record folders as handled. See {@link SessionState.autoRegisteredFolders}. */
@@ -1503,6 +1511,8 @@ interface PersistedSettings {
   locale: LocaleSetting;
   longContext: boolean;
   autoInstallUpdates: boolean;
+  /** Absent in every document written before #1383, which reads as `off`. */
+  replyLanguage?: ReplyLanguageSetting;
   autoRegisterFolders: boolean;
   /** See {@link SessionState.autoRegisteredFolders}. */
   autoRegisteredFolders?: string[];
@@ -1653,6 +1663,9 @@ function defaultSettings(): PersistedSettings {
     // Off out of the box, unlike `longContext`: this one installs software without being asked, so
     // it waits for an explicit yes. See {@link SessionState.autoInstallUpdates}.
     autoInstallUpdates: false,
+    // Off out of the box: nothing is added to anybody's prompts until they ask. See
+    // {@link SessionState.replyLanguage}.
+    replyLanguage: DEFAULT_REPLY_LANGUAGE,
     // On for a fresh install; `parseSettings` turns it off for an existing document. See
     // {@link SessionState.autoRegisterFolders}.
     autoRegisterFolders: true,
@@ -2144,6 +2157,9 @@ function parseSettings(raw: string | null | undefined): {
       // Same strictness, and it matters more here: anything that is not literally `true` must read
       // as *off*, because the failure direction is installing software nobody agreed to.
       autoInstallUpdates: persistedFields.autoInstallUpdates === true,
+      // Validated like the locale: a hand-edited value this build does not offer is `off`, never a
+      // string handed to the daemon as a language.
+      replyLanguage: isReplyLanguageSetting(persistedFields.replyLanguage) ? persistedFields.replyLanguage : DEFAULT_REPLY_LANGUAGE,
       /*
         Validated rather than spread, for `logLevel`'s reason and one of its own: `parsed` is a cast,
         so a hand-edited `"ftp://x"` would arrive typed as a string and be handed to
@@ -2668,6 +2684,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     longContext: s.longContext,
     logLevel: s.logLevel,
     autoInstallUpdates: s.autoInstallUpdates,
+    replyLanguage: s.replyLanguage,
     autoRegisterFolders: s.autoRegisterFolders,
     autoRegisteredFolders: [...s.autoRegisteredFolders],
     autoRegisterChosen: s.autoRegisterChosen,
@@ -3142,6 +3159,7 @@ export function createSessionStore(options: {
     longContext: initial.longContext,
     logLevel: initial.logLevel,
     autoInstallUpdates: initial.autoInstallUpdates,
+    replyLanguage: initial.replyLanguage ?? DEFAULT_REPLY_LANGUAGE,
     autoRegisterFolders: initial.autoRegisterFolders,
     autoRegisteredFolders: initial.autoRegisteredFolders ?? [],
     autoRegisterChosen: initial.autoRegisterChosen ?? false,
@@ -4268,6 +4286,7 @@ export function createSessionStore(options: {
     setLongContext: (on) => { set({ longContext: on }); saveSettings(currentSettings(get)); },
     setLogLevel: (level) => { set({ logLevel: level }); saveSettings(currentSettings(get)); },
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
+    setReplyLanguage: (setting) => { set({ replyLanguage: setting }); saveSettings(currentSettings(get)); },
     setAutoRegisterFolders: (on) => { set({ autoRegisterFolders: on, autoRegisterChosen: true }); saveSettings(currentSettings(get)); },
     markAutoRegistered: (keys) => {
       const next = [...new Set([...get().autoRegisteredFolders, ...keys])];

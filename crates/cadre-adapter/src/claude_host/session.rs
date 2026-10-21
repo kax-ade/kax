@@ -360,6 +360,8 @@ impl ClaudeHostSession {
           pump, and there is no `&mut self` to hang state on.
         */
         let subagents: Arc<Mutex<SubagentTracker>> = Arc::default();
+        // Context occupancy, read across a turn's frames and reported on its `result` (#1383).
+        let context_usage: Arc<Mutex<crate::claude::usage::ContextUsage>> = Arc::default();
         let interrupts: Arc<RequestedInterrupts> = Arc::default();
         let on_result = Arc::clone(&interrupts);
 
@@ -391,6 +393,14 @@ impl ClaudeHostSession {
                         for event in normalize_with_subagents(&mut tracker, message) {
                             event_sink
                                 .push(crate::claude::support::stamp_mcp_origin(event, &mcp_names));
+                        }
+                        // After the frame's own events, so a turn's reading follows its `result`.
+                        let reading = context_usage
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .observe(message);
+                        if let Some(reading) = reading {
+                            event_sink.push(reading);
                         }
                     }
                 }

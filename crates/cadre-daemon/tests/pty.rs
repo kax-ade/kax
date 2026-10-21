@@ -257,6 +257,7 @@ fn session_input(user: &str, text: &str) -> ClientCommand {
         queue_when_busy: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 
@@ -839,6 +840,7 @@ async fn gates_session_input_through_the_same_lease_in_pty_mode() {
                 queue_when_busy: false,
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             }),
             &bob,
         )
@@ -894,6 +896,7 @@ async fn a_pty_send_holds_the_lease_as_the_person_the_role_check_authorised() {
                 queue_when_busy: false,
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             }),
             &anon,
         )
@@ -940,6 +943,7 @@ async fn the_asserted_user_id_grants_nothing_a_local_client_hello_does_not() {
             queue_when_busy: false,
             plugin_origin: None,
             effort: None,
+            reply_language: None,
         })
     };
     // Alice takes the lease by typing.
@@ -1483,6 +1487,7 @@ async fn a_refused_send_puts_nothing_in_the_log_of_a_terminal_session() {
                 queue_when_busy: false,
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             }),
             &h.ctx_for("a", "alice"),
         )
@@ -1619,5 +1624,31 @@ async fn a_send_the_lease_refuses_leaves_the_conversation_archived() {
 
     assert!(h.errors("b").join("").contains("holds the turn"));
     assert_eq!(filed(&h), Some(true), "still archived");
+    h.manager.stop_all().await;
+}
+
+/// #1383 on a terminal: the reminder is typed **on the same line** as the message, since a newline
+/// submits the prompt, and the mirror strips it back out of the transcript (`human_input.rs`).
+#[tokio::test]
+async fn a_pinned_reply_language_is_typed_on_the_messages_own_line() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    let mut command = session_input("alice", "继续");
+    if let ClientCommand::SessionInput(input) = &mut command {
+        input.reply_language = Some("Simplified Chinese".to_string());
+    }
+    h.manager.handle(command, &alice).await;
+    let sent = h.adapter.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].starts_with("继续 <reply-language>Reply in Simplified Chinese,"),
+        "{}",
+        sent[0]
+    );
+    assert!(
+        !sent[0].contains('\n'),
+        "a newline would submit the prompt early: {}",
+        sent[0]
+    );
     h.manager.stop_all().await;
 }

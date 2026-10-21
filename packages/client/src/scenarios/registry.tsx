@@ -1035,6 +1035,8 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
     // holds, and with the switch on every one of them would register those folders the moment it
     // rendered. A scenario about auto register turns it on itself.
     autoRegisterFolders: options.autoRegisterFolders ?? false,
+    // Persisted like the theme, so a scenario that pins one (#1383) must not leak it into the next.
+    replyLanguage: "off",
     autoRegisteredFolders: [],
     // A scenario that drags or hides the session column would otherwise leave the next one without it.
     sessionSidebarWidth: SESSION_SIDEBAR_DEFAULT_WIDTH,
@@ -9680,6 +9682,28 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * #1383: a conversation that fills most of the model's context suggests starting a new one.
+     *
+     * Driven by the session's own `usage_update`, the reading both engines now report after every
+     * turn — here 72% of a 1M window, past the 60% threshold. The hint sits above the composer with
+     * the one action that answers it and a dismiss.
+     */
+    id: "session-long-conversation",
+    title: "Session - long conversation, suggest a new chat",
+    description:
+      "The conversation fills 72% of the model's context. A hint above the composer says that early "
+      + "instructions (like the reply language) are followed less reliably now, and offers a new chat "
+      + "in the same folder.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const events = roundsTranscriptSample();
+      events.push({ kind: "usage_update", data: { used: 720_000, size: 1_000_000 } });
+      const sessionId = seedActiveTranscript(store, "session-claude", events);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
      * The MCP plug in the composer, on a session whose roster has something wrong in it.
      *
      * Mixed on purpose: a roster of three connected servers reads the same as one with none of them
@@ -14924,6 +14948,16 @@ export const SCENARIOS: Scenario[] = [
     description: "Settings modal open on Appearance (theme, mode, fonts, export).",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="appearance" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-appearance-reply-language",
+    title: "Settings - Appearance, agent reply language pinned",
+    description: "Appearance with the agent reply language set to Simplified Chinese (#1383): restated with every message, in Claude and Codex chats alike.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      store.getState().setReplyLanguage("zh-CN");
       return renderComponent(store, controller, <SettingsModal open initialSection="appearance" onClose={() => {}} />);
     },
   },

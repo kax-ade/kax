@@ -3888,7 +3888,8 @@
         "agents_instructions",
         "human_side_conversation",
         "queued_attribution",
-        "branch_context"
+        "branch_context",
+        "reply_language"
       ]
     },
     "InviteCreateRequest": {
@@ -11326,6 +11327,11 @@
         },
         "effort": {
           "$ref": "#/$defs/ModelEffort"
+        },
+        "replyLanguage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
         }
       },
       "required": [
