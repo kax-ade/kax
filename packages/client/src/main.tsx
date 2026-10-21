@@ -768,6 +768,7 @@ async function main(): Promise<void> {
               <LocalDaemonProvider
                 daemon={platform.localDaemon}
                 autoStart
+                autoRestart
                 onRunning={() => void controller.connect()}
               >
                 <App key={appGeneration} />

@@ -82,6 +82,16 @@ export const connection = {
     starting: "正在启动…",
     openSettings: "打开设置",
     dismiss: "忽略",
+    titleUnresponsive: "本机引擎无响应",
+    bodyUnresponsive: "引擎进程仍在，但已不再响应，这里的操作都无法送达。重启会结束该进程并启动一个新的引擎。",
+    restart: "重启引擎",
+    restarting: "正在重启…",
+    confirmRestart: "重启会中断引擎上正在进行的所有对话；对话记录会保留，重启后可以续接。现在重启吗？",
+    confirm: "重启",
+    cancel: "取消",
+    autoRestartedAria: "引擎已自动重启",
+    autoRestarted: "引擎意外退出，已自动重启。正在进行的对话已被中断；打开对话并发送消息即可续接。",
+    autoRestartGaveUp: "引擎反复退出，已停止自动重启。可以查看引擎日志了解原因。",
   },
 
   daemonUpdate: {
