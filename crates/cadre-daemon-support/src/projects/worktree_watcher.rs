@@ -53,7 +53,7 @@ use cadre_protocol::generated::{ProjectInfo, WorktreeInfo, WorktreeStatusEvent};
 use cadre_vcs::VcsProvider;
 use notify::Watcher as _;
 
-use super::ProjectError;
+use super::{FileStatusSlot, ProjectError};
 
 /// Directories a status watcher must not act on.
 ///
@@ -93,6 +93,8 @@ pub struct WorktreeWatcherOptions {
     pub worktree: WorktreeInfo,
     pub on_status: StatusSink,
     pub debounce: Duration,
+    /// A plugin's per-file status, asked before `provider.file_statuses`. See [`FileStatusSlot`].
+    pub file_status: FileStatusSlot,
 }
 
 impl WorktreeWatcherOptions {
@@ -152,18 +154,27 @@ async fn refresh_once(
             options.project.vcs.config.as_ref(),
         )
         .await?;
-    let files = if options.provider.capabilities().file_status {
-        Some(
+    let root = Path::new(&options.worktree.path);
+    // A plugin that claims this kind answers first (owner, 2026-10-21). One that claims it and fails
+    // leaves the list out rather than substituting the built-in provider's view.
+    let from_plugin = match options.file_status.get() {
+        Some(source) => {
+            source
+                .file_statuses(&options.project.vcs.kind, root, false)
+                .await
+        }
+        None => None,
+    };
+    let files = match from_plugin {
+        Some(Ok(files)) => Some(files),
+        Some(Err(_)) => None,
+        None if options.provider.capabilities().file_status => Some(
             options
                 .provider
-                .file_statuses(
-                    Path::new(&options.worktree.path),
-                    options.project.vcs.config.as_ref(),
-                )
+                .file_statuses(root, options.project.vcs.config.as_ref())
                 .await?,
-        )
-    } else {
-        None
+        ),
+        None => None,
     };
     Ok(WorktreeStatusEvent {
         r#type: WorktreeStatusEvent::TYPE.to_string(),

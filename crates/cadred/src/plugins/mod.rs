@@ -41,6 +41,7 @@ pub mod install;
 pub mod node_service;
 pub mod packages;
 pub mod unpack;
+pub mod vcs_status;
 
 use packages::{LoadedPackage, PackageRoots};
 

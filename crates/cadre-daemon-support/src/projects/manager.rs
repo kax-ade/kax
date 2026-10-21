@@ -17,8 +17,9 @@ use super::worktree_watcher::{
     CreateWorktreeWatcher, ProjectWorktreeWatcher, WorktreeWatcherOptions,
 };
 use super::{
-    IdFactory, ProjectCommand, ProjectError, ProjectEvent, ProjectEventSink, Reply,
-    SessionActivityProbe, SessionActivitySource, ShellCwdProbe, ShellCwdSource,
+    FileStatusSlot, FileStatusSource, IdFactory, ProjectCommand, ProjectError, ProjectEvent,
+    ProjectEventSink, Reply, SessionActivityProbe, SessionActivitySource, ShellCwdProbe,
+    ShellCwdSource,
 };
 
 pub struct ProjectManagerDeps {
@@ -43,6 +44,8 @@ pub struct ProjectManager {
     sessions: SessionActivitySource,
     /// Where live terminal panels are running, for the removal guard. See [`ShellCwdProbe`].
     shell_cwds: ShellCwdSource,
+    /// Where plugin-supplied file status comes from. See [`FileStatusSlot`].
+    file_status: FileStatusSlot,
     create_watcher: CreateWorktreeWatcher,
     /// Shared as an `Arc` because every watcher callback publishes through it, and a watcher
     /// outlives the `start_watcher` call that built it. Cloning the *contents* into the callback
@@ -80,6 +83,7 @@ impl ProjectManager {
             new_id: deps.new_id,
             sessions: SessionActivitySource::default(),
             shell_cwds: ShellCwdSource::default(),
+            file_status: FileStatusSlot::default(),
             create_watcher: deps.create_watcher,
             handlers: Arc::new(Mutex::new(Vec::new())),
             worktree_managers: Mutex::new(HashMap::new()),
@@ -121,6 +125,18 @@ impl ProjectManager {
     /// [`ProjectManager::on_session_activity`] and why unwired is the wrong default here.
     pub fn on_shell_cwds(&self, probe: ShellCwdProbe) {
         self.shell_cwds.set(probe);
+    }
+
+    /// Install the plugin file-status source every worktree watcher asks first. See
+    /// [`FileStatusSlot`]; watchers already running see it on their next refresh.
+    pub fn on_file_status(&self, source: Arc<dyn FileStatusSource>) {
+        self.file_status.set(source);
+    }
+
+    /// The installed plugin file-status source, for a direct `vcs.status` read.
+    #[must_use]
+    pub fn file_status_source(&self) -> Option<Arc<dyn FileStatusSource>> {
+        self.file_status.get()
     }
 
     /// What the installed shell probe answers, for a test that has to know the wiring is real.
@@ -595,6 +611,7 @@ impl ProjectManager {
                 }
             }),
             debounce: WorktreeWatcherOptions::DEFAULT_DEBOUNCE,
+            file_status: self.file_status.clone(),
         });
         self.watchers
             .lock()

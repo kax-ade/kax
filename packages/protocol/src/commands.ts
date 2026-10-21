@@ -13,7 +13,7 @@ import { SessionHistoryCmd } from "./history.js";
 import { SessionRoundsCmd } from "./round-history.js";
 import { SessionBranch, SessionBranchExport } from "./branch.js";
 import { SessionTaskOutputCmd } from "./task-output.js";
-import { VcsDiffCmd, VcsRemoteCmd, VcsSummaryCmd } from "./vcs.js";
+import { VcsDiffCmd, VcsRemoteCmd, VcsStatusRequest, VcsSummaryCmd } from "./vcs.js";
 // `events.ts` does not import this module, so this direction forms no cycle. The two request enums
 // live there beside the statuses they narrow, which is the only place the subset relation is visible.
 import { GoalStatusRequest, LoopSchedule, LoopStatusRequest } from "./events.js";
@@ -1294,6 +1294,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   VcsSummaryCmd,
   VcsDiffCmd,
   VcsRemoteCmd,
+  VcsStatusRequest,
   RequestCancel,
   // Additive: a daemon that predates the plugin system drops what it cannot parse, and a
   // client that gets no `machine.plugins.result` learns this machine has no plugin roster.
