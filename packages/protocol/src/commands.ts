@@ -672,7 +672,12 @@ export const ProjectAddCmd = z.object({
 });
 export const ProjectRemoveCmd = z.object({ type: z.literal("project.remove"), projectId: ProjectId });
 export const ProjectReconnectCmd = z.object({ type: z.literal("project.reconnect"), projectId: ProjectId });
-export const WorktreeListCmd = z.object({ type: z.literal("worktree.list"), projectId: ProjectId });
+/**
+ * List a project's checkouts. `sizes` also measures each **idle** checkout's directory and reports it
+ * as `WorktreeInfo.diskBytes` (#1385) — a walk of the tree, so asked for by the cleanup that shows it
+ * rather than by every listing. Absent measures nothing.
+ */
+export const WorktreeListCmd = z.object({ type: z.literal("worktree.list"), projectId: ProjectId, sizes: z.boolean().optional() });
 /**
  * Cut a linked worktree on `ref` (created from `base`, `HEAD` when absent, unless the branch already
  * exists, in which case it is checked out as it is).
@@ -705,6 +710,17 @@ export const WorktreeRemoveCmd = z.object({
   worktreeId: WorktreeId,
   deleteRef: z.boolean().optional(),
   force: z.boolean().optional(),
+  /**
+   * Remove it **only if it is still idle** (see `WorktreeInfo.idle`), judged again by the daemon at
+   * the moment of removal: a conversation started, a file written or a commit made since the listing
+   * is a refusal naming what would be lost (#1385). What a cleanup of idle worktrees sends.
+   *
+   * It takes the place of `force`, which is ignored beside it: the daemon removes the checkout with
+   * git's `--force` only when the checkout holds initialised submodules — which git refuses to remove
+   * any other way — and only after it has found nothing in them to lose. A detached checkout's
+   * `deleteRef` is ignored, since there is no branch to delete.
+   */
+  onlyIfIdle: z.boolean().optional(),
   requestId: RequestId.optional(),
 });
 export const WorktreeMergeCmd = z.object({ type: z.literal("worktree.merge"), worktreeId: WorktreeId, into: z.string().optional() });

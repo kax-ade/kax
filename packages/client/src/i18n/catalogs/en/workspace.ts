@@ -242,6 +242,8 @@ export const workspace = {
         probeFailed: "{{vendor}} is configured, but a test message failed.",
         probeFailedAt: "{{vendor}} is configured, but a test message to {{endpoint}} failed. Check that the address is right and reachable from this machine.",
         cliOutdated: "{{vendor}} {{version}} is older than {{recommended}}, the version CADRE was tested with.",
+        idleWorktrees: "Idle worktrees on this machine: {{count}}. Their chats have ended and nothing in them is uncommitted or unpushed, so they can be removed.",
+        idleWorktreesSized: "Idle worktrees on this machine: {{count}}, about {{size}}. Their chats have ended and nothing in them is uncommitted or unpushed, so they can be removed.",
       },
       fix: {
         redetect: "Check again",
@@ -250,6 +252,7 @@ export const workspace = {
         openNode: "Open Node.js settings",
         openInstall: "Install instructions",
         copyCommand: "Copy {{command}}",
+        reviewIdleWorktrees: "Review idle worktrees…",
       },
     },
 

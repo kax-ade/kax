@@ -13482,6 +13482,10 @@ pub type WorktreeId = String;
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeInfo {
+    #[serde(rename = "diskBytes", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub disk_bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub idle: Option<bool>,
     #[serde(rename = "isPrimary")]
     pub is_primary: bool,
     #[serde(rename = "lastActivityAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -13532,6 +13536,8 @@ pub enum WorktreeLifecycleChange {
 pub struct WorktreeListCmd {
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub sizes: Option<bool>,
     pub r#type: String,
 }
 
@@ -13597,6 +13603,8 @@ pub struct WorktreeRemoveCmd {
     pub delete_ref: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub force: Option<bool>,
+    #[serde(rename = "onlyIfIdle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub only_if_idle: Option<bool>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub r#type: String,
