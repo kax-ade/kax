@@ -33,8 +33,8 @@
 //! in the failure message.
 
 use crate::path_search::{
-    configured_override, find_executable_on_path, find_refused_shim, is_absolute, OverrideSource,
-    PathSearchDeps, Platform, SpawnVia,
+    basename, configured_override, dirname, find_executable_on_path, find_refused_shim,
+    is_absolute, OverrideSource, PathSearchDeps, Platform, SpawnVia,
 };
 
 /// The override. Same spelling as `packages/adapter/src/claude/executable.ts` and as
@@ -46,12 +46,17 @@ pub const CLAUDE_PATH_ENV: &str = "CADRE_CLAUDE_PATH";
 /// 1. `CADRE_CLAUDE_PATH` — an explicit instruction, so a bad value is **fatal rather than
 ///    skipped**. Silently ignoring an override is what makes overrides untrustworthy.
 /// 2. `claude` on `PATH`, resolved the way the OS would (`PATHEXT` on Windows), minus whatever
-///    `via` cannot start safely. Claude Code is installable from npm too, so on Windows the only
-///    `claude` may well be a `.cmd` shim — an `sdk`-mode spawn runs one and a `pty`-mode spawn must
-///    not, which is why this takes a [`SpawnVia`] rather than assuming one. A shim a terminal
-///    binding refused is remembered only so the failure can name it.
-/// 3. The native install in `~/.local/bin`, which desktop launches may not have on `PATH`.
-/// 4. A failure that names the problem and the fix.
+///    `via` cannot start. Claude Code is installable from npm too, so on Windows the only `claude`
+///    may well be a `.cmd` shim — which neither the Claude host ([`SpawnVia::NodeChildProcess`])
+///    nor a terminal binding ([`SpawnVia::PortablePty`]) can start.
+/// 3. When that is the case, **the executable the npm shim runs**: `npm i -g
+///    @anthropic-ai/claude-code` puts a native `claude.exe` at [`NPM_SHIM_TARGET`] beside the shim,
+///    and that image starts by either route. This is the zero-configuration answer for an npm-only
+///    machine (#1367); before it, the shim was handed to the SDK and every session died with
+///    `spawn EINVAL`.
+/// 4. The native install in `~/.local/bin`, which desktop launches may not have on `PATH`.
+/// 5. A failure that names the problem and the fix — for a refused shim, the shim, the reason,
+///    and the path where its executable was expected.
 ///
 /// # Errors
 ///
@@ -66,6 +71,16 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result
 
     if let Some(on_path) = find_executable_on_path("claude", deps, via) {
         return Ok(on_path);
+    }
+
+    // Nothing on `PATH` this spawn can start. If what it refused is npm's shim, start what the
+    // shim starts.
+    let refused = find_refused_shim("claude", deps, via);
+    if let Some(target) = refused
+        .as_deref()
+        .and_then(|shim| npm_shim_target(shim, deps))
+    {
+        return Ok(target);
     }
 
     let (home_key, relative) = if deps.platform == Platform::Windows {
@@ -94,18 +109,14 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result
 
     // Nothing this spawn can launch. If a batch shim is what it refused, say so: "not found" would
     // send someone to reinstall the thing they have already installed.
-    if let Some(shim) = find_refused_shim("claude", deps, via) {
-        let ext = shim
-            .rfind('.')
-            .map_or_else(String::new, |i| shim[i..].to_string());
+    if let Some(shim) = refused {
         return Err(format!(
-            "The only Claude Code on PATH is {shim}, and a terminal binding runs it through a \
-             pseudo-terminal. Windows starts a {ext} by handing the command line to cmd.exe, which \
-             re-parses the quoting, so an argument could be read as a second command \
-             (CVE-2024-24576) — CADRE will not spawn a batch shim that way. Install the native \
-             build (https://docs.claude.com/en/docs/claude-code/setup), set {CLAUDE_PATH_ENV} to \
-             the executable the shim invokes, or use sdk mode, which escapes for cmd.exe correctly \
-             and can run the shim."
+            "The only Claude Code on PATH is {shim}. {} The executable an npm install of Claude \
+             Code runs was not at {}. Choose claude.exe in Providers › Executable / CLI, set \
+             {CLAUDE_PATH_ENV} to it, or install the native build \
+             (https://docs.claude.com/en/docs/claude-code/setup).",
+            shim_refusal(via, &shim),
+            npm_shim_target_path(&shim),
         ));
     }
 
@@ -138,10 +149,16 @@ fn check_override(
         ));
     }
     if via.refuses_path(override_path, deps.platform) {
+        // Choosing npm's `claude.cmd` is a reasonable thing to do — it is what `where claude`
+        // prints — so the choice is honoured by starting the program that shim would start.
+        if let Some(target) = npm_shim_target(override_path, deps) {
+            return Ok(target);
+        }
         return Err(format!(
-            "{subject} points at {override_path}; a batch shim cannot be spawned into a \
-             terminal safely — Windows runs it through cmd.exe, which re-parses the arguments \
-             (CVE-2024-24576). Point it at the executable the shim invokes, or use sdk mode."
+            "{subject} points at {override_path}. {} Point it at the executable the shim runs \
+             instead (for an npm install of Claude Code, {}).",
+            shim_refusal(via, override_path),
+            npm_shim_target_path(override_path),
         ));
     }
     if !(deps.is_executable)(override_path) {
@@ -152,6 +169,54 @@ fn check_override(
         ));
     }
     Ok(override_path.to_string())
+}
+
+/// Where `npm i -g @anthropic-ai/claude-code` puts the native executable its `claude.cmd` runs,
+/// relative to the directory holding that shim. The shim is one line that execs this file, so
+/// starting it directly is starting the same program without the `cmd.exe` hop.
+pub const NPM_SHIM_TARGET: &str = r"node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+
+/// [`NPM_SHIM_TARGET`] beside `shim`, whether or not it exists — for an error message.
+fn npm_shim_target_path(shim: &str) -> String {
+    let dir = dirname(shim, Platform::Windows);
+    format!("{}\\{NPM_SHIM_TARGET}", dir.trim_end_matches(['\\', '/']))
+}
+
+/// The executable npm's Claude Code shim runs, **if `shim` is that shim and the file is there**.
+///
+/// Windows only: a `.cmd` is an ordinary file name elsewhere and is never refused there. The name
+/// is checked as well as the layout so an override at some unrelated `foo.cmd` is not quietly
+/// swapped for a Claude Code that happens to sit beside it.
+fn npm_shim_target(shim: &str, deps: &PathSearchDeps) -> Option<String> {
+    if deps.platform != Platform::Windows {
+        return None;
+    }
+    let name = basename(shim, Platform::Windows)
+        .trim_end_matches([' ', '.'])
+        .to_lowercase();
+    if name != "claude.cmd" && name != "claude.bat" {
+        return None;
+    }
+    let target = npm_shim_target_path(shim);
+    (deps.is_executable)(&target).then_some(target)
+}
+
+/// Why `via` will not start the batch shim at `shim` — one sentence, for both error messages.
+fn shim_refusal(via: SpawnVia, shim: &str) -> String {
+    let lower = shim.trim_end_matches([' ', '.']).to_lowercase();
+    let ext = lower.rfind('.').map_or("", |i| &lower[i..]);
+    match via {
+        SpawnVia::NodeChildProcess => format!(
+            "The Claude engine starts Claude Code from Node, and Node refuses to start a {ext} \
+             file without a shell (spawn EINVAL, its CVE-2024-27980 fix)."
+        ),
+        // `StdProcess` refuses nothing, so this arm is reached only by a terminal binding.
+        SpawnVia::PortablePty | SpawnVia::StdProcess => format!(
+            "A terminal binding cannot start a {ext} safely: Windows hands it to cmd.exe, which \
+             re-parses the quoting, so an argument could be read as a second command \
+             (CVE-2024-24576)."
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -305,16 +370,99 @@ mod tests {
         );
     }
 
-    /// Claude Code is installable from npm too (`npm i -g @anthropic-ai/claude-code`), which on
-    /// Windows leaves a `.cmd` and no executable image. `sdk` mode spawns through
-    /// `tokio::process::Command`, whose batch escaper is the CVE-2024-24576 fix, so that install is
-    /// launchable and must resolve.
+    const NPM_SHIM: &str = r"C:\Users\ada\AppData\Roaming\npm\claude.cmd";
+    const NPM_EXE: &str =
+        r"C:\Users\ada\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+    const NPM_DIR: &str = r"C:\Users\ada\AppData\Roaming\npm";
+
+    /// **#1367.** `npm i -g @anthropic-ai/claude-code` leaves `claude.cmd` on `PATH` and the
+    /// native image under `node_modules`. The Claude host hands the resolved path to the Agent SDK,
+    /// which starts it with Node's `child_process.spawn` and no shell — and Node answers a `.cmd`
+    /// with `spawn EINVAL`. So the host must be given the `claude.exe` the shim runs, never the shim.
     #[test]
-    fn an_npm_installed_claude_resolves_for_sdk_mode() {
-        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\claude.cmd"]);
+    fn an_npm_installed_claude_resolves_to_the_executable_the_shim_runs() {
+        let deps = fake(Platform::Windows, NPM_DIR, &[NPM_SHIM, NPM_EXE]);
+        for via in [SpawnVia::NodeChildProcess, SpawnVia::PortablePty] {
+            assert_eq!(
+                resolve_claude_executable(&deps, via).unwrap(),
+                NPM_EXE,
+                "{via:?}"
+            );
+        }
+    }
+
+    /// The host's spawn method refuses a shim on Windows, by spelling as well as by extension —
+    /// and refuses nothing on POSIX, where `.cmd` is just part of a name.
+    #[test]
+    fn the_host_spawn_never_receives_a_batch_shim() {
+        for shim in [
+            NPM_SHIM,
+            r"C:\npm\CLAUDE.CMD",
+            r"C:\npm\claude.bat",
+            r"C:\npm\claude.cmd. ",
+        ] {
+            assert!(
+                SpawnVia::NodeChildProcess.refuses_path(shim, Platform::Windows),
+                "{shim}"
+            );
+        }
+        assert!(!SpawnVia::NodeChildProcess.refuses_path(NPM_EXE, Platform::Windows));
+        assert!(!SpawnVia::NodeChildProcess.refuses_path("/opt/claude.cmd", Platform::Posix));
+    }
+
+    /// A shim whose executable is missing — an older npm layout, or a broken install — fails with
+    /// the reason and the way out, not a bare `spawn EINVAL` and not "not found".
+    #[test]
+    fn an_npm_shim_without_its_executable_explains_itself() {
+        let deps = fake(Platform::Windows, NPM_DIR, &[NPM_SHIM]);
+        let err = resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap_err();
+        for needle in [
+            NPM_SHIM,
+            NPM_EXE,
+            "spawn EINVAL",
+            "CVE-2024-27980",
+            "Providers › Executable / CLI",
+            CLAUDE_PATH_ENV,
+        ] {
+            assert!(err.contains(needle), "missing {needle:?} in {err}");
+        }
+        assert!(!err.contains("was not found on PATH"), "{err}");
+    }
+
+    /// A real executable anywhere on `PATH` still wins over reaching through the shim, and a native
+    /// install in `~/.local/bin` is still found when there is no npm executable to reach.
+    #[test]
+    fn a_real_executable_outranks_the_npm_fallback() {
+        let deps = fake(
+            Platform::Windows,
+            &format!(r"{NPM_DIR};C:\tools"),
+            &[NPM_SHIM, NPM_EXE, r"C:\tools\claude.exe"],
+        );
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap(),
+            r"C:\tools\claude.exe"
+        );
+        let mut deps = fake(
+            Platform::Windows,
+            NPM_DIR,
+            &[NPM_SHIM, r"C:\Users\ada\.local\bin\claude.exe"],
+        );
+        deps.env
+            .insert("USERPROFILE".into(), r"C:\Users\ada".into());
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap(),
+            r"C:\Users\ada\.local\bin\claude.exe"
+        );
+    }
+
+    /// `std::process::Command` itself still runs a shim (its batch escaper is the CVE-2024-24576
+    /// fix), so the generic search keeps answering with one for that spawn method.
+    #[test]
+    fn a_std_process_spawn_still_takes_the_shim() {
+        let deps = fake(Platform::Windows, NPM_DIR, &[NPM_SHIM, NPM_EXE]);
         assert_eq!(
             resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
-            r"C:\npm\claude.cmd"
+            NPM_SHIM
         );
     }
 
@@ -335,10 +483,14 @@ mod tests {
     /// A native install is unaffected by any of this — the no-regression fence for the two vendors
     /// that ship an executable image today.
     #[test]
-    fn a_native_install_resolves_the_same_for_both_spawns() {
+    fn a_native_install_resolves_the_same_for_every_spawn() {
         let windows = fake(Platform::Windows, r"C:\p", &[r"C:\p\claude.exe"]);
         let posix = fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude"]);
-        for via in [SpawnVia::StdProcess, SpawnVia::PortablePty] {
+        for via in [
+            SpawnVia::StdProcess,
+            SpawnVia::PortablePty,
+            SpawnVia::NodeChildProcess,
+        ] {
             assert_eq!(
                 resolve_claude_executable(&windows, via).unwrap(),
                 r"C:\p\claude.exe",
@@ -374,21 +526,56 @@ mod tests {
             .contains("must be an absolute path"));
     }
 
-    /// An override at a shim follows the spawn method in both directions: a `pty` binding refuses
-    /// it with the reason, and `sdk` mode honours it — pointing `CADRE_CLAUDE_PATH` at the shim npm
-    /// installed is a reasonable thing to do, and it works.
+    /// An override at npm's shim — what `where claude` prints, so a reasonable thing to pick — is
+    /// honoured by starting the executable it runs. Without that executable it is refused with the
+    /// spawn's own reason and the path to choose instead.
     #[test]
     fn an_override_pointing_at_a_shim_follows_the_spawn_method() {
         let deps = with_override(
-            fake(Platform::Windows, r"C:\a", &[r"C:\npm\claude.cmd"]),
-            r"C:\npm\claude.cmd",
+            fake(Platform::Windows, r"C:\a", &[NPM_SHIM, NPM_EXE]),
+            NPM_SHIM,
         );
-        let err = resolve_claude_executable(&deps, SpawnVia::PortablePty).unwrap_err();
-        assert!(err.contains("batch shim"), "{err}");
+        for via in [SpawnVia::NodeChildProcess, SpawnVia::PortablePty] {
+            assert_eq!(
+                resolve_claude_executable(&deps, via).unwrap(),
+                NPM_EXE,
+                "{via:?}"
+            );
+        }
         assert_eq!(
             resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
-            r"C:\npm\claude.cmd"
+            NPM_SHIM
         );
+
+        let deps = with_override(fake(Platform::Windows, r"C:\a", &[NPM_SHIM]), NPM_SHIM);
+        let err = resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap_err();
+        assert!(err.contains("spawn EINVAL"), "{err}");
+        assert!(err.contains(NPM_EXE), "{err}");
+        let err = resolve_claude_executable(&deps, SpawnVia::PortablePty).unwrap_err();
+        assert!(err.contains("CVE-2024-24576"), "{err}");
+    }
+
+    /// The Providers page's chosen path gets the same treatment, and the swap is limited to a shim
+    /// actually *named* `claude`: an unrelated `.cmd` is refused, not quietly replaced by whatever
+    /// Claude Code happens to sit beside it.
+    #[test]
+    fn a_chosen_shim_is_followed_only_when_it_is_claudes() {
+        let deps = configured(
+            fake(Platform::Windows, r"C:\a", &[NPM_SHIM, NPM_EXE]),
+            ConfiguredExecutable::Path(NPM_SHIM.into()),
+        );
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap(),
+            NPM_EXE
+        );
+        let other = format!(r"{NPM_DIR}\wrapper.cmd");
+        let deps = configured(
+            fake(Platform::Windows, r"C:\a", &[&other, NPM_EXE]),
+            ConfiguredExecutable::Path(other.clone()),
+        );
+        let err = resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap_err();
+        assert!(err.contains("Providers › Executable / CLI"), "{err}");
+        assert!(err.contains("spawn EINVAL"), "{err}");
     }
 
     #[test]
