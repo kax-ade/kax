@@ -1116,6 +1116,34 @@ export function cjkLinkTranscriptSample(): SeedTranscriptEvent[] {
   ];
 }
 
+/** A script the agent wrote, for the "run it?" confirmation of #1378's toolbar. */
+export const FILE_ACTIONS_SCRIPT_PATH = "C:/work/cadre/games/rust-town/run_demo.bat";
+
+/**
+ * A reply naming an artifact, its notes and the script that builds it — the three kinds of file the
+ * floating toolbar treats differently (#1378, #1379, #1386): an image (a tile with its own toolbar),
+ * a document (opens without asking) and a script (opening it runs it, so it asks).
+ */
+export function fileActionsTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    {
+      kind: "user_message",
+      data: { userId: "gui-scenario", name: "You", text: "Where did the walk cycle end up?" },
+    },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "The walk cycle is in games/rust-town/art/walk_loop.gif, and the notes are in "
+          + "games/rust-town/README.md.\n\n"
+          + "![walk cycle](C:\\work\\cadre\\.tools\\archive\\viewer-now3.png)\n\n"
+          + "To rebuild it, run games/rust-town/run_demo.bat.",
+      },
+    },
+  ];
+}
+
 /**
  * A mention of somebody this client cannot resolve, beside one it can.
  *

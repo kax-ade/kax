@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "ModelOrigin", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderDriverKind", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "FsNativeAction", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "ModelOrigin", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderDriverKind", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -1537,6 +1537,8 @@ pub enum ClientCommand {
     FsDeleteCmd(FsDeleteCmd),
     /// `type`: `fs.rename`
     FsRenameCmd(FsRenameCmd),
+    /// `type`: `fs.openNative`
+    FsOpenNativeCmd(FsOpenNativeCmd),
     /// `type`: `session.search`
     SessionSearchCmd(SessionSearchCmd),
     /// `type`: `session.history`
@@ -1551,6 +1553,8 @@ pub enum ClientCommand {
     VcsDiffCmd(VcsDiffCmd),
     /// `type`: `vcs.remote`
     VcsRemoteCmd(VcsRemoteCmd),
+    /// `type`: `vcs.status`
+    VcsStatusRequest(VcsStatusRequest),
     /// `type`: `request.cancel`
     RequestCancel(RequestCancel),
     /// `type`: `machine.plugins.read`
@@ -1829,6 +1833,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("fs.rename") => serde_json::from_value(value)
                 .map(Self::FsRenameCmd)
                 .map_err(D::Error::custom),
+            Some("fs.openNative") => serde_json::from_value(value)
+                .map(Self::FsOpenNativeCmd)
+                .map_err(D::Error::custom),
             Some("session.search") => serde_json::from_value(value)
                 .map(Self::SessionSearchCmd)
                 .map_err(D::Error::custom),
@@ -1849,6 +1856,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("vcs.remote") => serde_json::from_value(value)
                 .map(Self::VcsRemoteCmd)
+                .map_err(D::Error::custom),
+            Some("vcs.status") => serde_json::from_value(value)
+                .map(Self::VcsStatusRequest)
                 .map_err(D::Error::custom),
             Some("request.cancel") => serde_json::from_value(value)
                 .map(Self::RequestCancel)
@@ -2111,6 +2121,8 @@ pub enum DaemonEvent {
     FsDeleteResult(FsDeleteResult),
     /// `type`: `fs.rename.result`
     FsRenameResult(FsRenameResult),
+    /// `type`: `fs.openNative.result`
+    FsOpenNativeResult(FsOpenNativeResult),
     /// `type`: `session.search.result`
     SessionSearchResult(SessionSearchResult),
     /// `type`: `session.history.result`
@@ -2127,6 +2139,8 @@ pub enum DaemonEvent {
     VcsDiffResult(VcsDiffResult),
     /// `type`: `vcs.remote.result`
     VcsRemoteResult(VcsRemoteResult),
+    /// `type`: `vcs.status.result`
+    VcsStatusResult(VcsStatusResult),
     /// `type`: `daemon.protocol.mismatch`
     DaemonProtocolMismatch(DaemonProtocolMismatch),
     /// `type`: `request.cancelled`
@@ -2291,6 +2305,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
             Some("fs.rename.result") => serde_json::from_value(value)
                 .map(Self::FsRenameResult)
                 .map_err(D::Error::custom),
+            Some("fs.openNative.result") => serde_json::from_value(value)
+                .map(Self::FsOpenNativeResult)
+                .map_err(D::Error::custom),
             Some("session.search.result") => serde_json::from_value(value)
                 .map(Self::SessionSearchResult)
                 .map_err(D::Error::custom),
@@ -2314,6 +2331,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("vcs.remote.result") => serde_json::from_value(value)
                 .map(Self::VcsRemoteResult)
+                .map_err(D::Error::custom),
+            Some("vcs.status.result") => serde_json::from_value(value)
+                .map(Self::VcsStatusResult)
                 .map_err(D::Error::custom),
             Some("daemon.protocol.mismatch") => serde_json::from_value(value)
                 .map(Self::DaemonProtocolMismatch)
@@ -2853,6 +2873,8 @@ pub enum FileEntryStatus {
     Conflicted,
     #[serde(rename = "clean")]
     Clean,
+    #[serde(rename = "ignored")]
+    Ignored,
 }
 
 /// `#/$defs/FileStatusEntry`
@@ -2941,6 +2963,10 @@ pub enum FsDenialReason {
     TooManyRequests,
     /// `incomplete`
     Incomplete,
+    /// `not-local`
+    NotLocal,
+    /// `executable`
+    Executable,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -2953,7 +2979,7 @@ pub enum FsDenialReason {
 
 impl FsDenialReason {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["outside-roots", "symlink-escape", "read-only-role", "no-role", "no-policy", "no-binary-channel", "too-large", "too-many-requests", "incomplete"];
+    pub const KNOWN: &'static [&'static str] = &["outside-roots", "symlink-escape", "read-only-role", "no-role", "no-policy", "no-binary-channel", "too-large", "too-many-requests", "incomplete", "not-local", "executable"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -2968,6 +2994,8 @@ impl FsDenialReason {
             Self::TooLarge => "too-large",
             Self::TooManyRequests => "too-many-requests",
             Self::Incomplete => "incomplete",
+            Self::NotLocal => "not-local",
+            Self::Executable => "executable",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -2991,6 +3019,8 @@ impl From<String> for FsDenialReason {
             "too-large" => Self::TooLarge,
             "too-many-requests" => Self::TooManyRequests,
             "incomplete" => Self::Incomplete,
+            "not-local" => Self::NotLocal,
+            "executable" => Self::Executable,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -3146,6 +3176,135 @@ pub struct FsMkdirResult {
 impl FsMkdirResult {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "fs.mkdir.result";
+}
+
+/// `#/$defs/FsNativeAction`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FsNativeAction {
+    /// `reveal`
+    Reveal,
+    /// `open`
+    Open,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl FsNativeAction {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["reveal", "open"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Reveal => "reveal",
+            Self::Open => "open",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for FsNativeAction {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "reveal" => Self::Reveal,
+            "open" => Self::Open,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for FsNativeAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for FsNativeAction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FsNativeAction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/FsOpenNativeCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FsOpenNativeCmd {
+    pub action: FsNativeAction,
+    #[serde(rename = "allowExecutable", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub allow_executable: Option<bool>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub path: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub session_id: Option<String>,
+    pub r#type: String,
+}
+
+impl FsOpenNativeCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "fs.openNative";
+}
+
+/// `#/$defs/FsOpenNativeResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FsOpenNativeResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error_detail: Option<FsError>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub path: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl FsOpenNativeResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "fs.openNative.result";
 }
 
 /// `#/$defs/FsReadFileCmd`
@@ -3605,6 +3764,8 @@ pub enum InjectedSpanKind {
     QueuedAttribution,
     /// `branch_context`
     BranchContext,
+    /// `reply_language`
+    ReplyLanguage,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -3617,7 +3778,7 @@ pub enum InjectedSpanKind {
 
 impl InjectedSpanKind {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution", "branch_context"];
+    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution", "branch_context", "reply_language"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -3632,6 +3793,7 @@ impl InjectedSpanKind {
             Self::HumanSideConversation => "human_side_conversation",
             Self::QueuedAttribution => "queued_attribution",
             Self::BranchContext => "branch_context",
+            Self::ReplyLanguage => "reply_language",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -3655,6 +3817,7 @@ impl From<String> for InjectedSpanKind {
             "human_side_conversation" => Self::HumanSideConversation,
             "queued_attribution" => Self::QueuedAttribution,
             "branch_context" => Self::BranchContext,
+            "reply_language" => Self::ReplyLanguage,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -7128,6 +7291,8 @@ pub struct PluginManifest {
     pub settings: Option<Vec<PluginSettingField>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub skills: Option<Vec<PluginAgentSkill>>,
+    #[serde(rename = "vcsStatus", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vcs_status: Option<PluginVcsStatus>,
     pub version: PluginVersion,
 }
 
@@ -7526,6 +7691,16 @@ impl<'de> serde::Deserialize<'de> for PluginUnreadableReason {
     }
 }
 
+
+/// `#/$defs/PluginVcsStatus`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginVcsStatus {
+    pub kinds: Vec<String>,
+    pub method: String,
+    pub version: String,
+}
 
 /// `#/$defs/PluginVersion`
 pub type PluginVersion = String;
@@ -10305,6 +10480,8 @@ pub struct SessionInput {
     pub plugin_origin: Option<PluginTurnOrigin>,
     #[serde(rename = "queueWhenBusy", default = "default_session_input_queue_when_busy")]
     pub queue_when_busy: bool,
+    #[serde(rename = "replyLanguage", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reply_language: Option<String>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     pub text: String,
@@ -13014,6 +13191,59 @@ pub struct VcsRepoSummary {
     pub upstream: Option<String>,
 }
 
+/// `#/$defs/VcsStatusAnswer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsStatusAnswer {
+    pub applies: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub files: Option<Vec<FileStatusEntry>>,
+}
+
+/// `#/$defs/VcsStatusRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsStatusRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub ignored: Option<bool>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub root: String,
+    pub r#type: String,
+}
+
+impl VcsStatusRequest {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.status";
+}
+
+/// `#/$defs/VcsStatusResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsStatusResult {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    pub files: Vec<FileStatusEntry>,
+    pub kind: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub root: String,
+    pub r#type: String,
+}
+
+impl VcsStatusResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.status.result";
+}
+
 /// `#/$defs/VcsSummaryCmd`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -13252,6 +13482,10 @@ pub type WorktreeId = String;
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeInfo {
+    #[serde(rename = "diskBytes", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub disk_bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub idle: Option<bool>,
     #[serde(rename = "isPrimary")]
     pub is_primary: bool,
     #[serde(rename = "lastActivityAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -13302,6 +13536,8 @@ pub enum WorktreeLifecycleChange {
 pub struct WorktreeListCmd {
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub sizes: Option<bool>,
     pub r#type: String,
 }
 
@@ -13367,6 +13603,8 @@ pub struct WorktreeRemoveCmd {
     pub delete_ref: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub force: Option<bool>,
+    #[serde(rename = "onlyIfIdle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub only_if_idle: Option<bool>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub r#type: String,

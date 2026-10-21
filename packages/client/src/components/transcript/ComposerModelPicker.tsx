@@ -11,7 +11,8 @@ import { useController, useSessionState } from "../../react/context.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { PermissionModePicker } from "../PermissionModePicker.js";
 import { longContextKeys, ModelRowAside } from "../ModelRowAside.js";
-import { modelOptionsFor, shownModelOptions, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
+import { modelOptionsFor, shownModelOptions, useAvailableModels, withoutHiddenModels, type ModelOption } from "../useAvailableModels.js";
+import { ModelMenuGroups } from "../ModelMenuGroups.js";
 import { useEndpointModels } from "../useEndpointModels.js";
 import { EffortPicker } from "../EffortPicker.js";
 import { cliEffortLevels } from "../effort.js";
@@ -259,9 +260,17 @@ export function ComposerModelPicker({
   const endpoint = useEndpointModels(machineId ?? "", vendor, !disabled);
   // The Models list's "Show" filter, honoured here. The running model always stays listed.
   const hiddenSources = useSessionState((s) => (vendor === undefined ? undefined : s.hiddenModelSources[vendor]));
+  // And the single models hidden there for this machine (#1373).
+  const hiddenModels = useSessionState((s) =>
+    vendor === undefined || machineId === undefined ? undefined : s.hiddenModels[machineId]?.[vendor]);
   const menu = useMemo(
-    () => shownModelOptions(models, hiddenSources, option?.id, endpoint.served, vendor),
-    [models, hiddenSources, option?.id, endpoint.served, vendor],
+    () => withoutHiddenModels(
+      shownModelOptions(models, hiddenSources, option?.id, endpoint.served, vendor),
+      hiddenModels,
+      option?.id,
+      vendor,
+    ),
+    [models, hiddenSources, hiddenModels, option?.id, endpoint.served, vendor],
   );
 
   /*
@@ -320,7 +329,8 @@ export function ComposerModelPicker({
           </span>
         </SelectTrigger>
         <SelectContent className="min-w-[max(22rem,var(--anchor-width))]">
-          {menu.map((option) => (
+          {/* In a section per vendor when a proxy serves several (#1373). See `ModelMenuGroups`. */}
+          <ModelMenuGroups options={menu} vendor={vendor}>{(option) => (
             <SelectItem
               key={option.id}
               value={option.id}
@@ -356,7 +366,7 @@ export function ComposerModelPicker({
             >
               {option.label}
             </SelectItem>
-          ))}
+          )}</ModelMenuGroups>
         </SelectContent>
       </Select>
       {/*

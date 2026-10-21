@@ -100,11 +100,42 @@ export const WorktreeInfo = z.object({
    * as they always did.
    */
   missing: z.boolean().optional(),
+  /**
+   * **Idle: removing this checkout loses nothing, and nobody is using it** (#1385). `true` only;
+   * absent means "not idle" *or* "not judged", and a client must not tell those apart.
+   *
+   * The daemon sets it, on a `worktree.list` answer, when all of these hold at the moment it lists:
+   *
+   * - it is a linked worktree (never the main checkout) whose directory exists;
+   * - every conversation that ran in it has ended: no live or occupied session, and no terminal
+   *   panel, has its cwd inside it;
+   * - nothing is uncommitted or untracked — **in its initialised submodules too**, recursively;
+   * - no commit reachable from its `HEAD` is missing from both the project's default ref and every
+   *   remote-tracking branch, and no commit in a submodule is missing from that submodule's remotes.
+   *
+   * A reading, not a promise: a client draws it as "can be discarded", and `worktree.remove` with
+   * `onlyIfIdle` is what re-checks it at the moment of removal. A provider that cannot answer the
+   * last two questions (Perforce, none) never reports it.
+   */
+  idle: z.boolean().optional(),
+  /**
+   * Roughly how many bytes the checkout's directory holds, ignored build output included. Only on a
+   * `worktree.list{sizes: true}` answer, and only on an {@link idle} row: walking a tree is not
+   * free, so it is measured for the rows a cleanup is about to offer and nowhere else (#1385).
+   * Symbolic links are not followed; a hard-linked file is counted once per link.
+   */
+  diskBytes: z.number().int().nonnegative().optional(),
 });
 export type WorktreeInfo = z.infer<typeof WorktreeInfo>;
 
 export const FileEntryStatus = z.enum([
   "modified", "added", "untracked", "deleted", "renamed", "conflicted", "clean",
+  /**
+   * Excluded from the VCS on purpose (a `.gitignore` rule, a P4 ignore). Only a provider that can
+   * say so reports it; the edited-files card folds these into its "Other files" group, because a
+   * build artefact an agent rewrote is not something to review.
+   */
+  "ignored",
 ]);
 export type FileEntryStatus = z.infer<typeof FileEntryStatus>;
 
@@ -113,6 +144,38 @@ export const FileStatusEntry = z.object({
   status: FileEntryStatus,
 });
 export type FileStatusEntry = z.infer<typeof FileStatusEntry>;
+
+/**
+ * `vcs.status`: every changed file under one checkout root, from whichever VCS status provider
+ * answers for its kind -- a plugin (`cadre.vcsStatusProvider@1`), or the daemon's built-in git.
+ *
+ * Its own message rather than a field of `worktree.status` because a root need not be a registered
+ * worktree: a project's main checkout, a folder a session runs in, a path on a remote machine.
+ * Paths are relative to `root`, as `FileStatusEntry` always is.
+ */
+export const VcsStatusRequest = z.object({
+  type: z.literal("vcs.status"),
+  requestId: RequestId,
+  machineId: MachineId,
+  root: z.string().min(1),
+  /** Ask for ignored files too. Off by default: a big checkout can ignore thousands. */
+  ignored: z.boolean().optional(),
+});
+export type VcsStatusRequest = z.infer<typeof VcsStatusRequest>;
+
+export const VcsStatusResult = z.object({
+  type: z.literal("vcs.status.result"),
+  requestId: RequestId,
+  root: z.string().min(1),
+  /** Which kind answered, as `ProjectInfo.vcs.kind` spells it (`git`, `perforce`, ...) or `none`. */
+  kind: z.string(),
+  /** `false` when no provider knows this root; `files` is then empty. */
+  available: z.boolean(),
+  files: z.array(FileStatusEntry),
+  /** A provider that could not answer, with why: a missing `p4`, an unreachable server. */
+  error: z.string().optional(),
+});
+export type VcsStatusResult = z.infer<typeof VcsStatusResult>;
 
 /* ------------------------------------------------------------------ *
  * `vcs.summary`, `vcs.diff`, `vcs.remote` — a session's git info, read

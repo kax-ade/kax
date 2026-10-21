@@ -90,6 +90,11 @@ export const settings = {
     exportTheme: "导出主题",
     language: "语言",
     languageAria: "语言",
+    replyLanguage: "智能体回复语言",
+    replyLanguageAria: "智能体回复语言",
+    replyLanguageOff: "不指定",
+    replyLanguageApp: "与应用一致（{{language}}）",
+    replyLanguageHint: "在你发送的每条消息后附上一句简短提醒（Claude 和 Codex 对话都适用），避免长对话中途改用其他语言回复。",
     /** 等级 id（error/warn/…）不翻译：它们是日志工具的通用记号。 */
     logLevel: "记录详细程度",
     logLevelAria: "记录详细程度",

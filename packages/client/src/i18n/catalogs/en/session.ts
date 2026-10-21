@@ -17,6 +17,13 @@
  *   a bare verb phrase cannot be translated on its own.
  */
 export const session = {
+  /** #1383: suggested once the conversation fills much of the model's context window. */
+  longConversation: {
+    title: "This conversation is using {{percent}}% of the model's context",
+    body: "Instructions from early on, such as which language to reply in, are followed less reliably in a long conversation. Starting a new chat keeps answers focused.",
+    newChat: "New chat",
+    dismiss: "Dismiss",
+  },
   providerFork: {
     title: "Switch provider",
     warning: "Switching to {{vendor}} will fork this chat. The new session will be created when you send your first message.",
@@ -1196,6 +1203,27 @@ export const session = {
     fileOutside: "Outside this project - {{folder}} on {{machine}}",
     fileMissing: "Not found on {{machine}}",
     fileOpenFailed: "Could not open this file: {{reason}}",
+    /**
+     * The floating toolbar on a file link or a file tile (#1378, #1379, #1386). "Show in folder"
+     * rather than "Explorer" or "Finder", because one string serves every desktop.
+     */
+    fileActions: "Actions for {{name}}",
+    fileActionOpenInCadre: "Open in Cadre",
+    fileActionReveal: "Show in folder",
+    fileActionOpenDefault: "Open with default app",
+    fileActionCopyPath: "Copy path",
+    fileActionCopied: "Path copied",
+    fileActionCopyFailed: "Could not copy the path",
+    /** Why the two native actions are greyed out: the file is on a machine this window is not on. */
+    fileActionNotLocal: "{{machine}} is not this computer, so its files open there, not here",
+    /** The same pair while the window is connected through a server: even this computer's daemon refuses a relay caller. */
+    fileActionViaServer: "Only in local mode: through a server, files cannot be opened in other apps",
+    fileRunTitle: "Run {{name}}?",
+    fileRunBody:
+      "Opening {{name}} with its default program will run it as you, with everything you can reach. Only continue if you trust this file.",
+    fileRunConfirm: "Run it",
+    fileRunReveal: "Show in folder instead",
+    fileRunCancel: "Cancel",
     agentSpeaker: "Agent",
     /**
      * A person's turn when nobody could establish who wrote it. Never the role noun "Human": a turn
@@ -1719,10 +1747,12 @@ export const session = {
       /** After the title when every file lies in one worktree that is not the session's own. */
       checkout: "in {{name}}",
       /** The folded row holding files outside the session's folder and its project's worktrees. */
-      outside_one: "{{count}} file outside the workspace",
-      outside_other: "{{count}} files outside the workspace",
+      outside_one: "{{count}} other file",
+      outside_other: "{{count}} other files",
       /** Beside a file under the system's temp directory. */
       temp: "temp",
+      /** Beside a file its checkout's VCS ignores (a `.gitignore` rule), in the Other files group. */
+      ignored: "ignored",
     },
   },
   /** Images drawn in the chat: inline, in the per-turn strip, in the lightbox and the right panel. */

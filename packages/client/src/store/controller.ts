@@ -50,6 +50,7 @@ import type {
   SpawnTargetMsg,
   VcsDiffResultMsg,
   VcsRemoteResultMsg,
+  VcsStatusResult,
   VcsSummaryResultMsg,
   Vendor,
   WorkspaceInviteResponse,
@@ -155,6 +156,8 @@ import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { effortForMessage } from "../components/effort.js";
+import { hostLanguageTags } from "../i18n/locale.js";
+import { replyLanguageForMessage } from "./replyLanguage.js";
 
 /**
  * One machine's whole Providers page, from one reading.
@@ -722,7 +725,8 @@ export interface Controller {
   removeDaemonProject(projectId: string): Promise<void>;
   reconnectProject(projectId: string): void;
   listProjects(): void;
-  listWorktrees(projectId: string): void;
+  /** List a project's worktrees. `sizes` also measures each idle one (#1385) — a walk of its tree. */
+  listWorktrees(projectId: string, opts?: { sizes?: boolean }): void;
   /**
    * Cut a linked worktree, and answer with it — or **reject with the daemon's own sentence**.
    *
@@ -737,10 +741,22 @@ export interface Controller {
    * uncommitted changes, which are then gone. Rejects with the daemon's reason — a live session in
    * it, or a dirty checkout without `force`.
    */
-  removeWorktree(worktreeId: string, deleteRef?: boolean, force?: boolean): Promise<WorktreeInfo>;
+  removeWorktree(worktreeId: string, deleteRef?: boolean, force?: boolean, opts?: { onlyIfIdle?: boolean }): Promise<WorktreeInfo>;
   mergeWorktree(worktreeId: string, into?: string): void;
   openReview(worktreeId: string): void;
   browseRoots(machineId: string, opts?: { signal?: AbortSignal }): Promise<{ home: string; roots: { name: string; path: string }[]; separator: string; scoped?: boolean }>;
+  /**
+   * Hand a file to a machine's own desktop: `reveal` shows it in the file manager, `open` opens it
+   * with the default program (#1378). Only a daemon reached over its local socket accepts it, and
+   * only for a file inside a project, a worktree or `sessionId`'s directory. Rejects with an
+   * `FsRequestError` whose `denied` is `executable` when opening would run the file and
+   * `allowExecutable` was not set.
+   */
+  openNative(
+    machineId: string,
+    path: string,
+    opts: { action: "reveal" | "open"; sessionId?: string; allowExecutable?: boolean },
+  ): Promise<void>;
   browseDir(machineId: string, path: string, opts?: { signal?: AbortSignal }): Promise<{ machineId: string; path: string; parent: string | null; entries: { name: string; path: string; isDir: boolean }[]; truncated?: boolean }>;
   /**
    * Create a directory on a machine, parents included.
@@ -1202,6 +1218,12 @@ export interface Controller {
   readVcsDiff(sessionId: string, target: string, maxBytes?: number): Promise<VcsDiffResultMsg>;
   /** Best-effort GitHub data for the session's remote. `unavailable` when `gh` cannot answer. */
   readVcsRemote(sessionId: string): Promise<VcsRemoteResultMsg>;
+  /**
+   * Every changed file under one checkout root on `machineId`, from the VCS plugin that claims the
+   * root's kind (owner, 2026-10-21). `ignored` asks for ignored files too. A root no VCS knows
+   * resolves `available: false`; a provider that failed rejects with its sentence.
+   */
+  readVcsStatus(machineId: string, root: string, ignored?: boolean): Promise<VcsStatusResult>;
   /**
    * One **byte-bounded** page of a session's transcript, for the plugin data family.
    *
@@ -2075,6 +2097,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       store.getState().pinSessionEffort(sessionId, resolved.choice);
     }
     const effort = resolved?.send;
+    // Restated with every message, because a rule said once is what drifted in #1383. See
+    // `replyLanguage.ts`.
+    const replyLanguage = replyLanguageForMessage(store.getState().replyLanguage, store.getState().locale, hostLanguageTags());
     send(
       {
         type: "session.input",
@@ -2094,6 +2119,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         queueWhenBusy: fork === undefined,
         ...(pluginOrigin === undefined ? {} : { pluginOrigin }),
         ...(effort === undefined ? {} : { effort }),
+        ...(replyLanguage === undefined ? {} : { replyLanguage }),
       },
       { sessionId, failure: () => undelivered(sessionId, text, pluginOrigin) },
     );
@@ -3446,6 +3472,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const pendingVcsSummary = new Map<string, Pending<VcsSummaryResultMsg>>();
   const pendingVcsDiff = new Map<string, Pending<VcsDiffResultMsg>>();
   const pendingVcsRemote = new Map<string, Pending<VcsRemoteResultMsg>>();
+  const pendingVcsStatus = new Map<string, Pending<VcsStatusResult>>();
 
   function settleVcs<T extends { requestId: string; error?: string | undefined }>(
     map: Map<string, Pending<T>>,
@@ -4366,6 +4393,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingVcsSummary,
         pendingVcsDiff,
         pendingVcsRemote,
+        pendingVcsStatus,
         pendingWorktree,
         pendingRemove,
       ];
@@ -4613,6 +4641,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "vcs.remote.result") {
       settleVcs(pendingVcsRemote, event);
+    }
+    if (event.type === "vcs.status.result") {
+      settleVcs(pendingVcsStatus, event);
     }
     if (event.type === "machine.name.result") {
       settleName(event.requestId, {
@@ -6386,8 +6417,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     listProjects() {
       engine.send({ type: "project.list" });
     },
-    listWorktrees(projectId) {
-      engine.send({ type: "worktree.list", projectId });
+    listWorktrees(projectId, opts) {
+      engine.send({ type: "worktree.list", projectId, ...(opts?.sizes === true ? { sizes: true } : {}) });
     },
     createWorktree(projectId, ref, base) {
       return new Promise((resolve, reject) => {
@@ -6409,7 +6440,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }
       });
     },
-    removeWorktree(worktreeId, deleteRef, force) {
+    removeWorktree(worktreeId, deleteRef, force, opts) {
       return new Promise((resolve, reject) => {
         const requestId = nextRequestId();
         const timer = setTimeout(() => {
@@ -6423,6 +6454,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           requestId,
           ...(deleteRef === undefined ? {} : { deleteRef }),
           ...(force === undefined ? {} : { force }),
+          // The cleanup's removal (#1385): the daemon re-judges idleness now and refuses otherwise.
+          ...(opts?.onlyIfIdle === true ? { onlyIfIdle: true } : {}),
         })) {
           pendingWorktree.delete(requestId);
           clearTimeout(timer);
@@ -6444,6 +6477,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     browseRoots(machineId, opts = {}) {
       return fsClient.roots(machineId, opts);
+    },
+    openNative(machineId, path, opts) {
+      return fsClient.openNative(machineId, path, opts);
     },
     searchSessions(machineIds, query, opts = {}) {
       return searchClient.searchAll(machineIds, query, opts);
@@ -7011,6 +7047,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }),
         pendingVcsDiff,
       );
+    },
+    readVcsStatus(machineId, root, ignored) {
+      const what = `vcs.status ${root}`;
+      return new Promise<VcsStatusResult>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => {
+          pendingVcsStatus.delete(requestId);
+          reject(new Error(`${what} timeout`));
+        }, fsTimeoutMs);
+        pendingVcsStatus.set(requestId, { timer, reject, machineId, resolve });
+        const sent = engine.send({ type: "vcs.status", requestId, machineId, root, ...(ignored ? { ignored } : {}) });
+        if (!sent) {
+          pendingVcsStatus.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error(`${what} was not sent: no connection to this machine`));
+        }
+      });
     },
     readVcsRemote(sessionId) {
       return askVcs<VcsRemoteResultMsg>(

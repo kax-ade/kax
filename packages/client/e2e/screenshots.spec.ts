@@ -175,6 +175,26 @@ for (const id of SCENARIO_IDS) {
       await page.locator("[data-chat-video=error]").scrollIntoViewIfNeeded();
       await page.screenshot({ path: `screenshots/${id}-failures.png`, fullPage: false });
     }
+    if (id === "session-file-actions" || id === "session-file-actions-remote") {
+      // The toolbar on a path (#1378), then on an image tile (#1379, #1386), then the "Run it?" ask.
+      const link = page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/README.md"]');
+      await link.hover();
+      await page.locator('[data-cadre-file-actions="C:/work/cadre/games/rust-town/README.md"]').waitFor();
+      if (id === "session-file-actions-remote") {
+        await page.locator('[data-cadre-file-actions] [data-cadre-file-action="reveal"]').first().hover();
+        await page.getByRole("tooltip").waitFor();
+      }
+      await page.screenshot({ path: `screenshots/${id}-link.png`, fullPage: false });
+      if (id === "session-file-actions") {
+        await page.locator("[data-chat-image=ready]").first().hover();
+        await page.screenshot({ path: `screenshots/${id}-tile.png`, fullPage: false });
+        const script = page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/run_demo.bat"]');
+        await script.hover();
+        await page.locator('[data-cadre-file-actions="C:/work/cadre/games/rust-town/run_demo.bat"] [data-cadre-file-action="open"]').click();
+        await page.getByRole("dialog").waitFor();
+        await page.screenshot({ path: `screenshots/${id}-run.png`, fullPage: false });
+      }
+    }
     if (id === "buddy-chat-images") {
       const tile = page.locator("[data-turn-summary-section=images] [data-chat-image=ready]").nth(1);
       await tile.hover();

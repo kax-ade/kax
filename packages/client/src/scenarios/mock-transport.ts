@@ -22,6 +22,21 @@ export class MockSessionTransport implements SessionTransport {
 
   send(command: ClientCommandMsg): void {
     this.sent.push(command);
+    if (command.type === "fs.openNative") {
+      // What the daemon answers on the local socket (`crates/cadred/src/native_open.rs`): a script
+      // or an executable is refused until the person confirms; anything else "opens". Nothing is
+      // opened, of course - the e2e reads `sent` to see what was asked.
+      const runs = /\.(sh|bat|cmd|ps1|exe|msi|command|app|js|vbs)$/i.test(command.path);
+      queueMicrotask(() => this.emit({
+        type: "fs.openNative.result", requestId: command.requestId, machineId: command.machineId, path: command.path,
+        ...(command.action === "open" && runs && command.allowExecutable !== true
+          ? {
+              error: "EACCES opening this file with its default program would run it",
+              errorDetail: { code: "EACCES", message: "opening this file with its default program would run it", denied: "executable" },
+            }
+          : {}),
+      }));
+    }
     if (command.type === "session.rounds") {
       queueMicrotask(() => this.emit({ type: "session.rounds.result", machineId: command.machineId,
         requestId: command.requestId, sessionId: command.sessionId, count: 0, rounds: [], events: [], hasMore: false }));

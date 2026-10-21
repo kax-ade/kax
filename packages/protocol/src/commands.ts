@@ -2,8 +2,8 @@ import { z } from "zod";
 import { PluginTurnOrigin } from "./events.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
-  FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
-  FsWriteFileCmd,
+  FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsOpenNativeCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd,
+  FsStatCmd, FsWriteFileCmd,
 } from "./fs.js";
 import { CustomModelInput, ModelEffort, PermissionMode, ProviderAuthMode, ProviderExecutableMethod, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { MentionRef } from "./mentions.js";
@@ -13,7 +13,7 @@ import { SessionHistoryCmd } from "./history.js";
 import { SessionRoundsCmd } from "./round-history.js";
 import { SessionBranch, SessionBranchExport } from "./branch.js";
 import { SessionTaskOutputCmd } from "./task-output.js";
-import { VcsDiffCmd, VcsRemoteCmd, VcsSummaryCmd } from "./vcs.js";
+import { VcsDiffCmd, VcsRemoteCmd, VcsStatusRequest, VcsSummaryCmd } from "./vcs.js";
 // `events.ts` does not import this module, so this direction forms no cycle. The two request enums
 // live there beside the statuses they narrow, which is the only place the subset relation is visible.
 import { GoalStatusRequest, LoopSchedule, LoopStatusRequest } from "./events.js";
@@ -323,6 +323,20 @@ export const SessionInput = z.object({
    * before this field sends.
    */
   effort: ModelEffort.optional(),
+  /**
+   * The language the sender wants the agent to reply in, as the client's settings name it — for
+   * example `"Simplified Chinese (简体中文)"` (#1383).
+   *
+   * **Restated on every turn, not set once**, because "once" is what failed: a project's
+   * `CLAUDE.md` saying "always reply in Chinese" sat in a long conversation's context and the model
+   * still drifted into English. The daemon appends a short instruction to the turn the agent
+   * receives (`reply_language` in {@link UserMessageData.injected}), so the reminder is always the
+   * most recent thing in context. The bubble keeps what the person typed.
+   *
+   * Absent sends nothing extra, which is what every client built before this field sends. The daemon
+   * flattens it to one line and caps it, since it becomes prompt text.
+   */
+  replyLanguage: z.string().trim().min(1).max(80).optional(),
 });
 export type SessionInputMsg = z.infer<typeof SessionInput>;
 
@@ -658,7 +672,12 @@ export const ProjectAddCmd = z.object({
 });
 export const ProjectRemoveCmd = z.object({ type: z.literal("project.remove"), projectId: ProjectId });
 export const ProjectReconnectCmd = z.object({ type: z.literal("project.reconnect"), projectId: ProjectId });
-export const WorktreeListCmd = z.object({ type: z.literal("worktree.list"), projectId: ProjectId });
+/**
+ * List a project's checkouts. `sizes` also measures each **idle** checkout's directory and reports it
+ * as `WorktreeInfo.diskBytes` (#1385) — a walk of the tree, so asked for by the cleanup that shows it
+ * rather than by every listing. Absent measures nothing.
+ */
+export const WorktreeListCmd = z.object({ type: z.literal("worktree.list"), projectId: ProjectId, sizes: z.boolean().optional() });
 /**
  * Cut a linked worktree on `ref` (created from `base`, `HEAD` when absent, unless the branch already
  * exists, in which case it is checked out as it is).
@@ -691,6 +710,17 @@ export const WorktreeRemoveCmd = z.object({
   worktreeId: WorktreeId,
   deleteRef: z.boolean().optional(),
   force: z.boolean().optional(),
+  /**
+   * Remove it **only if it is still idle** (see `WorktreeInfo.idle`), judged again by the daemon at
+   * the moment of removal: a conversation started, a file written or a commit made since the listing
+   * is a refusal naming what would be lost (#1385). What a cleanup of idle worktrees sends.
+   *
+   * It takes the place of `force`, which is ignored beside it: the daemon removes the checkout with
+   * git's `--force` only when the checkout holds initialised submodules — which git refuses to remove
+   * any other way — and only after it has found nothing in them to lose. A detached checkout's
+   * `deleteRef` is ignored, since there is no branch to delete.
+   */
+  onlyIfIdle: z.boolean().optional(),
   requestId: RequestId.optional(),
 });
 export const WorktreeMergeCmd = z.object({ type: z.literal("worktree.merge"), worktreeId: WorktreeId, into: z.string().optional() });
@@ -1260,6 +1290,8 @@ export const ClientCommand = z.discriminatedUnion("type", [
   FsMkdirCmd,
   FsDeleteCmd,
   FsRenameCmd,
+  // Additive (#1378): an older daemon drops it and the client's deadline reports the silence.
+  FsOpenNativeCmd,
   // Search across a machine's whole conversation history. Additive, and its older-daemon
   // failure mode is silence rather than a refusal: `SessionManager::handle` drops a command it
   // does not know, so the client's per-request deadline is what reports "this machine cannot
@@ -1280,6 +1312,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   VcsSummaryCmd,
   VcsDiffCmd,
   VcsRemoteCmd,
+  VcsStatusRequest,
   RequestCancel,
   // Additive: a daemon that predates the plugin system drops what it cannot parse, and a
   // client that gets no `machine.plugins.result` learns this machine has no plugin roster.

@@ -582,6 +582,17 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("m-a")!.sent.filter((c) => c.type.startsWith("vcs."))).toEqual([]);
   });
 
+  /** `vcs.status` names a folder on one machine, so it goes there and nowhere else. */
+  it("routes a root's VCS status by its machineId", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+    expect(transport.send({ type: "vcs.status", requestId: "r-1", machineId: "m-b", root: "/work/cadre" })).toBe(true);
+    expect(clients.get("m-b")!.sent.filter((c) => c.type === "vcs.status")).toHaveLength(1);
+    expect(clients.get("m-a")!.sent.filter((c) => c.type === "vcs.status")).toEqual([]);
+    expect(transport.send({ type: "vcs.status", requestId: "r-2", machineId: "gone", root: "/x" })).toBe(false);
+  });
+
   it("refuses a binary frame for an unknown, unaddressed, or just-removed machine", async () => {
     const { transport, clients } = makeTransport();
     await transport.addMachine("m-a");

@@ -187,6 +187,7 @@ mod tests {
             requires: None,
             skills: None,
             prompts: None,
+            vcs_status: None,
             contributions: vec![
                 PluginContribution::PluginContributionEditor(PluginContributionEditor {
                     kind: "editor".into(),

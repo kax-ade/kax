@@ -12,8 +12,8 @@ import {
 } from "./shell.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
-  FsDeleteResult, FsListDirResult, FsMkdirResult, FsReadFileResult, FsRenameResult, FsRootsResult,
-  FsStatResult, FsWriteFileResult,
+  FsDeleteResult, FsListDirResult, FsMkdirResult, FsOpenNativeResult, FsReadFileResult, FsRenameResult,
+  FsRootsResult, FsStatResult, FsWriteFileResult,
 } from "./fs.js";
 import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
@@ -26,7 +26,7 @@ import { MachineCodexDaemonResult } from "./codex-daemon.js";
 import { MachineProviderCliOutput, MachineProviderCliPlan, MachineProviderCliUpdated } from "./provider-cli.js";
 import { MachinePromptEnhancementResult, PromptEnhanceResult } from "./prompt-enhance.js";
 import {
-  FileStatusEntry, ProjectInfo, VcsDiffResult, VcsRemoteResult, VcsSummaryResult,
+  FileStatusEntry, ProjectInfo, VcsDiffResult, VcsRemoteResult, VcsStatusResult, VcsSummaryResult,
   WorktreeInfo, WorktreeStatus,
 } from "./vcs.js";
 
@@ -619,6 +619,12 @@ export const InjectedSpanKind = openEnum([
    * then that.
    */
   "branch_context",
+  /**
+   * The reply-language reminder CADRE appends to a turn when the sender pinned a reply language
+   * (#1383, `SessionInput.replyLanguage`). The fourth member CADRE produces: `text` is what the
+   * person typed, `fullText` is that followed by a `<reply-language>` line.
+   */
+  "reply_language",
 ]);
 export type InjectedSpanKind = z.infer<typeof InjectedSpanKind>;
 
@@ -2382,6 +2388,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   FsMkdirResult,
   FsDeleteResult,
   FsRenameResult,
+  FsOpenNativeResult,
   // Additive: a client that predates it drops what it cannot parse, and a daemon whose reply
   // is dropped has already done the work — which is why the client's coverage report treats a
   // machine that never answers as "did not search" rather than as "found nothing".
@@ -2400,6 +2407,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   VcsSummaryResult,
   VcsDiffResult,
   VcsRemoteResult,
+  VcsStatusResult,
   DaemonProtocolMismatch,
   RequestCancelled,
   // Additive, and safe to drop: a client built before the plugin system existed never asked

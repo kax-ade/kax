@@ -71,6 +71,7 @@ import { WorkspacePageHost } from "../components/workspacePages/WorkspacePageHos
 import { openImportProjects, openNewProject, openProjectSettings, type ProjectSettingsSection } from "../components/workspacePages/route.js";
 import { WorktreeCreateDialog } from "../components/project/WorktreeCreateDialog.js";
 import { WorktreeRemoveDialog } from "../components/project/WorktreeRemoveDialog.js";
+import { IdleWorktreesDialog } from "../components/project/IdleWorktreesDialog.js";
 import { AddFolderToProjectDialog } from "../components/project/AddFolderToProjectDialog.js";
 import { useChatListModel } from "../components/use-chat-list.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
@@ -201,10 +202,13 @@ import {
   foreignMentionTranscriptSample,
   filePathTranscriptSample,
   cjkLinkTranscriptSample,
+  fileActionsTranscriptSample,
+  FILE_ACTIONS_SCRIPT_PATH,
   CJK_LINK_DOC_PATH,
   CJK_LINK_GIF_PATH,
   CJK_LINK_IMAGE_PATH,
 } from "./seed.js";
+import { setNativeShellForScenarios } from "../components/transcript/fileActions.js";
 import {
   CHAT_MEDIA_HUGE_PATH,
   CHAT_MEDIA_STALLED_PATH,
@@ -807,6 +811,12 @@ function installCjkLinkFileSystem(): void {
   installMemoryFileSystem(files.text, files.binary);
 }
 
+/** The CJK fixtures plus the script `fileActionsTranscriptSample` names. */
+function installFileActionsFileSystem(): void {
+  const files = cjkLinkFiles();
+  installMemoryFileSystem({ ...files.text, [FILE_ACTIONS_SCRIPT_PATH]: "@echo off\r\n" }, files.binary);
+}
+
 /**
  * The chat-image fixtures behind the workbench seam, with one path refused the way the daemon
  * refuses a read outside the viewer's roots — `EACCES`, carried on `.code` — so the "no permission"
@@ -1003,6 +1013,8 @@ function answerCommandsList(mock: MockSessionTransport, commands: readonly Slash
 const SCENARIO_UPGRADED_BEFORE = "9999-12-31T00:00:00.000Z";
 
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
+  // A plain browser has no desktop shell; only the file-toolbar scenarios pretend otherwise.
+  setNativeShellForScenarios(undefined);
   const store = createSessionStore();
   store.setState({ remoteFeaturesExperiment: !options.localOnly });
   store.getState().setQuickSetup({ version: 1, state: options.freshQuickSetup ? "pending" : "legacy" });
@@ -1036,6 +1048,8 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
     // holds, and with the switch on every one of them would register those folders the moment it
     // rendered. A scenario about auto register turns it on itself.
     autoRegisterFolders: options.autoRegisterFolders ?? false,
+    // Persisted like the theme, so a scenario that pins one (#1383) must not leak it into the next.
+    replyLanguage: "off",
     autoRegisteredFolders: [],
     // A scenario that drags or hides the session column would otherwise leave the next one without it.
     sessionSidebarWidth: SESSION_SIDEBAR_DEFAULT_WIDTH,
@@ -5277,7 +5291,7 @@ const WORKTREE_PROJECT: ProjectInfo = {
 function seedWorktreeProject(
   store: StoreApi<SessionState>,
   role: WorkspaceRole | "observer",
-  options: { onlyPrimary?: boolean; isolation?: VcsIsolation; project?: ProjectInfo } = {},
+  options: { onlyPrimary?: boolean; isolation?: VcsIsolation; project?: ProjectInfo; idle?: boolean } = {},
 ): void {
   /*
     **The local context, deliberately.** These shots are about a *daemon* project — its worktrees are
@@ -5317,6 +5331,13 @@ function seedWorktreeProject(
         // A directory somebody deleted outside CADRE: still listed, marked, and removable so the
         // record can be cleared.
         worktree(project, "wt-gone", "feat/abandoned", sidecar("feat-abandoned"), false, "clean", 0, undefined, true),
+        // #1385: two finished checkouts the daemon judged idle, measured by a `sizes` listing.
+        ...(options.idle === true
+          ? [
+              { ...worktree(project, "wt-idle-a", "feat/tooltips", sidecar("feat-tooltips"), false, "clean", 0, "2026-10-14T10:05:00.000Z"), idle: true, diskBytes: 1_840_000_000 },
+              { ...worktree(project, "wt-idle-b", "fix/1290", sidecar("fix-1290"), false, "clean", 0, "2026-10-09T16:30:00.000Z"), idle: true, diskBytes: 912_000_000 },
+            ]
+          : []),
       ];
   store.getState().applyEvent({ type: "worktree.list.result", projectId: project.projectId, worktrees: rows });
   if (options.onlyPrimary !== true) {
@@ -9556,6 +9577,45 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * **The file toolbar (#1378, #1379, #1386).** Hover a path in the reply, or an image tile, and a
+     * small toolbar offers Open in Cadre, Show in folder, Open with default app and Copy path. The
+     * scenario pretends to be the desktop app (`setNativeShellForScenarios`) on the session's own
+     * machine, so the two native buttons are live; the mock daemon refuses to *open* the `.bat`
+     * until the "Run it?" dialog is answered. `screenshots.spec.ts` hovers the link and the tile.
+     */
+    id: "session-file-actions",
+    title: "Session - the file toolbar on a link and an image",
+    description:
+      "Hovering a file path or an image tile shows Open in Cadre, Show in folder, Open with default app and "
+      + "Copy path. The session is on this machine, so all four are live.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      installFileActionsFileSystem();
+      setNativeShellForScenarios(true);
+      const sessionId = seedActiveTranscript(store, "session-claude", fileActionsTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /** The same toolbar for a session on another machine: the native pair is drawn grey, with why. */
+    id: "session-file-actions-remote",
+    title: "Session - the file toolbar for a file on another machine",
+    description:
+      "The same reply on Travel Laptop, viewed from Studio Workstation: Show in folder and Open with default app "
+      + "are greyed out, and their tooltip says the file opens on that machine, not here.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      installFileActionsFileSystem();
+      setNativeShellForScenarios(true);
+      const sessionId = seedActiveTranscript(store, "session-claude", fileActionsTranscriptSample(), {
+        machineId: "machine-laptop",
+      });
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     /** The same reply under the dark tokens, where the underline is the only thing marking a link. */
     id: "session-cjk-links-dark",
     title: "Session - links in a Chinese reply on Windows (dark)",
@@ -9676,6 +9736,28 @@ export const SCENARIOS: Scenario[] = [
           pluginOrigin: { pluginId: "cadre.asset-studio", name: "Asset Studio" },
         },
       ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * #1383: a conversation that fills most of the model's context suggests starting a new one.
+     *
+     * Driven by the session's own `usage_update`, the reading both engines now report after every
+     * turn — here 72% of a 1M window, past the 60% threshold. The hint sits above the composer with
+     * the one action that answers it and a dismiss.
+     */
+    id: "session-long-conversation",
+    title: "Session - long conversation, suggest a new chat",
+    description:
+      "The conversation fills 72% of the model's context. A hint above the composer says that early "
+      + "instructions (like the reply language) are followed less reliably now, and offers a new chat "
+      + "in the same folder.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const events = roundsTranscriptSample();
+      events.push({ kind: "usage_update", data: { used: 720_000, size: 1_000_000 } });
+      const sessionId = seedActiveTranscript(store, "session-claude", events);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
@@ -12850,6 +12932,38 @@ export const SCENARIOS: Scenario[] = [
       );
     },
   },
+  /*
+    #1385: idle worktrees. The list with the "can be discarded" badge and the cleanup button, and the
+    cleanup dialog with the two idle rows measured and selected.
+  */
+  {
+    id: "project-worktrees-idle",
+    title: "Project Settings — idle worktrees",
+    description: "Two finished, clean checkouts marked as discardable, and the Clean up idle button.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedWorktreeProject(store, "owner", { idle: true });
+      return renderComponent(
+        store,
+        controller,
+        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
+      );
+    },
+  },
+  {
+    id: "project-worktrees-idle-cleanup",
+    title: "Clean up idle worktrees",
+    description: "The batch cleanup: each idle worktree with its size, picked for removal before a confirmation.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedWorktreeProject(store, "owner", { idle: true });
+      return renderComponent(
+        store,
+        controller,
+        <IdleWorktreesDialog machineId={WORKTREE_PROJECT.machineId} onClose={() => {}} />,
+      );
+    },
+  },
   {
     id: "project-worktrees-empty",
     title: "Project Settings — no worktrees yet",
@@ -13831,6 +13945,85 @@ export const SCENARIOS: Scenario[] = [
         },
         <ScenarioProviderModels heading="The ids Studio Workstation can start Claude with." />,
       );
+    },
+  },
+  {
+    /**
+     * **#1373, as the owner settled it**: an aggregating proxy (the reporter's cliproxyapi) serves
+     * GPT, Gemini, DeepSeek and Kimi to Claude, and translates them, so every one is listed — the
+     * cross-vendor rows badged — with Hide on each endpoint row and one already hidden, waiting in
+     * the Hidden list with its Restore.
+     */
+    id: "machine-settings-providers-models-proxy",
+    title: "Machine Settings — a proxy's cross-vendor models, badged, with one hidden",
+    description:
+      "Every id the endpoint serves is listed for Claude, own vendor's first. Another vendor's id wears "
+      + "a badge; Hide takes one out of this machine's Claude menus on this device, and Restore brings it back.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      store.getState().setHiddenModels("machine-studio", "claude", ["kimi-k3"]);
+      const cli = (id: string, label: string) =>
+        ({ vendor: "claude" as const, id, label, source: "vendor" as const, origin: "cli" as const });
+      const endpoint = (id: string) =>
+        ({ vendor: "claude" as const, id, label: id, source: "vendor" as const, origin: "endpoint" as const });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE,
+            models: [
+              cli("default", "Default"),
+              cli("sonnet", "Sonnet"),
+              endpoint("claude-fable-5-1"),
+              endpoint("claude-opus-5-5"),
+              endpoint("gpt-5.6-sol"),
+              endpoint("gemini-3-pro"),
+              endpoint("deepseek-v3.2"),
+              endpoint("kimi-k3"),
+            ],
+            harvest: [{ vendor: "claude" as const, outcome: "ok" as const, detail: "6 from http://10.0.0.5:18789/v1/models (4 not named as claude models, listed after those that are), plus the local CLI's own list" }],
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioProviderModels heading="The ids Studio Workstation can start Claude with." />,
+      );
+    },
+  },
+  {
+    /**
+     * **The composer's menu on that proxy** (#1373): Claude's own models first, then a section per
+     * other vendor, then the ids nothing names — and the one hidden on this machine left out.
+     */
+    id: "session-model-picker-proxy",
+    title: "Session - a proxy's models, in a section per vendor",
+    description:
+      "An aggregating proxy that translates can run every vendor's model for Claude, so all are offered: "
+      + "Claude's first, then OpenAI, Gemini and the unrecognised under their own headings. A model "
+      + "hidden on the machine's Models list is not offered.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      const endpoint = (id: string) =>
+        ({ vendor: "claude" as const, id, label: id, source: "vendor" as const, origin: "endpoint" as const });
+      store.getState().setMachineModels("machine-studio", [
+        ...MACHINE_MODELS_HARVESTED,
+        endpoint("claude-opus-5-5"),
+        endpoint("gpt-5.6-sol"),
+        endpoint("gemini-3-pro"),
+        endpoint("deepseek-v3.2"),
+        endpoint("kimi-k3"),
+      ]);
+      store.getState().setHiddenModels("machine-studio", "claude", ["kimi-k3"]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "claude-sonnet-4" }),
+        { active: true },
+      );
+      return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
     },
   },
   {
@@ -14858,6 +15051,16 @@ export const SCENARIOS: Scenario[] = [
     description: "Settings modal open on Appearance (theme, mode, fonts, export).",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="appearance" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-appearance-reply-language",
+    title: "Settings - Appearance, agent reply language pinned",
+    description: "Appearance with the agent reply language set to Simplified Chinese (#1383): restated with every message, in Claude and Codex chats alike.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      store.getState().setReplyLanguage("zh-CN");
       return renderComponent(store, controller, <SettingsModal open initialSection="appearance" onClose={() => {}} />);
     },
   },

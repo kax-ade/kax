@@ -102,6 +102,12 @@ export const settings = {
     exportTheme: "Export theme",
     language: "Language",
     languageAria: "language",
+    /** #1383: the language agents are asked to reply in, restated with every message. */
+    replyLanguage: "Agent reply language",
+    replyLanguageAria: "agent reply language",
+    replyLanguageOff: "Not set",
+    replyLanguageApp: "Same as the app ({{language}})",
+    replyLanguageHint: "Added as a short reminder to every message you send, in both Claude and Codex chats, so a long conversation does not drift into another language.",
     /**
      * The transcript's machinery-row filter. Lives in Appearance because it is about what the
      * reader sees, beside the theme, the language and the fonts.

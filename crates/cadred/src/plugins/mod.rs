@@ -41,6 +41,7 @@ pub mod install;
 pub mod node_service;
 pub mod packages;
 pub mod unpack;
+pub mod vcs_status;
 
 use packages::{LoadedPackage, PackageRoots};
 
@@ -3941,9 +3942,11 @@ mod tests {
         shared.attach_node_services(authorizer, Arc::clone(&node));
         // The bundled packages whose service is `node`: each gets the generic router, and nothing
         // else in the roster does.
-        const NODE_SERVICES: [&str; 11] = [
+        const NODE_SERVICES: [&str; 12] = [
             "cadre.ui-studio",
             "cadre.perforce",
+            // Its file-status service for `cadre.vcsStatusProvider@1` (owner, 2026-10-21).
+            "cadre.git-panel",
             "cadre.unreal-project",
             "cadre.unreal-build",
             "cadre.unreal-test",

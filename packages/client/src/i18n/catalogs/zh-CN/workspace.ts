@@ -144,6 +144,8 @@ export const workspace = {
         probeFailed: "{{vendor}} 已配置，但测试消息失败。",
         probeFailedAt: "{{vendor}} 已配置，但发往 {{endpoint}} 的测试消息失败。请确认该地址正确，且这台机器可以访问。",
         cliOutdated: "{{vendor}} {{version}} 早于 CADRE 测试所用的 {{recommended}}。",
+        idleWorktrees: "这台机器上有 {{count}} 个闲置工作树。它们的对话已结束，且没有未提交或未推送的内容，可以移除。",
+        idleWorktreesSized: "这台机器上有 {{count}} 个闲置工作树，约 {{size}}。它们的对话已结束，且没有未提交或未推送的内容，可以移除。",
       },
       fix: {
         redetect: "重新检查",
@@ -152,6 +154,7 @@ export const workspace = {
         openNode: "打开 Node.js 设置",
         openInstall: "安装说明",
         copyCommand: "复制 {{command}}",
+        reviewIdleWorktrees: "查看闲置工作树…",
       },
     },
 

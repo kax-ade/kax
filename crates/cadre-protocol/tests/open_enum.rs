@@ -251,5 +251,9 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // 32 with `ProviderDriverKind` (Stage 4, provider registry): a descriptor rides each row of
     // `machine.providers.result`, and a driver kind a newer daemon adds (a worker, an archive
     // reader) must reach an older client as a word rather than fail every vendor's configuration.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 32);
+    //
+    // 33 with `FsNativeAction` (#1378): `fs.openNative`'s verb. A newer client's third verb must
+    // reach an older daemon as a word it refuses with `EINVAL`, not as a command it cannot parse and
+    // drops, which would leave the client waiting out its deadline.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 33);
 }

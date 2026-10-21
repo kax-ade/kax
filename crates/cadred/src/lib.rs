@@ -209,6 +209,7 @@ pub mod mirror;
 #[cfg(test)]
 mod mirror_measure;
 pub mod models;
+pub mod native_open;
 pub mod node_runtime;
 pub mod paths;
 pub mod peer;
@@ -229,6 +230,7 @@ pub mod shell;
 pub mod task_output;
 pub mod transcripts;
 pub mod unreal_farm;
+pub mod vcs_status;
 
 pub use daemon::{
     origin_policy_from_env, start_daemon, DaemonHandle, DaemonLogHook, DaemonOptions,
