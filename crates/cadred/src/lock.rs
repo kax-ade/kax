@@ -102,9 +102,9 @@ pub struct DaemonLock {
 
 /// A daemon whose lock was still on disk when this one started — so it did **not** shut down.
 ///
-/// A clean stop removes the lock ([`DaemonLock::release`]), and so does an unwinding panic, which
-/// the panic hook has already logged. What is left is every way a daemon can end without running
-/// a line of its own code: a hard kill (Task Manager, `taskkill /F`, an uninstaller), a Windows
+/// A clean stop removes the lock ([`DaemonLock::release`]); a panic does not (see `Drop`), and the
+/// panic hook has already logged it. The rest are every way a daemon can end without running a
+/// line of its own code: a hard kill (Task Manager, `taskkill /F`, an uninstaller), a Windows
 /// logoff or shutdown reaching a detached process, or a native crash the panic hook never sees.
 /// None of those can write to `daemon.log`, so the **next** daemon writes it for them (#1369).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,6 +232,12 @@ impl DaemonLock {
 
 impl Drop for DaemonLock {
     fn drop(&mut self) {
+        // **Kept while unwinding** (review of #1368). A lock dropped by a panic is a daemon that
+        // died, and the lock left on disk is what tells the next start (`Predecessor`) and the app
+        // (`uncleanExit`) so. Releasing it here made a crash look like a clean stop.
+        if std::thread::panicking() {
+            return;
+        }
         self.release();
     }
 }
@@ -654,6 +660,32 @@ mod tests {
         lock.release();
         let next = acquire(&options).await.expect("clean acquire");
         assert_eq!(next.predecessor(), None);
+    }
+
+    #[test]
+    fn a_lock_dropped_by_a_panic_is_left_on_disk() {
+        let dir = temp_dir("panic-keeps");
+        let options = AcquireOptions {
+            state_dir: dir.clone(),
+            port: 7878,
+            nonce: "n".into(),
+            token: "t".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            started_by: DaemonInfoResultStartedBy::Foreground,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("rt");
+        let lock = runtime.block_on(acquire(&options)).expect("acquire");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = lock;
+            panic!("deliberate");
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            crate::paths::lock_path(&dir).exists(),
+            "a crash must leave its lock behind"
+        );
     }
 
     #[tokio::test]
