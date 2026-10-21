@@ -333,6 +333,26 @@ describe("DaemonFsClient bounds an inbound stream", () => {
     await expect(renamed).rejects.toThrow(/destination '\/x\/somewhere-else.ts'/);
   });
 
+  it("sends fs.openNative and carries the daemon's refusal reason through", async () => {
+    const wire = fakeWire();
+    const client = createDaemonFsClient(wire);
+    const opened = client.openNative("m-1", "/x/run.sh", { action: "open", sessionId: "s-1" });
+    expect(wire.sent[0]).toMatchObject({ type: "fs.openNative", machineId: "m-1", path: "/x/run.sh", action: "open", sessionId: "s-1" });
+    expect(wire.sent[0]).not.toHaveProperty("allowExecutable");
+    wire.emit({
+      type: "fs.openNative.result",
+      requestId: wire.idOf(), machineId: "m-1", path: "/x/run.sh",
+      error: "EACCES opening this file with its default program would run it",
+      errorDetail: { code: "EACCES", message: "opening this file with its default program would run it", denied: "executable" },
+    });
+    await expect(opened).rejects.toMatchObject({ denied: "executable" });
+
+    const confirmed = client.openNative("m-1", "/x/run.sh", { action: "open", allowExecutable: true });
+    expect(wire.sent[1]).toMatchObject({ allowExecutable: true });
+    wire.emit({ type: "fs.openNative.result", requestId: wire.idOf(1), machineId: "m-1", path: "/x/run.sh" });
+    await expect(confirmed).resolves.toBeUndefined();
+  });
+
   it("gives a transfer a total deadline, which no amount of traffic resets", async () => {
     vi.useFakeTimers();
     try {

@@ -26,6 +26,10 @@ pub enum FsDenialReason {
     TooLarge,
     TooManyRequests,
     Incomplete,
+    /// `fs.openNative` from a caller that is not on this machine.
+    NotLocal,
+    /// `fs.openNative` `open` of a file that opening would run, without the person's confirmation.
+    Executable,
 }
 
 impl FsDenialReason {
@@ -42,6 +46,8 @@ impl FsDenialReason {
             Self::TooLarge => "too-large",
             Self::TooManyRequests => "too-many-requests",
             Self::Incomplete => "incomplete",
+            Self::NotLocal => "not-local",
+            Self::Executable => "executable",
         }
     }
 
@@ -64,6 +70,8 @@ impl FsDenialReason {
             Self::TooLarge => "payload exceeds this daemon's limit",
             Self::TooManyRequests => "too many bulk transfers in flight for this caller",
             Self::Incomplete => "the content of this write never arrived in full",
+            Self::NotLocal => "only a client on this machine can open its files in other programs",
+            Self::Executable => "opening this file with its default program would run it",
         }
     }
 }

@@ -567,6 +567,14 @@ impl FsManager {
         &self.inner.requests
     }
 
+    /// The policy this manager decides with, for a composition root that answers a command the
+    /// manager does not own under **the same** grants (`fs.openNative` in `cadred`). `None` when the
+    /// manager was built without one, which grants nothing.
+    #[must_use]
+    pub fn authorizer(&self) -> Option<&Arc<FsAuthorizer>> {
+        self.inner.authorizer.as_ref()
+    }
+
     /// Diagnostics and tests: how many transfers are assembling right now.
     #[must_use]
     pub fn pending_write_count(&self) -> usize {
