@@ -260,6 +260,20 @@ impl WorktreeManager {
                     )));
                 }
                 DiscardVerdict::Safe { needs_force } => {
+                    // The verdict walked the tree, which takes time: a conversation or terminal that
+                    // started meanwhile is refused here rather than removed under. What remains is
+                    // the gap between git's last read and its removal, which no check can close.
+                    let started = live_in(
+                        &worktree.path,
+                        &self.sessions.query(),
+                        &self.shell_cwds.query(),
+                    );
+                    if started > 0 {
+                        return Err(ProjectError::Refused(format!(
+                            "not removed, because it is no longer idle: a session started in it \
+                             ({started} running)"
+                        )));
+                    }
                     (delete_ref && worktree.r#ref != "HEAD", needs_force)
                 }
             }

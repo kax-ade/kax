@@ -939,8 +939,12 @@ all of these are true:
 - no chat and no terminal is running in it (chats that ran there have ended);
 - nothing in it is uncommitted or untracked, **including inside its submodules** — a changed
   `plugins/` checkout counts;
-- every commit on its branch is also on the repository's default branch or on a remote, and every
-  commit in its submodules is on a remote.
+- every commit on its branch (and on any ref private to that worktree) is also on the repository's
+  default branch or on a remote-tracking branch, and every commit in its submodules is on a
+  remote-tracking branch — "on a remote" as of the last fetch, since CADRE does not ask the remote;
+- no file is hidden from git's change check (`assume-unchanged` or `skip-worktree`, which includes
+  a sparse checkout), and no submodule that is not checked out still has its repository inside the
+  worktree.
 
 Files git ignores, such as build output, do not count as work. The main checkout and a checkout that
 is missing on disk are never marked idle.
@@ -949,9 +953,11 @@ When any worktree is idle, the Worktrees page shows **Clean up idle (N)…**, an
 environment check says how many there are. The cleanup lists every idle worktree with its folder,
 when it was last worked in and its size on disk (measured when the list opens). Untick any you
 want to keep, choose whether to delete their branches as well (on by default, and safe here because
-every commit on them is kept elsewhere), then confirm. Nothing is deleted until you confirm.
+every commit on them is kept elsewhere), then confirm. The confirmation removes exactly the
+worktrees that were ticked when you asked; one that turns up afterwards is not added. Nothing is deleted until you confirm.
 
-Each worktree is **checked again just before it is removed**. One that has gained a file, a commit or
+Each worktree is **checked again just before it is removed** (the window between that check and the
+removal is a fraction of a second, not zero). One that has gained a file, a commit or
 a running chat since the list opened is skipped, and the reason is shown on its row. A worktree with
 submodules can be removed this way even though plain `git worktree remove` refuses one, because
 CADRE has just checked that nothing in the submodules would be lost.

@@ -43,6 +43,10 @@ export function EnvironmentCheckPanel({
 }) {
   const t = useT();
   const problems = findings.filter((finding) => finding.severity !== "info").length;
+  // Held here rather than by the finding's button (#1385): removing the last idle worktree removes the
+  // finding, and the cleanup has to stay open to show what it did.
+  const [cleanup, setCleanup] = useState(false);
+  const onReviewIdle = () => setCleanup(true);
   return (
     <section aria-label={t("workspace.home.checks.title")} data-testid="environment-check" className="flex flex-col gap-2 border-t border-divider pt-3">
       <div className="flex items-center justify-between gap-3">
@@ -60,18 +64,20 @@ export function EnvironmentCheckPanel({
             <CheckCircle2 className="size-3.5 text-ok" aria-hidden />{t("workspace.home.checks.allClear")}
           </p>}
       {findings.length > 0 ? <ul className="flex flex-col gap-2">
-        {findings.map((finding) => <FindingRow key={finding.id} finding={finding} machine={machine} checking={checking} onRedetect={onRedetect} onRetest={onRetest} />)}
+        {findings.map((finding) => <FindingRow key={finding.id} finding={finding} machine={machine} checking={checking} onRedetect={onRedetect} onRetest={onRetest} onReviewIdle={onReviewIdle} />)}
       </ul> : null}
+      {cleanup && machine !== undefined ? <IdleWorktreesDialog machineId={machine.machineId} onClose={() => setCleanup(false)} /> : null}
     </section>
   );
 }
 
-function FindingRow({ finding, machine, checking, onRedetect, onRetest }: {
+function FindingRow({ finding, machine, checking, onRedetect, onRetest, onReviewIdle }: {
   finding: EnvironmentFinding;
   machine: { machineId: string; name: string } | undefined;
   checking: boolean;
   onRedetect(): void;
   onRetest(vendor: Vendor): void;
+  onReviewIdle(): void;
 }) {
   const t = useT();
   const Icon = ICONS[finding.severity];
@@ -81,18 +87,19 @@ function FindingRow({ finding, machine, checking, onRedetect, onRetest }: {
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <p className="break-words">{t(`workspace.home.checks.message.${finding.message}` as const, (finding.params ?? {}) as TOptions)}</p>
         {finding.detail === undefined ? null : <p className="break-words font-mono text-xs text-muted-foreground">{finding.detail}</p>}
-        {finding.fix === undefined ? null : <FixButton fix={finding.fix} machine={machine} checking={checking} onRedetect={onRedetect} onRetest={onRetest} />}
+        {finding.fix === undefined ? null : <FixButton fix={finding.fix} machine={machine} checking={checking} onRedetect={onRedetect} onRetest={onRetest} onReviewIdle={onReviewIdle} />}
       </div>
     </li>
   );
 }
 
-function FixButton({ fix, machine, checking, onRedetect, onRetest }: {
+function FixButton({ fix, machine, checking, onRedetect, onRetest, onReviewIdle }: {
   fix: CheckFix;
   machine: { machineId: string; name: string } | undefined;
   checking: boolean;
   onRedetect(): void;
   onRetest(vendor: Vendor): void;
+  onReviewIdle(): void;
 }) {
   const t = useT();
   const platform = usePlatform();
@@ -125,7 +132,11 @@ function FixButton({ fix, machine, checking, onRedetect, onRetest }: {
         void platform.openExternal(fix.url).catch((cause: unknown) => setNote(String(cause instanceof Error ? cause.message : cause)));
       });
     case "reviewIdleWorktrees":
-      return machine === undefined ? null : <IdleWorktreesFix machineId={machine.machineId} />;
+      return machine === undefined ? null : (
+        <Button variant="outline" size="sm" className="self-start" data-testid="environment-fix-idle-worktrees" onClick={onReviewIdle}>
+          {t("workspace.home.checks.fix.reviewIdleWorktrees")}
+        </Button>
+      );
     case "copyCommand":
       return button(t("workspace.home.checks.fix.copyCommand", { command: fix.command }), () => {
         const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
@@ -138,14 +149,3 @@ function FixButton({ fix, machine, checking, onRedetect, onRetest }: {
   }
 }
 
-/** The idle-worktree finding's button, and the cleanup it opens (#1385). */
-function IdleWorktreesFix({ machineId }: { machineId: string }) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  return <>
-    <Button variant="outline" size="sm" className="self-start" data-testid="environment-fix-idle-worktrees" onClick={() => setOpen(true)}>
-      {t("workspace.home.checks.fix.reviewIdleWorktrees")}
-    </Button>
-    {open ? <IdleWorktreesDialog machineId={machineId} onClose={() => setOpen(false)} /> : null}
-  </>;
-}

@@ -7,6 +7,7 @@ import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { ORG_PROJECT_PREFIX, type ProjectEntry } from "../session-list.js";
 import { ProjectEditPanel } from "./ProjectSettingsPage.js";
+import { EnvironmentCheckPanel } from "../home/EnvironmentCheckPanel.js";
 
 /**
  * The Worktrees page (#1138), as a user meets it: what it lists, what it offers when, and what it
@@ -438,6 +439,9 @@ describe("idle worktrees", () => {
     expect(within(row("feat/one")).getByText("idle — can be discarded")).toBeTruthy();
     act(() => store.getState().applyEvent({ type: "worktree.status", worktreeId: "wt-1", status: { state: "dirty", changedFiles: 1 } }));
     await waitFor(() => expect(within(row("feat/one")).queryByText("idle — can be discarded")).toBeNull());
+    // Committed: clean again, but the new commit was never judged, so the verdict stays withdrawn.
+    act(() => store.getState().applyEvent({ type: "worktree.status", worktreeId: "wt-1", status: { state: "clean", changedFiles: 0 } }));
+    expect(within(row("feat/one")).queryByText("idle — can be discarded")).toBeNull();
     expect(screen.queryByRole("button", { name: /Clean up idle/ })).toBeNull();
   });
 
@@ -498,5 +502,50 @@ describe("idle worktrees", () => {
     expect(store.getState().worktrees.get("p-1")?.[1]?.diskBytes).toBe(42);
     store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [MAIN, worktree({ worktreeId: "wt-1" })] });
     expect(store.getState().worktrees.get("p-1")?.[1]?.diskBytes).toBeUndefined();
+  });
+});
+
+describe("idle worktree cleanup, held state", () => {
+  const MAIN = worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" });
+
+  it("removes exactly the batch that was confirmed, not a row that arrived during the confirmation", async () => {
+    const user = userEvent.setup();
+    const controller = stubController();
+    const { store } = mount({ controller, worktrees: [MAIN, worktree({ worktreeId: "wt-1", ref: "feat/one", idle: true })] });
+    await user.click(screen.getByRole("button", { name: /Clean up idle \(1\)/ }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: /Remove 1/ }));
+    act(() => store.getState().applyEvent({
+      type: "worktree.list.result",
+      projectId: "p-1",
+      worktrees: [MAIN, worktree({ worktreeId: "wt-1", ref: "feat/one", idle: true }), worktree({ worktreeId: "wt-2", ref: "feat/two", path: "/w/two", idle: true })],
+    }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete 1" }));
+    await waitFor(() => expect(controller.removeWorktree).toHaveBeenCalledTimes(1));
+    expect(controller.removeWorktree).toHaveBeenCalledWith("wt-1", true, false, { onlyIfIdle: true });
+  });
+
+  it("keeps Home's cleanup open after the finding that opened it goes away", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setActiveScope({ contextId: "local" });
+    store.getState().applyEvent({ type: "project.lifecycle", change: "added", project: PROJECT });
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [MAIN, worktree({ worktreeId: "wt-1", idle: true })] });
+    const controller = stubController();
+    const props = { machine: { machineId: "m-1", name: "Studio" }, checking: false, pending: false, onRedetect: () => {}, onRetest: () => {} };
+    const finding = { id: "idle-worktrees", severity: "info" as const, message: "idleWorktrees" as const, params: { count: "1" }, fix: { kind: "reviewIdleWorktrees" as const } };
+    const view = render(
+      <AppProvider value={{ store, controller }}>
+        <EnvironmentCheckPanel findings={[finding]} {...props} />
+      </AppProvider>,
+    );
+    await user.click(screen.getByTestId("environment-fix-idle-worktrees"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    view.rerender(
+      <AppProvider value={{ store, controller }}>
+        <EnvironmentCheckPanel findings={[]} {...props} />
+      </AppProvider>,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
   });
 });
