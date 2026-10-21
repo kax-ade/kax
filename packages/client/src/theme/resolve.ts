@@ -1,4 +1,13 @@
-import { contrastRatio, parseColor, resolveAccent, resolveFocusRing, resolveRaisedSurface, toHex } from "./contrast.js";
+import {
+  BUTTON_HOVER_DARKEN,
+  composite,
+  contrastRatio,
+  parseColor,
+  resolveAccent,
+  resolveFocusRing,
+  resolveRaisedSurface,
+  toHex,
+} from "./contrast.js";
 import type { Theme, ThemePalette } from "./schema.js";
 
 export type Mode = "light" | "dark";
@@ -124,15 +133,19 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
  * Naming one says the accent is a pale fill and `accentFg` is the *dark ink for that fill* (Alaya
  * Lab's `#06323d` on cyan), which says nothing about red: that ink on Alaya Lab's light `err` is
  * 2.52:1, on Delete Account, Delete Project and Remove Worktree. So such a palette gets whichever of
- * white and black reads better on its `err`. Palettes without an ink are untouched, including the
- * dark built-ins' known 3.05 that `PALETTE_PAIRS` documents and leaves alone.
+ * white and black reads better on its `err` - judged on the *worse* of the button at rest and
+ * hovered, since `ui/button.tsx` darkens the fill on hover and that moves the two in opposite
+ * directions. Palettes without an ink are untouched, including the dark built-ins' known 3.05 that
+ * `PALETTE_PAIRS` documents and leaves alone; so is a translucent `err`, whose fill depends on what
+ * is under the button and cannot be measured here.
  */
 function destructiveForeground(p: ThemePalette): string {
   const err = p.accentInk === undefined ? undefined : parseColor(p.err);
-  if (err === undefined) return p.accentFg;
-  const white = { r: 255, g: 255, b: 255 };
-  const black = { r: 0, g: 0, b: 0 };
-  return contrastRatio(white, err) >= contrastRatio(black, err) ? "#ffffff" : "#000000";
+  if (err === undefined || err.a < 1) return p.accentFg;
+  const hovered = composite({ r: 0, g: 0, b: 0 }, 1 - BUTTON_HOVER_DARKEN, err);
+  const worst = (label: { r: number; g: number; b: number }) =>
+    Math.min(contrastRatio(label, err), contrastRatio(label, hovered));
+  return worst({ r: 255, g: 255, b: 255 }) >= worst({ r: 0, g: 0, b: 0 }) ? "#ffffff" : "#000000";
 }
 
 /**

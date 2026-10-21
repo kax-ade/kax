@@ -361,6 +361,14 @@ describe("the optional palette roles", () => {
     expect(contrastRatio(label, composite({ r: 0, g: 0, b: 0 }, 1 - BUTTON_HOVER_DARKEN, fill))).toBeGreaterThanOrEqual(4.5);
   });
 
+  it("pick the destructive label on the worse of rest and hover, and leave a translucent red alone", () => {
+    const inked = { ...THEME.light, accentInk: "#06c", accentFg: "#06323d" };
+    // Black reads better at rest (4.68) but falls to 3.80 on the darkened hover; white's worst is higher.
+    expect(resolveTheme({ ...THEME, light: { ...inked, err: "#bf5656" } }, "light")["--destructive-foreground"]).toBe("#ffffff");
+    // What a 20%-opaque red composites to depends on what is under the button: not measurable here.
+    expect(resolveTheme({ ...THEME, light: { ...inked, err: "#c0392b33" } }, "light")["--destructive-foreground"]).toBe("#06323d");
+  });
+
   it("paint list rows with the foreground washes they always had, until a palette names a wash", () => {
     // Exactly what Tailwind compiled `hover:bg-foreground/[0.08]` and `bg-foreground/[0.16]` to.
     const plain = resolveTheme(THEME, "light");
