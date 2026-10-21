@@ -33,8 +33,8 @@
 //! in the failure message.
 
 use crate::path_search::{
-    basename, configured_override, dirname, find_executable_on_path, find_refused_shim,
-    is_absolute, OverrideSource, PathSearchDeps, Platform, SpawnVia,
+    basename, configured_override, dirname, find_all_on_path, is_absolute, OverrideSource,
+    PathSearchDeps, Platform, SpawnVia,
 };
 
 /// The override. Same spelling as `packages/adapter/src/claude/executable.ts` and as
@@ -69,18 +69,18 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result
         return check_override(&override_path, source, deps, via);
     }
 
-    if let Some(on_path) = find_executable_on_path("claude", deps, via) {
-        return Ok(on_path);
-    }
-
-    // Nothing on `PATH` this spawn can start. If what it refused is npm's shim, start what the
-    // shim starts.
-    let refused = find_refused_shim("claude", deps, via);
-    if let Some(target) = refused
-        .as_deref()
-        .and_then(|shim| npm_shim_target(shim, deps))
-    {
-        return Ok(target);
+    // `PATH` in order, each hit taken if this spawn can start it — and npm's shim, which it cannot
+    // on Windows, taken as the executable it runs, *at the shim's position*: an earlier npm
+    // install keeps outranking a later native one, exactly as when the shim itself was launched.
+    let mut refused = None;
+    for hit in find_all_on_path("claude", deps) {
+        if !via.refuses_path(&hit, deps.platform) {
+            return Ok(hit);
+        }
+        if let Some(target) = npm_shim_target(&hit, deps) {
+            return Ok(target);
+        }
+        refused.get_or_insert(hit);
     }
 
     let (home_key, relative) = if deps.platform == Platform::Windows {
@@ -148,7 +148,9 @@ fn check_override(
              {override_path})."
         ));
     }
-    if via.refuses_path(override_path, deps.platform) {
+    // A shim that is not there falls through to "not an executable file" below: a bad override
+    // stays fatal, even when a Claude Code happens to sit where that shim's target would be.
+    if via.refuses_path(override_path, deps.platform) && (deps.is_executable)(override_path) {
         // Choosing npm's `claude.cmd` is a reasonable thing to do — it is what `where claude`
         // prints — so the choice is honoured by starting the program that shim would start.
         if let Some(target) = npm_shim_target(override_path, deps) {
@@ -429,15 +431,19 @@ mod tests {
         assert!(!err.contains("was not found on PATH"), "{err}");
     }
 
-    /// A real executable anywhere on `PATH` still wins over reaching through the shim, and a native
-    /// install in `~/.local/bin` is still found when there is no npm executable to reach.
+    /// `PATH` order is kept: npm's shim is expanded *where it sits*, so an earlier npm install still
+    /// outranks a later native one (what launching the shim itself did), and a later npm install
+    /// does not outrank an earlier native one. A native install in `~/.local/bin` is still found
+    /// when there is no npm executable to reach.
     #[test]
-    fn a_real_executable_outranks_the_npm_fallback() {
-        let deps = fake(
-            Platform::Windows,
-            &format!(r"{NPM_DIR};C:\tools"),
-            &[NPM_SHIM, NPM_EXE, r"C:\tools\claude.exe"],
+    fn the_npm_executable_keeps_its_shims_place_on_path() {
+        let files = [NPM_SHIM, NPM_EXE, r"C:\tools\claude.exe"];
+        let deps = fake(Platform::Windows, &format!(r"{NPM_DIR};C:\tools"), &files);
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap(),
+            NPM_EXE
         );
+        let deps = fake(Platform::Windows, &format!(r"C:\tools;{NPM_DIR}"), &files);
         assert_eq!(
             resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap(),
             r"C:\tools\claude.exe"
@@ -453,6 +459,68 @@ mod tests {
             resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap(),
             r"C:\Users\ada\.local\bin\claude.exe"
         );
+    }
+
+    /// Two npm prefixes on `PATH`, the first one broken (shim left behind, package gone): the
+    /// second one's executable is found rather than the search stopping at the first shim.
+    #[test]
+    fn a_broken_npm_prefix_does_not_hide_a_working_one() {
+        let deps = fake(
+            Platform::Windows,
+            r"C:\old-npm;C:\nvm\node",
+            &[
+                r"C:\old-npm\claude.cmd",
+                r"C:\nvm\node\claude.cmd",
+                r"C:\nvm\node\node_modules\@anthropic-ai\claude-code\bin\claude.exe",
+            ],
+        );
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap(),
+            r"C:\nvm\node\node_modules\@anthropic-ai\claude-code\bin\claude.exe"
+        );
+        // And with neither working, the message names the first shim — the one `where` prints.
+        let deps = fake(
+            Platform::Windows,
+            r"C:\old-npm;C:\nvm\node",
+            &[r"C:\old-npm\claude.cmd", r"C:\nvm\node\claude.cmd"],
+        );
+        let err = resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap_err();
+        assert!(
+            err.contains(r"The only Claude Code on PATH is C:\old-npm\claude.cmd"),
+            "{err}"
+        );
+    }
+
+    /// The target is built beside the shim however the shim's directory is spelled: a UNC share,
+    /// forward slashes, a drive root, a trailing separator in `PATH`, and the trailing dot/space
+    /// Win32 ignores.
+    #[test]
+    fn the_shims_target_is_built_beside_it_for_every_spelling() {
+        const TAIL: &str = r"node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+        for (shim, dir) in [
+            (r"\\srv\tools\npm\claude.cmd", r"\\srv\tools\npm"),
+            ("C:/Users/ada/npm/claude.cmd", "C:/Users/ada/npm"),
+            (r"C:\claude.cmd", "C:"),
+            (r"C:\npm\claude.cmd. ", r"C:\npm"),
+            (r"C:\npm\Claude.BAT", r"C:\npm"),
+        ] {
+            let target = format!(r"{dir}\{TAIL}");
+            assert_eq!(npm_shim_target_path(shim), target, "{shim}");
+            let deps = fake(Platform::Windows, r"C:\x", &[shim, &target]);
+            assert_eq!(npm_shim_target(shim, &deps), Some(target), "{shim}");
+        }
+        let deps = fake(
+            Platform::Windows,
+            r"C:\npm\",
+            &[r"C:\npm\claude.cmd", &format!(r"C:\npm\{TAIL}")],
+        );
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap(),
+            format!(r"C:\npm\{TAIL}")
+        );
+        // POSIX never swaps: a `.cmd` there is an ordinary program and is not refused.
+        let deps = fake(Platform::Posix, "/x", &["/x/claude.cmd"]);
+        assert_eq!(npm_shim_target("/x/claude.cmd", &deps), None);
     }
 
     /// `std::process::Command` itself still runs a shim (its batch escaper is the CVE-2024-24576
@@ -553,6 +621,12 @@ mod tests {
         assert!(err.contains(NPM_EXE), "{err}");
         let err = resolve_claude_executable(&deps, SpawnVia::PortablePty).unwrap_err();
         assert!(err.contains("CVE-2024-24576"), "{err}");
+
+        // An override at a shim that is not there stays fatal, even though a Claude Code sits
+        // exactly where that shim's target would be.
+        let deps = with_override(fake(Platform::Windows, r"C:\a", &[NPM_EXE]), NPM_SHIM);
+        let err = resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).unwrap_err();
+        assert!(err.contains("not an executable file"), "{err}");
     }
 
     /// The Providers page's chosen path gets the same treatment, and the swap is limited to a shim
