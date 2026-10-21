@@ -18595,6 +18595,38 @@ export const SCENARIOS: Scenario[] = [
       });
     },
   },
+  {
+    id: "local-home-environment-check",
+    title: "Local Home - the environment check finds problems",
+    description:
+      "#1380, with the reporter's own machine: Claude launches through npm's claude.cmd shim and its "
+      + "test turn fails against an ANTHROPIC_BASE_URL nothing answers on; Codex's config.toml does not "
+      + "parse. Errors first, each with one fix that routes or re-tests; an uninstalled Gemini is not mentioned.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      const claude = scenarioProvider("claude", true) as MachineProvider & Record<string, unknown>;
+      const codex = scenarioProvider("codex", true) as MachineProvider & Record<string, unknown>;
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        unavailable: [{ vendor: "gemini", reason: "gemini was not found on PATH" }],
+        providers: [
+          {
+            ...claude,
+            executable: { path: "C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd", version: "2.1.296", state: "ok", method: "auto", configVersion: "scenario" },
+            settingsFile: { paths: ["C:\\Users\\dev\\.claude\\settings.json"], baseUrl: "http://127.0.0.1:8080", hasToken: true },
+            probe: { state: "fail", route: "settings-file", checkedAt: "2026-10-21T09:00:00Z", error: "API Error: Connection error. (connect ECONNREFUSED 127.0.0.1:8080)" },
+          } as MachineProvider,
+          {
+            ...codex,
+            executable: { path: "C:\\Program Files\\Codex\\codex.exe", version: "0.162.1", state: "ok", method: "auto", configVersion: "scenario" },
+            reference: { path: "C:\\Users\\dev\\.codex\\config.toml", entries: [], detail: "this file is not valid TOML" },
+          } as MachineProvider,
+        ],
+        projects: 2,
+      });
+    },
+  },
   /*
     #944: a local workspace no longer makes a project of every folder a session ran in. These two
     are the page with sessions on the machine and no project holding their folders: at the folder
