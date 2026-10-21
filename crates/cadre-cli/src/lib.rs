@@ -71,6 +71,7 @@ pub mod log_sink;
 pub mod mirror;
 pub mod panic_hook;
 pub mod probe;
+pub mod stall_watch;
 pub mod uninstall;
 pub mod up;
 pub mod usage;

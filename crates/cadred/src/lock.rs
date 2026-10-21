@@ -96,6 +96,75 @@ pub struct DaemonLock {
     path: PathBuf,
     record: Mutex<LockRecord>,
     released: Arc<std::sync::atomic::AtomicBool>,
+    /// The record this lock replaced, when taking it meant reaping one (#1369).
+    predecessor: Option<Predecessor>,
+}
+
+/// A daemon whose lock was still on disk when this one started — so it did **not** shut down.
+///
+/// A clean stop removes the lock ([`DaemonLock::release`]), and so does an unwinding panic, which
+/// the panic hook has already logged. What is left is every way a daemon can end without running
+/// a line of its own code: a hard kill (Task Manager, `taskkill /F`, an uninstaller), a Windows
+/// logoff or shutdown reaching a detached process, or a native crash the panic hook never sees.
+/// None of those can write to `daemon.log`, so the **next** daemon writes it for them (#1369).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Predecessor {
+    /// The record that was reaped. `None` when the file could not be read.
+    pub record: Option<LockRecord>,
+    pub ending: PredecessorEnding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PredecessorEnding {
+    /// Its process is gone, and it never released the lock.
+    Exited,
+    /// Its process is still there but did not answer `daemon.info` past the grace window: a wedged
+    /// daemon, whose lock this one took over (residual hole 3 above).
+    Unresponsive,
+    /// The lock file could not be parsed.
+    Unreadable,
+}
+
+impl Predecessor {
+    /// The `daemon.log` line that says what happened to the previous daemon.
+    #[must_use]
+    pub fn log_line(&self) -> String {
+        let who = self.record.as_ref().map_or_else(
+            || "the previous daemon".to_string(),
+            |record| {
+                format!(
+                    "the previous daemon (pid {}, port {}, started {} by {})",
+                    record.pid,
+                    record.port,
+                    record.started_at,
+                    started_by_label(record.started_by)
+                )
+            },
+        );
+        match self.ending {
+            PredecessorEnding::Exited => format!(
+                "{who} exited without shutting down: it left its lock behind and logged no reason, \
+                 so it was ended from outside (Task Manager, taskkill, a logoff or shutdown, an \
+                 uninstaller) or crashed in a way no handler could record"
+            ),
+            PredecessorEnding::Unresponsive => format!(
+                "{who} is still running but stopped answering, so its lock was taken over; it may \
+                 still hold its port"
+            ),
+            PredecessorEnding::Unreadable => {
+                "the previous daemon's lock could not be read, so it was replaced".to_string()
+            }
+        }
+    }
+}
+
+fn started_by_label(started_by: DaemonInfoResultStartedBy) -> &'static str {
+    match started_by {
+        DaemonInfoResultStartedBy::App => "the desktop app",
+        DaemonInfoResultStartedBy::Cli => "cadre daemon start",
+        DaemonInfoResultStartedBy::Login => "login autostart",
+        DaemonInfoResultStartedBy::Foreground => "cadre up",
+    }
 }
 
 impl std::fmt::Debug for DaemonLock {
@@ -122,6 +191,12 @@ impl DaemonLock {
 
     pub fn record(&self) -> LockRecord {
         self.record.lock().expect("lock record").clone()
+    }
+
+    /// The daemon whose lock this one reaped, if it had to (#1369). See [`Predecessor`].
+    #[must_use]
+    pub fn predecessor(&self) -> Option<&Predecessor> {
+        self.predecessor.as_ref()
     }
 
     /// Remove the file, **if it is still this daemon's**. Idempotent.
@@ -311,7 +386,7 @@ pub async fn acquire(options: &AcquireOptions) -> Result<DaemonLock, LockError> 
         token: options.token.clone(),
     };
     if try_create(&path, &record)? {
-        return Ok(held(path, record));
+        return Ok(held(path, record, None));
     }
     let holder = read_lock_record(&options.state_dir);
     match &holder {
@@ -326,9 +401,23 @@ pub async fn acquire(options: &AcquireOptions) -> Result<DaemonLock, LockError> 
         _ => {}
     }
     // Stale, or unparseable — reap and try exactly once more.
+    // Decided before the file is removed: a record that vanished on its own between the
+    // `create_new` and the read is a holder that released it, and nothing to report.
+    let ending = match &holder {
+        None if path.exists() => Some(PredecessorEnding::Unreadable),
+        None => None,
+        Some(holder) if DefaultProcessProbe::new().is_alive(i64::from(holder.pid)) => {
+            Some(PredecessorEnding::Unresponsive)
+        }
+        Some(_) => Some(PredecessorEnding::Exited),
+    };
+    let predecessor = ending.map(|ending| Predecessor {
+        ending,
+        record: holder,
+    });
     let _ = std::fs::remove_file(&path);
     if try_create(&path, &record)? {
-        return Ok(held(path, record));
+        return Ok(held(path, record, predecessor));
     }
     Err(LockError::Held(format!(
         "another cadre daemon took the lock on {} while this one was reaping a stale record",
@@ -336,11 +425,12 @@ pub async fn acquire(options: &AcquireOptions) -> Result<DaemonLock, LockError> 
     )))
 }
 
-fn held(path: PathBuf, record: LockRecord) -> DaemonLock {
+fn held(path: PathBuf, record: LockRecord, predecessor: Option<Predecessor>) -> DaemonLock {
     DaemonLock {
         path,
         record: Mutex::new(record),
         released: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        predecessor,
     }
 }
 
@@ -529,6 +619,60 @@ mod tests {
         assert_eq!(
             read_lock_record(&dir).expect("record").pid,
             std::process::id()
+        );
+    }
+
+    /// #1369: a daemon that ended without shutting down left its lock, and the next one says so.
+    #[tokio::test]
+    async fn reaping_a_dead_daemons_lock_reports_that_it_exited_without_shutting_down() {
+        let dir = temp_dir("predecessor-dead");
+        let mut stale = record(
+            0,
+            7878,
+            (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
+        );
+        stale.started_by = DaemonInfoResultStartedBy::App;
+        write_record(&crate::paths::lock_path(&dir), &stale).expect("plant");
+        let options = AcquireOptions {
+            state_dir: dir.clone(),
+            port: 7878,
+            nonce: "fresh".into(),
+            token: "t".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            started_by: DaemonInfoResultStartedBy::Foreground,
+        };
+        let lock = acquire(&options).await.expect("reaped");
+        let predecessor = lock.predecessor().expect("the reaped record is reported");
+        assert_eq!(predecessor.ending, PredecessorEnding::Exited);
+        assert_eq!(predecessor.record.as_ref().map(|r| r.pid), Some(0));
+        let line = predecessor.log_line();
+        assert!(line.contains("pid 0"), "{line}");
+        assert!(line.contains("the desktop app"), "{line}");
+        assert!(line.contains("without shutting down"), "{line}");
+
+        // A clean stop removes the lock, so the daemon after it has nothing to report.
+        lock.release();
+        let next = acquire(&options).await.expect("clean acquire");
+        assert_eq!(next.predecessor(), None);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_lock_is_reported_as_replaced() {
+        let dir = temp_dir("predecessor-garbage");
+        std::fs::write(crate::paths::lock_path(&dir), "not json").expect("plant");
+        let lock = acquire(&AcquireOptions {
+            state_dir: dir.clone(),
+            port: 7878,
+            nonce: "fresh".into(),
+            token: "t".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            started_by: DaemonInfoResultStartedBy::Foreground,
+        })
+        .await
+        .expect("reaped");
+        assert_eq!(
+            lock.predecessor().map(|p| p.ending),
+            Some(PredecessorEnding::Unreadable)
         );
     }
 

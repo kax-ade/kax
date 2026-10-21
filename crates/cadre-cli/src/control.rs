@@ -211,6 +211,15 @@ pub enum DaemonStatus {
         url: String,
         #[serde(rename = "canStart")]
         can_start: bool,
+        /// `daemon.lock` is still on disk and its pid is gone: the last daemon here **died** rather
+        /// than being stopped, because a clean stop removes the lock (#1368). The app restarts an
+        /// engine only on this, so a deliberate `cadre daemon stop` stays stopped.
+        #[serde(
+            rename = "uncleanExit",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        unclean_exit: bool,
     },
     Failed {
         url: String,
@@ -285,6 +294,11 @@ pub async fn daemon_status(options: &StatusOptions) -> Result<DaemonStatus, Fail
         tcp_timeout_ms: options.tcp_timeout_ms,
         info_timeout_ms: options.info_timeout_ms,
         resolve_conflict: options.resolve_conflict.unwrap_or(true),
+        lock_holder: lock.as_ref().map(|record| crate::probe::LockHolder {
+            pid: i64::from(record.pid),
+            port: record.port,
+            alive: pid_alive(i64::from(record.pid)),
+        }),
     })
     .await
     .map_err(Failure::unknown)?;
@@ -293,6 +307,9 @@ pub async fn daemon_status(options: &StatusOptions) -> Result<DaemonStatus, Fail
         ProbeResult::Stopped { url } => DaemonStatus::Stopped {
             url,
             can_start: true,
+            unclean_exit: lock
+                .as_ref()
+                .is_some_and(|record| !pid_alive(i64::from(record.pid))),
         },
         ProbeResult::Failed {
             url,
@@ -858,6 +875,7 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
         DaemonStatus::Stopped {
             url: target.url.clone(),
             can_start: false,
+            unclean_exit: false,
         }
     } else {
         daemon_status(&StatusOptions {
@@ -868,6 +886,48 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
         })
         .await?
     };
+
+    // A CADRE daemon that holds its port and has stopped answering (#1368). It cannot be asked to
+    // shut down, so it is ended, and `daemon.log` says who ended it and why: the daemon itself has
+    // no chance to (#1369).
+    if let DaemonStatus::Failed {
+        kind: DaemonErrorKind::Unresponsive,
+        conflict: Some(owner),
+        ..
+    } = &status
+    {
+        // Gated on the lock's origin when the lock names this pid; otherwise there is no origin to
+        // read, and only an unrestricted caller (`cadre daemon stop`, the app) may proceed.
+        let origin = lock
+            .as_ref()
+            .filter(|record| i64::from(record.pid) == owner.pid)
+            .map(|record| DaemonOrigin {
+                started_by: record.started_by,
+                nonce: record.nonce.clone(),
+            });
+        let permitted = match &origin {
+            Some(origin) => can_stop_daemon(origin, &options.gate),
+            None => options.gate.unrestricted,
+        };
+        if !permitted {
+            return Err(origin.map_or_else(
+                || status.as_failure().expect("a failed status is a failure"),
+                |origin| not_stoppable(&origin, owner.pid),
+            ));
+        }
+        log_forced_stop(
+            &state_dir,
+            owner.pid,
+            "it holds its port but did not answer daemon.info",
+        );
+        force_kill(owner.pid).await;
+        return Ok(StopResult {
+            stopped: true,
+            method: StopMethod::Force,
+            reason: Some("unresponsive".to_string()),
+            pid: Some(owner.pid),
+        });
+    }
 
     // Something that is not a CADRE daemon holds the port. Killing it is not ours to do (§7.7).
     if let Some(failure) = status.as_failure() {
@@ -912,6 +972,15 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
                 });
             }
         }
+        log_forced_stop(
+            &state_dir,
+            info.pid,
+            if options.force {
+                "--force was given"
+            } else {
+                "it did not exit within the stop timeout after daemon.shutdown"
+            },
+        );
         force_kill(info.pid).await;
         return Ok(StopResult {
             stopped: true,
@@ -933,6 +1002,11 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
             if !can_stop_daemon(&origin, &options.gate) {
                 return Err(not_stoppable(&origin, pid));
             }
+            log_forced_stop(
+                &state_dir,
+                pid,
+                "its socket is unreachable but its process is alive",
+            );
             force_kill(pid).await;
             return Ok(StopResult {
                 stopped: true,
@@ -967,6 +1041,27 @@ fn foreign_daemon_on_lock_port(state_dir: &Path, port: u16, pid: i64) -> Failure
              daemon that is."
         ),
     )
+}
+
+/// Record a forced stop in the daemon's own log, **before** the kill (#1369).
+///
+/// A killed process writes nothing, so without this the log of a daemon ended by `daemon stop`'s
+/// fallback stops mid-sentence, and the next reader cannot tell that from a crash. Best-effort, like
+/// every write to that file: a log that cannot be opened must not stop the stop.
+fn log_forced_stop(state_dir: &Path, pid: i64, why: &str) {
+    // Not mirrored to the console: `daemon stop --json` owns stdout, and the result says it forced.
+    if let Ok(mut sink) = crate::log_sink::FileLogSink::open_at(
+        cadred::paths::log_path(state_dir),
+        crate::log_sink::DEFAULT_MAX_BYTES,
+        crate::log_sink::DEFAULT_GENERATIONS,
+        false,
+    ) {
+        sink.write(
+            crate::log_sink::LogLevel::Warn,
+            "cadre-control",
+            &format!("force-stopping the daemon (pid {pid}) from `cadre daemon stop`: {why}"),
+        );
+    }
 }
 
 /// Best-effort: the ack is a courtesy, and the port going quiet is the actual proof.
@@ -1390,6 +1485,7 @@ mod tests {
         let stopped = serde_json::to_value(DaemonStatus::Stopped {
             url: "ws://x".into(),
             can_start: true,
+            unclean_exit: false,
         })
         .expect("serialize");
         assert_eq!(stopped["state"], "stopped");
@@ -1524,6 +1620,7 @@ mod tests {
             status: DaemonStatus::Stopped {
                 url: "ws://x".into(),
                 can_start: true,
+                unclean_exit: false,
             },
             pid: None,
         }

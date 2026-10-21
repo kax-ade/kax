@@ -151,6 +151,18 @@ impl DaemonHandle {
         &self.hardening_log
     }
 
+    /// What became of the daemon before this one, when it ended without shutting down (#1369).
+    ///
+    /// `Some` only when this daemon had to reap a lock that was still on disk — see
+    /// [`crate::lock::Predecessor`]. Handed back for the same reason as [`Self::hardening_log`].
+    #[must_use]
+    pub fn predecessor_log(&self) -> Option<String> {
+        self.lock
+            .as_ref()
+            .and_then(crate::lock::DaemonLock::predecessor)
+            .map(crate::lock::Predecessor::log_line)
+    }
+
     /// The `daemon.info` payload (§7.3), as a client would receive it.
     #[must_use]
     pub fn info(&self) -> DaemonInfoResult {
