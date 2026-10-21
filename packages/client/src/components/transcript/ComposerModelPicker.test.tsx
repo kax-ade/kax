@@ -225,6 +225,48 @@ describe("composer model picker", () => {
     expect(option.textContent).toContain("Whatever the CLI is configured for");
   });
 
+  /**
+   * **#1373: a proxy's cross-vendor models are listed, in a section per vendor.** The reported
+   * cliproxyapi serves GPT and DeepSeek to Claude and translates them, so they are offered — after
+   * Claude's own, under headings that say whose they are — and one hidden on this machine is not.
+   */
+  it("sections a proxy's models by vendor, Claude's first, and leaves out one hidden here", async () => {
+    const user = userEvent.setup();
+    const models = [
+      ...MACHINE.models!,
+      { vendor: "claude" as const, id: "gpt-5", label: "gpt-5", source: "vendor" as const, origin: "endpoint" as const },
+      { vendor: "claude" as const, id: "deepseek-v3.2", label: "deepseek-v3.2", source: "vendor" as const, origin: "endpoint" as const },
+      { vendor: "claude" as const, id: "kimi-k3", label: "kimi-k3", source: "vendor" as const, origin: "endpoint" as const },
+    ];
+    const { store } = setup({ machine: { ...MACHINE, models } });
+    act(() => {
+      store.getState().setHiddenModels("local", "claude", ["kimi-k3"]);
+      // Another machine's hide is not this one's.
+      store.getState().setHiddenModels("elsewhere", "claude", ["gpt-5"]);
+    });
+
+    await user.click(screen.getByLabelText(PICKER));
+    const listbox = await screen.findByRole("listbox");
+    const headings = [...listbox.querySelectorAll("[data-model-family]")].map((group) => group.getAttribute("data-model-family"));
+    expect(headings).toEqual(["claude", "codex", "other"]);
+    expect(within(listbox).getByText("Claude models")).toBeTruthy();
+    expect(within(listbox).getByText("OpenAI models")).toBeTruthy();
+    expect(within(listbox).getByText("Other models")).toBeTruthy();
+    const options = within(listbox).getAllByRole("option").map((option) => option.getAttribute("data-value") ?? option.textContent);
+    expect(options.findIndex((text) => text?.includes("gpt-5"))).toBeGreaterThan(options.findIndex((text) => text?.includes("Sonnet 5")));
+    expect(within(listbox).getByRole("option", { name: /deepseek-v3\.2/ })).toBeTruthy();
+    expect(within(listbox).queryByRole("option", { name: /kimi-k3/ })).toBeNull();
+  });
+
+  it("draws a menu of only Claude's own models flat, with no headings", async () => {
+    const user = userEvent.setup();
+    setup({ machine: MACHINE });
+    await user.click(screen.getByLabelText(PICKER));
+    const listbox = await screen.findByRole("listbox");
+    expect(listbox.querySelectorAll("[data-model-family]")).toHaveLength(0);
+    expect(within(listbox).queryByText("Claude models")).toBeNull();
+  });
+
   // A row is at most two lines: the name with its id beside it, then a description only if one exists.
   it("puts the id on the name's line and adds no second line without a description", async () => {
     const user = userEvent.setup();

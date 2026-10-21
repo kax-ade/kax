@@ -360,6 +360,25 @@ export const machine: Catalog["machine"] = {
       tagCustomTitle: "这是你添加到这台机器上的 id。",
       listEmpty: "还不知道 {{vendor}} 有哪些模型。",
       filterEmpty: "没有模型来自上面选中的来源。",
+      // 按 id 的拼写看它属于哪个厂商（#1373）。聚合代理会把各家模型都提供给每个引擎，且能互相转换，
+      // 所以不按厂商隐藏，只在菜单里分组、在这里加标记。
+      familyClaude: "Claude 模型",
+      familyCodex: "OpenAI 模型",
+      familyGemini: "Gemini 模型",
+      familyOther: "其他模型",
+      familyBadgeClaude: "Claude",
+      familyBadgeCodex: "OpenAI",
+      familyBadgeGemini: "Gemini",
+      familyBadgeOther: "其他",
+      familyBadgeTitle: "这个 id 看起来不是 {{vendor}} 的模型。能在厂商之间转换的代理仍可以让 {{vendor}} 使用它。",
+      // 在这台设备上把单个模型从这台机器的 {{vendor}} 菜单里隐藏。只是显示偏好，不改动机器。
+      hide: "隐藏",
+      hideAria: "把 {{id}} 从 {{vendor}} 的模型菜单中隐藏",
+      hideTitle: "在这台设备上，把这个模型从这台机器的 {{vendor}} 模型菜单中隐藏。可以在下方恢复。",
+      hiddenHeading: "已隐藏（{{count}}）",
+      hiddenLead: "在这台设备上，这台机器的 {{vendor}} 模型菜单不会列出它们。刷新列表后仍保持隐藏。",
+      restore: "恢复",
+      restoreAria: "把 {{id}} 恢复到 {{vendor}} 的模型菜单",
       // `[1m]` 是修饰符而不是模型：CLI 为 sonnet 提供了 `sonnet[1m]`，却没有 `haiku[1m]`。
       longContextBadge: "1M",
       longContextTitle: "{{vendor}} 也提供这个模型的 100 万 token 上下文版本。",
