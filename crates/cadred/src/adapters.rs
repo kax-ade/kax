@@ -1165,7 +1165,7 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
     fn executable(&self) -> Option<Result<String, String>> {
         Some(ad::claude::executable::resolve_claude_executable(
             &ad::path_search::PathSearchDeps::host(),
-            ad::path_search::SpawnVia::StdProcess,
+            ad::claude_host::CLAUDE_SPAWN,
         ))
     }
 
@@ -1308,7 +1308,7 @@ mod tests {
             adapter.executable(),
             Some(ad::claude::executable::resolve_claude_executable(
                 &ad::path_search::PathSearchDeps::host(),
-                ad::path_search::SpawnVia::StdProcess,
+                ad::claude_host::CLAUDE_SPAWN,
             ))
         );
         assert!(

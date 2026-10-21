@@ -23,17 +23,18 @@ use crate::path_search::{PathSearchDeps, SpawnVia};
 ///
 /// One probe per (executable, spawn method) rather than per executable: availability is a property
 /// of the program *and* of how the asking adapter would start it, and those two answers genuinely
-/// differ. On a Windows machine whose only Claude Code came from npm, `claude/sdk` is available and
-/// `claude/pty` is not — see [`SpawnVia`] for the measurement. Keying the memo on the spawn method
+/// differ — see [`SpawnVia`] for the measurement. Keying the memo on the spawn method
 /// is what stops one adapter's answer being reported for the other; within a method it is still one
 /// `PATH` walk and one memo however many adapters share it.
 #[must_use]
 pub fn claude_availability(via: SpawnVia) -> &'static AvailabilityProbe {
     static STD_PROCESS: std::sync::OnceLock<AvailabilityProbe> = std::sync::OnceLock::new();
     static PORTABLE_PTY: std::sync::OnceLock<AvailabilityProbe> = std::sync::OnceLock::new();
+    static NODE_CHILD_PROCESS: std::sync::OnceLock<AvailabilityProbe> = std::sync::OnceLock::new();
     let cell = match via {
         SpawnVia::StdProcess => &STD_PROCESS,
         SpawnVia::PortablePty => &PORTABLE_PTY,
+        SpawnVia::NodeChildProcess => &NODE_CHILD_PROCESS,
     };
     cell.get_or_init(|| {
         AvailabilityProbe::new(move || resolve_claude_executable(&PathSearchDeps::host(), via))
