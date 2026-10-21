@@ -333,6 +333,24 @@ describe("consecutive images in one answer (#1381)", () => {
     expect((await screen.findByRole("dialog")).textContent).toContain("2 of 2");
   });
 
+  it("groups reference-style images with inline ones", async () => {
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown("![a][one]\n\n![b](b.png)\n\n[one]: a.png", reader);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(2));
+    expect(rowOf(container)!.querySelectorAll("[data-chat-image]")).toHaveLength(2);
+  });
+
+  it("draws the same file twice as two tiles, each its own place in the lightbox", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown("![x](a.png)\n\n![y](a.png)\n\n![z](<a.png#1>)", reader);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(3));
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
+    errors.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: "Open y larger" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain("2 of 3");
+  });
+
   it("leaves a lone image, and an image in a sentence, where they are", async () => {
     const reader = readerOf(async () => PNG);
     const { container } = mountMarkdown("![solo](solo.png)\n\nSee ![inline](inline.png) and ![more](more.png) here.", reader);

@@ -534,7 +534,9 @@ function imagesOnly(node: MdNode): MdNode[] | undefined {
   if (node.type !== "paragraph" || !node.children) return undefined;
   const images: MdNode[] = [];
   for (const child of node.children) {
-    if (child.type === "image") images.push(child);
+    // `imageReference` is `![alt][label]` with a definition elsewhere; one without a definition
+    // never parses as a reference, so every one here is an image.
+    if (child.type === "image" || child.type === "imageReference") images.push(child);
     else if (child.type === "break") continue;
     else if (child.type === "text" && (child.value ?? "").trim() === "") continue;
     else return undefined;
