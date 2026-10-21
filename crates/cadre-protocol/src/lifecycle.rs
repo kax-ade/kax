@@ -740,6 +740,11 @@ impl Lifecycle {
                             Some("failed") => StopReason::Error,
                             _ => StopReason::EndTurn,
                         }
+                    } else if data.get("interrupted").and_then(Value::as_bool) == Some(true) {
+                        // Claude's spelling of Codex's `status: interrupted` above: the adapter
+                        // marks a `result` whose `terminal_reason` says the turn was aborted
+                        // (#1372). Cancelled, not `_error` — somebody stopped it.
+                        StopReason::Cancelled
                     } else {
                         StopReason::EndTurn
                     };
@@ -1600,6 +1605,23 @@ mod tests {
                 "{phase}"
             );
         }
+    }
+
+    /// #1372: Claude's interrupted `result` settles as `cancelled`, the way Codex's
+    /// `turn/completed { status: interrupted }` does — never as `_error`.
+    #[test]
+    fn an_interrupted_claude_result_settles_as_cancelled() {
+        let mut machine = at(&SessionActivityState::Running);
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::Status,
+                &json!({ "phase": "result", "interrupted": true }),
+            )),
+            Some(StateUpdateData {
+                state: SessionActivityState::Idle,
+                stop_reason: Some(StopReason::Cancelled),
+            })
+        );
     }
 
     /// A `status` this machine does not recognise is an aside, **including** the ones that look
