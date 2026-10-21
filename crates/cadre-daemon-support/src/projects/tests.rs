@@ -3064,6 +3064,23 @@ async fn a_hidden_edit_or_a_worktree_private_ref_keeps_a_worktree() {
         None,
         "a commit held by a worktree-private ref was idle"
     );
+
+    // The same commit held only by `refs/rewritten/*`, which `rebase -r` leaves per worktree.
+    git(
+        wt,
+        &["update-ref", "refs/rewritten/onto", "refs/worktree/saved"],
+    )
+    .await;
+    git(wt, &["update-ref", "-d", "refs/worktree/saved"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "a commit held by refs/rewritten was idle"
+    );
+    git(wt, &["update-ref", "-d", "refs/rewritten/onto"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
 }
 
 /// **A deinitialised submodule still has a repository**, under the worktree's private `modules/`,
