@@ -141,6 +141,7 @@ you simply have not installed is not reported while another one is installed.
 | A test message that failed, naming the endpoint when it came from a settings file (for example an `ANTHROPIC_BASE_URL` nothing answers on) | **Test again** |
 | No agent installed at all | **Install instructions** for Claude Code and Codex |
 | An agent older than the version CADRE was tested with | **Open Agents settings** (a note, not a problem) |
+| Idle worktrees on this machine, with their size once they have been measured (a note) | **Review idle worktrees…**, which opens the [cleanup](#cleaning-up-idle-worktrees) |
 
 **Check again** reads the machine again. **Test again** sends that agent one real test message —
 the same test as the Agents settings page, which costs a small turn and records its verdict in
@@ -929,6 +930,31 @@ path is not exposed.
 Removing a worktree is refused while a chat is running **in it or in any folder inside it**: a
 worktree can be cut inside another one, and deleting the outer one would take the running agent's
 checkout with it.
+
+#### Cleaning up idle worktrees
+
+A worktree whose work is finished is marked **idle — can be discarded**. CADRE marks it only when
+all of these are true:
+
+- no chat and no terminal is running in it (chats that ran there have ended);
+- nothing in it is uncommitted or untracked, **including inside its submodules** — a changed
+  `plugins/` checkout counts;
+- every commit on its branch is also on the repository's default branch or on a remote, and every
+  commit in its submodules is on a remote.
+
+Files git ignores, such as build output, do not count as work. The main checkout and a checkout that
+is missing on disk are never marked idle.
+
+When any worktree is idle, the Worktrees page shows **Clean up idle (N)…**, and the home page's
+environment check says how many there are. The cleanup lists every idle worktree with its folder,
+when it was last worked in and its size on disk (measured when the list opens). Untick any you
+want to keep, choose whether to delete their branches as well (on by default, and safe here because
+every commit on them is kept elsewhere), then confirm. Nothing is deleted until you confirm.
+
+Each worktree is **checked again just before it is removed**. One that has gained a file, a commit or
+a running chat since the list opened is skipped, and the reason is shown on its row. A worktree with
+submodules can be removed this way even though plain `git worktree remove` refuses one, because
+CADRE has just checked that nothing in the submodules would be lost.
 
 Changing worktrees needs the machine's owner or collaborator role; anyone who can read the project
 can see the list. On a shared machine, the actions are simply not shown to a reader who could not
