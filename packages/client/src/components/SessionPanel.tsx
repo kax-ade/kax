@@ -65,12 +65,6 @@ import { useTranscriptGutter } from "./transcript/useTranscriptGutter.js";
 import { useRoundHistory } from "./transcript/roundHistory.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
-/**
- * How many held history events one reach-the-top reveals before the machine is asked for more —
- * the daemon's default page of 500 lines (`HISTORY_MAX_LINES_DEFAULT`), so a reader scrolling up
- * sees about what a page used to bring.
- */
-const OLDER_REVEAL_STEP = 500;
 /** Shared, for the same reason {@link NO_EVENTS} is: a fresh `[]` per render defeats every memo below it. */
 const NO_QUEUE: readonly QueueEntry[] = [];
 /** Likewise: the `/` menu's items are a memo dependency, so a fresh `[]` would re-match per render. */
@@ -383,31 +377,6 @@ export function SessionPanel({
     timestamp -- the two `seq` spaces share no key, but both carry the vendor's own clock.
   */
   const events = useMemo(() => joinHistory(older, live), [older, live]);
-  /*
-    **What the transcript draws is only the history the reader pulled in.** The background reader
-    (`Controller`'s history prefetch) prepends pages while the reader may be scrolled half way up,
-    and the transcript's window counts from the front of what it is handed — so a page landing then
-    would move every message on screen. So the transcript gets the newest `shownOlder` events of the
-    held history, which a background page does not change, and reaching the top reveals another
-    step of what is already held before it asks the machine for more. Everything else in the panel
-    (the Summary card, branching) reads the whole of `events`.
-  */
-  /*
-    What is already held when the panel opens (or retargets to another chat) is shown in full:
-    nothing is scrolled yet, so there is no position for it to move. Only pages that land afterwards
-    wait for the reader to scroll up. Reset during render, React's derived-state pattern, so no frame
-    draws the previous chat's count.
-  */
-  const [shownOlder, setShownOlder] = useState<{ sessionId: string; count: number }>(() => ({ sessionId, count: older.length }));
-  if (shownOlder.sessionId !== sessionId) setShownOlder({ sessionId, count: older.length });
-  const shownCount = shownOlder.sessionId === sessionId ? shownOlder.count : older.length;
-  const shown = useMemo(
-    () => (shownCount >= older.length ? older : older.slice(older.length - shownCount)),
-    [older, shownCount],
-  );
-  const transcriptEvents = useMemo(() => (shown === older ? events : joinHistory(shown, live)), [shown, older, events, live]);
-  const shownRef = useRef({ shown: shownCount, held: older.length });
-  shownRef.current = { shown: shownCount, held: older.length };
   const roundHistory = useRoundHistory(sessionId, controller, live);
   /*
     The branch point is resolved **when the button is pressed** and kept, never re-derived while the
@@ -471,9 +440,7 @@ export function SessionPanel({
    *   new session's path before the fork spawns -- so a future resume path that does not is the
    *   case to watch.
    */
-  const heldSeam = useSessionState((s) => s.history.get(sessionId)?.hasMore ?? false);
-  // Held but not yet shown is a seam too: the transcript opens mid-conversation either way.
-  const historySeam = heldSeam || shownCount < older.length;
+  const historySeam = useSessionState((s) => s.history.get(sessionId)?.hasMore ?? false);
   const vendor = useSessionState((s) => s.sessions.get(sessionId)?.vendor);
   /*
     Memoized on the two primitives, not rebuilt per render: `TranscriptThread` takes it as a prop and
@@ -502,13 +469,6 @@ export function SessionPanel({
   const sessionName = useSessionState((s) => s.sessions.get(sessionId)?.name);
   const loadOlder = useCallback((fromRetry = false) => {
     if (fetchingOlder.current) return;
-    // Reveal a step of what is already held first; ask the machine only once all of it is shown.
-    const { shown: revealed, held } = shownRef.current;
-    if (revealed < held) {
-      setShownOlder({ sessionId, count: revealed + OLDER_REVEAL_STEP });
-      return;
-    }
-    setShownOlder({ sessionId, count: revealed + OLDER_REVEAL_STEP });
     if (olderFailed.current && !fromRetry) return;
     fetchingOlder.current = true;
     olderFailed.current = false;
@@ -1879,7 +1839,7 @@ export function SessionPanel({
       ) : null}
       <TranscriptRuntimeProvider
         responseIdentity={{ vendor: session?.vendor }}
-        events={roundHistory?.events ?? transcriptEvents}
+        events={roundHistory?.events ?? events}
         roundHistory={roundHistory}
         sessionId={sessionId}
         onSend={sendInput}
