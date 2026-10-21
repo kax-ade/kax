@@ -7,6 +7,7 @@ import { usePlatform } from "../../platform/context.js";
 import { Button } from "../ui/button.js";
 import { SECTION_LABEL } from "../ui/typography.js";
 import { openMachineSettings } from "../workspacePages/route.js";
+import { IdleWorktreesDialog } from "../project/IdleWorktreesDialog.js";
 import { hasProblems, type CheckFix, type CheckSeverity, type EnvironmentFinding } from "./environmentChecks.js";
 
 const ICONS: Record<CheckSeverity, typeof AlertCircle> = { error: AlertCircle, warning: AlertTriangle, info: Info };
@@ -123,6 +124,8 @@ function FixButton({ fix, machine, checking, onRedetect, onRetest }: {
       return button(t("workspace.home.checks.fix.openInstall"), () => {
         void platform.openExternal(fix.url).catch((cause: unknown) => setNote(String(cause instanceof Error ? cause.message : cause)));
       });
+    case "reviewIdleWorktrees":
+      return machine === undefined ? null : <IdleWorktreesFix machineId={machine.machineId} />;
     case "copyCommand":
       return button(t("workspace.home.checks.fix.copyCommand", { command: fix.command }), () => {
         const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
@@ -133,4 +136,16 @@ function FixButton({ fix, machine, checking, onRedetect, onRetest }: {
         );
       });
   }
+}
+
+/** The idle-worktree finding's button, and the cleanup it opens (#1385). */
+function IdleWorktreesFix({ machineId }: { machineId: string }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  return <>
+    <Button variant="outline" size="sm" className="self-start" data-testid="environment-fix-idle-worktrees" onClick={() => setOpen(true)}>
+      {t("workspace.home.checks.fix.reviewIdleWorktrees")}
+    </Button>
+    {open ? <IdleWorktreesDialog machineId={machineId} onClose={() => setOpen(false)} /> : null}
+  </>;
 }
