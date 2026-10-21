@@ -320,7 +320,93 @@ fn bounded_detail(text: String) -> String {
     format!("{}{ELLIPSIS}", &text[..end])
 }
 
+/// The model family an id names, as far as its spelling says.
+///
+/// An aggregating proxy answers `GET /v1/models` with **every** model it routes — Claude, GPT,
+/// DeepSeek, Gemini, Kimi — on one endpoint that both engines are pointed at, and choosing another
+/// vendor's id fails on the first turn (#1373). The ids are all this daemon has to tell them apart:
+/// `/v1/models` carries no vendor field that proxies agree on, and many strip any `anthropic/` or
+/// `openai/` prefix. So this reads the spelling, and deliberately only the families CADRE's own
+/// engines run:
+///
+/// - **Claude**: the id contains `claude` anywhere (`claude-opus-5`, `anthropic/claude-…`,
+///   `us.anthropic.claude-…`), or its last `/` segment is a bare Claude alias — `opus`, `sonnet` or
+///   `haiku`, alone or followed by a version (`sonnet-4.5`).
+/// - **OpenAI**: the last segment starts `gpt`, `chatgpt` or `codex`, or is an `o`-series reasoning
+///   id (`o3`, `o4-mini`) — `o` and digits, then nothing or a separator.
+/// - **Gemini**: the id contains `gemini`.
+///
+/// Everything else is `None`: not "some other vendor", just *unrecognised*. What that costs is
+/// settled in [`served_for_vendor`], not here.
+fn model_family(id: &str) -> Option<Vendor> {
+    let id = id.to_ascii_lowercase();
+    let last = id.rsplit('/').next().unwrap_or(&id);
+    let starts_word = |word: &str| {
+        last.strip_prefix(word).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.starts_with(['-', '.', '_', ':', '@'])
+                || rest.starts_with(|c: char| c.is_ascii_digit())
+        })
+    };
+    if id.contains("claude") || ["opus", "sonnet", "haiku"].into_iter().any(starts_word) {
+        return Some(Vendor::Claude);
+    }
+    let o_series = last.strip_prefix('o').is_some_and(|rest| {
+        let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        digits.len() < rest.len() && (digits.is_empty() || digits.starts_with(['-', '.', '_']))
+    });
+    if o_series
+        || ["gpt", "chatgpt", "codex"]
+            .into_iter()
+            .any(|p| last.starts_with(p))
+    {
+        return Some(Vendor::Codex);
+    }
+    if id.contains("gemini") {
+        return Some(Vendor::Gemini);
+    }
+    None
+}
+
+/// **The part of an endpoint's answer that `vendor`'s engine can run** (#1373).
+///
+/// Two rules, in order:
+///
+/// 1. If any id names `vendor`'s own family ([`model_family`]), **only those** are offered. A proxy
+///    that serves `claude-*` beside `deepseek-v3` and `gpt-5` is an aggregator, and its non-Claude
+///    rows in the Claude menu are exactly the reported defect — an unrecognised id is dropped here
+///    too, because an aggregator that names Claude models by name has no reason to hide one behind
+///    an unrecognisable alias.
+/// 2. If **none** does, every id is offered **except** those naming another engine's family. That
+///    is the endpoint that serves no Claude-spelled id at all: an alias-only gateway (`fast`,
+///    `smart`), or a third party's own Anthropic-compatible endpoint that Claude Code is pointed at
+///    on purpose (DeepSeek and Kimi both publish one). Filtering by family there would leave only
+///    `default`, which is a worse menu than the one the user configured — while a `gpt-*` id is
+///    still wrong for Claude, so it still goes.
+///
+/// It is a heuristic about spelling, and it fails in a known direction: a usable id the rules drop
+/// can still be added by hand under the machine's custom models, which this never touches.
+fn served_for_vendor(
+    vendor: Vendor,
+    models: &[crate::discovery::DiscoveredModel],
+) -> Vec<&crate::discovery::DiscoveredModel> {
+    let families: Vec<Option<Vendor>> = models.iter().map(|m| model_family(&m.id)).collect();
+    let own = families.contains(&Some(vendor));
+    models
+        .iter()
+        .zip(families)
+        .filter(|(_, family)| match family {
+            Some(family) => *family == vendor,
+            None => !own,
+        })
+        .map(|(model, _)| model)
+        .collect()
+}
+
 /// What an endpoint's answer becomes in the machine's model list.
+///
+/// **Only the ids `vendor`'s engine can run** — see [`served_for_vendor`] for the rule and #1373
+/// for why an aggregating proxy makes it necessary.
 ///
 /// **The `default` sentinel is prepended**, so a vendor whose only list is its endpoint's still
 /// offers the spawn that pins nothing. It is the same row [`merge_default_rows`] adds, taken from
@@ -335,7 +421,12 @@ fn endpoint_models(vendor: Vendor, found: &crate::discovery::Discovered) -> Vec<
         .into_iter()
         .filter(|model| model.id == crate::paths::DEFAULT_MODEL_SENTINEL)
         .collect();
-    for model in found.models.iter().take(MAX_ENDPOINT_MODELS) {
+    // Filtered before the cap, so an aggregator whose GPT ids come after its first hundred others
+    // still fills the Codex menu.
+    for model in served_for_vendor(vendor, &found.models)
+        .into_iter()
+        .take(MAX_ENDPOINT_MODELS)
+    {
         if model.id == crate::paths::DEFAULT_MODEL_SENTINEL {
             continue;
         }
@@ -531,8 +622,24 @@ async fn harvest_endpoint_half(
                 }
             }
             Ok(found) => {
-                let count = found.models.len();
-                let note = format!("{count} from {}", found.endpoint);
+                let listed = endpoint_models(vendor, &found);
+                // Less the prepended `default`, which the endpoint did not serve.
+                let count = listed
+                    .iter()
+                    .filter(|model| model.id != crate::paths::DEFAULT_MODEL_SENTINEL)
+                    .count();
+                let served = found.models.len();
+                // Said when the vendor filter dropped something, so a menu shorter than the
+                // gateway's catalogue reads as a decision rather than a lost answer.
+                let note = if count < served {
+                    format!(
+                        "{count} of {served} from {} (the rest are not {} models)",
+                        found.endpoint,
+                        vendor_wire_name(vendor)
+                    )
+                } else {
+                    format!("{count} from {}", found.endpoint)
+                };
                 // Keyed by the **redacted** URL, so nothing that could carry a credential enters a map
                 // whose keys are iterated for the advertisement. Replacing every other endpoint's list,
                 // so a switched profile does not leave the old gateway's ids in the menu.
@@ -540,7 +647,7 @@ async fn harvest_endpoint_half(
                     vendor,
                     ENDPOINT_KEY_PREFIX,
                     &format!("{ENDPOINT_KEY_PREFIX}{}", found.endpoint),
-                    endpoint_models(vendor, &found),
+                    listed,
                 ) {
                     persist_endpoint(providers.state_dir(), vendor, fingerprint, &found);
                     EndpointAnswer::Listed { note, count }
@@ -3088,12 +3195,8 @@ mod tests {
         assert!(endpoint_ids(&first).is_empty());
         fetch_endpoint_models_at_start(&providers, &FakeEndpoint::serving(ENDPOINT_BODY), &first)
             .await;
-        let served = vec![
-            "claude-fable-5",
-            "claude-fable-5-1",
-            "claude-opus-5",
-            "glm-5.3",
-        ];
+        // `glm-5.3` is served too, and is not a Claude model (#1373).
+        let served = vec!["claude-fable-5", "claude-fable-5-1", "claude-opus-5"];
         assert_eq!(endpoint_ids(&first), served);
         assert!(dir.join(ENDPOINT_MODELS_FILE).exists());
 
@@ -3229,9 +3332,11 @@ mod tests {
             .map(|model| model.id)
             .collect();
         assert!(ids.contains(&"claude-fable-5-1".to_string()), "{ids:?}");
+        // Not every family any more: `glm-5.3` is not a Claude model, and an endpoint that also
+        // names Claude ids is listed for Claude by those alone (#1373).
         assert!(
-            ids.contains(&"glm-5.3".to_string()),
-            "every family, unfiltered: {ids:?}"
+            !ids.contains(&"glm-5.3".to_string()),
+            "another vendor's id reached the Claude list: {ids:?}"
         );
         // **The sentinel survives.** A successful harvest makes `merge_default_rows` skip the
         // floor, and the floor is where `default` comes from — so without this row an endpoint
@@ -3503,6 +3608,132 @@ mod tests {
             models[1].origin,
             Some(cadre_protocol::generated::ModelOrigin::Endpoint)
         );
+    }
+
+    fn discovered(ids: &[&str]) -> crate::discovery::Discovered {
+        crate::discovery::Discovered {
+            endpoint: "https://gw.example/v1/models".to_string(),
+            models: ids
+                .iter()
+                .map(|id| crate::discovery::DiscoveredModel {
+                    id: (*id).to_string(),
+                    label: None,
+                })
+                .collect(),
+            reported: ids.len(),
+        }
+    }
+
+    fn listed_ids(vendor: Vendor, ids: &[&str]) -> Vec<String> {
+        endpoint_models(vendor, &discovered(ids))
+            .into_iter()
+            .map(|model| model.id)
+            .filter(|id| id != crate::paths::DEFAULT_MODEL_SENTINEL)
+            .collect()
+    }
+
+    /// The spelling rules, one id at a time — including the near misses each rule must not catch.
+    #[test]
+    fn a_model_id_is_read_for_the_family_it_names() {
+        for (id, family) in [
+            ("claude-opus-5", Some(Vendor::Claude)),
+            ("anthropic/claude-sonnet-4.5", Some(Vendor::Claude)),
+            ("us.anthropic.claude-haiku-4-5-v1:0", Some(Vendor::Claude)),
+            ("Claude-3-5-Sonnet", Some(Vendor::Claude)),
+            ("sonnet", Some(Vendor::Claude)),
+            ("sonnet-4.5", Some(Vendor::Claude)),
+            ("opus", Some(Vendor::Claude)),
+            ("opusx", None),
+            ("gpt-5", Some(Vendor::Codex)),
+            ("openai/gpt-4o-mini", Some(Vendor::Codex)),
+            ("chatgpt-4o-latest", Some(Vendor::Codex)),
+            ("codex-mini-latest", Some(Vendor::Codex)),
+            ("o3", Some(Vendor::Codex)),
+            ("o4-mini", Some(Vendor::Codex)),
+            ("omni-moderation", None),
+            ("o", None),
+            ("gemini-2.5-pro", Some(Vendor::Gemini)),
+            ("google/gemini-3-flash", Some(Vendor::Gemini)),
+            ("deepseek-v3.2", None),
+            ("grok-4", None),
+            ("kimi-k2", None),
+            ("glm-5.3", None),
+            ("fast", None),
+        ] {
+            assert_eq!(model_family(id), family, "{id}");
+        }
+    }
+
+    /// **#1373: an aggregating proxy's list is split by vendor.** The reported endpoint served
+    /// Claude, GPT, DeepSeek, Gemini, Grok and Kimi ids to both engines; each engine now lists only
+    /// its own.
+    #[test]
+    fn an_aggregating_proxys_models_are_split_by_engine() {
+        let served = [
+            "claude-opus-5",
+            "gpt-5",
+            "deepseek-v3.2",
+            "gemini-2.5-pro",
+            "grok-4",
+            "anthropic/claude-sonnet-4.5",
+            "kimi-k2",
+            "o4-mini",
+        ];
+        assert_eq!(
+            listed_ids(Vendor::Claude, &served),
+            ["claude-opus-5", "anthropic/claude-sonnet-4.5"]
+        );
+        assert_eq!(listed_ids(Vendor::Codex, &served), ["gpt-5", "o4-mini"]);
+        assert_eq!(listed_ids(Vendor::Gemini, &served), ["gemini-2.5-pro"]);
+    }
+
+    /// **An endpoint that names none of an engine's models keeps what it serves** — an alias-only
+    /// gateway, or a third party's own Anthropic-compatible endpoint — except the ids that name
+    /// the *other* engine, which still cannot run there.
+    #[test]
+    fn an_endpoint_naming_no_model_of_the_engine_keeps_its_unrecognised_ids() {
+        assert_eq!(
+            listed_ids(Vendor::Claude, &["fast", "smart"]),
+            ["fast", "smart"]
+        );
+        assert_eq!(
+            listed_ids(Vendor::Claude, &["deepseek-v3.2", "gpt-5", "kimi-k2"]),
+            ["deepseek-v3.2", "kimi-k2"]
+        );
+        assert_eq!(
+            listed_ids(Vendor::Codex, &["deepseek-v3.2", "claude-opus-5"]),
+            ["deepseek-v3.2"]
+        );
+    }
+
+    /// The vendor filter runs **before** the cap, so an engine's ids late in a long list survive.
+    #[test]
+    fn the_vendor_filter_runs_before_the_cap() {
+        let others: Vec<String> = (0..MAX_ENDPOINT_MODELS)
+            .map(|n| format!("claude-x-{n}"))
+            .collect();
+        let mut ids: Vec<&str> = others.iter().map(String::as_str).collect();
+        ids.push("gpt-5");
+        assert_eq!(listed_ids(Vendor::Codex, &ids), ["gpt-5"]);
+    }
+
+    /// The harvest note says when the filter dropped part of the answer.
+    #[tokio::test]
+    async fn the_harvest_note_counts_only_the_engines_models() {
+        let (providers, _dir) = store_with_profile("endpoint-note", "http://gw.example");
+        let catalog = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+        let answer = harvest_endpoint_half(
+            &providers,
+            &FakeEndpoint::serving(ENDPOINT_BODY),
+            &catalog,
+            Vendor::Claude,
+        )
+        .await;
+        let Some(EndpointAnswer::Listed { note, count }) = answer else {
+            panic!("the endpoint answered");
+        };
+        assert_eq!(count, 3);
+        assert!(note.starts_with("3 of 4 from "), "{note}");
     }
 
     /// A composed detail longer than the wire allows is **truncated, not dropped**.
