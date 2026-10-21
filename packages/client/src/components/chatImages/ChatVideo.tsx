@@ -31,10 +31,10 @@ import { useState } from "react";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { Button } from "../ui/button.js";
-import { FRAME, TileStatus } from "./ChatImages.js";
+import { FRAME, TileStatus, type TileSize } from "./ChatImages.js";
 import { useImage, type GalleryImage } from "./source.js";
 
-export function ChatVideo({ video }: { video: GalleryImage }) {
+export function ChatVideo({ video, size = "inline" }: { video: GalleryImage; size?: Exclude<TileSize, "thumb"> }) {
   const t = useT();
   const [attempt, setAttempt] = useState(0);
   const [loop, setLoop] = useState(false);
@@ -46,7 +46,7 @@ export function ChatVideo({ video }: { video: GalleryImage }) {
       data-chat-video={state.status}
       className={cn(
         "group relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted align-top",
-        FRAME.inline,
+        FRAME[size],
       )}
     >
       {state.status === "ready" ? (
@@ -90,7 +90,7 @@ export function ChatVideo({ video }: { video: GalleryImage }) {
           name={video.name}
           path={video.source.kind === "file" ? video.source.path : undefined}
           machine={video.machineName ?? ""}
-          size="inline"
+          size={size}
           loading={t("session.images.loadingVideo")}
           media="video"
           onRetry={() => setAttempt((n) => n + 1)}

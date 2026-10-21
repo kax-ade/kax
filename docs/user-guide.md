@@ -423,8 +423,10 @@ its subagents.
 Images are drawn in the chat itself: a picture you attach, an image the agent puts in its answer,
 and the images a turn produced (a file it wrote, an image it generated, a screenshot a tool
 returned). The images a turn produced are also collected as thumbnails at the end of that turn.
-Click an image to see it larger over the app. Use the arrow keys to move between the turn's
-images, and Esc or a click outside to close. The panel button on an image, or in the larger view,
+When an answer shows several images one after another, with only blank lines or line breaks
+between them, they sit side by side and wrap onto the next line when the chat is too narrow. A video
+among them keeps its own player. Click an image to see it larger over the app. Use the arrow keys to move
+between the images in that row (or the turn's thumbnails), and Esc or a click outside to close. The panel button on an image, or in the larger view,
 opens it in a tab in the right panel instead.
 
 An image stored on the machine is read from that machine with your own access. If your role on a

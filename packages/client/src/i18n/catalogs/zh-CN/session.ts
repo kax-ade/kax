@@ -919,6 +919,7 @@ export const session = {
     openInPanel: "在右侧面板中打开",
     openInPanelFailed: "无法在右侧面板中打开图片",
     toolImages: "此工具调用生成的图片",
+    rowLabel: "本条回复中的图片",
     stripLabel: "本轮生成的图片",
     stripHeading_one: "{{count}} 张图片",
     stripHeading_other: "{{count}} 张图片",

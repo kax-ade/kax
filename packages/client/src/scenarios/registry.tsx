@@ -210,6 +210,7 @@ import {
   chatMediaFiles,
   chatMediaTranscript,
 } from "./chatMediaFixture.js";
+import { chatImageRowFiles, chatImageRowTranscript } from "./chatImageRowFixture.js";
 import { codexEditsTranscript, editsTranscript, scopedEditsTranscript } from "./editsFixture.js";
 import { DEFAULT_SUMMARY_CARD_PREFS } from "../components/summary/summaryModel.js";
 
@@ -8796,6 +8797,23 @@ function chatMediaScenario(): ReactElement {
   );
 }
 
+/** `chat-image-row`: three screenshots in one answer, side by side, sharing a lightbox (#1381). */
+function chatImageRowScenario(): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: "light" });
+  const sessionId = "session-chat-image-row";
+  seedMachines(store, [MACHINES[0]]);
+  seedSession(store, claudeSession(sessionId, EDITOR_CWD, { machineId: "machine-studio", lastSeq: 3 }), { active: true });
+  seedTranscript(store, sessionId, chatImageRowTranscript());
+  installMemoryFileSystem(chatImageRowFiles());
+  return renderComponent(
+    store,
+    controller,
+    <PlatformProvider value={scenarioPlatform()}>
+      <SessionPanel sessionId={sessionId} />
+    </PlatformProvider>,
+  );
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "plugin-sidebar-isolation",
@@ -11550,6 +11568,16 @@ export const SCENARIOS: Scenario[] = [
       + "generation and a screenshot block - as a strip in the per-turn summary.",
     render() {
       return chatImagesScenario("light");
+    },
+  },
+  {
+    id: "chat-image-row",
+    title: "Chat image row",
+    description:
+      "Consecutive images in one answer (#1381): three screenshots an agent showed one after another, "
+      + "laid side by side in one row that wraps, sharing one lightbox the arrow keys walk.",
+    render() {
+      return chatImageRowScenario();
     },
   },
   {

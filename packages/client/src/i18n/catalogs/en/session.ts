@@ -1731,6 +1731,8 @@ export const session = {
     openInPanel: "Open in right panel",
     openInPanelFailed: "Could not open the image in the right panel",
     toolImages: "Images from this tool call",
+    /** Consecutive images in one answer, laid out side by side (#1381). */
+    rowLabel: "Images in this answer",
     stripLabel: "Images from this turn",
     stripHeading_one: "{{count}} image",
     stripHeading_other: "{{count}} images",

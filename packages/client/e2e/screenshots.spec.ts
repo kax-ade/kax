@@ -160,6 +160,12 @@ for (const id of SCENARIO_IDS) {
       await page.locator("[data-lightbox-image]").waitFor();
       await page.screenshot({ path: `screenshots/${id}-lightbox.png`, fullPage: false });
     }
+    if (id === "chat-image-row") {
+      // The row's lightbox, opened on the middle image: "2 of 3", the arrows to walk the row.
+      await page.getByRole("button", { name: "Open Side larger" }).click();
+      await page.locator("[data-lightbox-image]").waitFor();
+      await page.screenshot({ path: `screenshots/${id}-lightbox.png`, fullPage: false });
+    }
     if (id === "chat-media") {
       // The loop toggle pressed, on a hovered video; then the two failure tiles of #1376.
       const video = page.locator("[data-chat-video=ready]");
