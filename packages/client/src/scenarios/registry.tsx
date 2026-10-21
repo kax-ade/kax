@@ -71,6 +71,7 @@ import { WorkspacePageHost } from "../components/workspacePages/WorkspacePageHos
 import { openImportProjects, openNewProject, openProjectSettings, type ProjectSettingsSection } from "../components/workspacePages/route.js";
 import { WorktreeCreateDialog } from "../components/project/WorktreeCreateDialog.js";
 import { WorktreeRemoveDialog } from "../components/project/WorktreeRemoveDialog.js";
+import { IdleWorktreesDialog } from "../components/project/IdleWorktreesDialog.js";
 import { AddFolderToProjectDialog } from "../components/project/AddFolderToProjectDialog.js";
 import { useChatListModel } from "../components/use-chat-list.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
@@ -5278,7 +5279,7 @@ const WORKTREE_PROJECT: ProjectInfo = {
 function seedWorktreeProject(
   store: StoreApi<SessionState>,
   role: WorkspaceRole | "observer",
-  options: { onlyPrimary?: boolean; isolation?: VcsIsolation; project?: ProjectInfo } = {},
+  options: { onlyPrimary?: boolean; isolation?: VcsIsolation; project?: ProjectInfo; idle?: boolean } = {},
 ): void {
   /*
     **The local context, deliberately.** These shots are about a *daemon* project — its worktrees are
@@ -5318,6 +5319,13 @@ function seedWorktreeProject(
         // A directory somebody deleted outside CADRE: still listed, marked, and removable so the
         // record can be cleared.
         worktree(project, "wt-gone", "feat/abandoned", sidecar("feat-abandoned"), false, "clean", 0, undefined, true),
+        // #1385: two finished checkouts the daemon judged idle, measured by a `sizes` listing.
+        ...(options.idle === true
+          ? [
+              { ...worktree(project, "wt-idle-a", "feat/tooltips", sidecar("feat-tooltips"), false, "clean", 0, "2026-10-14T10:05:00.000Z"), idle: true, diskBytes: 1_840_000_000 },
+              { ...worktree(project, "wt-idle-b", "fix/1290", sidecar("fix-1290"), false, "clean", 0, "2026-10-09T16:30:00.000Z"), idle: true, diskBytes: 912_000_000 },
+            ]
+          : []),
       ];
   store.getState().applyEvent({ type: "worktree.list.result", projectId: project.projectId, worktrees: rows });
   if (options.onlyPrimary !== true) {
@@ -12858,6 +12866,38 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
+      );
+    },
+  },
+  /*
+    #1385: idle worktrees. The list with the "can be discarded" badge and the cleanup button, and the
+    cleanup dialog with the two idle rows measured and selected.
+  */
+  {
+    id: "project-worktrees-idle",
+    title: "Project Settings — idle worktrees",
+    description: "Two finished, clean checkouts marked as discardable, and the Clean up idle button.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedWorktreeProject(store, "owner", { idle: true });
+      return renderComponent(
+        store,
+        controller,
+        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
+      );
+    },
+  },
+  {
+    id: "project-worktrees-idle-cleanup",
+    title: "Clean up idle worktrees",
+    description: "The batch cleanup: each idle worktree with its size, picked for removal before a confirmation.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedWorktreeProject(store, "owner", { idle: true });
+      return renderComponent(
+        store,
+        controller,
+        <IdleWorktreesDialog machineId={WORKTREE_PROJECT.machineId} onClose={() => {}} />,
       );
     },
   },
