@@ -1126,6 +1126,7 @@ cannot exclude, is DESIGN.md §10.
 | --- | --- |
 | See which path your connection takes | The transport chip beside the daemon address: **Direct** (the local engine), **P2P** (a WebRTC channel is open) or **Relay** (the relay is forwarding) |
 | Restart the engine | **Settings → This machine → Daemon → Restart engine**. The app tells you how many sessions that will stop. |
+| Recover an engine that is not responding | The sidebar notice **The engine on this machine is not responding → Restart engine**, or `cadre daemon restart`. Both end the hung process and start a new one. |
 | Check the version | **Settings → About**, or `cadre --version` on the CLI |
 
 ## 9. When something goes wrong

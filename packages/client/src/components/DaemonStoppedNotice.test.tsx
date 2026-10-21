@@ -111,4 +111,54 @@ describe("DaemonStoppedNotice", () => {
     rerender(controls({ status: stopped() }));
     expect(screen.getByRole("alert")).toBeTruthy();
   });
+
+  describe("an unresponsive engine (#1368)", () => {
+    const wedged: DaemonStatus = {
+      state: "failed",
+      url: URL,
+      error: { kind: "unresponsive", message: "the CADRE daemon on port 7878 (pid 56132) is running but not responding" },
+    };
+
+    it("says it is not responding, offers no Start, and restarts only after a confirmation", () => {
+      const restart = vi.fn();
+      const start = vi.fn();
+      mount(controls({ status: wedged, restart, start }));
+      const notice = screen.getByRole("alert");
+      expect(notice.textContent).toContain("not responding");
+      expect(notice.textContent).not.toContain("failed to start");
+      expect(screen.queryByRole("button", { name: "Start engine" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Restart engine" }));
+      expect(restart).not.toHaveBeenCalled();
+      expect(screen.getByTestId("daemon-restart-confirm").textContent).toContain("interrupts every conversation");
+      fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+      expect(restart).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it("lets the confirmation be cancelled", () => {
+      const restart = vi.fn();
+      mount(controls({ status: wedged, restart }));
+      fireEvent.click(screen.getByRole("button", { name: "Restart engine" }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(restart).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("daemon-restart-confirm")).toBeNull();
+    });
+  });
+
+  describe("an automatic restart (#1368)", () => {
+    it("is announced once the engine is back, and goes when dismissed", () => {
+      const dismissAutoRestart = vi.fn();
+      mount(controls({ status: running(), autoRestart: { kind: "restarted", at: 1 }, dismissAutoRestart }));
+      const notice = screen.getByTestId("daemon-auto-restarted-notice");
+      expect(notice.textContent).toContain("restarted automatically");
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      expect(dismissAutoRestart).toHaveBeenCalledTimes(1);
+    });
+
+    it("says when it gave up", () => {
+      mount(controls({ status: stopped(), autoRestart: { kind: "gave-up" } }));
+      expect(screen.getByRole("alert").textContent).toContain("keeps stopping");
+    });
+  });
 });

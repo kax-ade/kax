@@ -94,6 +94,24 @@ export function canOfferStop(status: DaemonStatus | null): boolean {
   return status?.state === "running";
 }
 
+/**
+ * A CADRE daemon that holds its port and has stopped answering (#1368).
+ *
+ * The engine classifies this (`unresponsive`); before it did, the same daemon was reported as a
+ * stranger on the port - "which is not a CADRE daemon" - and nothing in the app could get past it.
+ */
+export function isUnresponsive(status: DaemonStatus | null): boolean {
+  return status?.state === "failed" && status.error?.kind === "unresponsive";
+}
+
+/**
+ * Restart is offered wherever Stop is, and for a daemon that has stopped answering: `daemon stop`
+ * ends one of those now, so stop-then-start is the way back from it without a task manager.
+ */
+export function canOfferRestart(status: DaemonStatus | null): boolean {
+  return canOfferStop(status) || isUnresponsive(status);
+}
+
 
 /**
  * Where a daemon this session did not start came from, and the one case where stopping it will not

@@ -69,6 +69,19 @@ Related:
 - **Nothing restarts a crashed engine while the app is closed.** The app starts the engine when it
   opens. `cadre daemon enable` registers a login entry. On macOS and Linux that entry also restarts
   a crashed engine; on Windows it does not.
+- **While the app is open, an engine that stops by itself is restarted, up to three times in ten
+  minutes.** The app says so once. The conversations the engine was running are interrupted; send a
+  message to resume one. After the third restart the app leaves the engine down and says it keeps
+  stopping. An engine you stopped yourself is not restarted.
+- **An engine that hangs is detected but not restarted for you.** It is shown as *not responding*,
+  with a **Restart engine** button that asks before it ends the process, because a restart interrupts
+  every conversation the engine is running. Images and older history that failed while the engine
+  was down still need their own **Retry** after it is back.
+- **An engine ended from outside cannot log its own exit.** A hard kill (Task Manager, `taskkill /F`)
+  or a native crash leaves no line of its own in `daemon.log`. The next engine to start writes one
+  for it: *the previous daemon (pid …) exited without shutting down*. A stop that `cadre daemon stop`
+  had to force is also logged, before the kill. An engine whose event loop stops running for 10
+  seconds or more logs *the daemon has stopped responding*, and logs again when it recovers.
 
 ## Vendors
 

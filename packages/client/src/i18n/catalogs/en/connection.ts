@@ -121,6 +121,16 @@ export const connection = {
     starting: "Starting…",
     openSettings: "Open settings",
     dismiss: "Dismiss",
+    titleUnresponsive: "The engine on this machine is not responding",
+    bodyUnresponsive: "It is still running but has stopped answering, so nothing here can reach it. Restarting it ends the process and starts a fresh one.",
+    restart: "Restart engine",
+    restarting: "Restarting…",
+    confirmRestart: "Restarting interrupts every conversation the engine is running; their history is kept, and you can resume them afterwards. Restart now?",
+    confirm: "Restart",
+    cancel: "Cancel",
+    autoRestartedAria: "the engine restarted automatically",
+    autoRestarted: "The engine stopped unexpectedly and was restarted automatically. Conversations it was running were interrupted; open one and send a message to continue it.",
+    autoRestartGaveUp: "The engine keeps stopping, so it is no longer restarted automatically. Its log may say why.",
   },
 
   daemonUpdate: {

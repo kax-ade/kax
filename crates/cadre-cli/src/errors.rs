@@ -47,6 +47,11 @@ pub enum DaemonErrorKind {
     CrashOnStart,
     #[serde(rename = "version-skew")]
     VersionSkew,
+    /// A CADRE daemon holds the port but does not answer `daemon.info` (#1368): wedged, not a
+    /// stranger. Unlike [`Self::PortInUse`] this one is ours to stop, and `daemon stop`/`restart`
+    /// do.
+    #[serde(rename = "unresponsive")]
+    Unresponsive,
 }
 
 impl DaemonErrorKind {
@@ -62,6 +67,7 @@ impl DaemonErrorKind {
             Self::ConfigUnreadable => "config-unreadable",
             Self::CrashOnStart => "crash-on-start",
             Self::VersionSkew => "version-skew",
+            Self::Unresponsive => "unresponsive",
         }
     }
 
@@ -69,7 +75,8 @@ impl DaemonErrorKind {
     pub fn exit_code(self) -> u8 {
         match self {
             Self::NodeMissing | Self::NodeTooOld => EXIT_RUNTIME_UNSUPPORTED,
-            Self::PortInUse => EXIT_PORT_IN_USE,
+            // The port is held either way; a script that branches on 4 still reads it right.
+            Self::PortInUse | Self::Unresponsive => EXIT_PORT_IN_USE,
             Self::AlreadyRunning => EXIT_ALREADY_RUNNING,
             Self::StateDirLocked => EXIT_STATE_DIR_LOCKED,
             Self::EngineMissing
@@ -103,6 +110,10 @@ impl DaemonErrorKind {
                 "Check the daemon log for the failure that follows the last start banner."
             }
             Self::VersionSkew => "Restart the daemon so its protocol version matches the app's.",
+            Self::Unresponsive => {
+                "Restart it (`cadre daemon restart`, or Restart engine in the app). The sessions it \
+                 is running will be interrupted."
+            }
         }
     }
 }
