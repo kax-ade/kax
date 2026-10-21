@@ -348,28 +348,38 @@ pub(crate) fn find_refused_shim(
 }
 
 fn search(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Option<String> {
-    search_all(name, deps, exclude).into_iter().next()
+    search_with(name, deps, exclude, Some)
 }
 
-/// Every `PATH` hit for `name`, in the order [`find_executable_on_path`]
-/// would consider them — directory-major, `PATHEXT`-minor — **including** what `via` refuses.
+/// Walk `PATH` hits for `name` in the order [`find_executable_on_path`] considers them —
+/// directory-major, `PATHEXT`-minor — **including** what any spawn method refuses, and stop at the
+/// first one `pick` maps to `Some`. Lazy on purpose: a later `PATH` entry can be a disconnected
+/// share whose `stat` takes seconds, and an early answer must not wait for it.
 ///
 /// Crate-private for [`find_refused_shim`]'s reason: it ignores the spawn method, so only a
-/// resolver that re-applies `via` to every entry may use it. The Claude resolver does, to expand
+/// resolver that re-applies `via` to every hit may use it. The Claude resolver does, to expand
 /// npm's shim *at its position* on `PATH` rather than after every other directory.
-pub(crate) fn find_all_on_path(name: &str, deps: &PathSearchDeps) -> Vec<String> {
-    search_all(name, deps, &[])
+pub(crate) fn find_first_on_path<T>(
+    name: &str,
+    deps: &PathSearchDeps,
+    pick: impl FnMut(String) -> Option<T>,
+) -> Option<T> {
+    search_with(name, deps, &[], pick)
 }
 
-fn search_all(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Vec<String> {
-    let mut hits = Vec::new();
+fn search_with<T>(
+    name: &str,
+    deps: &PathSearchDeps,
+    exclude: &[&str],
+    mut pick: impl FnMut(String) -> Option<T>,
+) -> Option<T> {
     let raw = deps
         .env_any(&["PATH", "Path", "path"])
         .unwrap_or("")
         .to_string();
     let names = candidate_names(name, deps, exclude);
     if names.is_empty() {
-        return hits;
+        return None;
     }
     let windows = deps.platform == Platform::Windows;
     let mut seen = HashSet::new();
@@ -390,11 +400,13 @@ fn search_all(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Vec<String
                 continue;
             }
             if (deps.is_executable)(&full) {
-                hits.push(full);
+                if let Some(picked) = pick(full) {
+                    return Some(picked);
+                }
             }
         }
     }
-    hits
+    None
 }
 
 /// The real-filesystem [`PathSearchDeps::is_executable`].

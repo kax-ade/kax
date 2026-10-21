@@ -33,7 +33,7 @@
 //! in the failure message.
 
 use crate::path_search::{
-    basename, configured_override, dirname, find_all_on_path, is_absolute, OverrideSource,
+    basename, configured_override, dirname, find_first_on_path, is_absolute, OverrideSource,
     PathSearchDeps, Platform, SpawnVia,
 };
 
@@ -73,14 +73,16 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result
     // on Windows, taken as the executable it runs, *at the shim's position*: an earlier npm
     // install keeps outranking a later native one, exactly as when the shim itself was launched.
     let mut refused = None;
-    for hit in find_all_on_path("claude", deps) {
+    let usable = find_first_on_path("claude", deps, |hit| {
         if !via.refuses_path(&hit, deps.platform) {
-            return Ok(hit);
+            return Some(hit);
         }
-        if let Some(target) = npm_shim_target(&hit, deps) {
-            return Ok(target);
-        }
+        let target = npm_shim_target(&hit, deps);
         refused.get_or_insert(hit);
+        target
+    });
+    if let Some(usable) = usable {
+        return Ok(usable);
     }
 
     let (home_key, relative) = if deps.platform == Platform::Windows {
@@ -521,6 +523,33 @@ mod tests {
         // POSIX never swaps: a `.cmd` there is an ordinary program and is not refused.
         let deps = fake(Platform::Posix, "/x", &["/x/claude.cmd"]);
         assert_eq!(npm_shim_target("/x/claude.cmd", &deps), None);
+    }
+
+    /// The walk stops at its answer: a later `PATH` entry (a disconnected share, whose `stat` can
+    /// take seconds) is never probed once an earlier directory — directly or through npm's shim —
+    /// has produced one.
+    #[test]
+    fn the_search_never_probes_past_its_answer() {
+        use std::sync::{Arc, Mutex};
+        for (first, files) in [
+            (r"C:\tools", vec![r"C:\tools\claude.exe"]),
+            (NPM_DIR, vec![NPM_SHIM, NPM_EXE]),
+        ] {
+            let probed = Arc::new(Mutex::new(Vec::<String>::new()));
+            let mut deps = fake(Platform::Windows, &format!(r"{first};\\dead\share"), &files);
+            let inner = std::mem::replace(&mut deps.is_executable, Box::new(|_| false));
+            let log = Arc::clone(&probed);
+            deps.is_executable = Box::new(move |p| {
+                log.lock().unwrap().push(p.to_string());
+                inner(p)
+            });
+            assert!(resolve_claude_executable(&deps, SpawnVia::NodeChildProcess).is_ok());
+            let probed = probed.lock().unwrap();
+            assert!(
+                !probed.iter().any(|p| p.starts_with(r"\\dead")),
+                "{first}: {probed:?}"
+            );
+        }
     }
 
     /// `std::process::Command` itself still runs a shim (its batch escaper is the CVE-2024-24576
