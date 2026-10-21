@@ -18,9 +18,11 @@ import { FOCUS_RING_ALWAYS, FOCUS_RING } from "../ui/focus.js";
 import {
   FILE_PATH_ATTRIBUTE,
   FILE_PATH_TAG,
+  remarkAutolinkBoundaries,
   remarkFilePaths,
   remarkHtmlAsText,
   remarkSoftBreaks,
+  remarkWindowsBackslashes,
 } from "./plugins.js";
 import { filePathSpans, parseFileRef } from "../transcript/filePaths.js";
 import { FileLink, useFileLinkHost } from "../transcript/fileLinks.js";
@@ -903,8 +905,21 @@ const COMPONENTS: Record<MarkdownVariant, Components> = {
  * split at its newlines first, so a path can never be matched across a line break it does not
  * actually cross. **Chat only** — a `.md` document is not a conversation, and a reader editing one
  * has the editor's own go-to-file rather than a link the renderer invented.
+ *
+ * `remarkAutolinkBoundaries` and `remarkWindowsBackslashes` run **first**, straight after the
+ * parser: both read each node's own span of the source, which only holds until something splits or
+ * invents nodes. The autolink pass goes first of the two because it may re-parse, and the backslash
+ * pass must read the tree it leaves. The backslash pass is chat only, for the reason its own note
+ * gives.
  */
-const CHAT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSoftBreaks, remarkFilePaths(filePathSpans)];
+const CHAT_PLUGINS = [
+  remarkGfm,
+  remarkAutolinkBoundaries,
+  remarkWindowsBackslashes,
+  remarkHtmlAsText,
+  remarkSoftBreaks,
+  remarkFilePaths(filePathSpans),
+];
 /**
  * `remarkSourceLines` runs **last**, so it stamps the tree the renderer will actually walk - in
  * particular the paragraph `remarkHtmlAsText` puts where a raw-HTML block was.
@@ -912,7 +927,7 @@ const CHAT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSoftBreaks, remarkFileP
  * Document only. A transcript has no source editor to sync with, and the attributes would be a
  * per-turn cost paid by every message in a thread for nothing.
  */
-const DOCUMENT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSourceLines];
+const DOCUMENT_PLUGINS = [remarkGfm, remarkAutolinkBoundaries, remarkHtmlAsText, remarkSourceLines];
 
 // ---------------------------------------------------------------------------
 // Math, loaded on demand

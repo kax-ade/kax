@@ -302,3 +302,29 @@ describe("hasFilePath", () => {
     expect(hasFilePath("open the file")).toBe(false);
   });
 });
+
+describe("paths in Chinese prose (#1378)", () => {
+  it.each([
+    ["no space either side", "见games/rust-town/art/walk_loop.gif里面", "games/rust-town/art/walk_loop.gif"],
+    ["an ideographic full stop", "动画在 games/rust-town/walk_loop.gif。", "games/rust-town/walk_loop.gif"],
+    ["a full-width comma and colon", "文件：src/App.tsx，已改", "src/App.tsx"],
+    ["full-width parentheses", "（见 docs/design.md）", "docs/design.md"],
+    ["curly quotes", "打开“README.md”看看", "README.md"],
+    ["a Windows path", "在C:\\Users\\admin\\Desktop\\a.png中", "C:\\Users\\admin\\Desktop\\a.png"],
+    ["a forward-slash Windows path", "在C:/Users/admin/a.png中", "C:/Users/admin/a.png"],
+    ["a position suffix", "看src/App.tsx:42的报错", "src/App.tsx:42"],
+    ["ASCII punctuation outside the Chinese", "(见a/b.gif里).", "a/b.gif"],
+  ])("finds the path with %s", (_name, text, expected) => {
+    expect(linked(text)).toEqual([expected]);
+  });
+
+  it("keeps a Chinese directory and a Chinese file name whole", () => {
+    expect(linked("看 游戏/截图.png 和 截图.png")).toEqual(["游戏/截图.png", "截图.png"]);
+    expect(linked("C:\\工作\\锈镇\\截图.png")).toEqual(["C:\\工作\\锈镇\\截图.png"]);
+  });
+
+  it("reassembles the message character for character", () => {
+    const text = "见games/a.gif里，C:\\x\\b.png。";
+    expect(segmentPaths(text).map((segment) => segment.text).join("")).toBe(text);
+  });
+});

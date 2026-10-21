@@ -107,6 +107,19 @@ You cannot type to a subagent. Claude offers no way for a client to message one;
 agent can, so ask it to. Codex could accept a message in a subagent's own thread, and CADRE does
 not offer that yet. A Codex subagent can only be stopped while it is working on a turn.
 
+## File links in the chat
+
+- **A file path opens in Cadre, not in another program.** An image opens in an image tab and any
+  other file opens in Cadre's editor. There is no way yet to open a file with the program your
+  system uses for it.
+- **Network paths are not opened.** A path to a shared folder (`\\server\share\…`) is not drawn as
+  an image or underlined as a link. Neither is a relative path in a chat whose working folder is on
+  a network share.
+- **Some paths in Chinese text are not found.** A relative path whose first folder name starts in
+  Chinese and continues in English or digits, such as `文档v2/a.md` written right after Chinese text,
+  is read from the English part on. A path that contains a full-width bracket or comma is cut there.
+  A web address written straight into text ends at its first Chinese character.
+
 ## Not in the alpha
 
 These are either absent or switched off in this release:

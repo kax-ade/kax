@@ -168,3 +168,24 @@ describe("containingFolder", () => {
     expect(containingFolder("C:/a.ts")).toBe("C:/");
   });
 });
+
+describe("UNC paths", () => {
+  const windows = { cwd: "C:/work", roots: [], pathStyle: "windows" as const };
+
+  it("refuses a UNC path rather than resolving it to a folder at the drive root", () => {
+    expect(resolveFilePath({ path: "\\\\fileserver\\share\\a.png" }, windows)).toBeUndefined();
+    expect(resolveFilePath({ path: "//fileserver/share/a.png" }, windows)).toBeUndefined();
+    expect(resolveCandidates({ path: "\\\\fileserver\\share\\a.png" }, windows)).toEqual([]);
+  });
+
+  it("refuses a relative path under a UNC working directory", () => {
+    const share = { cwd: "\\\\fileserver\\share\\game", roots: [], pathStyle: "windows" as const };
+    expect(resolveFilePath({ path: "art/a.png" }, share)).toBeUndefined();
+  });
+
+  it("still resolves both drive spellings", () => {
+    expect(resolveFilePath({ path: "C:\\work\\.tools\\a.png" }, windows)).toBe("C:/work/.tools/a.png");
+    expect(resolveFilePath({ path: "C:/work/.tools/a.png" }, windows)).toBe("C:/work/.tools/a.png");
+    expect(resolveFilePath({ path: ".tools\\a.png" }, windows)).toBe("C:/work/.tools/a.png");
+  });
+});

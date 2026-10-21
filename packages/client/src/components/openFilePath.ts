@@ -8,7 +8,9 @@
  * graph behind the first message that mentions a file.
  */
 
+import { imageMimeType } from "./markdown/images.js";
 import { containingFolder } from "./transcript/pathScope.js";
+import { baseName } from "./transcript/turnImages.js";
 
 /** Where in the file to land, from a `:42` or `:42:7` suffix. */
 export interface FilePosition {
@@ -32,6 +34,29 @@ export async function openFilePath(
   absolute: string,
   position?: FilePosition,
 ): Promise<void> {
+  /*
+    **An image opens as a picture (#1378)**, in the same right-panel tab the chat's own image tiles
+    use, rather than in a text editor that can only say the file is binary. The bytes come through
+    the same daemon read as every chat image (`chatImages/source.ts`), under the viewer's role, so
+    nothing is opened here that a tile could not already draw.
+  */
+  const mime = imageMimeType(absolute);
+  if (mime !== undefined) {
+    const [{ workbenchReady }, { registerImagePane }] = await Promise.all([
+      import("../workbench/services.js"),
+      import("../workbench/imagePane.js"),
+    ]);
+    // Awaited first: before the workbench is up `registerImagePane` hands back a pane whose `open`
+    // does nothing, and a click that silently does nothing is the defect #1378 reports.
+    await workbenchReady();
+    const pane = await registerImagePane();
+    await pane.open({
+      key: `link:${machineId}:${absolute}`,
+      name: baseName(absolute),
+      source: { kind: "file", machineId, path: absolute, mime },
+    });
+    return;
+  }
   const { registerWorkspaceRoot, openFileEditor } = await import("../workbench/services.js");
   const folder = containingFolder(absolute);
   const registered = await registerWorkspaceRoot(machineId, folder);

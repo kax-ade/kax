@@ -427,8 +427,23 @@ opens it in a tab in the right panel instead.
 
 An image stored on the machine is read from that machine with your own access. If your role on a
 shared machine does not let you read that file, you see "No permission to read this image" in its
-place. An image hosted on a website is not fetched until you click to load it, so a web address in
-a chat never contacts that site on its own.
+place. If the file is not there, the tile shows the full path it looked for. An image hosted on a
+website is not fetched until you click to load it, so a web address in a chat never contacts that
+site on its own.
+
+### Links and file paths in the chat
+
+A web address in a reply opens in your browser. The link ends at the first space, Chinese
+character or Chinese punctuation mark, or `*`, so `**http://127.0.0.1:56885/**，方向键走` links only
+`http://127.0.0.1:56885/`. To link an address that contains Chinese, the agent must write it as
+`<https://…>` or `[label](https://…)`.
+
+A file path in a reply is underlined once the session's machine confirms the file exists. A
+relative path is looked up first in the chat's working folder, then in the project's folders. Paths
+written right against Chinese text, such as `见games/a.gif里`, are found too. Windows paths work
+with either slash (`C:\Users\me\.tools\a.png` or `C:/Users/me/.tools/a.png`), and the backslashes
+are kept, so a folder like `\.tools` stays `.tools`. Click a path to open it: an image opens in an
+image tab in the right panel, and any other file opens in Cadre's editor.
 
 ### Branching a chat into a new one
 
