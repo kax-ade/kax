@@ -136,6 +136,7 @@ function noop(): Controller {
     readTaskOutput: vi.fn(async () => ({ text: "", offset: 0, size: 0 })),
     readVcsSummary: vi.fn(async (sessionId: string) => ({ type: "vcs.summary.result" as const, requestId: "r", sessionId, notRepo: true })),
     readVcsDiff: vi.fn(async (sessionId: string, target: string) => ({ type: "vcs.diff.result" as const, requestId: "r", sessionId, target, files: [] })),
+    readVcsStatus: vi.fn(async (_m: string, root: string) => ({ type: "vcs.status.result" as const, requestId: "r", root, kind: "none", available: false, files: [] })),
     readVcsRemote: vi.fn(async (sessionId: string) => ({ type: "vcs.remote.result" as const, requestId: "r", sessionId, unavailable: "gh is not installed" })),
     readSessionHistory: vi.fn(async () => ({ type: "session.history.result" as const, requestId: "r", machineId: "m", sessionId: "s", events: [], hasMore: false })),
     discoverProviderModels: vi.fn(async () => ({
@@ -2599,5 +2600,20 @@ describe("older history that cannot be loaded (#750)", () => {
     expect(load).toHaveBeenCalledTimes(2);
     problems.resetWorkbenchProblems();
     quiet.mockRestore();
+  });
+});
+
+describe("history read in the background", () => {
+  it("shows the history already held when the panel opens", () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    store.getState().applyHistoryPage("s-1", {
+      events: [{ type: "session.event", sessionId: "s-1", seq: 40, ts: "2026-06-09T09:00:00Z", event: { kind: "assistant_text", data: { text: "read before it opened" } } }],
+      hasMore: false,
+    });
+    const { container } = render(
+      <AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>,
+    );
+    expect(container.textContent).toContain("read before it opened");
   });
 });

@@ -222,3 +222,19 @@ describe("extractCodexHumanInput", () => {
     expect(extractCodexHumanInput(full)).toEqual({ text: full, injected: [] });
   });
 });
+
+describe("CADRE's reply-language reminder (#1383)", () => {
+  // The daemon appends it to the turn the agent receives; the vendor writes that turn into the
+  // transcript an archive is made of. Unstripped, every archived message shows it as the person's.
+  it.each([
+    ["claude", extractClaudeHumanInput],
+    ["codex", extractCodexHumanInput],
+  ])("is stripped from a %s turn in both binding shapes", (_vendor, extract) => {
+    const sdk = extract("继续\n\n<reply-language>Reply in Simplified Chinese.</reply-language>");
+    expect(sdk.text).toBe("继续");
+    expect(sdk.injected.map((span) => span.kind)).toEqual(["reply_language"]);
+    expect(extract("fix it <reply-language>Reply in Simplified Chinese.</reply-language>").text).toBe("fix it");
+    const quoted = "Explain <reply-language>French</reply-language> in this XML";
+    expect(extract(quoted).text).toBe(quoted);
+  });
+});

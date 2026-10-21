@@ -151,6 +151,18 @@ impl DaemonHandle {
         &self.hardening_log
     }
 
+    /// What became of the daemon before this one, when it ended without shutting down (#1369).
+    ///
+    /// `Some` only when this daemon had to reap a lock that was still on disk — see
+    /// [`crate::lock::Predecessor`]. Handed back for the same reason as [`Self::hardening_log`].
+    #[must_use]
+    pub fn predecessor_log(&self) -> Option<String> {
+        self.lock
+            .as_ref()
+            .and_then(crate::lock::DaemonLock::predecessor)
+            .map(crate::lock::Predecessor::log_line)
+    }
+
     /// The `daemon.info` payload (§7.3), as a client would receive it.
     #[must_use]
     pub fn info(&self) -> DaemonInfoResult {
@@ -386,8 +398,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Some(Arc::clone(&provider_gate)),
         Some(Arc::clone(&agent_tools)),
     ));
+    // One registry, shared with `vcs.status` below so a root is detected the way a project is.
+    let vcs_registry = Arc::new(create_vcs_registry());
     let projects = Arc::new(ProjectManager::new(ProjectManagerDeps {
-        vcs: Arc::new(create_vcs_registry()),
+        vcs: Arc::clone(&vcs_registry),
         store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
             state_dir.join("state.json"),
         )),
@@ -835,6 +849,20 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     );
     // `session.branch` reads its source through the same lookup (#1027).
     manager.set_branch_source(Arc::clone(&history) as Arc<dyn cadre_daemon::branch::BranchSource>);
+
+    /*
+      Per-file VCS status comes from the VCS plugins (owner, 2026-10-21): every worktree watcher asks
+      the plugin that claims its project's kind first, and `vcs.status` answers from the same source.
+      The daemon's built-in providers answer only for a kind no enabled plugin claims.
+    */
+    projects.on_file_status(Arc::new(crate::plugins::vcs_status::PluginVcsStatus::new(
+        Arc::clone(&plugins_shared),
+        stamped_machine_id.clone(),
+    )));
+    history.set_vcs_status(Arc::new(crate::vcs_status::VcsStatusReader::new(
+        Arc::clone(&vcs_registry),
+        Arc::clone(&projects),
+    )));
     let _ = forge_history.set(Arc::clone(&history));
 
     // Prompt enhancement (#1001): **one** service for the machine, held by the local socket's host

@@ -1842,6 +1842,7 @@ async fn awakening_a_dead_conversation_keeps_its_durable_id() {
                 queue_when_busy: false,
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             }),
             &h.ctx,
         )
@@ -2089,6 +2090,7 @@ async fn resting_model_is_used_on_send(vendor: Vendor, can_set_model: bool) {
                 queue_when_busy: false,
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             }),
             &caller,
         )

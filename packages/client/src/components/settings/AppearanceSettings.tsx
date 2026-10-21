@@ -6,7 +6,8 @@ import type { ThemeMode } from "../../theme/schema.js";
 import { AVAILABLE_FONTS } from "../../theme/fonts.js";
 import { selectActiveTheme, selectAvailableThemes } from "../../theme/availableThemes.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
-import { hostLanguageTags, LOCALES, LOCALE_LABELS, type LocaleSetting } from "../../i18n/locale.js";
+import { hostLanguageTags, LOCALES, LOCALE_LABELS, resolveLocale, type LocaleSetting } from "../../i18n/locale.js";
+import { REPLY_LANGUAGES, REPLY_LANGUAGE_LABELS, type ReplyLanguageSetting } from "../../store/replyLanguage.js";
 import { LOG_LEVELS, type LogLevel } from "../transcript/levels.js";
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
@@ -92,6 +93,8 @@ export function AppearanceSettings({ setupOnly = false }: { setupOnly?: boolean 
   const setFonts = useSessionState((s) => s.setFonts);
   const locale = useSessionState((s) => s.locale);
   const setLocale = useSessionState((s) => s.setLocale);
+  const replyLanguage = useSessionState((s) => s.replyLanguage);
+  const setReplyLanguage = useSessionState((s) => s.setReplyLanguage);
   const logLevel = useSessionState((s) => s.logLevel);
   const setLogLevel = useSessionState((s) => s.setLogLevel);
   const showAutomated = useSessionState((s) => s.showAutomatedSessions);
@@ -151,6 +154,24 @@ export function AppearanceSettings({ setupOnly = false }: { setupOnly?: boolean 
 
       {!setupOnly && (
         <>
+          {/* Beside the app's own language, because it is the same kind of choice about a different
+              reader: the agent. Restated with every message rather than said once — see
+              `replyLanguage.ts` (#1383). */}
+          <div data-testid="reply-language-setting">
+            <div className="mb-1 text-xs font-medium text-muted-foreground">{t("settings.appearance.replyLanguage")}</div>
+            <Select value={replyLanguage} onValueChange={(v) => setReplyLanguage(v as ReplyLanguageSetting)}>
+              <SelectTrigger aria-label={t("settings.appearance.replyLanguageAria")} className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">{t("settings.appearance.replyLanguageOff")}</SelectItem>
+                <SelectItem value="app">
+                  {t("settings.appearance.replyLanguageApp", { language: LOCALE_LABELS[resolveLocale(locale, hostLanguage ? [hostLanguage] : hostLanguageTags())] })}
+                </SelectItem>
+                {REPLY_LANGUAGES.map((code) => <SelectItem key={code} value={code}>{REPLY_LANGUAGE_LABELS[code]}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <div className="mt-1 text-xs text-muted-foreground">{t("settings.appearance.replyLanguageHint")}</div>
+          </div>
+
           <div>
             <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
               <span>{t("settings.appearance.fonts")}</span>

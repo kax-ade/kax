@@ -213,6 +213,7 @@ import {
   chatMediaFiles,
   chatMediaTranscript,
 } from "./chatMediaFixture.js";
+import { chatImageRowFiles, chatImageRowTranscript } from "./chatImageRowFixture.js";
 import { codexEditsTranscript, editsTranscript, scopedEditsTranscript } from "./editsFixture.js";
 import { DEFAULT_SUMMARY_CARD_PREFS } from "../components/summary/summaryModel.js";
 
@@ -1045,6 +1046,8 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
     // holds, and with the switch on every one of them would register those folders the moment it
     // rendered. A scenario about auto register turns it on itself.
     autoRegisterFolders: options.autoRegisterFolders ?? false,
+    // Persisted like the theme, so a scenario that pins one (#1383) must not leak it into the next.
+    replyLanguage: "off",
     autoRegisteredFolders: [],
     // A scenario that drags or hides the session column would otherwise leave the next one without it.
     sessionSidebarWidth: SESSION_SIDEBAR_DEFAULT_WIDTH,
@@ -8807,6 +8810,23 @@ function chatMediaScenario(): ReactElement {
   );
 }
 
+/** `chat-image-row`: three screenshots in one answer, side by side, sharing a lightbox (#1381). */
+function chatImageRowScenario(): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: "light" });
+  const sessionId = "session-chat-image-row";
+  seedMachines(store, [MACHINES[0]]);
+  seedSession(store, claudeSession(sessionId, EDITOR_CWD, { machineId: "machine-studio", lastSeq: 3 }), { active: true });
+  seedTranscript(store, sessionId, chatImageRowTranscript());
+  installMemoryFileSystem(chatImageRowFiles());
+  return renderComponent(
+    store,
+    controller,
+    <PlatformProvider value={scenarioPlatform()}>
+      <SessionPanel sessionId={sessionId} />
+    </PlatformProvider>,
+  );
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "plugin-sidebar-isolation",
@@ -9707,6 +9727,28 @@ export const SCENARIOS: Scenario[] = [
           pluginOrigin: { pluginId: "cadre.asset-studio", name: "Asset Studio" },
         },
       ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * #1383: a conversation that fills most of the model's context suggests starting a new one.
+     *
+     * Driven by the session's own `usage_update`, the reading both engines now report after every
+     * turn — here 72% of a 1M window, past the 60% threshold. The hint sits above the composer with
+     * the one action that answers it and a dismiss.
+     */
+    id: "session-long-conversation",
+    title: "Session - long conversation, suggest a new chat",
+    description:
+      "The conversation fills 72% of the model's context. A hint above the composer says that early "
+      + "instructions (like the reply language) are followed less reliably now, and offers a new chat "
+      + "in the same folder.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const events = roundsTranscriptSample();
+      events.push({ kind: "usage_update", data: { used: 720_000, size: 1_000_000 } });
+      const sessionId = seedActiveTranscript(store, "session-claude", events);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
@@ -11600,6 +11642,16 @@ export const SCENARIOS: Scenario[] = [
       + "generation and a screenshot block - as a strip in the per-turn summary.",
     render() {
       return chatImagesScenario("light");
+    },
+  },
+  {
+    id: "chat-image-row",
+    title: "Chat image row",
+    description:
+      "Consecutive images in one answer (#1381): three screenshots an agent showed one after another, "
+      + "laid side by side in one row that wraps, sharing one lightbox the arrow keys walk.",
+    render() {
+      return chatImageRowScenario();
     },
   },
   {
@@ -13843,6 +13895,85 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * **#1373, as the owner settled it**: an aggregating proxy (the reporter's cliproxyapi) serves
+     * GPT, Gemini, DeepSeek and Kimi to Claude, and translates them, so every one is listed — the
+     * cross-vendor rows badged — with Hide on each endpoint row and one already hidden, waiting in
+     * the Hidden list with its Restore.
+     */
+    id: "machine-settings-providers-models-proxy",
+    title: "Machine Settings — a proxy's cross-vendor models, badged, with one hidden",
+    description:
+      "Every id the endpoint serves is listed for Claude, own vendor's first. Another vendor's id wears "
+      + "a badge; Hide takes one out of this machine's Claude menus on this device, and Restore brings it back.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      store.getState().setHiddenModels("machine-studio", "claude", ["kimi-k3"]);
+      const cli = (id: string, label: string) =>
+        ({ vendor: "claude" as const, id, label, source: "vendor" as const, origin: "cli" as const });
+      const endpoint = (id: string) =>
+        ({ vendor: "claude" as const, id, label: id, source: "vendor" as const, origin: "endpoint" as const });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE,
+            models: [
+              cli("default", "Default"),
+              cli("sonnet", "Sonnet"),
+              endpoint("claude-fable-5-1"),
+              endpoint("claude-opus-5-5"),
+              endpoint("gpt-5.6-sol"),
+              endpoint("gemini-3-pro"),
+              endpoint("deepseek-v3.2"),
+              endpoint("kimi-k3"),
+            ],
+            harvest: [{ vendor: "claude" as const, outcome: "ok" as const, detail: "6 from http://10.0.0.5:18789/v1/models (4 not named as claude models, listed after those that are), plus the local CLI's own list" }],
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioProviderModels heading="The ids Studio Workstation can start Claude with." />,
+      );
+    },
+  },
+  {
+    /**
+     * **The composer's menu on that proxy** (#1373): Claude's own models first, then a section per
+     * other vendor, then the ids nothing names — and the one hidden on this machine left out.
+     */
+    id: "session-model-picker-proxy",
+    title: "Session - a proxy's models, in a section per vendor",
+    description:
+      "An aggregating proxy that translates can run every vendor's model for Claude, so all are offered: "
+      + "Claude's first, then OpenAI, Gemini and the unrecognised under their own headings. A model "
+      + "hidden on the machine's Models list is not offered.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      const endpoint = (id: string) =>
+        ({ vendor: "claude" as const, id, label: id, source: "vendor" as const, origin: "endpoint" as const });
+      store.getState().setMachineModels("machine-studio", [
+        ...MACHINE_MODELS_HARVESTED,
+        endpoint("claude-opus-5-5"),
+        endpoint("gpt-5.6-sol"),
+        endpoint("gemini-3-pro"),
+        endpoint("deepseek-v3.2"),
+        endpoint("kimi-k3"),
+      ]);
+      store.getState().setHiddenModels("machine-studio", "claude", ["kimi-k3"]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "claude-sonnet-4" }),
+        { active: true },
+      );
+      return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
+    },
+  },
+  {
     id: "machine-settings-providers-codex-file",
     title: "Machine Settings — Codex's two files",
     description:
@@ -14867,6 +14998,16 @@ export const SCENARIOS: Scenario[] = [
     description: "Settings modal open on Appearance (theme, mode, fonts, export).",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="appearance" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-appearance-reply-language",
+    title: "Settings - Appearance, agent reply language pinned",
+    description: "Appearance with the agent reply language set to Simplified Chinese (#1383): restated with every message, in Claude and Codex chats alike.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      store.getState().setReplyLanguage("zh-CN");
       return renderComponent(store, controller, <SettingsModal open initialSection="appearance" onClose={() => {}} />);
     },
   },
@@ -18613,6 +18754,38 @@ export const SCENARIOS: Scenario[] = [
         daemonState: "running",
         capabilities: ["claude", "codex"],
         providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+        projects: 2,
+      });
+    },
+  },
+  {
+    id: "local-home-environment-check",
+    title: "Local Home - the environment check finds problems",
+    description:
+      "#1380, with the reporter's own machine: Claude launches through npm's claude.cmd shim and its "
+      + "test turn fails against an ANTHROPIC_BASE_URL nothing answers on; Codex's config.toml does not "
+      + "parse. Errors first, each with one fix that routes or re-tests; an uninstalled Gemini is not mentioned.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      const claude = scenarioProvider("claude", true) as MachineProvider & Record<string, unknown>;
+      const codex = scenarioProvider("codex", true) as MachineProvider & Record<string, unknown>;
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        unavailable: [{ vendor: "gemini", reason: "gemini was not found on PATH" }],
+        providers: [
+          {
+            ...claude,
+            executable: { path: "C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd", version: "2.1.296", state: "ok", method: "auto", configVersion: "scenario" },
+            settingsFile: { paths: ["C:\\Users\\dev\\.claude\\settings.json"], baseUrl: "http://127.0.0.1:8080", hasToken: true },
+            probe: { state: "fail", route: "settings-file", checkedAt: "2026-10-21T09:00:00Z", error: "API Error: Connection error. (connect ECONNREFUSED 127.0.0.1:8080)" },
+          } as MachineProvider,
+          {
+            ...codex,
+            executable: { path: "C:\\Program Files\\Codex\\codex.exe", version: "0.162.1", state: "ok", method: "auto", configVersion: "scenario" },
+            reference: { path: "C:\\Users\\dev\\.codex\\config.toml", entries: [], detail: "this file is not valid TOML" },
+          } as MachineProvider,
+        ],
         projects: 2,
       });
     },

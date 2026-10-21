@@ -46,6 +46,7 @@ fn plugin_input(text: &str, plugin_id: &str, name: Option<&str>) -> ClientComman
             name: name.map(str::to_string),
         }),
         effort: None,
+        reply_language: None,
     })
 }
 
@@ -71,6 +72,7 @@ fn human_input(text: &str) -> ClientCommand {
         queue_when_busy: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 
@@ -564,6 +566,7 @@ async fn a_held_mention_turn_keeps_its_attribution() {
                 queue_when_busy: false,
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             }),
             &quiet_ctx("c-1", Some(("u-1", "Ann"))),
         )

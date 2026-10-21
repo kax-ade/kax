@@ -86,6 +86,9 @@ pub struct HistoryService {
     /// The git reader behind `vcs.summary` / `vcs.diff` / `vcs.remote`. Held rather than built per
     /// call so a test can drive it with a scripted runner; see [`crate::git_view`].
     git: GitView,
+    /// The reader behind `vcs.status`, set late by the composition root once the project manager and
+    /// the plugin host exist. Unset answers "unavailable", never a guess. See [`crate::vcs_status`].
+    vcs_status: std::sync::OnceLock<Arc<crate::vcs_status::VcsStatusReader>>,
 }
 
 struct RoundIndexCache {
@@ -129,7 +132,43 @@ impl HistoryService {
             locate,
             manager,
             task_output_root,
+            vcs_status: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Install the `vcs.status` reader. A second call is ignored: there is one per daemon.
+    pub fn set_vcs_status(&self, reader: Arc<crate::vcs_status::VcsStatusReader>) {
+        let _ = self.vcs_status.set(reader);
+    }
+
+    /// `vcs.status` for a caller already allowed to ask about this root.
+    pub async fn vcs_status(
+        &self,
+        request: &cadre_protocol::generated::VcsStatusRequest,
+    ) -> cadre_protocol::generated::VcsStatusResult {
+        match self.vcs_status.get() {
+            Some(reader) => reader.status(request).await,
+            None => crate::vcs_status::VcsStatusReader::refusal(
+                request,
+                "This machine cannot read VCS status.",
+            ),
+        }
+    }
+
+    /// `root` canonicalized, when a relay principal may ask `vcs.status` about it: inside a
+    /// registered project or worktree, or a live session's folder. See [`crate::vcs_status`].
+    #[must_use]
+    pub fn vcs_status_contained(&self, root: &str) -> Option<String> {
+        let reader = self.vcs_status.get()?;
+        let sessions: Vec<String> = self
+            .manager
+            .list_session_summaries()
+            .into_iter()
+            .map(|session| session.cwd)
+            .collect();
+        reader
+            .contained(root, &sessions)
+            .map(|path| path.to_string_lossy().into_owned())
     }
 
     /// [`Self::with_task_output_root`], with the git reader supplied.
@@ -153,6 +192,7 @@ impl HistoryService {
             locate,
             manager,
             task_output_root,
+            vcs_status: std::sync::OnceLock::new(),
         })
     }
 
@@ -789,6 +829,31 @@ impl ForwarderHost for RelayHistoryHost {
                 }
                 let result = self.history.vcs_remote(cmd).await;
                 caller.reply(DaemonEvent::VcsRemoteResult(result));
+                return;
+            }
+            // `vcs.status` (owner, 2026-10-21): any machine role, and for **every** relay caller --
+            // the owner on another device too, as `fs` contains it -- only a root inside a project,
+            // a worktree or a live session's folder, checked and then read canonically.
+            if let Some(request) = crate::vcs_status::command(&command) {
+                let reply = if (self.role_for)(caller).is_none() {
+                    crate::vcs_status::VcsStatusReader::refusal(
+                        request,
+                        "You have no access to this machine.",
+                    )
+                } else if let Some(root) = self.history.vcs_status_contained(&request.root) {
+                    let mut contained = request.clone();
+                    contained.root = root;
+                    let mut result = self.history.vcs_status(&contained).await;
+                    // Answered under the root the caller named, so it can match the reply.
+                    result.root.clone_from(&request.root);
+                    result
+                } else {
+                    crate::vcs_status::VcsStatusReader::refusal(
+                        request,
+                        "Only a project, a worktree or a chat's folder on this machine can be asked about.",
+                    )
+                };
+                caller.reply(DaemonEvent::VcsStatusResult(reply));
                 return;
             }
             // `session.taskOutput` rides the same decorator: same transcript, same gate.

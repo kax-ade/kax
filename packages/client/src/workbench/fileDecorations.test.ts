@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import type { FileStatusEntry, ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import { buildThemeColors } from "./theme.js";
 import {
   decorationFor,
   fileDecorationFor,
@@ -170,8 +171,26 @@ describe("how a status is drawn", () => {
     expect(decorationFor("clean")).toBeUndefined();
     // `gitDecoration.*` is contributed by VS Code's git extension, which does not exist here: an id
     // from it resolves to no CSS variable at all and the badge would be uncoloured.
-    for (const status of ["modified", "added", "untracked", "deleted", "renamed", "conflicted"] as const) {
+    for (const status of ["modified", "added", "untracked", "deleted", "renamed", "conflicted", "ignored"] as const) {
       expect(decorationFor(status)!.color.startsWith("gitDecoration.")).toBe(false);
+    }
+    expect(decorationFor("ignored")).toEqual({ letter: "I", color: "descriptionForeground", tooltip: "Ignored" });
+  });
+
+  /**
+   * The badge is the theme's own ok / warn / error, not VS Code's stock palette (owner,
+   * 2026-10-21): every colour id a badge uses is one CADRE's theme maps to one of its tokens.
+   */
+  it("paints every badge in a colour CADRE's theme maps", () => {
+    const tokens: Record<string, string> = {
+      "--color-warn": "#aa7700", "--destructive": "#bb2222", "--color-ok": "#118844", "--muted-foreground": "#777777",
+    };
+    const colors = buildThemeColors((token) => tokens[token] ?? "#000000");
+    expect(colors["list.warningForeground"]).toBe("#aa7700");
+    expect(colors["list.errorForeground"]).toBe("#bb2222");
+    expect(colors["charts.green"]).toBe("#118844");
+    for (const status of ["modified", "added", "untracked", "deleted", "renamed", "conflicted", "ignored"] as const) {
+      expect(colors[decorationFor(status)!.color]).toBeDefined();
     }
   });
 });

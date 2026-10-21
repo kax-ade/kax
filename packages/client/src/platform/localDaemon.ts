@@ -36,6 +36,11 @@ export interface DaemonStatus {
   url: string;
   canStart?: boolean;
   /**
+   * On a `stopped` status: the last daemon here left its lock behind, so it died rather than being
+   * stopped (#1368). The app restarts an engine only on this. Absent from an older CLI.
+   */
+  uncleanExit?: boolean;
+  /**
    * False for a daemon this app session did not start — notably one a contributor launched with
    * `cadre up`. The UI must not offer Stop for those; it shows where to stop it instead.
    */

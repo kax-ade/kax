@@ -296,6 +296,11 @@ export const spawn = {
      * lands.
      */
     keyRefused: "{{machine}} has not released a key to you, so nothing sent to it arrives. Ask its owner to give you access.",
+    /**
+     * The `reason` half for `unknown session <id>` (#1371): the daemon no longer has this
+     * conversation at all, so sending again cannot help. Says what will.
+     */
+    unknownSession: "this conversation has ended and the engine no longer has it, so it cannot continue here. Start a new conversation to carry on.",
     message: "Your message was not sent",
     /** The two question outcomes are separate strings: "answer" and "skip" are different acts. */
     questionAnswer: "Your answer was not sent",

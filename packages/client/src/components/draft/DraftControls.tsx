@@ -14,7 +14,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select.js";
-import { modelOptionFor, shownModelOptions, type ModelOption } from "../useAvailableModels.js";
+import { modelOptionFor, shownModelOptions, withoutHiddenModels, type ModelOption } from "../useAvailableModels.js";
+import { ModelMenuGroups } from "../ModelMenuGroups.js";
 import { type MachineAdvertisement } from "../SpawnModeChoice.js";
 import { vendorSelectable } from "./vendorSelectable.js";
 import type { SpawnPathOption } from "../session-list.js";
@@ -174,9 +175,16 @@ export function DraftControls({
   const endpoint = useEndpointModels(draft.machineId, draft.vendor, !disabled && models.length > 0);
   // The Models list's "Show" filter, honoured here. The chosen model always stays listed.
   const hiddenSources = useSessionState((s) => (draft.vendor === undefined ? undefined : s.hiddenModelSources[draft.vendor]));
+  // And the single models hidden there for this machine (#1373).
+  const hiddenModels = useSessionState((s) => (draft.vendor === undefined ? undefined : s.hiddenModels[draft.machineId]?.[draft.vendor]));
   const menu = useMemo(
-    () => shownModelOptions(models, hiddenSources, selectedModel?.id, endpoint.served, draft.vendor),
-    [models, hiddenSources, selectedModel?.id, endpoint.served, draft.vendor],
+    () => withoutHiddenModels(
+      shownModelOptions(models, hiddenSources, selectedModel?.id, endpoint.served, draft.vendor),
+      hiddenModels,
+      selectedModel?.id,
+      draft.vendor,
+    ),
+    [models, hiddenSources, hiddenModels, selectedModel?.id, endpoint.served, draft.vendor],
   );
   /*
     **The verdicts, and the ask that produces them** (provider-probe spec §6.2).
@@ -405,7 +413,8 @@ export function DraftControls({
             : <span className="truncate">{atLongContext ? t("session.transcript.longContextPill", { model: selectedModel.label }) : selectedModel.label}</span>}
         </SelectTrigger>
         <SelectContent className="min-w-[max(22rem,var(--anchor-width))]">
-          {menu.map((model) => (
+          {/* In a section per vendor when a proxy serves several (#1373). See `ModelMenuGroups`. */}
+          <ModelMenuGroups options={menu} vendor={draft.vendor}>{(model) => (
             <SelectItem
               key={model.id}
               value={model.id}
@@ -466,7 +475,7 @@ export function DraftControls({
             >
               {model.label}
             </SelectItem>
-          ))}
+          )}</ModelMenuGroups>
         </SelectContent>
       </Select>
 

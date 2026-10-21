@@ -46,10 +46,36 @@ pub fn normalize_app_server_notification(method: &str, params: &Value) -> Vec<No
         // "nothing changed" but as "the plan is now these two steps", i.e. as the agent having
         // abandoned everything else. `turn/plan/updated` carries the full list, so nothing is lost.
         "item/plan/delta" => Vec::new(),
+        // How full the context window is (#1383): the client's long-conversation hint reads it.
+        "thread/tokenUsage/updated" => token_usage(params),
         // A method this build has never seen. Dropped rather than surfaced, matching the
         // TypeScript: the app-server stream carries per-token and per-frame chatter that is not
         // conversation, and a status per unknown method would flood a transcript. The transcript
         // mirror is the channel that reports unknowns, because there a dropped record is content.
+        _ => Vec::new(),
+    }
+}
+
+/// `thread/tokenUsage/updated` → a `usage_update` (#1383).
+///
+/// `tokenUsage.last` is the most recent model call, whose `totalTokens` is what is in the context
+/// now; `total` is the thread's cumulative spend, which is not occupancy and would overstate it many
+/// times over. `modelContextWindow` is nullable, and a reading with no window says nothing a reader
+/// can compare, so it yields nothing rather than a `size` of zero.
+fn token_usage(params: &Value) -> Vec<NormalizedEvent> {
+    let usage = params.get("tokenUsage");
+    let used = usage
+        .and_then(|u| u.pointer("/last/totalTokens"))
+        .and_then(Value::as_u64);
+    let size = usage
+        .and_then(|u| u.get("modelContextWindow"))
+        .and_then(Value::as_u64)
+        .filter(|size| *size > 0);
+    match (used, size) {
+        (Some(used), Some(size)) => vec![NormalizedEvent::new(
+            EventKind::UsageUpdate,
+            json!({ "used": used, "size": size }),
+        )],
         _ => Vec::new(),
     }
 }
@@ -527,6 +553,26 @@ fn error_text(params: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn token_usage_reports_the_last_calls_occupancy_against_the_window() {
+        let params = json!({ "threadId": "t", "turnId": "u", "tokenUsage": {
+            "last": { "totalTokens": 41000, "inputTokens": 40000, "cachedInputTokens": 0,
+                      "outputTokens": 1000, "reasoningOutputTokens": 0 },
+            "total": { "totalTokens": 900000, "inputTokens": 1, "cachedInputTokens": 0,
+                       "outputTokens": 1, "reasoningOutputTokens": 0 },
+            "modelContextWindow": 272000 } });
+        let events = normalize_app_server_notification("thread/tokenUsage/updated", &params);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::UsageUpdate);
+        assert_eq!(events[0].data, json!({ "used": 41000, "size": 272000 }));
+
+        let mut no_window = params.clone();
+        no_window["tokenUsage"]["modelContextWindow"] = Value::Null;
+        assert!(
+            normalize_app_server_notification("thread/tokenUsage/updated", &no_window).is_empty()
+        );
+    }
+
     use super::*;
 
     #[test]

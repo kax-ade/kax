@@ -840,3 +840,28 @@ describe("the Subagents section's three states", () => {
   });
 
 });
+
+describe("the header toggle while history is being read", () => {
+  const state = { mode: "narrow" as const, open: false, setOpen: () => {}, takeFocusRequest: () => false };
+  function Toggle({ reading }: { reading?: boolean }) {
+    return (
+      <SummaryPopoverRoot state={state}>
+        <SummaryToggle state={state} controls="card" {...(reading === undefined ? {} : { reading })} />
+      </SummaryPopoverRoot>
+    );
+  }
+
+  it("marks the toggle and says so in its name while reading", () => {
+    render(<Toggle reading />);
+    expect(screen.getByTestId("summary-toggle-reading")).toBeTruthy();
+    expect(toggle().hasAttribute("data-reading")).toBe(true);
+    expect(toggle().getAttribute("aria-label")).toMatch(/reading history/);
+  });
+
+  it("draws no mark once the reading is done", () => {
+    render(<Toggle />);
+    expect(screen.queryByTestId("summary-toggle-reading")).toBeNull();
+    expect(toggle().hasAttribute("data-reading")).toBe(false);
+    expect(toggle().getAttribute("aria-label")).not.toMatch(/reading history/);
+  });
+});

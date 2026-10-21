@@ -123,6 +123,35 @@ A relay is either the official one or one somebody hosts themselves
 workspaces and the org model, and `cadre-relay` for machine and session registration, presence,
 and forwarding encrypted frames.
 
+### The environment check
+
+This machine's page (the home page CADRE opens on) runs an **environment check** every time it
+opens, so a setup problem shows up before a chat fails on it. It lists what it found, problems
+first, each with the engine's or the agent's own words beneath it and at most one button. An agent
+you simply have not installed is not reported while another one is installed.
+
+| What it finds | The button |
+|---|---|
+| No usable Node.js, or a Node.js path you chose that no longer runs | **Open Node.js settings** |
+| A Claude/Codex/Gemini path you chose (or a `CADRE_*_PATH` variable) that points at nothing, or a program that will not run | **Open Agents settings** |
+| An agent that starts through npm's `.cmd` shim rather than a native executable (Windows) | **Open Agents settings** |
+| A program whose name and `--version` do not look like the agent | **Open Agents settings** |
+| An agent's own settings file (`~/.claude.json`, `~/.codex/config.toml`) that does not parse | **Open Agents settings** |
+| An installed agent whose sign-in CADRE cannot see (a note: an API key in your shell, or Codex on its default provider, is invisible to it) | **Copy** its sign-in command |
+| A test message that failed, naming the endpoint when it came from a settings file (for example an `ANTHROPIC_BASE_URL` nothing answers on) | **Test again** |
+| No agent installed at all | **Install instructions** for Claude Code and Codex |
+| An agent older than the version CADRE was tested with | **Open Agents settings** (a note, not a problem) |
+
+**Check again** reads the machine again. **Test again** sends that agent one real test message —
+the same test as the Agents settings page, which costs a small turn and records its verdict in
+CADRE's own state folder. Neither installs, removes or edits any software or configuration of
+yours: fixing a problem is always done on the settings page the button opens, or in a terminal.
+While the engine is still running an agent's `--version` the page says it is checking, and reads
+again until it knows.
+
+It does not yet look inside Codex's model catalogue, MCP server definitions, other configuration
+keys, or proxy variables in the environment; those problems still surface when a chat fails.
+
 ### Appearance
 
 **Alaya Lab** is the default for new settings; existing saved theme and font choices are retained.
@@ -192,6 +221,17 @@ active Node.js version is below the machine's minimum.
 
 In a narrow settings pane, choose a section from the menu at the top. Wider panes show the
 navigation rail.
+
+### File status from version control
+
+An open file's tab carries a letter for its version-control state: **M** modified (yellow), **A**
+added and **R** renamed (green), **D** deleted and **!** conflicted (red), **U** untracked (grey).
+An ignored file's tab carries no letter: a checkout can ignore thousands of files, so the badges
+leave them out. The colours are the theme's own. The state comes from the plugin for the
+checkout's version control: **Git** for a git checkout, **Perforce** for a Perforce workspace —
+Perforce counts files opened in any changelist, files changed on disk without `p4 edit`, and files
+waiting on a resolve. With the plugin turned off, a git checkout falls back to CADRE's built-in git
+reader, and a Perforce workspace shows no file status.
 
 ### Letting the agent use your plugins
 
@@ -280,12 +320,14 @@ Open **Machine settings > Agents**, choose Claude or Codex, and press **Update C
 changes, a window shows the command CADRE will run (`claude update` or `codex update`, using the
 executable the page shows) and lists every Claude or Codex process running on the machine, one per
 line: its version, the folder it is working in, and its process ID. That includes
-ones CADRE did not start, such as a session in a terminal or an editor. Press **Close and update**
-to go ahead, or **Cancel** to leave everything running.
+ones CADRE did not start, such as a session in a terminal or an editor. The window also names each
+CADRE chat the update will stop. Press **Close and update** to go ahead, or **Cancel** to leave
+everything running.
 
 CADRE then stops its own chats with that agent, closes every listed process and runs the update.
-The window stays open and shows the update command's output as it runs, then what was closed. Unsaved work in those sessions is lost; each chat can be resumed
-afterwards. Only the machine's owner can update its agents; for a remote machine, use its
+The window stays open and shows the update command's output as it runs, then what was closed. Unsaved work in those sessions is lost, and a reply that was in progress is cancelled. Each
+chat stays in the list: send your next message in it and CADRE resumes the same conversation on the
+new version. Only the machine's owner can update its agents; for a remote machine, use its
 **Machine settings > Agents**. Gemini has no update command, so its button opens the install page.
 
 ### Restarting Codex's app-server daemon
@@ -391,10 +433,13 @@ panel as a diff, one file after another. Click a file in the card to open the di
 The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
 its project. Each path is shown from the top of its own checkout. When all of a turn's files are in
 another worktree, the card names that worktree once, e.g. "in feat-sidebar". When a turn edited more
-than one checkout, the files are grouped under each checkout's name. Files outside the workspace —
-a config in your home folder, a scratch script — sit under a folded **N files outside the
-workspace** row, and files in the system's temp folder are marked **temp** there. The Review still
-shows every file. The
+than one checkout, the files are grouped under each checkout's name. Each file name is coloured by
+what that turn did to it: green when it created the file, yellow when it edited or renamed it, red
+when it deleted it. Files outside the workspace — a config in your home folder, a scratch script —
+and files the checkout's version control ignores (build output, a `.gitignore`d log) sit under a
+folded **N other files** row, marked **temp** or **ignored** where that applies. A file is not
+folded just because its name starts with a dot: `.github/` is real work. The Review still shows
+every file. The
 menu at the top of the Review tab switches to an earlier turn, or to every change the session has
 made. An edit in the chat shows the same thing for one change: open its line to see the change as a
 small diff, or use the panel button on the line to open just that change in the Review tab. The
@@ -421,8 +466,10 @@ its subagents.
 Images are drawn in the chat itself: a picture you attach, an image the agent puts in its answer,
 and the images a turn produced (a file it wrote, an image it generated, a screenshot a tool
 returned). The images a turn produced are also collected as thumbnails at the end of that turn.
-Click an image to see it larger over the app. Use the arrow keys to move between the turn's
-images, and Esc or a click outside to close. The panel button on an image, or in the larger view,
+When an answer shows several images one after another, with only blank lines or line breaks
+between them, they sit side by side and wrap onto the next line when the chat is too narrow. A video
+among them keeps its own player. Click an image to see it larger over the app. Use the arrow keys to move
+between the images in that row (or the turn's thumbnails), and Esc or a click outside to close. The panel button on an image, or in the larger view,
 opens it in a tab in the right panel instead.
 
 An image stored on the machine is read from that machine with your own access. If your role on a
@@ -646,6 +693,14 @@ Background commands, the files and images the agent wrote, and the MCP servers i
 Click a subagent, a command or a file to open it in the right-hand panel; click a server to open
 the MCP servers panel.
 
+**The goals come from the whole chat, not just what is on screen.** When you open a chat, CADRE
+reads its older history in the background, so a plan the agent set long before the last few hundred
+lines still shows up without you scrolling to the top. While that reading runs, the card's toggle in
+the chat header carries a small pulsing dot, and the **Core** section says *"Reading this session's
+history for its plan…"* in place of its goals. A very long chat is read only up to a memory budget
+(see [known limitations](./known-limitations.md#plugins)); its Core section then says an older plan
+may exist rather than that there is none.
+
 **The card is there from the first message.** Goals, Subagents and Outputs are always present, with
 a quiet line each - "No plan yet", "No subagents", "No files written yet" - in a chat where nothing
 has happened yet, so the card is in the same place at every point in the conversation. Background
@@ -687,13 +742,18 @@ On a machine's **Models** list, an endpoint listing that model does not add a se
 is tagged **CLI**, **Upstream** (your endpoint) or **User**, and the **Show** filter hides a model
 only when none of its sources is shown.
 
-A proxy that serves many vendors' models lists only the ones each agent can run: Claude shows the
-ids naming Claude (`claude-…`, `sonnet`, `opus`, `haiku`) and Codex the ones naming OpenAI
-(`gpt-…`, `o3`, `codex-…`). When an endpoint names none of an agent's models, as an alias-only
-gateway or a third party's Claude-compatible endpoint does, that agent keeps its other ids and
-drops only the ones naming the other agent, and an endpoint whose ids all name other agents keeps
-them all. CADRE tells them apart by the id alone, so if it hides
-a model you can use, add the id yourself on the machine's **Models** list.
+A proxy that serves many vendors' models, such as one that routes Claude, GPT, Gemini and DeepSeek
+on one endpoint, lists all of them for every agent, because a proxy that translates between vendors
+can run any of them. The menu puts each agent's own models first, then other vendors' models under
+headings such as **OpenAI models** and **Gemini models**, then **Other models** for ids CADRE does not
+recognise. On the machine's **Models** list, a row naming another vendor's model carries a badge
+such as **OpenAI** or **Other**. CADRE reads the vendor from the id alone (`claude-…`, `sonnet`,
+`opus` and `haiku` are Claude; `gpt-…`, `o3` and `codex-…` are OpenAI; `gemini-…` is Gemini).
+
+To stop offering a model your endpoint lists, press **Hide** on its row in the machine's **Models**
+list. That hides it from that agent's menus for that machine, on this computer only. It stays
+hidden when you refresh the list, and the **Hidden** list under the models has a **Restore** button
+for each one. A model a chat is already using stays in that chat's menu.
 
 There is no separate 1M-context switch. When the CLI offers a 1M version of a model, such as
 **Sonnet (1M context)**, it is a row of its own in the menu.
@@ -712,6 +772,24 @@ level, which the menu names.
 
 The level you pick in a chat also becomes what that provider's next new chat starts at. CADRE
 remembers it on this computer.
+
+### Reply language and long conversations
+
+**Settings > Appearance > Agent reply language** pins the language agents answer in. It is
+**Not set** out of the box; choose a language, or **Same as the app** to follow CADRE's own
+language. Once set, every message you send carries a one-line reminder of it, in Claude and Codex
+chats alike, so a long conversation does not drift into another language part-way through — a
+rule given once at the start, even in a project's `CLAUDE.md`, can stop being followed in a very
+long chat. The reminder is not shown in your message bubble, and the setting is yours: in a shared
+chat each person's messages carry their own choice. A project that wants one language for everyone
+can still say so in its `CLAUDE.md` or `AGENTS.md`.
+
+When a conversation fills more than 60% of the model's context window, a note above the message
+box says so and offers **New chat**, which opens a new chat in the same folder on the same machine.
+**Dismiss** hides it until the conversation grows by another tenth of the window. Claude and Codex
+chats that CADRE runs report how full their context is after each turn; a chat that has not
+finished a turn since CADRE started it, and a read-only mirror of a session started elsewhere,
+show no note.
 
 ### Archiving a session
 
@@ -1144,6 +1222,7 @@ cannot exclude, is DESIGN.md §10.
 | --- | --- |
 | See which path your connection takes | The transport chip beside the daemon address: **Direct** (the local engine), **P2P** (a WebRTC channel is open) or **Relay** (the relay is forwarding) |
 | Restart the engine | **Settings → This machine → Daemon → Restart engine**. The app tells you how many sessions that will stop. |
+| Recover an engine that is not responding | The sidebar notice **The engine on this machine is not responding → Restart engine**, or `cadre daemon restart`. Both end the hung process and start a new one. |
 | Check the version | **Settings → About**, or `cadre --version` on the CLI |
 
 ## 9. When something goes wrong

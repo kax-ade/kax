@@ -35,6 +35,7 @@ fn input(session_id: &str, text: &str) -> ClientCommand {
         queue_when_busy: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 
@@ -189,6 +190,255 @@ async fn stopping_confirmed_sessions_leaves_a_later_one_running() {
         !confirmed.contains(&left[0]),
         "the later chat is the one still running"
     );
+}
+
+/// **#1371.** A chat a CLI update ended is still a conversation: it stays on the roster, reads
+/// `dead`, and the next message resumes it at the same id under the new build.
+///
+/// The update used to retire each confirmed chat outright, which dropped its summary. The pane the
+/// reader still had open then answered every message with `unknown session <id>`, forever.
+#[tokio::test]
+async fn a_chat_a_cli_update_ended_resumes_on_the_next_message() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let confirmed = h.manager.executing_for(Vendor::Claude);
+    assert_eq!(confirmed, vec!["s-1".to_string()]);
+
+    let stopped = h.manager.stop_sessions(Vendor::Claude, &confirmed).await;
+    h.settle().await;
+    assert_eq!(stopped, 1);
+    assert!(
+        h.manager.executing_for(Vendor::Claude).is_empty(),
+        "the update still ends the agent"
+    );
+    assert_eq!(
+        h.manager.list_sessions(),
+        vec!["s-1".to_string()],
+        "the conversation is still on the roster"
+    );
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Dead);
+
+    let out = Sink::new();
+    h.manager
+        .handle(
+            input("s-1", "carry on"),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+
+    assert!(
+        !h.out.error_text().contains("unknown session")
+            && !out.error_text().contains("unknown session"),
+        "the daemon forgot the conversation: {} {}",
+        h.out.error_text(),
+        out.error_text()
+    );
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Alive);
+    assert_eq!(
+        h.adapter.starts().len(),
+        2,
+        "the conversation was started again"
+    );
+    let resumed = h.adapter.starts().pop().unwrap();
+    assert_eq!(
+        resumed.args.get("resume").and_then(|v| v.as_str()),
+        Some("s-1"),
+        "resumed, not started fresh: {:?}",
+        resumed.args
+    );
+    assert_eq!(
+        h.adapter.last_session().unwrap().sent(),
+        vec!["carry on".to_string()]
+    );
+    assert_eq!(
+        h.manager.list_sessions(),
+        vec!["s-1".to_string()],
+        "one entry, not a fork"
+    );
+}
+
+/// **#1371 review.** While the CLI is being replaced, a message into a chat the update ended is
+/// refused by name rather than resuming the old binary mid-update; once the update is over, the
+/// same message resumes it.
+#[tokio::test]
+async fn a_chat_is_not_resumed_while_its_cli_is_being_updated() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let confirmed = h.manager.executing_for(Vendor::Claude);
+    h.manager.begin_vendor_update(Vendor::Claude);
+    h.manager.stop_sessions(Vendor::Claude, &confirmed).await;
+    h.settle().await;
+
+    let out = Sink::new();
+    h.manager
+        .handle(
+            input("s-1", "too soon"),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(
+        h.adapter.starts().len(),
+        1,
+        "nothing was started mid-update"
+    );
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Dead);
+    assert!(
+        out.error_text()
+            .contains("is being updated on this machine"),
+        "the refusal says why: {}",
+        out.error_text()
+    );
+
+    h.manager.end_vendor_update(Vendor::Claude);
+    h.manager
+        .handle(
+            input("s-1", "now"),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Alive);
+    assert_eq!(
+        h.adapter.last_session().unwrap().sent(),
+        vec!["now".to_string()]
+    );
+}
+
+/// **#1371 review, second route.** A switch to the terminal on a chat the update ended is a rebind,
+/// and for a conversation CADRE started it reaches a relaunch without passing through `awaken`. It
+/// is refused mid-update too.
+#[tokio::test]
+async fn a_chat_is_not_rebound_while_its_cli_is_being_updated() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let confirmed = h.manager.executing_for(Vendor::Claude);
+    h.manager.begin_vendor_update(Vendor::Claude);
+    h.manager.stop_sessions(Vendor::Claude, &confirmed).await;
+    h.settle().await;
+
+    let out = Sink::new();
+    h.manager
+        .handle(
+            ClientCommand::SessionRebind(cadre_protocol::generated::SessionRebind {
+                r#type: cadre_protocol::generated::SessionRebind::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                to: cadre_protocol::generated::RebindTarget {
+                    mode: Some(SessionMode::Pty),
+                    permission_mode: None,
+                    vendor: None,
+                    model: None,
+                    endpoint: None,
+                    mcp_servers: None,
+                    cols: None,
+                    rows: None,
+                    restart: None,
+                },
+                accept_tier: cadre_protocol::generated::RebindTier::T1,
+                interrupt: false,
+            }),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(
+        h.adapter.starts().len(),
+        1,
+        "nothing was started mid-update"
+    );
+    assert!(
+        out.error_text()
+            .contains("is being updated on this machine"),
+        "the refusal says why: {}",
+        out.error_text()
+    );
+    h.manager.end_vendor_update(Vendor::Claude);
+}
+
+/// The Codex half of #1371, which is the vendor the report came from. A Codex rollout is named
+/// after a thread id the agent reports only once it is running, so resuming on CADRE's session id
+/// would resume nothing: the ended chat has to keep the thread id it learned and resume on that.
+#[tokio::test]
+async fn a_codex_chat_a_cli_update_ended_resumes_its_own_thread() {
+    let codex = FakeAdapter::new(FakeAdapterOptions {
+        id: "codex-app-server".into(),
+        vendor: Some(Vendor::Codex),
+        keep_open: true,
+        vendor_session_id: Some("t-native".into()),
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = cadre_daemon::AdapterRegistry::new();
+    registry.register(Arc::clone(&codex) as Arc<_>);
+    let mut deps = cadre_daemon::Deps::new(Arc::new(registry));
+    deps.new_id = cadre_daemon::testing::seq_ids(&["s-codex"]);
+    let manager = cadre_daemon::SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+    let mut spawn = spawn_command();
+    if let ClientCommand::SessionSpawn(cmd) = &mut spawn {
+        cmd.vendor = Vendor::Codex;
+        cmd.args.adapter_id = None;
+    }
+    manager
+        .handle(spawn, &ctx("c-1", Some(("u-1", "Alice")), &out))
+        .await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    let confirmed = manager.executing_for(Vendor::Codex);
+    assert_eq!(
+        confirmed,
+        vec!["s-codex".to_string()],
+        "{}",
+        out.error_text()
+    );
+
+    assert_eq!(manager.stop_sessions(Vendor::Codex, &confirmed).await, 1);
+    assert_eq!(manager.state_of("s-codex"), SessionState::Dead);
+
+    manager
+        .handle(
+            input("s-codex", "carry on"),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !out.error_text().contains("unknown session"),
+        "the daemon forgot the conversation: {}",
+        out.error_text()
+    );
+    assert_eq!(
+        manager.state_of("s-codex"),
+        SessionState::Alive,
+        "{}",
+        out.error_text()
+    );
+    let resumed = codex.starts().pop().unwrap();
+    assert_eq!(
+        resumed.args.get("resumeThreadId").and_then(|v| v.as_str()),
+        Some("t-native"),
+        "resumed on the thread, not started fresh: {:?}",
+        resumed.args
+    );
+    assert_eq!(
+        codex.last_session().unwrap().sent(),
+        vec!["carry on".to_string()]
+    );
+    manager.stop_all().await;
 }
 
 #[tokio::test]
