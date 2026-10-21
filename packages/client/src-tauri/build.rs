@@ -135,12 +135,16 @@ fn check_external_bin() {
     }
 }
 
-/// The Claude host's resource directory, `claude-host/`, is declared only when a build opted in
-/// (`CADRE_BUNDLE_CLAUDE_HOST=1`, which makes `scripts/tauri.mjs` add it to the overlay). When it
-/// is declared, a release build must find a non-empty `claude-host/host.mjs` or fail: an empty
-/// directory — which the debug branch of [`prepare_dev_resource_dirs`] creates — would install an
-/// app that has no Claude host in it while the build said it shipped one. A build
-/// that did not opt in declares nothing and is not checked.
+/// The Claude host's resource directory, `claude-host/`, is declared by `tauri.conf.json`: every
+/// installer ships the host, with the owner's approval (#1366). Only a local build that opts out
+/// (`CADRE_BUNDLE_CLAUDE_HOST=0`) removes the declaration, through `scripts/tauri.mjs`'s overlay.
+///
+/// When it is declared, a release build must find a non-empty `claude-host/host.mjs` or fail. This
+/// is the guard #1366 asked for: 0.2.20 to 0.2.22 installed apps whose daemon disabled Claude for
+/// want of this file, and nothing in the build said so. An empty directory — which the debug branch
+/// of [`prepare_dev_resource_dirs`] creates — would let the same thing through again. A debug build
+/// is not checked, because a dev app hands the daemon no host path and the daemon finds the
+/// checkout's own `packages/claude-host/src/host.mjs` instead.
 fn check_claude_host() {
     let dev = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
     let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") else {
@@ -150,9 +154,27 @@ fn check_claude_host() {
     let Some(config) = read_config(manifest_dir) else {
         return;
     };
+    println!("cargo:rerun-if-env-changed=CADRE_UPDATE_FEED_URL");
     let declared = config["bundle"]["resources"]
         .as_object()
-        .is_some_and(|resources| resources.contains_key("claude-host/"));
+        .is_some_and(|resources| {
+            resources
+                .get("claude-host/")
+                .and_then(|target| target.as_str())
+                == Some("claude-host/")
+        });
+    // An **official** build — the release workflow sets the update feed, and no local build does —
+    // must ship the host whatever the overlay says. `scripts/tauri.mjs` refuses the env opt-out on
+    // such a build, but a `--config` file nulling the entry would remove the declaration without
+    // passing through it, and this check would then return early and let #1366 through again.
+    // Raised by an independent review.
+    let official = std::env::var("CADRE_UPDATE_FEED_URL").is_ok_and(|url| !url.is_empty());
+    assert!(
+        dev || !official || declared,
+        "this is an official build (CADRE_UPDATE_FEED_URL is set) but its effective config does not \
+         map `claude-host/` to `claude-host/` in `bundle.resources`, so the installer would ship no \
+         Claude host and the daemon would disable Claude (#1366). Remove whatever overlay drops it.",
+    );
     if !declared {
         return;
     }
@@ -162,16 +184,14 @@ fn check_claude_host() {
     assert!(
         dev || usable,
         "`claude-host/` is declared as a resource but `claude-host/host.mjs` is missing or empty, \
-         so this installer would ship no Claude host. Run \
-         `CADRE_BUNDLE_CLAUDE_HOST=1 pnpm --filter @cadre/client build:sidecar` first (`tauri build` \
-         does it through `beforeBuildCommand` when the variable is set).",
+         so this installer would ship no Claude host and the daemon would disable Claude (#1366). \
+         Run `pnpm --filter @cadre/client build:sidecar` first (`tauri build` does it through \
+         `beforeBuildCommand`). A local build can opt out with `CADRE_BUNDLE_CLAUDE_HOST=0 pnpm \
+         --filter @cadre/client tauri build`, which drops the declaration.",
     );
-    if !usable {
-        println!(
-            "cargo:warning=`claude-host/host.mjs` is missing or empty, so this build bundles no \
-             Claude host. Run `CADRE_BUNDLE_CLAUDE_HOST=1 pnpm --filter @cadre/client build:sidecar`."
-        );
-    }
+    // No warning for a debug build: a dev app never reads the bundled host (it hands the daemon no
+    // path, and the daemon finds the checkout's own `packages/claude-host/src/host.mjs`), so a
+    // warning on every `cargo test` would be noise about a file nothing there uses.
 }
 
 fn main() {

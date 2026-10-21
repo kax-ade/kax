@@ -88,6 +88,13 @@ show an update-required message before creating a fork.
 
 **Claude Code and Codex** are the supported agents in this alpha.
 
+**Claude needs the Claude host that ships with the app.** Installers 0.2.20 to 0.2.22 were built
+without it (#1366), so on those versions Claude is unavailable and only Codex can start a chat.
+Reinstall from a later installer. When the engine cannot use a vendor, the new-chat provider menu
+lists it as **unavailable**, with the engine's reason and fix, and the vendor's page under
+**Settings → This machine → Agents** says the same at the top; neither hides it. The reason is not
+carried over a relay, so for another machine the menu says only that it cannot run the vendor.
+
 **Gemini is experimental.** It appears in the provider list, marked **Experimental**, but:
 
 - the setup tutorial never reports it as signed in, because CADRE reads none of Gemini's own

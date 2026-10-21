@@ -176,7 +176,7 @@ function render() {
     "vendored package shows up here as a diff.",
     "",
     "**Scope.** One entry per vendored tarball a plugin depends on, third-party source kept in",
-    "`plugins/`, `packages/assistant-ui-base/` and the REUI desktop components, and every Rust crate admitted under a non-permissive licence (the last section).",
+    "`plugins/`, `packages/assistant-ui-base/` and the REUI desktop components, the Claude Agent SDK the Claude host inlines, and every Rust crate admitted under a non-permissive licence (the last section).",
     "Transitive npm dependencies are **not enumerated here, but some of them do ship**: a",
     "plugin whose `Ships` line names `plugin-bundles/` is installed with its whole production",
     "dependency tree into that directory, native per-platform binaries included, and that tree is",
@@ -208,7 +208,44 @@ function render() {
     "",
     ...inTree.flatMap(({ path, text }) => [`### \`${path}\``, "", "```", text.trim(), "```", ""]),
   ].join("\n");
-  return header + entries.map((e) => describe(e.tarball, e.id)).join("\n") + "\n" + inTreeText + "\n" + rustExceptionSection();
+  return header + entries.map((e) => describe(e.tarball, e.id)).join("\n") + "\n" + inTreeText + "\n"
+    + claudeHostSection() + "\n" + rustExceptionSection();
+}
+
+/**
+ * The Claude Agent SDK, which `packages/client/scripts/bundle-claude-host.mjs` inlines into
+ * `claude-host/host.mjs`, a `bundle.resources` entry of every installer since the owner approved
+ * shipping it (#1366). The version is the exact pin in `packages/claude-host/package.json` (a range
+ * there would make this file depend on what was installed), and the licence text is the SDK's own
+ * `LICENSE.md` as `pnpm install --frozen-lockfile` placed it, which the lockfile pins.
+ */
+function claudeHostSection() {
+  const sdk = "@anthropic-ai/claude-agent-sdk";
+  const host = JSON.parse(readFileSync("packages/claude-host/package.json", "utf8"));
+  const version = host.dependencies?.[sdk];
+  if (!/^\d+\.\d+\.\d+$/.test(version ?? "")) {
+    throw new Error(`packages/claude-host/package.json must pin ${sdk} to an exact version, not ${JSON.stringify(version)}`);
+  }
+  const dir = join("packages", "claude-host", "node_modules", ...sdk.split("/"));
+  const installed = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
+  if (installed !== version) {
+    throw new Error(`${dir} is ${installed}, but packages/claude-host pins ${version}. Run \`pnpm install --frozen-lockfile\`.`);
+  }
+  const shipped = RESOURCES.includes("claude-host/");
+  return [
+    "## The Claude Agent SDK",
+    "",
+    `- **Package**: \`${sdk}\` ${version}`,
+    `- **Ships**: ${shipped
+      ? "inlined by esbuild into `claude-host/host.mjs`, a `bundle.resources` entry of the desktop installer"
+      : "not in the installer (`claude-host/` is not a `bundle.resources` entry)"}`,
+    "- **Declared licence**: its own `LICENSE.md`, reproduced below",
+    "",
+    "```",
+    lf(readFileSync(join(dir, "LICENSE.md"), "utf8")).trim(),
+    "```",
+    "",
+  ].join("\n");
 }
 
 /** The two Cargo workspaces, and what ships from each. */

@@ -41,6 +41,7 @@ export const spawn = {
     providerPlaceholder: "供应商",
     vendorTesting: "测试中…",
     vendorUnusable: "在这台机器上不可用",
+    vendorUnavailable: "{{vendor}} 不可用",
     configureProviders: "配置供应商…",
     modelAria: "模型",
     modelPlaceholder: "模型",

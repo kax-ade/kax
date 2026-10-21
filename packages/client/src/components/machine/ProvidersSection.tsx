@@ -469,6 +469,13 @@ export function ProvidersSection({
   const writable = useMachineWritable(machineId);
   const online = useSessionState((s) => s.machines.get(machineId)?.online);
   /**
+   * The daemon's own refusal of this vendor, when it made one (`daemon.info`'s `unavailable`; a
+   * relay row does not carry it, and then this is `undefined` and nothing is drawn). The entry is
+   * the store's own object, so the selector is reference-stable without a shallow compare.
+   */
+  const unavailable = useSessionState((s) =>
+    s.machines.get(machineId)?.unavailable?.find((entry) => entry.vendor === vendor));
+  /**
    * Offline only when the roster **says** offline. A machine the roster does not name at all is not
    * evidence of anything, so `undefined` is read as "ask and find out" -- the read has its own
    * timeout, which is a far better answer than a refusal based on a row that may not have arrived.
@@ -939,6 +946,23 @@ export function ProvidersSection({
             sentence beside it reads as a bug rather than as a permission. */}
         <MachineAccessNotice machineId={machineId} />
       </div>
+
+      {/*
+        **The machine refused this vendor, said at the top of its own page** (#1366). The rest of
+        the page can look healthy while the vendor is refused: an installer that shipped without the
+        Claude host still finds the `claude` CLI, its sign-in and its models, so every section below
+        read fine and nothing said why the new-chat picker would not offer Claude. The sentence is
+        the daemon's, and it names the fix.
+      */}
+      {unavailable !== undefined ? (
+        <div role="alert" aria-label={t("machine.providers.unavailableAria", { vendor: VENDOR_LABELS[vendor] })}
+          className="flex flex-col gap-1 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs">
+          <p className="font-medium text-warn">
+            {t("machine.providers.unavailableTitle", { vendor: VENDOR_LABELS[vendor], machine: machineName })}
+          </p>
+          <p className="text-foreground">{unavailable.reason}</p>
+        </div>
+      ) : null}
 
       {snapshot === undefined ? (
         loaded.error === undefined ? (

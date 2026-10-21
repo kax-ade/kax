@@ -30,6 +30,7 @@
     "externalBin": ["binaries/cadre"],
     "resources": {
       "plugin-bundles/": "plugin-bundles/",
+      "claude-host/": "claude-host/",
       "../../../THIRD_PARTY_NOTICES": "THIRD_PARTY_NOTICES"
     },
     "macOS": {

@@ -23,6 +23,9 @@
  *    `cli`.)
  * 3. **The daemon's own `logFile` exists.** A daemon that cannot write its log is one that will
  *    fail later, in a user's hands, in a way nobody can diagnose.
+ * 4. **The daemon did not disable Claude for a missing host** (#1366). The installer must carry
+ *    `claude-host/host.mjs`; without it the daemon advertises Claude as unavailable, naming the
+ *    script, and this is the check that catches a published release that lost it.
  *
  * # What it deliberately does not check
  *
@@ -136,7 +139,9 @@ const configDir = join(tmpdir(), `cadre-smoke-${process.pid}`);
 rmSync(configDir, { recursive: true, force: true });
 
 const app = spawn(appPath, [], {
-  env: { ...process.env, CADRE_CONFIG_DIR: configDir },
+  // `CADRE_CLAUDE_HOST` is dropped: a runner that had one would let the daemon find a host this
+  // installer did not ship, and the #1366 check below would pass for the wrong reason.
+  env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "CADRE_CLAUDE_HOST")), CADRE_CONFIG_DIR: configDir },
   stdio: ["ignore", "pipe", "pipe"],
   detached: process.platform !== "win32",
 });
@@ -251,6 +256,28 @@ if (!info.cadreVersion) await fail("daemon.info carried no cadreVersion");
 if (!info.pid || !alive(info.pid)) await fail(`daemon.info named pid ${info.pid}, which is not running`);
 if (!info.logFile || !existsSync(info.logFile)) {
   await fail(`the daemon's logFile (${info.logFile}) does not exist - it cannot be logging`);
+}
+
+// The Claude host ships in every installer (#1366). A hosted runner has no `claude` CLI, so this
+// cannot ask for `claude` in `capabilities`; what it can ask is that the daemon did not refuse
+// Claude for want of the host, which is the refusal 0.2.20 to 0.2.22 shipped with.
+const hostMissing = (info.unavailable ?? []).find(
+  (entry) => entry.vendor === "claude" && /Claude host script was not found/.test(entry.reason ?? ""),
+);
+if (hostMissing) {
+  await fail(`this build shipped without the Claude host, so the daemon disabled Claude: ${hostMissing.reason}`);
+}
+// And the file itself, where the resource layout is known: beside the executable on Windows, in
+// `Contents/Resources` on macOS. The daemon's reason alone can be masked by another refusal (a
+// provider turned off answers first), so the file is the direct evidence. Linux runs an extracted
+// AppImage whose layout this script does not assume; the daemon check above covers it.
+const hostCandidates = process.platform === "win32"
+  ? [join(appPath, "..", "claude-host", "host.mjs")]
+  : process.platform === "darwin"
+    ? [join(appPath, "..", "..", "Resources", "claude-host", "host.mjs")]
+    : [];
+if (hostCandidates.length > 0 && !hostCandidates.some((path) => existsSync(path) && statSync(path).size > 0)) {
+  await fail(`the installer shipped no Claude host (#1366); looked at ${hostCandidates.join(", ")}`);
 }
 
 console.log(
