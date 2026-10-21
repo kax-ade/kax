@@ -77,8 +77,8 @@ use serde_json::Value;
 use crate::error::{Result, VcsError};
 use crate::path::normalize;
 use crate::provider::{
-    CreateWorktreeParams, DetectResult, DiscardVerdict, MergeParams, MergeResult,
-    ProviderWorktree, RemoveWorktreeParams, VcsProvider,
+    CreateWorktreeParams, DetectResult, DiscardVerdict, MergeParams, MergeResult, ProviderWorktree,
+    RemoveWorktreeParams, VcsProvider,
 };
 use crate::run::{GitRunner, RealGitRunner, RunResult};
 
@@ -478,7 +478,11 @@ impl VcsProvider for GitProvider {
                 // The first few paths, so "1 uncommitted change: plugins" says where to look — a
                 // dirty submodule surfaces here first, as its own path in the superproject.
                 let named: Vec<&str> = entries.iter().take(3).map(|e| e.path.as_str()).collect();
-                let more = if entries.len() > named.len() { ", …" } else { "" };
+                let more = if entries.len() > named.len() {
+                    ", …"
+                } else {
+                    ""
+                };
                 return Ok(DiscardVerdict::Keep(format!(
                     "{label} has {} uncommitted change{}: {}{more}",
                     entries.len(),
