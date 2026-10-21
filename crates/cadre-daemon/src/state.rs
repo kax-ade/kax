@@ -2245,12 +2245,26 @@ impl State {
     /// send. Several events map onto one `send` here, which is new — every other producer is one to
     /// one — so the field is read as "what the model received *for this message*", which is the
     /// only reading under which each event stays a true statement about its own author.
-    pub fn emit_queued(&mut self, session_id: &str, queued: &[QueuedMessage]) -> String {
+    ///
+    /// `reminder` is a reply-language suffix (`reply_language::suffix`) to end the turn with, when
+    /// this batch *is* the whole turn: it is appended to the last message, which declares it in its
+    /// own `fullText`/`injected`, and to the returned text.
+    pub fn emit_queued(
+        &mut self,
+        session_id: &str,
+        queued: &[QueuedMessage],
+        reminder: Option<&str>,
+    ) -> String {
         if queued.is_empty() {
             return String::new();
         }
-        let (composed, joined) = crate::queue::compose(queued);
-        for (message, part) in queued.iter().zip(&composed) {
+        let (mut composed, mut joined) = crate::queue::compose(queued);
+        if let (Some(reminder), Some(last)) = (reminder, composed.last_mut()) {
+            last.sent.push_str(reminder);
+            joined.push_str(reminder);
+        }
+        let last = composed.len() - 1;
+        for (index, (message, part)) in queued.iter().zip(&composed).enumerate() {
             // **The attribution survives the queue**, which is the ordinary path for a plugin's
             // send: the GUI always asks the daemon to queue, so a message into a busy session waits
             // here before it is logged. Dropping it would attribute the turn to the person whose
@@ -2265,11 +2279,25 @@ impl State {
                 message.plugin_origin.as_ref(),
             );
             if let Some(chars) = part.injected_chars() {
+                let reminded = index == last && reminder.is_some();
+                let reminder_chars = reminder
+                    .filter(|_| reminded)
+                    .map_or(0, |reminder| reminder.chars().count());
+                let mut spans = Vec::new();
+                if chars > reminder_chars {
+                    spans.push(json!({
+                        "kind": InjectedSpanKind::QueuedAttribution.as_str(),
+                        "chars": chars - reminder_chars,
+                    }));
+                }
+                if reminder_chars > 0 {
+                    spans.push(json!({
+                        "kind": InjectedSpanKind::ReplyLanguage.as_str(),
+                        "chars": reminder_chars,
+                    }));
+                }
                 data["fullText"] = json!(part.sent);
-                data["injected"] = json!([{
-                    "kind": InjectedSpanKind::QueuedAttribution.as_str(),
-                    "chars": chars,
-                }]);
+                data["injected"] = Value::Array(spans);
             }
             self.emit_session_event(session_id, EventKind::UserMessage, data);
         }

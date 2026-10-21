@@ -17,6 +17,13 @@
  *   a bare verb phrase cannot be translated on its own.
  */
 export const session = {
+  /** #1383: suggested once the conversation fills much of the model's context window. */
+  longConversation: {
+    title: "This conversation is using {{percent}}% of the model's context",
+    body: "Instructions from early on, such as which language to reply in, are followed less reliably in a long conversation. Starting a new chat keeps answers focused.",
+    newChat: "New chat",
+    dismiss: "Dismiss",
+  },
   providerFork: {
     title: "Switch provider",
     warning: "Switching to {{vendor}} will fork this chat. The new session will be created when you send your first message.",

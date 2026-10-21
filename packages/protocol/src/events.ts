@@ -619,6 +619,12 @@ export const InjectedSpanKind = openEnum([
    * then that.
    */
   "branch_context",
+  /**
+   * The reply-language reminder CADRE appends to a turn when the sender pinned a reply language
+   * (#1383, `SessionInput.replyLanguage`). The fourth member CADRE produces: `text` is what the
+   * person typed, `fullText` is that followed by a `<reply-language>` line.
+   */
+  "reply_language",
 ]);
 export type InjectedSpanKind = z.infer<typeof InjectedSpanKind>;
 
