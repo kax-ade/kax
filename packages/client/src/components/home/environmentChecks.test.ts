@@ -210,3 +210,23 @@ describe("environment checks", () => {
     expect(isBatchShim(undefined)).toBe(false);
   });
 });
+
+describe("idle worktrees (#1385)", () => {
+  it("is silent with none or before the worktrees are known", () => {
+    expect(ids(healthy())).not.toContain("idle-worktrees");
+    expect(ids(healthy({ idleWorktrees: { count: 0 } }))).not.toContain("idle-worktrees");
+  });
+
+  it("reports the count and, when known, the size, as information that routes to the cleanup", () => {
+    const [finding] = runEnvironmentChecks(healthy({ idleWorktrees: { count: 6, size: "5.1 GB" } }));
+    expect(finding).toMatchObject({
+      id: "idle-worktrees",
+      severity: "info",
+      message: "idleWorktreesSized",
+      params: { count: "6", size: "5.1 GB" },
+      fix: { kind: "reviewIdleWorktrees" },
+    });
+    expect(hasProblems([finding!])).toBe(false);
+    expect(runEnvironmentChecks(healthy({ idleWorktrees: { count: 2 } }))[0]?.message).toBe("idleWorktrees");
+  });
+});

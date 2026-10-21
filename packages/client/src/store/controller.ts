@@ -725,7 +725,8 @@ export interface Controller {
   removeDaemonProject(projectId: string): Promise<void>;
   reconnectProject(projectId: string): void;
   listProjects(): void;
-  listWorktrees(projectId: string): void;
+  /** List a project's worktrees. `sizes` also measures each idle one (#1385) — a walk of its tree. */
+  listWorktrees(projectId: string, opts?: { sizes?: boolean }): void;
   /**
    * Cut a linked worktree, and answer with it — or **reject with the daemon's own sentence**.
    *
@@ -740,7 +741,7 @@ export interface Controller {
    * uncommitted changes, which are then gone. Rejects with the daemon's reason — a live session in
    * it, or a dirty checkout without `force`.
    */
-  removeWorktree(worktreeId: string, deleteRef?: boolean, force?: boolean): Promise<WorktreeInfo>;
+  removeWorktree(worktreeId: string, deleteRef?: boolean, force?: boolean, opts?: { onlyIfIdle?: boolean }): Promise<WorktreeInfo>;
   mergeWorktree(worktreeId: string, into?: string): void;
   openReview(worktreeId: string): void;
   browseRoots(machineId: string, opts?: { signal?: AbortSignal }): Promise<{ home: string; roots: { name: string; path: string }[]; separator: string; scoped?: boolean }>;
@@ -6404,8 +6405,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     listProjects() {
       engine.send({ type: "project.list" });
     },
-    listWorktrees(projectId) {
-      engine.send({ type: "worktree.list", projectId });
+    listWorktrees(projectId, opts) {
+      engine.send({ type: "worktree.list", projectId, ...(opts?.sizes === true ? { sizes: true } : {}) });
     },
     createWorktree(projectId, ref, base) {
       return new Promise((resolve, reject) => {
@@ -6427,7 +6428,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }
       });
     },
-    removeWorktree(worktreeId, deleteRef, force) {
+    removeWorktree(worktreeId, deleteRef, force, opts) {
       return new Promise((resolve, reject) => {
         const requestId = nextRequestId();
         const timer = setTimeout(() => {
@@ -6441,6 +6442,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           requestId,
           ...(deleteRef === undefined ? {} : { deleteRef }),
           ...(force === undefined ? {} : { force }),
+          // The cleanup's removal (#1385): the daemon re-judges idleness now and refuses otherwise.
+          ...(opts?.onlyIfIdle === true ? { onlyIfIdle: true } : {}),
         })) {
           pendingWorktree.delete(requestId);
           clearTimeout(timer);
