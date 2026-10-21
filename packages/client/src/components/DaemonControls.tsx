@@ -21,6 +21,7 @@ import { useLocalDaemonControls } from "../daemon/context.js";
 import { t, useT } from "../i18n/index.js";
 import {
   canOfferStart,
+  canOfferRestart,
   canOfferStop,
   daemonOriginNote,
   engineBuildSkew,
@@ -157,7 +158,7 @@ export function DaemonActions({ onOpenSettings }: { onOpenSettings?: () => void 
           make followed by a start. It used to need a version skew as well, which made the button
           reachable only from a mismatched daemon - skew is *one* reason to restart, not the only
           one (a wedged daemon, a changed setting), so the ordinary case had no control at all. */}
-      {canOfferStop(status) ? <RestartButton daemon={daemon} /> : null}
+      {canOfferRestart(status) ? <RestartButton daemon={daemon} /> : null}
       {failure?.kind === "port-in-use" && onOpenSettings !== undefined ? (
         <Button type="button" variant="outline" aria-label={tr("connection.daemonControls.changePortAria")} onClick={onOpenSettings}>
           {tr("connection.daemonControls.changePort")}

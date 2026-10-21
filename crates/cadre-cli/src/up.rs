@@ -175,9 +175,41 @@ pub async fn run_up(args: &UpArgs) -> u8 {
             .expect("log sink")
             .write(level, "cadred", &line.message);
     }
+    // The daemon before this one, if it ended without a word of its own (#1369): a hard kill or a
+    // native crash cannot write here, so this is the first and only line that records it.
+    if let Some(line) = handle.predecessor_log() {
+        sink.lock()
+            .expect("log sink")
+            .write(LogLevel::Warn, "cadred", &line);
+    }
     // This start succeeded, so an earlier failure's report must not be left for the next reader.
     crate::error_file::clear_daemon_error_file(&state_dir);
     println!("cadre daemon listening on {}", info.url);
+
+    // A wedged runtime cannot log that it is wedged; a thread outside it can (#1368, #1370).
+    let watch_sink = Arc::clone(&sink);
+    let _stall_watch = crate::stall_watch::spawn(
+        tokio::runtime::Handle::current(),
+        crate::stall_watch::DEFAULT_STALL_THRESHOLD,
+        move |event| {
+            let level = match event {
+                crate::stall_watch::StallEvent::Stalled(_) => LogLevel::Error,
+                crate::stall_watch::StallEvent::Recovered(_) => LogLevel::Warn,
+            };
+            watch_sink
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .write(level, "cadred", &event.log_line());
+        },
+    )
+    .map_err(|err| {
+        sink.lock().expect("log sink").write(
+            LogLevel::Warn,
+            "cadred",
+            &format!("the stall watch could not start: {err}"),
+        );
+    })
+    .ok();
 
     // Either a signal (§7.5) or a client's `daemon.shutdown`; both run the real shutdown path.
     // `Ok(())`, not `_`: `ctrl_c()` resolves `Err` when the handler cannot be *installed*, and a
@@ -185,8 +217,8 @@ pub async fn run_up(args: &UpArgs) -> u8 {
     // that starts, prints its URL and vanishes, reporting success.
     let reason = tokio::select! {
         () = handle.shutdown_requested() => "daemon.shutdown",
-        Ok(()) = tokio::signal::ctrl_c() => "signal",
-        () = terminating() => "signal",
+        Ok(()) = tokio::signal::ctrl_c() => "signal: ctrl-c",
+        reason = terminating() => reason,
     };
     sink.lock().expect("log sink").write(
         LogLevel::Info,
@@ -194,6 +226,13 @@ pub async fn run_up(args: &UpArgs) -> u8 {
         &format!("shutting down ({reason})"),
     );
     handle.stop().await;
+    // The bookend (#1369). Without it a log that ends at "shutting down" cannot tell a clean exit
+    // from a shutdown that hung and was then killed.
+    sink.lock().expect("log sink").write(
+        LogLevel::Info,
+        "cadred",
+        &format!("stopped ({reason}), exiting with code {EXIT_OK}"),
+    );
     EXIT_OK
 }
 
@@ -205,11 +244,13 @@ pub async fn run_up(args: &UpArgs) -> u8 {
 /// removes. `SIGHUP` matters for the same reason it is in that list — a closing terminal sends it,
 /// and a foreground daemon is exactly the thing running in one.
 ///
-/// Windows has no counterpart and needs none: `shutdown.ts` records that Node "synthesises
-/// SIGINT/SIGBREAK for console events and never delivers SIGTERM", so `ctrl_c` above is the whole
-/// surface there. This future is therefore never-ready on Windows rather than absent, so the
-/// `select!` arm stays in one place for both platforms.
-async fn terminating() {
+/// Windows has no SIGTERM: `shutdown.ts` records that Node "synthesises SIGINT/SIGBREAK for console
+/// events and never delivers SIGTERM". It does have console events beyond Ctrl-C, and before
+/// #1369 none of them was handled: a `cadre up` whose console window was closed, or that was
+/// running at logoff or shutdown, was terminated by the OS without a line in `daemon.log`. They are listened for now and named in the
+/// log. A daemon the app or `cadre daemon start` launched is detached and has no console, so these
+/// never reach it; the next daemon's start records that case instead (`lock::Predecessor`).
+async fn terminating() -> &'static str {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
@@ -222,11 +263,26 @@ async fn terminating() {
             return std::future::pending().await;
         };
         tokio::select! {
-            _ = term.recv() => {},
-            _ = hup.recv() => {},
+            _ = term.recv() => "signal: SIGTERM",
+            _ = hup.recv() => "signal: SIGHUP",
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
+        let (Ok(mut brk), Ok(mut close), Ok(mut logoff), Ok(mut shutdown)) =
+            (ctrl_break(), ctrl_close(), ctrl_logoff(), ctrl_shutdown())
+        else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = brk.recv() => "signal: ctrl-break",
+            _ = close.recv() => "signal: console closed",
+            _ = logoff.recv() => "signal: user logoff",
+            _ = shutdown.recv() => "signal: system shutdown",
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     std::future::pending().await
 }
 
