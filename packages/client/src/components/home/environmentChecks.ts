@@ -52,7 +52,9 @@ export type CheckFix =
   /** Open the vendor's own install instructions in the browser. */
   | { kind: "openInstall"; vendor: Vendor; url: string }
   /** Copy the vendor's own sign-in command, to run in a terminal. */
-  | { kind: "copyCommand"; vendor: Vendor; command: string };
+  | { kind: "copyCommand"; vendor: Vendor; command: string }
+  /** Open the idle-worktree cleanup (#1385). It lists and confirms; nothing is removed from here. */
+  | { kind: "reviewIdleWorktrees" };
 
 /**
  * The finding's sentence, as a key under `workspace.home.checks.*` and its parameters. A key rather
@@ -73,7 +75,9 @@ export type FindingMessage =
   | "settingsUnreadable"
   | "probeFailed"
   | "probeFailedAt"
-  | "cliOutdated";
+  | "cliOutdated"
+  | "idleWorktrees"
+  | "idleWorktreesSized";
 
 export interface EnvironmentFinding {
   /** Stable across runs, so a list can be keyed and a test can name one: `<check>:<subject>`. */
@@ -105,6 +109,8 @@ export interface EnvironmentCheckInput {
   nodeError?: string;
   /** Why the providers read failed, when it did. */
   providersError?: string;
+  /** This machine's idle worktrees (#1385): how many, and their size when every one was measured. */
+  idleWorktrees?: { count: number; size?: string };
 }
 
 export interface EnvironmentCheck {
@@ -375,6 +381,23 @@ const cliVersionCheck: EnvironmentCheck = {
   },
 };
 
+/** **Idle worktrees** (#1385): disk a cleanup can give back. Information, with a route to the cleanup. */
+const idleWorktreesCheck: EnvironmentCheck = {
+  id: "idle-worktrees",
+  run({ idleWorktrees }) {
+    if (idleWorktrees === undefined || idleWorktrees.count === 0) return [];
+    const count = String(idleWorktrees.count);
+    const params: Record<string, string> = idleWorktrees.size === undefined ? { count } : { count, size: idleWorktrees.size };
+    return [{
+      id: "idle-worktrees",
+      severity: "info",
+      message: idleWorktrees.size === undefined ? "idleWorktrees" : "idleWorktreesSized",
+      params,
+      fix: { kind: "reviewIdleWorktrees" },
+    }];
+  },
+};
+
 /**
  * The checks Home runs, in the order their findings are listed within one severity. **Append a
  * check here** to extend the environment check; see the header.
@@ -386,6 +409,7 @@ export const ENVIRONMENT_CHECKS: readonly EnvironmentCheck[] = [
   credentialCheck,
   probeCheck,
   cliVersionCheck,
+  idleWorktreesCheck,
 ];
 
 const RANK: Record<CheckSeverity, number> = { error: 0, warning: 1, info: 2 };

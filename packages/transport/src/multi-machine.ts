@@ -404,6 +404,8 @@ export class MultiMachineTransport implements SessionTransport {
       case "fs.mkdir":
       case "fs.delete":
       case "fs.rename":
+      // Hands a file to the machine's own desktop; the daemon refuses it unless the caller is local.
+      case "fs.openNative":
       // The one `session.*` command addressed by machine rather than by session, and it has to be
       // named here for exactly that reason: the `default:` arm below routes on `command.sessionId`,
       // which a search does not carry. Falling through to it looked up `sessionMachine.get(
@@ -412,6 +414,8 @@ export class MultiMachineTransport implements SessionTransport {
       // type as well as from the value. `sessionIds` is a filter applied *inside* one machine's
       // history, never the address of the request; the daemon answers for its own transcripts only.
       case "session.search":
+      // A root's VCS file status (owner, 2026-10-21) names a folder on one machine, like `fs.*`.
+      case "vcs.status":
         return route(this.clients.get(command.machineId), command);
       // A plugin call names its machine inside `context` -- the session it is *for* lives there,
       // and the daemon that answers is that machine's, which resolves the caller's role and runs

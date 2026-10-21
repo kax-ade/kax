@@ -302,6 +302,28 @@ export const project = {
     missingRemoveAria: "remove the worktree record for {{ref}}",
     cannotRemovePrimary: "The main checkout cannot be removed.",
     readOnly: "Only this machine's owner or a collaborator can change its worktrees.",
+    // #1385: idle worktrees, and the cleanup.
+    idleBadge: "idle — can be discarded",
+    idleHint: "Its chats have ended and nothing in it is uncommitted or unpushed, submodules included.",
+    cleanUpCta: "Clean up idle ({{count}})…",
+    idle: {
+      title: "Clean up idle worktrees",
+      lead: "These worktrees have no chat running, nothing uncommitted and no commit that is not also on the main branch or a remote — submodules included. Each one is checked again just before it is removed.",
+      none: "No idle worktrees right now.",
+      measuring: "measuring…",
+      sizeUnknown: "an unknown amount of disk space",
+      selectAria: "remove the worktree {{ref}}",
+      removedAria: "removed",
+      refusedAria: "not removed",
+      deleteRefs: "Also delete their branches",
+      deleteRefsHint: "Safe here: every commit on them is also on the main branch or a remote.",
+      reviewCta: "Remove {{count}}…",
+      reviewCtaSized: "Remove {{count}} ({{size}})…",
+      confirm: "Delete {{count}} worktree folders, freeing {{size}}? A worktree that has changed since it was listed is skipped, not removed.",
+      removeCta: "Delete {{count}}",
+      done: "Removed {{count}}.",
+      close: "Close",
+    },
   },
 
   /**

@@ -104,6 +104,7 @@ function noop(): Controller {
     mergeWorktree: vi.fn(),
     openReview: vi.fn(),
     browseRoots: vi.fn(async () => ({ home: "", roots: [], separator: "/" })),
+    openNative: vi.fn(async () => {}),
     browseDir: vi.fn(async () => ({ machineId: "", path: "", parent: null, entries: [] })),
     makeDir: vi.fn(async () => {}),
     writeFile: vi.fn(async () => {}),
@@ -135,6 +136,7 @@ function noop(): Controller {
     readTaskOutput: vi.fn(async () => ({ text: "", offset: 0, size: 0 })),
     readVcsSummary: vi.fn(async (sessionId: string) => ({ type: "vcs.summary.result" as const, requestId: "r", sessionId, notRepo: true })),
     readVcsDiff: vi.fn(async (sessionId: string, target: string) => ({ type: "vcs.diff.result" as const, requestId: "r", sessionId, target, files: [] })),
+    readVcsStatus: vi.fn(async (_m: string, root: string) => ({ type: "vcs.status.result" as const, requestId: "r", root, kind: "none", available: false, files: [] })),
     readVcsRemote: vi.fn(async (sessionId: string) => ({ type: "vcs.remote.result" as const, requestId: "r", sessionId, unavailable: "gh is not installed" })),
     readSessionHistory: vi.fn(async () => ({ type: "session.history.result" as const, requestId: "r", machineId: "m", sessionId: "s", events: [], hasMore: false })),
     discoverProviderModels: vi.fn(async () => ({

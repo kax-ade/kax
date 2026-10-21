@@ -724,6 +724,23 @@ pub const CONTRACT: &[MethodSpec] = &[
                projection exists to avoid.",
     },
     MethodSpec {
+        method: "thread/tokenUsage/updated",
+        role: Role::ServerNotification,
+        // `Inferred`: read off `codex app-server generate-json-schema` (0.162.1,
+        // `ThreadTokenUsageUpdatedNotification`), not yet captured from this machine's wire.
+        provenance: Provenance::Inferred,
+        claims: &[
+            Claim::reads(At::Params, "tokenUsage.last.totalTokens", Shape::Integer, "normalize.rs::token_usage"),
+            Claim::reads(At::Params, "tokenUsage.modelContextWindow", Shape::Integer, "normalize.rs::token_usage"),
+            Claim::reads(At::Params, "tokenUsage.total.totalTokens", Shape::Integer, "subagents.rs::observe"),
+        ],
+        note: "Context occupancy, as a `usage_update` the client's long-conversation hint reads \
+               (#1383). `last` is the newest model call and therefore what is in context now; \
+               `total` is the thread's cumulative spend, which the subagent roster shows and which \
+               would overstate occupancy many times over. `modelContextWindow` is nullable, and a \
+               reading without it is dropped rather than sent with a size of zero.",
+    },
+    MethodSpec {
         method: "item/plan/delta",
         role: Role::ServerNotification,
         provenance: Provenance::Inferred,

@@ -43,6 +43,9 @@ import {
   type ScopeRoot,
 } from "./pathScope.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { isTauri } from "../../theme/tauriThemes.js";
+import { selectLocalMachineId } from "../../store/context.js";
+import { FileActionsToolbar, hasNativeShell, nativeAvailability, type NativeFileActions } from "./fileActions.js";
 
 /** Everything a link needs that a transcript can answer once. */
 export interface FileLinkHost {
@@ -53,6 +56,11 @@ export interface FileLinkHost {
   /** Injected so a jsdom test needs no workbench - the seam `PreviewEmpty` already uses. */
   open(machineId: string, absolute: string, position?: FilePosition): Promise<void>;
   stat(machineId: string, absolute: string): Promise<boolean | undefined>;
+  /**
+   * Show in folder / open with the default program (#1378). Absent hides both: a browser tab has no
+   * desktop of the machine's to open anything on. See `fileActions.tsx`.
+   */
+  readonly native?: NativeFileActions | undefined;
 }
 
 const FileLinkContext = createContext<FileLinkHost | undefined>(undefined);
@@ -135,6 +143,44 @@ export function FileLinkProvider({
     "",
   );
   const home = useMachineHome(machineId);
+  const controller = useOptionalController();
+  const availability = useOptionalSessionState(
+    (state) =>
+      nativeAvailability({
+        tauri: hasNativeShell(isTauri),
+        activeContextId: state.active.contextId,
+        localMachineId: selectLocalMachineId(state),
+        machineId,
+      }),
+    "hidden",
+  );
+  const t = useT();
+
+  /*
+    The native pair, when the shell can offer it. Through the controller rather than a module
+    import: it owns the daemon client, and a fixture controller without `openNative` simply has no
+    native actions — the same tolerance `useMachineHome` extends to `browseRoots`.
+  */
+  const native = useMemo<NativeFileActions | undefined>(() => {
+    if (availability === "hidden" || machineId === "") return undefined;
+    if (controller === undefined || typeof controller.openNative !== "function") return undefined;
+    const named = machineName === "" ? machineId : machineName;
+    return {
+      unavailable:
+        availability === "available"
+          ? undefined
+          : availability === "relay"
+            ? t("session.transcript.fileActionViaServer")
+            : t("session.transcript.fileActionNotLocal", { machine: named }),
+      reveal: (path) => controller.openNative(machineId, path, { action: "reveal", sessionId }),
+      open: (path, allowExecutable) =>
+        controller.openNative(machineId, path, {
+          action: "open",
+          sessionId,
+          ...(allowExecutable ? { allowExecutable: true } : {}),
+        }),
+    };
+  }, [availability, controller, machineId, machineName, sessionId, t]);
 
   const derived = useMemo<FileLinkHost | undefined>(() => {
     if (machineId === "") return undefined;
@@ -149,8 +195,9 @@ export function FileLinkProvider({
       },
       open: openFilePath_,
       stat: fileExists_,
+      ...(native === undefined ? {} : { native }),
     };
-  }, [machineId, machineName, cwd, pathStyle, rootsKey, home]);
+  }, [machineId, machineName, cwd, pathStyle, rootsKey, home, native]);
 
   return (
     <FileLinkContext.Provider value={host ?? derived}>{children}</FileLinkContext.Provider>
@@ -463,6 +510,13 @@ export function FileLink({
     return seen === undefined ? undefined : { key, path: seen.path };
   });
   const [failure, setFailure] = useState<string | undefined>();
+  /*
+    The toolbar is mounted the first time the link is hovered or focused, and then kept: a
+    transcript names hundreds of paths, and four buttons each that nobody pointed at would be most
+    of its DOM. Kept rather than unmounted on leave, because the "run it?" dialog belongs to the
+    toolbar and must outlive the pointer leaving the words.
+  */
+  const [armed, setArmed] = useState(false);
 
   useEffect(() => {
     if (unverified || host === undefined || key === undefined || candidates.length === 0) return;
@@ -589,7 +643,22 @@ export function FileLink({
     });
   };
 
+  /*
+    **The link and its toolbar share one inline wrapper**, and the toolbar is a sibling of the
+    button, never inside it: a button inside a button is invalid, and a reader's click on "Show in
+    folder" must not also open the editor. It floats above the words (`bottom-full`) and is drawn
+    only while the wrapper is hovered or holds focus, so keyboard users reach it by tabbing on from
+    the link, and a transcript with a hundred paths adds no tab stops until one is focused. The
+    `pb-1` is transparent padding that bridges the gap, so the pointer can travel from the words to
+    the buttons without leaving the hover.
+  */
   return (
+    <span
+      data-cadre-file-link-wrap=""
+      className="group/file relative inline"
+      onPointerEnter={() => setArmed(true)}
+      onFocus={() => setArmed(true)}
+    >
     <button
       type="button"
       data-cadre-file-link={absolute}
@@ -616,6 +685,18 @@ export function FileLink({
         </span>
       ) : null}
     </button>
+      {armed ? (
+        <span className="absolute bottom-full left-0 z-30 hidden pb-1 group-focus-within/file:block group-hover/file:block">
+          <FileActionsToolbar
+            path={absolute}
+            native={host.native}
+            openInCadre={click}
+            onFailure={setFailure}
+            className="flex w-max"
+          />
+        </span>
+      ) : null}
+    </span>
   );
 }
 

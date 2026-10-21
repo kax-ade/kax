@@ -223,6 +223,9 @@ pub struct DaemonHost {
     /// surface is one write. Built by `with_models` when nothing injected one (`with_plugins`), so
     /// a host assembled for a test answers the roster exactly as the daemon's does.
     plugins: Option<Arc<crate::plugins::PluginsShared>>,
+    /// Hands a checked path to the OS for `fs.openNative`. The real one unless a test swapped it,
+    /// so a test proves what would have been opened without opening it.
+    native_launcher: Arc<dyn crate::native_open::Launcher>,
 }
 
 impl std::fmt::Debug for DaemonHost {
@@ -276,7 +279,15 @@ impl DaemonHost {
             provider_probe: None,
             provider_cli: None,
             prompt_enhancer: None,
+            native_launcher: Arc::new(crate::native_open::SystemLauncher),
         }
+    }
+
+    /// Swap what `fs.openNative` hands its checked path to. Tests only, in practice.
+    #[must_use]
+    pub fn with_native_launcher(mut self, launcher: Arc<dyn crate::native_open::Launcher>) -> Self {
+        self.native_launcher = launcher;
+        self
     }
 
     /// Answer `machine.models.read` / `machine.models.write` from this store.
@@ -642,6 +653,7 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
         },
         ClientCommand::WorktreeListCmd(cmd) => ProjectCommand::WorktreeList {
             project_id: cmd.project_id.clone(),
+            sizes: cmd.sizes.unwrap_or(false),
         },
         ClientCommand::WorktreeCreateCmd(cmd) => ProjectCommand::WorktreeCreate {
             project_id: cmd.project_id.clone(),
@@ -657,6 +669,7 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
             delete_ref: cmd.delete_ref.unwrap_or(false),
             // The same rule for the same reason: absent lets git refuse a dirty checkout.
             force: cmd.force.unwrap_or(false),
+            only_if_idle: cmd.only_if_idle.unwrap_or(false),
             request_id: cmd.request_id.clone(),
         },
         ClientCommand::WorktreeMergeCmd(cmd) => ProjectCommand::WorktreeMerge {
@@ -1227,6 +1240,18 @@ impl SessionHost for DaemonHost {
                 });
                 return;
             }
+            // A root's per-file status, from its VCS plugin (owner, 2026-10-21). The local socket
+            // is the owner, who may ask about any root; see `crate::vcs_status` for the relay rule.
+            if let Some(request) = crate::vcs_status::command(&command) {
+                let request = request.clone();
+                let history = Arc::clone(history);
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    let result = history.vcs_status(&request).await;
+                    ctx.reply(&DaemonEvent::VcsStatusResult(result));
+                });
+                return;
+            }
         }
         // `from_client` takes the command by value and **returns it in `Err`** when it is not one of
         // the eight, so asking costs a `match` rather than the clone of a whole `ClientCommand` this
@@ -1291,6 +1316,27 @@ impl SessionHost for DaemonHost {
                 call,
                 &message,
             );
+            return;
+        }
+        // `fs.openNative` (#1378): under the same grants as `fs.*`, and only for a socket **this
+        // transport measured** as local. Spawned like the filesystem branch below, because it
+        // canonicalises and stats before it launches anything. See `crate::native_open`.
+        if let ClientCommand::FsOpenNativeCmd(cmd) = &command {
+            let cmd = cmd.clone();
+            let local = ctx.local();
+            let reply = FsContext::of(ctx);
+            let authorizer = self.fs.as_ref().and_then(|fs| fs.authorizer().cloned());
+            let launcher = Arc::clone(&self.native_launcher);
+            tokio::spawn(async move {
+                crate::native_open::answer(
+                    &cmd,
+                    reply.as_ref(),
+                    local,
+                    authorizer.as_deref(),
+                    launcher.as_ref(),
+                )
+                .await;
+            });
             return;
         }
         let command = if let Some(fs) = &self.fs {
@@ -1672,6 +1718,86 @@ mod tests {
         assert!(!(&without_fs as &dyn SessionHost).handles_binary());
     }
 
+    /// `fs.openNative` is answered by the host, with the **transport's** locality measurement: the
+    /// same project file is launched for a socket measured local and refused for one that was not.
+    #[tokio::test]
+    async fn fs_open_native_is_answered_and_gated_on_the_measured_locality() {
+        #[derive(Default)]
+        struct Recorder(Mutex<Vec<std::path::PathBuf>>);
+        impl crate::native_open::Launcher for Recorder {
+            fn launch(
+                &self,
+                _: crate::native_open::NativeAction,
+                path: &std::path::Path,
+            ) -> Result<(), String> {
+                self.0.lock().unwrap().push(path.to_path_buf());
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().canonicalize().unwrap();
+        std::fs::write(project.join("art.png"), b"x").unwrap();
+        let root = project.to_string_lossy().into_owned();
+        let authorizer = Arc::new(cadre_fs::FsAuthorizer::new(
+            Arc::new(move || {
+                vec![cadre_fs::FsRootGrant::new(
+                    "p1",
+                    cadre_fs::FsRootKind::Project,
+                    root.clone(),
+                )]
+            }),
+            Arc::new(|_: &cadre_fs::FsRequester| Some(cadre_protocol::generated::Role::Owner)),
+        ));
+        let launched = Arc::new(Recorder::default());
+        let host = host_with(Arc::new(Mutex::new(0)))
+            .with_fs(
+                cadre_fs::FsManager::builder()
+                    .authorizer(authorizer)
+                    .build(),
+            )
+            .with_native_launcher(Arc::clone(&launched) as Arc<dyn crate::native_open::Launcher>);
+        let command = || {
+            ClientCommand::FsOpenNativeCmd(cadre_protocol::generated::FsOpenNativeCmd {
+                action: cadre_protocol::generated::FsNativeAction::Reveal,
+                allow_executable: None,
+                machine_id: "m1".into(),
+                path: project.join("art.png").to_string_lossy().into_owned(),
+                request_id: "r1".into(),
+                session_id: None,
+                r#type: cadre_protocol::generated::FsOpenNativeCmd::TYPE.into(),
+            })
+        };
+        for local in [true, false] {
+            let channel = Arc::new(Collector::default());
+            let ctx = Arc::new(ReplyContext::new(
+                format!("c-{local}"),
+                local,
+                Arc::clone(&channel) as Arc<dyn cadre_transport::ReplyChannel>,
+            ));
+            host.handle(command(), &ctx);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while channel.events.lock().unwrap().is_empty() && std::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            let events = channel.events.lock().unwrap();
+            let [DaemonEvent::FsOpenNativeResult(result)] = events.as_slice() else {
+                panic!("expected one fs.openNative.result, got {events:?}");
+            };
+            let denied = result
+                .error_detail
+                .as_ref()
+                .and_then(|e| e.denied.as_ref())
+                .map(ToString::to_string);
+            if local {
+                assert_eq!(denied, None);
+            } else {
+                assert_eq!(denied.as_deref(), Some("not-local"));
+            }
+        }
+        assert_eq!(*launched.0.lock().unwrap(), vec![project.join("art.png")]);
+    }
+
     #[tokio::test]
     async fn daemon_info_is_answered_by_the_composition_root_and_not_forwarded() {
         let host = host_with(Arc::new(Mutex::new(0)));
@@ -2044,6 +2170,7 @@ mod tests {
             worktree_id: "w1".into(),
             delete_ref: None,
             force: None,
+            only_if_idle: None,
             request_id: None,
         });
         assert_eq!(
@@ -2052,6 +2179,42 @@ mod tests {
                 worktree_id: "w1".into(),
                 delete_ref: false,
                 force: false,
+                only_if_idle: false,
+                request_id: None,
+            })
+        );
+    }
+
+    #[test]
+    fn the_cleanup_flags_reach_the_project_command() {
+        // #1385: `sizes` and `onlyIfIdle` are carried, not dropped by the mapping.
+        let list = ClientCommand::WorktreeListCmd(cadre_protocol::generated::WorktreeListCmd {
+            r#type: cadre_protocol::generated::WorktreeListCmd::TYPE.to_string(),
+            project_id: "p1".into(),
+            sizes: Some(true),
+        });
+        assert_eq!(
+            project_command(&list),
+            Some(ProjectCommand::WorktreeList {
+                project_id: "p1".into(),
+                sizes: true,
+            })
+        );
+        let remove = ClientCommand::WorktreeRemoveCmd(WorktreeRemoveCmd {
+            r#type: WorktreeRemoveCmd::TYPE.to_string(),
+            worktree_id: "w1".into(),
+            delete_ref: Some(true),
+            force: None,
+            only_if_idle: Some(true),
+            request_id: None,
+        });
+        assert_eq!(
+            project_command(&remove),
+            Some(ProjectCommand::WorktreeRemove {
+                worktree_id: "w1".into(),
+                delete_ref: true,
+                force: false,
+                only_if_idle: true,
                 request_id: None,
             })
         );

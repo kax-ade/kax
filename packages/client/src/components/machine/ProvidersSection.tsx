@@ -27,6 +27,7 @@ import { useLocalMachineId } from "../../store/localMachine.js";
 import { DEFAULT_MODEL_ID, modelIdentity, modelIdentityOf, splitModifier } from "../modelIdentity.js";
 import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
 import { MODEL_SOURCE_TAGS, type ModelSourceTag } from "../modelSources.js";
+import { modelFamily } from "../modelFamily.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Switch } from "../ui/switch.js";
@@ -240,6 +241,14 @@ export function shownModelId(_vendor: Vendor, row: ModelRow, _endpoint: Endpoint
 }
 
 export { MODEL_SOURCE_TAGS, type ModelSourceTag } from "../modelSources.js";
+
+/** The badge on a row naming another vendor's model (#1373). */
+const FAMILY_BADGE_KEYS: Record<Vendor | "other", MessageKey> = {
+  claude: "machine.providers.models.familyBadgeClaude",
+  codex: "machine.providers.models.familyBadgeCodex",
+  gemini: "machine.providers.models.familyBadgeGemini",
+  other: "machine.providers.models.familyBadgeOther",
+};
 
 /** Each tag's chip text and tooltip. `upstream`'s tooltip names the endpoint, so it is built apart. */
 const TAG_KEYS: Record<ModelSourceTag, { label: MessageKey; title: MessageKey }> = {
@@ -1027,6 +1036,7 @@ export function ProvidersSection({
           />
           <ModelsGroup
             vendor={vendor}
+            machineId={machineId}
             machineName={machineName}
             rows={modelRows(snapshot.models, vendor, snapshot.harvest)}
             /*
@@ -2444,6 +2454,7 @@ function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider:
  */
 function ModelsGroup({
   vendor,
+  machineId,
   machineName,
   rows,
   endpoint,
@@ -2457,6 +2468,8 @@ function ModelsGroup({
   onWrite,
 }: {
   vendor: Vendor;
+  /** Whose menus a Hide applies to. See `HiddenModels`. */
+  machineId: string;
   machineName: string;
   rows: ReturnType<typeof modelRows>;
   /** What the active profile's endpoint listed, or nothing known. See {@link shownModelId}. */
@@ -2497,8 +2510,33 @@ function ModelsGroup({
   const hiddenList = useSessionState((s) => s.hiddenModelSources[vendor]);
   const setHiddenModelSources = useSessionState((s) => s.setHiddenModelSources);
   const hiddenTags: ReadonlySet<ModelSourceTag> = useMemo(() => new Set(hiddenList ?? []), [hiddenList]);
+  /*
+    **Single models hidden from this machine's menus** (#1373), by the key the row is filed under —
+    the same identity the menus compare. A view preference kept on this device, like the chips:
+    not gated on `readOnly`, because it writes nothing to the machine.
+  */
+  const hiddenIds = useSessionState((s) => s.hiddenModels[machineId]?.[vendor]);
+  const setHiddenModels = useSessionState((s) => s.setHiddenModels);
+  const hiddenModelKeys: readonly string[] = hiddenIds ?? [];
   // A row with no tag (an origin this build cannot name) has no chip to hide it by, so it stays.
-  const shown = entries.filter((entry) => entry.tags.length === 0 || entry.tags.some((tag) => !hiddenTags.has(tag)));
+  const shown = entries.filter((entry) =>
+    (entry.tags.length === 0 || entry.tags.some((tag) => !hiddenTags.has(tag)))
+    && !hiddenModelKeys.includes(entry.key));
+  /*
+    Which rows Hide is offered on: a model **only** the endpoint lists. One the CLI also reports
+    is the engine's own, and hiding the row would take the CLI's alias out of the menus with it —
+    the Show chips are for that; an id a person added has Remove instead; and `default` is never
+    hidden, as in the menus.
+  */
+  const hideable = (entry: ModelEntry) =>
+    entry.key !== DEFAULT_MODEL_ID && entry.customIds.length === 0
+    && entry.tags.includes("upstream") && !entry.tags.includes("cli");
+  /** The vendor an endpoint row names when it is not this engine's own. See `modelFamily`. */
+  const crossFamily = (entry: ModelEntry): Vendor | "other" | undefined => {
+    if (entry.key === DEFAULT_MODEL_ID || entry.tags.includes("cli")) return undefined;
+    const family = modelFamily(entry.key);
+    return family === vendor ? undefined : (family ?? "other");
+  };
   const tagTitle = (tag: ModelSourceTag): string => {
     if (tag === "upstream") {
       return endpoint.endpoint === undefined
@@ -2720,6 +2758,19 @@ function ModelsGroup({
                         {t("machine.providers.models.longContextBadge")}
                       </span>
                     ) : null}
+                    {(() => {
+                      // Another vendor's id, served by an aggregating proxy (#1373): said, not hidden.
+                      const family = crossFamily(entry);
+                      return family === undefined ? null : (
+                        <span
+                          data-model-family={family}
+                          title={t("machine.providers.models.familyBadgeTitle", { vendor: label })}
+                          className="rounded-full border border-primary-ink/40 px-1.5 py-px text-primary-ink"
+                        >
+                          {t(FAMILY_BADGE_KEYS[family])}
+                        </span>
+                      );
+                    })()}
                     {entry.tags.map((tag) => (
                       <span
                         key={tag}
@@ -2731,6 +2782,17 @@ function ModelsGroup({
                       </span>
                     ))}
                   </span>
+                  {hideable(entry) ? (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      title={t("machine.providers.models.hideTitle", { vendor: label })}
+                      aria-label={t("machine.providers.models.hideAria", { id: entry.key, vendor: label })}
+                      onClick={() => setHiddenModels(machineId, vendor, [...hiddenModelKeys, entry.key])}
+                    >
+                      {t("machine.providers.models.hide")}
+                    </Button>
+                  ) : null}
                   {entry.customIds.length === 0 ? null : (
                     <Button
                       variant="ghost"
@@ -2751,6 +2813,38 @@ function ModelsGroup({
             </ul>
           )}
         </>
+      )}
+
+      {/*
+        **What was hidden, and the way back** (#1373). Every hidden id is listed, including one the
+        endpoint no longer serves, so nothing a person hid is ever out of reach of Restore.
+      */}
+      {hiddenModelKeys.length === 0 ? null : (
+        <div className="mt-1 flex flex-col gap-1" data-testid={`hidden-models-${vendor}`}>
+          <h5 className={EYEBROW}>{t("machine.providers.models.hiddenHeading", { count: hiddenModelKeys.length })}</h5>
+          <p className="text-xs text-muted-foreground">{t("machine.providers.models.hiddenLead", { vendor: label })}</p>
+          <ul className="flex flex-col gap-1">
+            {hiddenModelKeys.map((key) => {
+              const name = entries.find((entry) => entry.key === key)?.label ?? key;
+              return (
+                <li key={key} className="flex items-center gap-2 rounded-md border border-dashed border-border px-2 py-1 text-muted-foreground">
+                  <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                    <span className="min-w-0 break-all">{name}</span>
+                    {name === key ? null : <span className="break-all font-mono text-xs">{key}</span>}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    aria-label={t("machine.providers.models.restoreAria", { id: key, vendor: label })}
+                    onClick={() => setHiddenModels(machineId, vendor, hiddenModelKeys.filter((other) => other !== key))}
+                  >
+                    {t("machine.providers.models.restore")}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
 
       {/*

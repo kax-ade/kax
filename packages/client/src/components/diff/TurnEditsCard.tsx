@@ -8,6 +8,7 @@ import { Button } from "../ui/button.js";
 import { FOCUS_RING_INSET } from "../ui/focus.js";
 import { splitDisplayPath, type FileDiff, type SessionEdits, type TurnEdits } from "../../diff/fileEdits.js";
 import { scopeTurnFiles, type ScopedFile } from "../../diff/editScope.js";
+import { useIgnoredPaths } from "../../diff/useIgnoredPaths.js";
 import type { Round } from "../transcript/rounds.js";
 import type { TurnSummarySectionProps } from "../transcript/TurnSummary.js";
 import { openReview } from "../openReview.js";
@@ -60,13 +61,18 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
   const session = useOptionalSessionState((s) => s.sessions.get(sessionId), undefined);
   const projects = useOptionalSessionState((s) => s.projects, NO_PROJECTS);
   const worktrees = useOptionalSessionState((s) => s.worktrees, NO_WORKTREES);
-  const scope = useMemo(() => scopeTurnFiles(turn.files, {
+  const context = useMemo(() => ({
     ...(session?.cwd ? { cwd: session.cwd } : {}),
     ...(session?.repoRoot ? { repoRoot: session.repoRoot } : {}),
     ...(session?.projectId ? { projectId: session.projectId } : {}),
     projects: [...projects.values()].filter((project) => project.machineId === session?.machineId),
     worktrees,
-  }), [turn.files, session?.cwd, session?.repoRoot, session?.projectId, session?.machineId, projects, worktrees]);
+  }), [session?.cwd, session?.repoRoot, session?.projectId, session?.machineId, projects, worktrees]);
+  // Which checkouts the turn touched, then which of their files their VCS ignores: those fold into
+  // "Other files" with the ones outside the workspace (owner, 2026-10-21).
+  const touched = useMemo(() => scopeTurnFiles(turn.files, context).checkouts, [turn.files, context]);
+  const isIgnored = useIgnoredPaths(session?.machineId, touched);
+  const scope = useMemo(() => scopeTurnFiles(turn.files, { ...context, isIgnored }), [turn.files, context, isIgnored]);
   /*
     A turn that touched nothing in the workspace is still a turn that edited files - a scratch
     script is all some turns write - so its outside files are the list rather than a folded row
@@ -194,6 +200,7 @@ function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: st
           <span className={CHANGE_COLOR[file.change]} data-turn-edits-change={file.change}>{name}</span>
         </span>
         {entry.temp && <span className="shrink-0 text-muted-foreground" data-turn-edits-temp="">{t("session.review.card.temp")}</span>}
+        {entry.ignored && <span className="shrink-0 text-muted-foreground" data-turn-edits-ignored="">{t("session.review.card.ignored")}</span>}
         {file.change === "added" && <span className="shrink-0 text-ok">{t("session.review.added")}</span>}
         {file.change === "deleted" && <span className="shrink-0 text-destructive">{t("session.review.deleted")}</span>}
         {file.binary ? (

@@ -141,6 +141,7 @@ you simply have not installed is not reported while another one is installed.
 | A test message that failed, naming the endpoint when it came from a settings file (for example an `ANTHROPIC_BASE_URL` nothing answers on) | **Test again** |
 | No agent installed at all | **Install instructions** for Claude Code and Codex |
 | An agent older than the version CADRE was tested with | **Open Agents settings** (a note, not a problem) |
+| Idle worktrees on this machine, with their size once they have been measured (a note) | **Review idle worktrees…**, which opens the [cleanup](#cleaning-up-idle-worktrees) |
 
 **Check again** reads the machine again. **Test again** sends that agent one real test message —
 the same test as the Agents settings page, which costs a small turn and records its verdict in
@@ -221,6 +222,17 @@ active Node.js version is below the machine's minimum.
 
 In a narrow settings pane, choose a section from the menu at the top. Wider panes show the
 navigation rail.
+
+### File status from version control
+
+An open file's tab carries a letter for its version-control state: **M** modified (yellow), **A**
+added and **R** renamed (green), **D** deleted and **!** conflicted (red), **U** untracked (grey).
+An ignored file's tab carries no letter: a checkout can ignore thousands of files, so the badges
+leave them out. The colours are the theme's own. The state comes from the plugin for the
+checkout's version control: **Git** for a git checkout, **Perforce** for a Perforce workspace —
+Perforce counts files opened in any changelist, files changed on disk without `p4 edit`, and files
+waiting on a resolve. With the plugin turned off, a git checkout falls back to CADRE's built-in git
+reader, and a Perforce workspace shows no file status.
 
 ### Letting the agent use your plugins
 
@@ -444,10 +456,13 @@ panel as a diff, one file after another. Click a file in the card to open the di
 The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
 its project. Each path is shown from the top of its own checkout. When all of a turn's files are in
 another worktree, the card names that worktree once, e.g. "in feat-sidebar". When a turn edited more
-than one checkout, the files are grouped under each checkout's name. Files outside the workspace —
-a config in your home folder, a scratch script — sit under a folded **N files outside the
-workspace** row, and files in the system's temp folder are marked **temp** there. The Review still
-shows every file. The
+than one checkout, the files are grouped under each checkout's name. Each file name is coloured by
+what that turn did to it: green when it created the file, yellow when it edited or renamed it, red
+when it deleted it. Files outside the workspace — a config in your home folder, a scratch script —
+and files the checkout's version control ignores (build output, a `.gitignore`d log) sit under a
+folded **N other files** row, marked **temp** or **ignored** where that applies. A file is not
+folded just because its name starts with a dot: `.github/` is real work. The Review still shows
+every file. The
 menu at the top of the Review tab switches to an earlier turn, or to every change the session has
 made. An edit in the chat shows the same thing for one change: open its line to see the change as a
 small diff, or use the panel button on the line to open just that change in the Review tab. The
@@ -499,6 +514,26 @@ written right against Chinese text, such as `见games/a.gif里`, are found too. 
 with either slash (`C:\Users\me\.tools\a.png` or `C:/Users/me/.tools/a.png`), and the backslashes
 are kept, so a folder like `\.tools` stays `.tools`. Click a path to open it: an image opens in an
 image tab in the right panel, and any other file opens in Cadre's editor.
+
+Hover a path, or tab to it, and a small toolbar appears above it with four buttons:
+
+- **Open in Cadre** does the same as clicking the path.
+- **Show in folder** opens Explorer (Windows), Finder (macOS) or your file manager with the file
+  selected.
+- **Open with default app** opens the file in the program your system uses for it.
+- **Copy path** copies the full path.
+
+An image or video tile made from a file has the same toolbar in its top-left corner when you hover
+it, without **Open in Cadre** (click the picture for that).
+
+**Show in folder** and **Open with default app** work only in the desktop app, only for a chat on
+this computer, and only for a file inside the chat's project, one of its worktrees or the chat's
+working folder. For a chat on another machine, or on this machine reached through a server, the two
+buttons are greyed out and their tooltip says why. In a browser they are not shown.
+
+Opening a program, script, installer or shortcut (`.exe`, `.bat`, `.cmd`, `.ps1`, `.sh`, `.app`,
+`.command`, `.js`, `.vbs`, `.msi`, `.lnk` and similar, or a file marked executable) with its
+default app runs it. Cadre asks first. Choose **Run it** to go ahead, or **Show in folder instead**.
 
 Animated GIFs play in the chat like any other image. A video the agent puts in its answer the same
 way, as `![playtest](out/playtest.mp4)`, plays in place: MP4, WebM, MOV, M4V and OGV files are
@@ -730,13 +765,18 @@ On a machine's **Models** list, an endpoint listing that model does not add a se
 is tagged **CLI**, **Upstream** (your endpoint) or **User**, and the **Show** filter hides a model
 only when none of its sources is shown.
 
-A proxy that serves many vendors' models lists only the ones each agent can run: Claude shows the
-ids naming Claude (`claude-…`, `sonnet`, `opus`, `haiku`) and Codex the ones naming OpenAI
-(`gpt-…`, `o3`, `codex-…`). When an endpoint names none of an agent's models, as an alias-only
-gateway or a third party's Claude-compatible endpoint does, that agent keeps its other ids and
-drops only the ones naming the other agent, and an endpoint whose ids all name other agents keeps
-them all. CADRE tells them apart by the id alone, so if it hides
-a model you can use, add the id yourself on the machine's **Models** list.
+A proxy that serves many vendors' models, such as one that routes Claude, GPT, Gemini and DeepSeek
+on one endpoint, lists all of them for every agent, because a proxy that translates between vendors
+can run any of them. The menu puts each agent's own models first, then other vendors' models under
+headings such as **OpenAI models** and **Gemini models**, then **Other models** for ids CADRE does not
+recognise. On the machine's **Models** list, a row naming another vendor's model carries a badge
+such as **OpenAI** or **Other**. CADRE reads the vendor from the id alone (`claude-…`, `sonnet`,
+`opus` and `haiku` are Claude; `gpt-…`, `o3` and `codex-…` are OpenAI; `gemini-…` is Gemini).
+
+To stop offering a model your endpoint lists, press **Hide** on its row in the machine's **Models**
+list. That hides it from that agent's menus for that machine, on this computer only. It stays
+hidden when you refresh the list, and the **Hidden** list under the models has a **Restore** button
+for each one. A model a chat is already using stays in that chat's menu.
 
 There is no separate 1M-context switch. When the CLI offers a 1M version of a model, such as
 **Sonnet (1M context)**, it is a row of its own in the menu.
@@ -755,6 +795,24 @@ level, which the menu names.
 
 The level you pick in a chat also becomes what that provider's next new chat starts at. CADRE
 remembers it on this computer.
+
+### Reply language and long conversations
+
+**Settings > Appearance > Agent reply language** pins the language agents answer in. It is
+**Not set** out of the box; choose a language, or **Same as the app** to follow CADRE's own
+language. Once set, every message you send carries a one-line reminder of it, in Claude and Codex
+chats alike, so a long conversation does not drift into another language part-way through — a
+rule given once at the start, even in a project's `CLAUDE.md`, can stop being followed in a very
+long chat. The reminder is not shown in your message bubble, and the setting is yours: in a shared
+chat each person's messages carry their own choice. A project that wants one language for everyone
+can still say so in its `CLAUDE.md` or `AGENTS.md`.
+
+When a conversation fills more than 60% of the model's context window, a note above the message
+box says so and offers **New chat**, which opens a new chat in the same folder on the same machine.
+**Dismiss** hides it until the conversation grows by another tenth of the window. Claude and Codex
+chats that CADRE runs report how full their context is after each turn; a chat that has not
+finished a turn since CADRE started it, and a read-only mirror of a session started elsewhere,
+show no note.
 
 ### Archiving a session
 
@@ -914,6 +972,37 @@ path is not exposed.
 Removing a worktree is refused while a chat is running **in it or in any folder inside it**: a
 worktree can be cut inside another one, and deleting the outer one would take the running agent's
 checkout with it.
+
+#### Cleaning up idle worktrees
+
+A worktree whose work is finished is marked **idle — can be discarded**. CADRE marks it only when
+all of these are true:
+
+- no chat and no terminal is running in it (chats that ran there have ended);
+- nothing in it is uncommitted or untracked, **including inside its submodules** — a changed
+  `plugins/` checkout counts;
+- every commit on its branch (and on any ref private to that worktree) is also on the repository's
+  default branch or on a remote-tracking branch, and every commit in its submodules is on a
+  remote-tracking branch — "on a remote" as of the last fetch, since CADRE does not ask the remote;
+- no file is hidden from git's change check (`assume-unchanged` or `skip-worktree`, which includes
+  a sparse checkout), and no submodule that is not checked out still has its repository inside the
+  worktree.
+
+Files git ignores, such as build output, do not count as work. The main checkout and a checkout that
+is missing on disk are never marked idle.
+
+When any worktree is idle, the Worktrees page shows **Clean up idle (N)…**, and the home page's
+environment check says how many there are. The cleanup lists every idle worktree with its folder,
+when it was last worked in and its size on disk (measured when the list opens). Untick any you
+want to keep, choose whether to delete their branches as well (on by default, and safe here because
+every commit on them is kept elsewhere), then confirm. The confirmation removes exactly the
+worktrees that were ticked when you asked; one that turns up afterwards is not added. Nothing is deleted until you confirm.
+
+Each worktree is **checked again just before it is removed** (the window between that check and the
+removal is a fraction of a second, not zero). One that has gained a file, a commit or
+a running chat since the list opened is skipped, and the reason is shown on its row. A worktree with
+submodules can be removed this way even though plain `git worktree remove` refuses one, because
+CADRE has just checked that nothing in the submodules would be lost.
 
 Changing worktrees needs the machine's owner or collaborator role; anyone who can read the project
 can see the list. On a shared machine, the actions are simply not shown to a reader who could not

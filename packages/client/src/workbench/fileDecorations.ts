@@ -150,15 +150,15 @@ function isInside(root: string, path: string, windows: boolean): boolean {
  * How each status is drawn.
  *
  * Letters follow VS Code's git extension (`M`, `A`, `U` for untracked, `D`, `R`, `!` for a
- * conflict), because they are the ones a user has already learned - and they match the letters
- * `DiffSummary` puts beside the same files.
+ * conflict, `I` for ignored), because they are the ones a user has already learned - and
+ * `DiffSummary` puts the same letters beside the same files.
  *
  * The colour ids are deliberately **not** `gitDecoration.*`: those are contributed by VS Code's git
  * extension, which does not exist in this build, so they resolve to no CSS variable at all and the
- * badge would be uncoloured. These four are registered by the base colour registry with light and
- * dark defaults, so they work under both CADRE palettes - and `descriptionForeground` is one CADRE's
- * own theme maps (to `--muted-foreground`), which is exactly what `DiffSummary` paints an untracked
- * file with.
+ * badge would be uncoloured. These four are registered by the base colour registry, and CADRE's own
+ * theme maps every one of them (`workbench/theme.ts`): the warning and error ids to `--color-warn`
+ * and `--destructive`, `charts.green` to `--color-ok`, `descriptionForeground` to
+ * `--muted-foreground` -- the tokens `DiffSummary` and the turn card paint the same states with.
  */
 const DECORATION: Record<Exclude<FileEntryStatus, "clean">, { letter: string; color: string; tooltip: string }> = {
   modified: { letter: "M", color: "list.warningForeground", tooltip: "Modified" },
@@ -167,6 +167,7 @@ const DECORATION: Record<Exclude<FileEntryStatus, "clean">, { letter: string; co
   deleted: { letter: "D", color: "list.errorForeground", tooltip: "Deleted" },
   renamed: { letter: "R", color: "charts.green", tooltip: "Renamed" },
   conflicted: { letter: "!", color: "list.errorForeground", tooltip: "Conflicted" },
+  ignored: { letter: "I", color: "descriptionForeground", tooltip: "Ignored" },
 };
 
 /** What a decorated file looks like, exported so a test can assert the mapping without VS Code. */
