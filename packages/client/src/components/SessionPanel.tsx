@@ -1896,7 +1896,7 @@ export function SessionPanel({
           activity={
             <>
               <WaitingAgents sessionId={sessionId} events={events} canStop={canStop} />
-              <ActivityLine sessionId={sessionId} events={events} canStop={canStop} />
+              <ActivityLine sessionId={sessionId} events={events} canStop={canStop} pty={isPty} />
             </>
           }
         />

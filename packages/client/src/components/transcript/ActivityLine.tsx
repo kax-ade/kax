@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import type { TFunction } from "i18next";
 import { useT, type MessageKey } from "../../i18n/index.js";
-import { useController } from "../../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { sessionActivity, type ActivityVerb, type SessionActivity } from "./activity.js";
+import { CONTINUE_WAIT_MS, interruptAndContinue, stalledMinutes } from "./stall.js";
 
 /**
  * The one line at the foot of the transcript that says what the agent is doing.
@@ -54,6 +55,11 @@ import { sessionActivity, type ActivityVerb, type SessionActivity } from "./acti
  * is a separate `aria-hidden` span. Nothing is lost to a reader who wants the words: the same run
  * lands in the transcript above as a `Thinking` block they can read at their own pace.
  *
+ * **A turn that stops moving says so (#1396).** Past a minute with no event at all the row adds
+ * `no progress for N min`, and past the threshold in Settings › Notifications a notice under it
+ * offers "Interrupt and continue" (`stall.ts`). Progress is *any* event of the turn - a heartbeat,
+ * a subagent's work - so only real silence is called stuck, and waiting on a person never is.
+ *
  * Renders `null` when the session is idle, so a pane with nothing happening is byte-identical to
  * what it was before this existed.
  */
@@ -61,24 +67,53 @@ export function ActivityLine({
   sessionId,
   events,
   canStop,
+  pty = false,
 }: {
   sessionId: string;
   events: readonly SessionEventMsg[];
   /** False for an observer, and for a session the daemon would refuse to interrupt anyway. */
   canStop: boolean;
+  /** A terminal-backed binding, where "Interrupt and continue" can only interrupt. See `stall.ts`. */
+  pty?: boolean;
 }) {
   const t = useT();
   const controller = useController();
+  const store = useStoreApi();
+  const stallMinutes = useSessionState((s) => s.stallMinutes);
   // Memoized on the array identity `insertBySeq` already guarantees: an ingest that changed nothing
   // hands back the same array, so this recomputes only when the transcript actually moved.
   const activity = useMemo(() => sessionActivity(events), [events]);
-  const elapsed = useElapsed(activity.kind === "idle" ? undefined : activity.since);
+  const now = useNow(activity.kind !== "idle");
+  /** Which quiet spell "Keep waiting" was pressed in, and when: it snoozes for one more threshold. */
+  const [snoozed, setSnoozed] = useState<{ progressAt: string; at: number } | undefined>();
+  /**
+   * The quiet spell "Interrupt and continue" was pressed in, and when. Any new event ends it, and so
+   * does {@link CONTINUE_WAIT_MS}: a command that never left produces no event at all, and a button
+   * stuck on "Interrupting…" would leave no way to try again.
+   */
+  const [stopping, setStopping] = useState<{ progressAt: string; at: number } | undefined>();
+  /**
+   * Ends the store watch `interruptAndContinue` leaves running, when the button is pressed again.
+   * **Not on unmount**: closing the chat a moment after the click must not abandon the flush that
+   * click asked for, and the watch ends on its own after {@link CONTINUE_WAIT_MS}.
+   */
+  const stopWatching = useRef<() => void>(() => {});
 
   if (activity.kind === "idle") return null;
+  const elapsed = formatElapsed(now, activity.since);
   const phrase = activity.kind === "requires_action" ? t("session.agent.waiting") : describeActivity(t, activity);
   const thought = activity.kind === "running" ? activity.thought : undefined;
+  // Only a running turn can be stuck: one waiting on a person is waiting, however long.
+  const quietMs = activity.kind === "running" ? quietFor(now, activity.progressAt) : 0;
+  const thresholdMs = stallMinutes * 60_000;
+  const minutes = stalledMinutes(quietMs);
+  const stalled = activity.kind === "running" && canStop && thresholdMs > 0 && quietMs >= thresholdMs
+    && !(snoozed?.progressAt === activity.progressAt && now - snoozed.at < thresholdMs);
+  const interrupting = activity.kind === "running" && stopping?.progressAt === activity.progressAt
+    && now - stopping.at < CONTINUE_WAIT_MS;
 
   return (
+    <>
     <div
       data-testid="agent-activity"
       /*
@@ -162,10 +197,81 @@ export function ActivityLine({
           </span>
         </>
       ) : null}
+      {quietMs >= 60_000 ? (
+        <>
+          <span data-testid="agent-no-progress" className="shrink-0 text-warn">
+            {t("session.agent.noProgress", { minutes })}
+          </span>
+          <span aria-hidden className="shrink-0 opacity-60">
+            {"·"}
+          </span>
+        </>
+      ) : null}
       <span aria-hidden className="shrink-0 tabular-nums">
         {elapsed}
       </span>
     </div>
+    {stalled && activity.kind === "running" ? (
+      /*
+        Its own row under the line rather than more words on it: the line is one phrase that already
+        clips, and the two buttons here must never be the part that gets clipped. `role="status"`
+        and polite, for the line's own reason - it is news, never worth cutting a sentence off for.
+      */
+      <div
+        data-testid="agent-stalled"
+        role="status"
+        aria-live="polite"
+        aria-label={t("session.agent.stalledAria")}
+        className="mt-2 flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs"
+      >
+        <p className="min-w-0 flex-1 basis-64">
+          <span className="font-medium text-foreground">
+            {activity.verb === "working" && activity.after !== undefined
+              ? t("session.agent.stalledAfter", { minutes, tool: activity.after })
+              : activity.verb === "working"
+                ? t("session.agent.stalledIdle", { minutes })
+                : t("session.agent.stalled", { minutes, step: phrase })}
+          </span>{" "}
+          <span className="text-muted-foreground">
+            {t(pty ? "session.agent.stalledHintPty" : "session.agent.stalledHint")}
+          </span>
+        </p>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={interrupting}
+            className={
+              "rounded bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primary/90"
+              + ` disabled:cursor-default disabled:opacity-60 ${FOCUS_RING}`
+            }
+            onClick={() => {
+              setStopping({ progressAt: activity.progressAt, at: now });
+              stopWatching.current();
+              stopWatching.current = interruptAndContinue(controller, store, sessionId, {
+                pty,
+                prompt: t("session.agent.continuePrompt", { minutes }),
+              });
+            }}
+          >
+            {interrupting
+              ? t("session.agent.interrupting")
+              : t(pty ? "session.agent.interruptOnly" : "session.agent.interruptAndContinue")}
+          </button>
+          <button
+            type="button"
+            disabled={interrupting}
+            className={
+              "rounded px-2.5 py-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              + ` disabled:cursor-default disabled:opacity-60 ${FOCUS_RING}`
+            }
+            onClick={() => setSnoozed({ progressAt: activity.progressAt, at: now })}
+          >
+            {t("session.agent.keepWaiting")}
+          </button>
+        </div>
+      </div>
+    ) : null}
+    </>
   );
 }
 
@@ -193,22 +299,35 @@ export function describeActivity(t: TFunction, activity: SessionActivity): strin
 }
 
 /**
- * How long the turn has been going, re-read once a second.
+ * The clock, re-read once a second while `active`.
  *
  * One interval, mounted only while there is something to count, and cleared the moment there is
  * not — the failure this guards against is a pane left counting a session nobody is looking at.
- * `mm:ss` past a minute, because "312s" is a number a reader has to divide.
  */
-function useElapsed(since: string | undefined): string {
-  const start = since === undefined ? undefined : Date.parse(since);
+function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (start === undefined || Number.isNaN(start)) return;
+    if (!active) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [start]);
-  if (start === undefined || Number.isNaN(start)) return "";
+  }, [active]);
+  return now;
+}
+
+/** How long it has been since `at`, clamped at zero (clock skew, as below); `0` when unparseable. */
+function quietFor(now: number, at: string): number {
+  const start = Date.parse(at);
+  return Number.isNaN(start) ? 0 : Math.max(0, now - start);
+}
+
+/**
+ * How long the turn has been going. `mm:ss` past a minute, because "312s" is a number a reader has
+ * to divide.
+ */
+function formatElapsed(now: number, since: string): string {
+  const start = Date.parse(since);
+  if (Number.isNaN(start)) return "";
   // Clamped at zero: a daemon whose clock is a second ahead of the viewer's would otherwise count
   // backwards from "-1s", which reads as a bug in the strip rather than as clock skew.
   const seconds = Math.max(0, Math.floor((now - start) / 1000));

@@ -190,6 +190,7 @@ import {
   transcriptSample,
   agentActivityTranscript,
   agentThinkingTranscript,
+  agentStalledTranscript,
   toolRowsTranscript,
   toolThinkingTranscript,
   toolSummaryTranscript,
@@ -10033,6 +10034,18 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", agentThinkingTranscript());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-agent-stalled",
+    title: "Session - a step that has made no progress (#1396)",
+    description:
+      "A Bash call that has run for twelve minutes with nothing since. The activity line says how "
+      + "long there has been no progress, and the notice under it offers Interrupt and continue.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", agentStalledTranscript());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },

@@ -3,6 +3,8 @@ import { useSessionState } from "../../react/context.js";
 import { usePlatform } from "../../platform/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { NOTIFICATION_MODES, type NotificationMode } from "../../notifications/mode.js";
+import { STALL_MINUTES_OPTIONS } from "../transcript/stall.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 
 const MODE_KEYS = {
   off: { label: "settings.notifications.modeOff", hint: "settings.notifications.modeOffHint" },
@@ -27,6 +29,8 @@ export function NotificationSettings() {
   const platform = usePlatform();
   const mode = useSessionState((s) => s.notificationMode);
   const setMode = useSessionState((s) => s.setNotificationMode);
+  const stallMinutes = useSessionState((s) => s.stallMinutes);
+  const setStallMinutes = useSessionState((s) => s.setStallMinutes);
   // Re-read after asking, so a "blocked" the browser just decided is said at once.
   const [permission, setPermission] = useState(() => browserPermission(platform.kind));
 
@@ -71,6 +75,35 @@ export function NotificationSettings() {
       {mode !== "off" && permission === "unsupported" ? (
         <p role="status" className="text-xs text-destructive">{t("settings.notifications.unsupported")}</p>
       ) : null}
+      {/*
+        The stalled-step threshold (#1396). Here rather than in a section of its own because what it
+        mostly does is decide when to tell you something; the notice in the chat follows the same
+        choice, so "Never" turns both off. A notification it sends still obeys the mode above.
+      */}
+      <div className="flex flex-col gap-1">
+        <label htmlFor="settings-stall-minutes" className="text-xs font-medium text-muted-foreground">
+          {t("settings.notifications.stall")}
+        </label>
+        <Select value={String(stallMinutes)} onValueChange={(v) => setStallMinutes(Number(v))}>
+          <SelectTrigger
+            id="settings-stall-minutes"
+            aria-describedby="settings-stall-minutes-hint"
+            className="w-48"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {STALL_MINUTES_OPTIONS.map((minutes) => (
+              <SelectItem key={minutes} value={String(minutes)}>
+                {minutes === 0 ? t("settings.notifications.stallOff") : t("settings.notifications.stallAfter", { minutes })}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <span id="settings-stall-minutes-hint" className="text-xs text-muted-foreground">
+          {t("settings.notifications.stallHint")}
+        </span>
+      </div>
       <p className="text-xs text-muted-foreground">
         {platform.kind === "tauri" ? `${t("settings.notifications.systemHint")} ` : ""}
         {t("settings.notifications.perDevice")}

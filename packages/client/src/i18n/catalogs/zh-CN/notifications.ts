@@ -12,5 +12,7 @@ export const notifications = {
   mentionTitle: "{{name}} 在 {{session}} 中提到了你",
   mentionBody: "打开会话查看。",
   someone: "有人",
+  stalledTitle: "没有进展：{{session}}",
+  stalledBody: "已经 {{minutes}} 分钟没有任何进展。打开会话即可中断并继续。",
   untitled: "一个会话",
 };
