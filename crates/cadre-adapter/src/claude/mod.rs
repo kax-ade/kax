@@ -16,6 +16,7 @@ pub mod executable;
 pub mod normalize;
 pub mod subagents;
 pub mod support;
+pub mod usage;
 pub mod wire;
 
 pub use ambient_mcp::{ambient_mcp_servers, AmbientMcp, ClaudeHome};

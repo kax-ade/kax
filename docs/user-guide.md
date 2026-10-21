@@ -739,6 +739,24 @@ level, which the menu names.
 The level you pick in a chat also becomes what that provider's next new chat starts at. CADRE
 remembers it on this computer.
 
+### Reply language and long conversations
+
+**Settings > Appearance > Agent reply language** pins the language agents answer in. It is
+**Not set** out of the box; choose a language, or **Same as the app** to follow CADRE's own
+language. Once set, every message you send carries a one-line reminder of it, in Claude and Codex
+chats alike, so a long conversation does not drift into another language part-way through — a
+rule given once at the start, even in a project's `CLAUDE.md`, can stop being followed in a very
+long chat. The reminder is not shown in your message bubble, and the setting is yours: in a shared
+chat each person's messages carry their own choice. A project that wants one language for everyone
+can still say so in its `CLAUDE.md` or `AGENTS.md`.
+
+When a conversation fills more than 60% of the model's context window, a note above the message
+box says so and offers **New chat**, which opens a new chat in the same folder on the same machine.
+**Dismiss** hides it until the conversation grows by another tenth of the window. Claude and Codex
+chats that CADRE runs report how full their context is after each turn; a chat that has not
+finished a turn since CADRE started it, and a read-only mirror of a session started elsewhere,
+show no note.
+
 ### Archiving a session
 
 **Archive** (on a chat's row when you hover it, and in its **⋯** menu) takes a finished chat out of

@@ -1,5 +1,11 @@
 /** session strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const session = {
+  longConversation: {
+    title: "本对话已占用模型上下文的 {{percent}}%",
+    body: "对话越长，开头给出的要求（例如用什么语言回复）越容易被忽略。新开一个对话可以让回答保持专注。",
+    newChat: "新建对话",
+    dismiss: "关闭",
+  },
   providerFork: {
     uncertain: "消息发送中断。重试前请查看已创建的对话，消息可能已经送达。",
     inspect: "打开已创建的对话",

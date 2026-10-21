@@ -3605,6 +3605,8 @@ pub enum InjectedSpanKind {
     QueuedAttribution,
     /// `branch_context`
     BranchContext,
+    /// `reply_language`
+    ReplyLanguage,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -3617,7 +3619,7 @@ pub enum InjectedSpanKind {
 
 impl InjectedSpanKind {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution", "branch_context"];
+    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution", "branch_context", "reply_language"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -3632,6 +3634,7 @@ impl InjectedSpanKind {
             Self::HumanSideConversation => "human_side_conversation",
             Self::QueuedAttribution => "queued_attribution",
             Self::BranchContext => "branch_context",
+            Self::ReplyLanguage => "reply_language",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -3655,6 +3658,7 @@ impl From<String> for InjectedSpanKind {
             "human_side_conversation" => Self::HumanSideConversation,
             "queued_attribution" => Self::QueuedAttribution,
             "branch_context" => Self::BranchContext,
+            "reply_language" => Self::ReplyLanguage,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -10305,6 +10309,8 @@ pub struct SessionInput {
     pub plugin_origin: Option<PluginTurnOrigin>,
     #[serde(rename = "queueWhenBusy", default = "default_session_input_queue_when_busy")]
     pub queue_when_busy: bool,
+    #[serde(rename = "replyLanguage", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reply_language: Option<String>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     pub text: String,

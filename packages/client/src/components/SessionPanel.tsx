@@ -22,6 +22,8 @@ import { resolveDraftMentions, type PickedUser } from "./transcript/mentionDraft
 import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
+import { LongConversationHint } from "./transcript/LongConversationHint.js";
+import { useOpenNewChat } from "./newChat.js";
 import {
   SummaryCard,
   SummaryPopoverRoot,
@@ -884,6 +886,7 @@ export function SessionPanel({
    */
   // "Send now" presses on the queue strip, so the transcript scrolls to the end as for a composer send.
   const [queueFlushes, setQueueFlushes] = useState(0);
+  const openNewChat = useOpenNewChat();
   // No relay, so no other people: every human turn here is the reader's ("You").
   const localContext = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
   const ownerUserId = machine?.ownerUserId;
@@ -2182,6 +2185,13 @@ export function SessionPanel({
             the same boolean the composer and the model picker use, so an observer sees the queue
             (it is part of the conversation) and can act on none of it.
           */}
+          {/* #1383: once the conversation fills much of the context window, suggest a new one —
+              in the same folder on the same machine, which is what "start over" means here. */}
+          <LongConversationHint
+            sessionId={sessionId}
+            events={events}
+            {...(session === undefined ? {} : { onNewChat: () => openNewChat(session.machineId, session.cwd) })}
+          />
           <QueueStrip
             entries={queued}
             userId={userId}

@@ -202,6 +202,19 @@ pub(crate) struct QueuedMessage {
     /// The reasoning effort this message was sent at, which waits with it: the turn it starts is the
     /// one the level was chosen for.
     pub effort: Option<String>,
+    /// The reply language its sender pinned (#1383), already sanitized. Waits with the message for
+    /// the same reason the effort does — see `reply_language.rs`.
+    pub reply_language: Option<String>,
+}
+
+/// What a message asked of the turn it starts, beside what it says: chosen per message, and held
+/// with it when it is queued.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TurnChoices {
+    /// See [`QueuedMessage::effort`].
+    pub effort: Option<String>,
+    /// See [`QueuedMessage::reply_language`].
+    pub reply_language: Option<String>,
 }
 
 /// How many messages one session will hold for a turn boundary.
@@ -589,7 +602,7 @@ impl Session {
         text: &str,
         at: &str,
         plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
-        effort: Option<String>,
+        choices: TurnChoices,
     ) -> Result<(), QueueRefusal> {
         if self.queued.len() >= QUEUE_LIMIT {
             return Err(QueueRefusal::TooMany);
@@ -611,7 +624,8 @@ impl Session {
             text: text.to_string(),
             at: at.to_string(),
             plugin_origin,
-            effort,
+            effort: choices.effort,
+            reply_language: choices.reply_language,
         });
         Ok(())
     }

@@ -64,6 +64,7 @@ fn input(user_id: &str, text: &str, msg_id: &str) -> ClientCommand {
         // attribution has its own coverage, not in the role matrix.
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 

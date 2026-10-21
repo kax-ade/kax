@@ -75,6 +75,12 @@ pub enum InjectionKind {
     /// `Session::attributed` matches a parked author against the *post-strip* text, it is also what
     /// keeps a flushed turn attributed to its sender instead of to nobody.
     HumanSideConversation,
+    /// The reply-language reminder CADRE appends to a turn (`cadre-daemon`'s `reply_language.rs`,
+    /// #1383). Injected rather than stripped by the vendor, like [`Self::HumanSideConversation`],
+    /// and here for the same reason: the vendor writes the turn it received into its own
+    /// transcript, so a conversation rebuilt from that file — and every `pty` turn — would
+    /// otherwise show the reminder as though the person had typed it.
+    ReplyLanguage,
 }
 
 impl InjectionKind {
@@ -91,6 +97,7 @@ impl InjectionKind {
             Self::Interrupted => "interrupted",
             Self::AgentsInstructions => "agents_instructions",
             Self::HumanSideConversation => "human_side_conversation",
+            Self::ReplyLanguage => "reply_language",
         }
     }
 }
@@ -188,8 +195,29 @@ fn claude_rules() -> &'static [Rule] {
                 re: wrapped("local-command-stdout", false),
             },
             side_conversation_rule(),
+            reply_language_rule(),
         ]
     })
+}
+
+/// The reply-language reminder, stripped for both vendors.
+///
+/// **Anchored to the end, and to the reminder's own wording.** The daemon appends it after
+/// everything the turn carries (on a `pty` binding, on the same line), and its body always starts
+/// `Reply in ` and contains no `<` (`reply_language::sanitize` removes them). A person who quotes
+/// `<reply-language>…</reply-language>` in their own message — anywhere else, or with other words —
+/// keeps it: a generic tag match would delete their text.
+fn reply_language_rule() -> Rule {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    Rule {
+        kind: InjectionKind::ReplyLanguage,
+        re: RE
+            .get_or_init(|| {
+                Regex::new(r"<reply-language>Reply in [^<]*</reply-language>\s*\z")
+                    .expect("static pattern")
+            })
+            .clone(),
+    }
 }
 
 /// CADRE's own wrapper, stripped for both vendors.
@@ -216,6 +244,7 @@ fn codex_rules() -> &'static [Rule] {
                 re: wrapped("agents-instructions", true),
             },
             side_conversation_rule(),
+            reply_language_rule(),
         ]
     })
 }
@@ -536,6 +565,33 @@ mod tests {
         let codex = extract_codex_human_input(full);
         assert_eq!(codex.text, "ok, deploy");
         assert_eq!(codex.injected[0].kind, InjectionKind::HumanSideConversation);
+    }
+
+    #[test]
+    fn both_vendors_strip_cadres_reply_language_reminder_in_either_binding_shape() {
+        // #1383. The `sdk` shape: a paragraph after the message. Without this rule a conversation
+        // rebuilt from the vendor's transcript shows the reminder under every message the person
+        // sent, attributed to them.
+        let sdk = "继续\n\n<reply-language>Reply in Simplified Chinese.</reply-language>";
+        for out in [
+            extract_claude_human_input(sdk),
+            extract_codex_human_input(sdk),
+        ] {
+            assert_eq!(out.text, "继续");
+            assert_eq!(out.injected.len(), 1);
+            assert_eq!(out.injected[0].kind, InjectionKind::ReplyLanguage);
+            assert_eq!(out.injected[0].kind.as_str(), "reply_language");
+        }
+        // The `pty` shape: typed on the same line, since a newline would submit the prompt. The
+        // stripped text must be exactly what was typed — `Session::attributed` matches on it.
+        let pty = "fix it <reply-language>Reply in Simplified Chinese.</reply-language>";
+        assert_eq!(extract_claude_human_input(pty).text, "fix it");
+        assert_eq!(extract_codex_human_input(pty).text, "fix it");
+        // A person's own markup is theirs: not the reminder's wording, or not at the end.
+        let quoted = "Explain <reply-language>French</reply-language> in this XML";
+        assert_eq!(extract_claude_human_input(quoted).text, quoted);
+        let mid = "a <reply-language>Reply in X.</reply-language> b";
+        assert_eq!(extract_codex_human_input(mid).text, mid);
     }
 
     #[test]

@@ -323,6 +323,20 @@ export const SessionInput = z.object({
    * before this field sends.
    */
   effort: ModelEffort.optional(),
+  /**
+   * The language the sender wants the agent to reply in, as the client's settings name it — for
+   * example `"Simplified Chinese (简体中文)"` (#1383).
+   *
+   * **Restated on every turn, not set once**, because "once" is what failed: a project's
+   * `CLAUDE.md` saying "always reply in Chinese" sat in a long conversation's context and the model
+   * still drifted into English. The daemon appends a short instruction to the turn the agent
+   * receives (`reply_language` in {@link UserMessageData.injected}), so the reminder is always the
+   * most recent thing in context. The bubble keeps what the person typed.
+   *
+   * Absent sends nothing extra, which is what every client built before this field sends. The daemon
+   * flattens it to one line and caps it, since it becomes prompt text.
+   */
+  replyLanguage: z.string().trim().min(1).max(80).optional(),
 });
 export type SessionInputMsg = z.infer<typeof SessionInput>;
 
