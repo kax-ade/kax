@@ -1822,6 +1822,13 @@ impl SessionManager {
             // The level of the turn this send starts: its own, or — when it carries waiting messages
             // in front of it and chose none — the newest one they chose, as a flush would.
             let mut turn_effort = effort.clone();
+            // The reply language this message pinned (#1383), defanged once here because it becomes
+            // prompt text. Chosen like the effort: its own, or the newest one a carried queue chose.
+            let reply_language = command
+                .reply_language
+                .as_deref()
+                .and_then(crate::reply_language::sanitize);
+            let mut turn_language = reply_language.clone();
             if let Some(refusal) = command
                 .plugin_origin
                 .as_ref()
@@ -1992,7 +1999,10 @@ impl SessionManager {
                                 &command.text,
                                 &now,
                                 command.plugin_origin.clone(),
-                                effort.clone(),
+                                crate::session::TurnChoices {
+                                    effort: effort.clone(),
+                                    reply_language: reply_language.clone(),
+                                },
                             )
                         });
                         match queued {
@@ -2129,6 +2139,12 @@ impl SessionManager {
                 if turn_effort.is_none() {
                     turn_effort = queued.iter().rev().find_map(|message| message.effort.clone());
                 }
+                if turn_language.is_none() {
+                    turn_language = queued
+                        .iter()
+                        .rev()
+                        .find_map(|message| message.reply_language.clone());
+                }
                 if let Some(session) = state.sessions.get_mut(&session_id) {
                     if session.clear_pending(&who.user_id) {
                         state.emit_mention_state(&session_id);
@@ -2193,6 +2209,16 @@ impl SessionManager {
                     // turn that is really typed into the CLI, and this text is.
                     let to_send = match crate::queue::carry_line(&queued) {
                         Some(carry) => format!("{carry}{to_send}"),
+                        None => to_send,
+                    };
+                    // **The reply-language reminder goes last, on the same line** (#1383): a newline
+                    // would submit the prompt. Not parked with the author, like the carry above — the
+                    // mirror strips it, so the plain text is what comes back to be matched.
+                    let to_send = match turn_language
+                        .as_deref()
+                        .and_then(crate::reply_language::suffix_line)
+                    {
+                        Some(reminder) => format!("{to_send}{reminder}"),
                         None => to_send,
                     };
                     // No `user_message` was logged (R2, above), so a refusal has nothing on this
@@ -2267,6 +2293,22 @@ impl SessionManager {
                     }
                     None => to_send,
                 };
+                // **The reply-language reminder, last** (#1383): after the person's words and after
+                // any carry, so it is the newest thing in context when the model starts writing.
+                // Declared like every other injection, so the bubble still shows what was typed.
+                let to_send = match turn_language
+                    .as_deref()
+                    .and_then(crate::reply_language::suffix)
+                {
+                    Some(reminder) => {
+                        spans.push(json!({
+                            "kind": InjectedSpanKind::ReplyLanguage.as_str(),
+                            "chars": reminder.chars().count(),
+                        }));
+                        format!("{to_send}{reminder}")
+                    }
+                    None => to_send,
+                };
                 let mut data = crate::automation::user_message_author(
                     &who.user_id,
                     &who.name,
@@ -2301,7 +2343,9 @@ impl SessionManager {
                 // three people wrote rather than as one merged blob attributed to whoever typed
                 // last — which is the same reason the multi-author case labels them for the model.
                 // Emitted before this message's `user_message` so the log order is the send order.
-                let queued_text = state.emit_queued(&session_id, &queued);
+                // `None`: this message, logged next, is the last thing in the turn and carries the
+                // reply-language reminder itself.
+                let queued_text = state.emit_queued(&session_id, &queued, None);
                 state.emit_session_event(&session_id, EventKind::UserMessage, data);
                 /*
                   **The held carry stays at the very front, ahead of the queued batch**, so the send
@@ -3244,7 +3288,14 @@ impl SessionManager {
                 .iter()
                 .rev()
                 .find_map(|message| message.effort.clone());
-            let queued_text = state.emit_queued(session_id, &queued);
+            // The newest message that pinned a reply language decides the turn's, as for the effort;
+            // the reminder rides the last message, which is the end of the turn (#1383).
+            let reminder = queued
+                .iter()
+                .rev()
+                .find_map(|message| message.reply_language.as_deref())
+                .and_then(crate::reply_language::suffix);
+            let queued_text = state.emit_queued(session_id, &queued, reminder.as_deref());
             let to_send = match crate::mentions::carry_block(&carried, omitted) {
                 Some(carry) => format!("{carry}{queued_text}"),
                 None => queued_text,

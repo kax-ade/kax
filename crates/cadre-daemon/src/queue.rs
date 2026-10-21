@@ -139,6 +139,7 @@ mod tests {
         QueuedMessage {
             plugin_origin: None,
             effort: None,
+            reply_language: None,
             id: id.to_string(),
             user_id: user_id.to_string(),
             name: name.to_string(),
