@@ -32,7 +32,7 @@ Dark is the shipped dark system unchanged: background `#131d20`, surface `#202e3
 chrome, `#2b3134` text, brand cyan `#4fd8f5` fills carrying ink `#06323d` labels, and a deeper
 `#1a7690` for cyan that is *read* (links, labels, the focus ring), darkened from the system's
 `#0895bb` to clear 4.5:1. In both modes the panels are hairline outlines (`surface.borderWidth`
-without a pop shadow), text is weight 250 and emphasis 400 (`weights`), and the hovered and current
+with `keepShadows`), text is weight 250 and emphasis 400 (`weights`), and the hovered and current
 rows of a list take a cyan tint in light (`wash`). It recommends self-hosted Geologica, bundled as
 one variable face so any weight renders, retains the user's monospace choice, and uses comfortable
 density (36px controls) with an 8px radius. Appearance's **Use theme fonts** action applies the

@@ -596,7 +596,7 @@ function AltchaNotice({
       </div>
       <div className="h-1 overflow-hidden rounded-full bg-muted">
         <div
-          className={`h-full ${state.status === "ready" ? "bg-ok" : "bg-primary"}`}
+          className={`h-full ${state.status === "ready" ? "bg-ok" : "bg-primary-ink"}`}
           style={{ width: `${Math.max(2, progress * 100)}%` }}
         />
       </div>

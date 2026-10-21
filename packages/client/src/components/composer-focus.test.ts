@@ -40,7 +40,7 @@ describe("composer focus outline", () => {
 
   it("is the palette accent, which is what made it read as blue", () => {
     const theme = readFileSync(resolve(process.cwd(), "src/workbench/theme.ts"), "utf8");
-    expect(theme).toMatch(/\["--primary",\s*"focusBorder"\]/);
+    expect(theme).toMatch(/\["--primary-ink",\s*"focusBorder"\]/);
   });
 
   it("is un-applied for the composer card, on the hook the card carries", () => {
