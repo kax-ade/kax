@@ -230,6 +230,7 @@ fn start_brings_up_a_detached_daemon_that_status_sees_and_stop_shuts_down_gracef
     assert_eq!(seen.json()["canStop"], false);
 
     // The daemon logged its own start banner where `daemon logs` looks for it.
+    wait_for_log(&dir, "=== start ===");
     let logs = cadre(dir.path(), &["daemon", "logs", "--json"]);
     assert_eq!(logs.code, 0, "{}", logs.stderr);
     let lines = logs.json()["lines"].as_array().expect("lines").clone();
@@ -325,6 +326,7 @@ fn a_daemon_start_tightens_the_state_dir_and_says_so_in_the_log() {
 
     // And the change reached the log, which is the only place a user could find it: the daemon is
     // detached, so its stderr goes nowhere.
+    wait_for_log(&dir, "cadre.db");
     let logs = cadre(dir.path(), &["daemon", "logs", "--json"]);
     let lines = logs.json()["lines"].as_array().expect("lines").clone();
     assert!(
@@ -394,6 +396,7 @@ fn a_daemon_start_prunes_older_account_backups_and_says_so_in_the_log() {
         "a file that is not a backup directory was removed"
     );
 
+    wait_for_log(&dir, "accounts.bak-20260101");
     let logs = cadre(dir.path(), &["daemon", "logs", "--json"]);
     let lines = logs.json()["lines"].as_array().expect("lines").clone();
     let text = lines
@@ -811,4 +814,215 @@ fn help_and_version_answer_without_touching_the_state_dir_or_the_network() {
     assert_eq!(version.status.code(), Some(0));
     let line = String::from_utf8_lossy(&version.stdout);
     assert!(line.contains("protocol"), "{line}");
+}
+
+/// The `daemon.log` lines, read straight from the file so the assertion does not depend on `logs`.
+fn daemon_log(dir: &StateDir) -> String {
+    std::fs::read_to_string(dir.path().join("logs").join("daemon.log")).unwrap_or_default()
+}
+
+/// Wait until `daemon.log` contains `needle`, returning the log either way.
+///
+/// `daemon start` returns once the daemon *answers*, and the daemon writes its start-up lines (the
+/// banner, what hardening changed, what became of its predecessor) just after it starts answering.
+/// So a read straight after the start races those writes, and under a loaded parallel run loses.
+fn wait_for_log(dir: &StateDir, needle: &str) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let log = daemon_log(dir);
+        if log.contains(needle) || std::time::Instant::now() >= deadline {
+            return log;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// #1368 and #1369, end to end against a real daemon that has stopped answering.
+///
+/// `SIGSTOP` is the most faithful wedge available: the process keeps its listening socket, the
+/// kernel still completes TCP handshakes on its behalf, and nothing in it runs — exactly the
+/// reporter's "the WebSocket connects, but `daemon.info` gets no reply". Unix-only for that reason;
+/// the classification itself is unit-tested on every platform (`probe.rs`).
+#[cfg(unix)]
+#[test]
+fn a_wedged_daemon_is_reported_unresponsive_and_stop_ends_it_and_says_so_in_its_log() {
+    let dir = StateDir::new("wedged");
+    let port = free_port();
+    let port_s = port.to_string();
+    let _guard = Daemon {
+        state_dir: &dir,
+        port,
+    };
+    let start = cadre(
+        dir.path(),
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port_s,
+            "--wait",
+            "30000",
+            "--no-mirror",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        start.code, 0,
+        "stdout: {} stderr: {}",
+        start.stdout, start.stderr
+    );
+    let pid = start.json()["info"]["pid"].as_i64().expect("pid");
+    // A frozen process ignores everything but SIGKILL, so a failing assertion below must not leave
+    // it behind; `Daemon`'s polite stop cannot reach it.
+    // Disarmed once the stop has ended it, so a recycled pid is never signalled.
+    struct KillOnDrop(Option<i64>);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(pid) = self.0 {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+    let mut frozen_guard = KillOnDrop(Some(pid));
+
+    let frozen = Command::new("kill")
+        .args(["-STOP", &pid.to_string()])
+        .status()
+        .expect("kill -STOP");
+    assert!(frozen.success());
+
+    // Not "which is not a CADRE daemon": it is one, and it is ours to restart.
+    let status = cadre(
+        dir.path(),
+        &["daemon", "status", "--port", &port_s, "--json"],
+    );
+    assert_eq!(
+        status.code, 4,
+        "stdout: {} stderr: {}",
+        status.stdout, status.stderr
+    );
+    let error = &status.error_json()["error"];
+    assert_eq!(error["kind"], "unresponsive", "{error}");
+    let message = error["message"].as_str().expect("message");
+    assert!(!message.contains("not a CADRE daemon"), "{message}");
+    assert!(message.contains(&pid.to_string()), "{message}");
+
+    // A start still refuses — there is a daemon there — and says so in the same terms.
+    let again = cadre(
+        dir.path(),
+        &["daemon", "start", "--port", &port_s, "--json"],
+    );
+    assert_eq!(again.code, 4, "{}", again.stderr);
+    assert_eq!(again.error_json()["error"]["kind"], "unresponsive");
+
+    // Stop ends it, where it used to refuse it as a stranger's port.
+    let stop = cadre(dir.path(), &["daemon", "stop", "--port", &port_s, "--json"]);
+    assert_eq!(
+        stop.code, 0,
+        "stdout: {} stderr: {}",
+        stop.stdout, stop.stderr
+    );
+    let stopped = stop.json();
+    assert_eq!(stopped["stopped"], true);
+    assert_eq!(stopped["method"], "force");
+    assert_eq!(stopped["pid"], pid);
+    frozen_guard.0 = None;
+    let gone = cadre(
+        dir.path(),
+        &["daemon", "status", "--port", &port_s, "--json"],
+    );
+    assert_eq!(gone.json()["state"], "stopped", "{}", gone.stdout);
+    // Killed, so its lock is still there: the app reads this as a death it may recover from.
+    assert_eq!(gone.json()["uncleanExit"], true, "{}", gone.stdout);
+
+    // #1369: the log says who ended it, because the daemon could not.
+    let log = daemon_log(&dir);
+    assert!(
+        log.contains(&format!("force-stopping the daemon (pid {pid})")),
+        "{log}"
+    );
+
+    // …and the next daemon records that its predecessor never shut down.
+    let restarted = cadre(
+        dir.path(),
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port_s,
+            "--wait",
+            "30000",
+            "--no-mirror",
+            "--json",
+        ],
+    );
+    assert_eq!(restarted.code, 0, "{}", restarted.stderr);
+    let log = wait_for_log(&dir, "without shutting down");
+    assert!(
+        log.contains(&format!("the previous daemon (pid {pid}"))
+            && log.contains("without shutting down"),
+        "{log}"
+    );
+}
+
+/// #1369: a clean stop is bookended, so a log that ends at "shutting down" means something.
+#[test]
+fn a_graceful_stop_logs_that_the_daemon_stopped_and_leaves_nothing_for_the_next_start_to_report() {
+    let dir = StateDir::new("bookend");
+    let port = free_port();
+    let port_s = port.to_string();
+    let _guard = Daemon {
+        state_dir: &dir,
+        port,
+    };
+    let args = [
+        "daemon",
+        "start",
+        "--port",
+        &port_s,
+        "--wait",
+        "30000",
+        "--no-mirror",
+        "--json",
+    ];
+    let start = cadre(dir.path(), &args);
+    assert_eq!(start.code, 0, "{}", start.stderr);
+    let stop = cadre(dir.path(), &["daemon", "stop", "--port", &port_s, "--json"]);
+    assert_eq!(stop.code, 0, "{}", stop.stderr);
+    assert_eq!(stop.json()["method"], "shutdown");
+    // The process writes its last line after the port closes, so give it a moment.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !daemon_log(&dir).contains("stopped (daemon.shutdown)")
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let log = daemon_log(&dir);
+    assert!(log.contains("shutting down (daemon.shutdown)"), "{log}");
+    assert!(
+        log.contains("stopped (daemon.shutdown), exiting with code 0"),
+        "{log}"
+    );
+    // A clean stop removed the lock, so the status does not read as a death.
+    let after = cadre(
+        dir.path(),
+        &["daemon", "status", "--port", &port_s, "--json"],
+    );
+    assert_eq!(after.json()["state"], "stopped", "{}", after.stdout);
+    assert!(
+        after.json().get("uncleanExit").is_none(),
+        "{}",
+        after.stdout
+    );
+
+    let again = cadre(dir.path(), &args);
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert!(
+        !daemon_log(&dir).contains("the previous daemon"),
+        "{}",
+        daemon_log(&dir)
+    );
 }
