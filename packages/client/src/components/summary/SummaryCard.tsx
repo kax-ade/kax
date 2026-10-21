@@ -115,11 +115,19 @@ export function SummaryPopoverRoot({ state, children }: { state: SummaryCardStat
   );
 }
 
-/** The header's list-icon button. `aria-expanded` says whether the card is on screen, either mode. */
-export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardState; controls: string }>(
-  function SummaryToggle({ state, controls }, ref) {
+/**
+ * The header's list-icon button. `aria-expanded` says whether the card is on screen, either mode.
+ *
+ * `reading` puts a small pulsing mark on it while the background reader is still paging this
+ * chat's history in (`SessionState.historyReading`): the card's plan is drawn from what is held, so
+ * until the reading finishes an older plan may still turn up. Said in the tooltip and the accessible
+ * name too, since a dot alone is not a sentence.
+ */
+export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardState; controls: string; reading?: boolean }>(
+  function SummaryToggle({ state, controls, reading = false }, ref) {
     const t = useT();
-    const label = state.open ? t("summary.card.hide") : t("summary.card.show");
+    const base = state.open ? t("summary.card.hide") : t("summary.card.show");
+    const label = reading ? `${base} (${t("summary.card.readingHistory")})` : base;
     return (
       <PopoverAnchor asChild>
         <button
@@ -133,14 +141,22 @@ export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardS
           aria-label={label}
           title={label}
           onClick={() => state.setOpen(!state.open)}
+          data-reading={reading ? "" : undefined}
           className={cn(
             buttonVariants({ variant: "ghost", size: "icon" }),
-            "h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
+            "relative h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
             state.open && "bg-accent text-foreground",
             FOCUS_RING,
           )}
         >
           <ListTodo aria-hidden />
+          {reading ? (
+            <span
+              aria-hidden
+              data-testid="summary-toggle-reading"
+              className="pointer-events-none absolute right-0.5 top-0.5 size-1.5 animate-pulse rounded-full bg-primary"
+            />
+          ) : null}
         </button>
       </PopoverAnchor>
     );

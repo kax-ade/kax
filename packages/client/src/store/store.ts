@@ -49,6 +49,7 @@ import {
   type RelayReachability,
   type SessionHistorySlice,
 } from "./context.js";
+import { evictedHistorySlice, historyEventBytes, historyEvictions, historySliceBytes, HISTORY_SESSION_MAX_BYTES, HISTORY_TOTAL_MAX_BYTES } from "./historyBudget.js";
 import type { RelaySnapshot } from "./relaySnapshot.js";
 import {
   DEFAULT_MACHINE_SESSION_VIEW,
@@ -570,6 +571,12 @@ export interface SessionState {
   history: Map<string, SessionHistorySlice>;
   /** Loaded edits and round prompts for Review, scoped to context and session; not persisted. */
   roundHistoryViews: Map<string, readonly SessionEventMsg[]>;
+  /**
+   * The sessions whose history the background reader is paging in right now — what the Summary
+   * toggle's "reading history" mark and `plugin.data.sessions.plan`'s `reading` answer read. A new
+   * set per change, so a selector on it publishes.
+   */
+  historyReading: ReadonlySet<string>;
   /** See {@link RelayContext.liveEventAt} - which of the held events are witnesses to activity. */
   liveEventAt: Map<string, string>;
   presence: Map<string, PresenceViewer[]>;
@@ -1322,6 +1329,14 @@ export interface SessionState {
     page: { events: readonly SessionEventMsg[]; cursor?: string; hasMore: boolean },
     contextId?: ContextId,
   ): void;
+  /**
+   * A panel opened this session: mark it recently viewed for the history budget's eviction order,
+   * and clear an eviction tombstone so its history is read again. A no-op for a session with no
+   * slice yet — its first page stamps `viewedAt` itself.
+   */
+  touchHistory(sessionId: string, contextId?: ContextId): void;
+  /** Record whether the background reader is reading this session's history now. */
+  setHistoryReading(sessionId: string, reading: boolean): void;
 
   setKeybindings(bindings: KeyBindings): void;
   /** Push a query onto the recent list, newest first, de-duplicated. Empty text is ignored. */
@@ -3024,6 +3039,7 @@ export function createSessionStore(options: {
 
   return createStore<SessionState>((set, get) => ({
     roundHistoryViews: new Map(),
+    historyReading: new Set<string>(),
     quickSetup: initial.quickSetup ?? parseQuickSetup(undefined),
     quickSetupActive: false,
     setQuickSetupActive: (active) => set({ quickSetupActive: active }),
@@ -4738,13 +4754,22 @@ export function createSessionStore(options: {
       */
       if (get().contexts.get(target)?.sessions.has(sessionId) !== true) return;
       get().patchContext(target, (ctx) => {
-        const held = ctx.history.get(sessionId);
+        // A tombstone holds nothing, so a page landing on one starts the slice over (it is the
+        // newest window again: the reader that asked for it had no cursor to send).
+        const previous = ctx.history.get(sessionId);
+        const held = previous?.evicted === true ? undefined : previous;
         const known = new Set((held?.events ?? []).map((event) => event.seq));
         const fresh = page.events.filter((event) => !known.has(event.seq));
+        let bytes = historySliceBytes(held);
+        for (const event of fresh) bytes += historyEventBytes(event);
         const next: SessionHistorySlice = {
           events: fresh.length === 0 ? (held?.events ?? []) : [...fresh, ...(held?.events ?? [])],
           cursor: page.cursor,
           hasMore: page.hasMore,
+          bytes,
+          // The per-session budget: once reached, nothing reads further back. See `historyBudget.ts`.
+          ...(page.hasMore && bytes >= HISTORY_SESSION_MAX_BYTES ? { capped: true } : {}),
+          viewedAt: previous?.viewedAt ?? Date.now(),
         };
         // An empty page whose flags say nothing new is a publish with nothing to publish, and a
         // publish notifies every mounted selector synchronously. That is the shape of the last page
@@ -4754,12 +4779,36 @@ export function createSessionStore(options: {
           && fresh.length === 0
           && held.cursor === next.cursor
           && held.hasMore === next.hasMore
+          && held.capped === next.capped
         ) {
           return UNCHANGED;
         }
         ctx.history.set(sessionId, next);
+        // The global budget, least recently viewed first and never this session.
+        for (const evicted of historyEvictions(ctx.history, sessionId, HISTORY_TOTAL_MAX_BYTES)) {
+          ctx.history.set(evicted, evictedHistorySlice(ctx.history.get(evicted)!));
+        }
         return undefined;
       });
+    },
+    touchHistory: (sessionId, contextId) => {
+      const target = contextId ?? get().active.contextId;
+      if (get().contexts.get(target)?.history.has(sessionId) !== true) return;
+      get().patchContext(target, (ctx) => {
+        const held = ctx.history.get(sessionId)!;
+        // Opening an evicted session is asking for its history back: drop the tombstone so the
+        // reader starts again from the newest window.
+        if (held.evicted === true) ctx.history.delete(sessionId);
+        else ctx.history.set(sessionId, { ...held, viewedAt: Date.now() });
+      });
+    },
+    setHistoryReading: (sessionId, reading) => {
+      const current = get().historyReading;
+      if (current.has(sessionId) === reading) return;
+      const next = new Set(current);
+      if (reading) next.add(sessionId);
+      else next.delete(sessionId);
+      set({ historyReading: next });
     },
     applyEvent: (event, contextId) => {
       /**
