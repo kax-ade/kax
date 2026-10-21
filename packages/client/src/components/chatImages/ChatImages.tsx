@@ -46,10 +46,11 @@ export const FRAME: Record<TileSize, string> = {
   /**
    * A tile in an answer's image row (#1381). The tiles **share** the line (`flex-1 basis-0`) rather
    * than taking their pictures' widths, so three screenshots fit across a chat column instead of
-   * wrapping one per line at the inline tile's height; `min-w-44` is where a line gives up and
-   * wraps, and `max-w-96` stops a last tile alone on its line stretching across the column.
+   * wrapping one per line at the inline tile's height; 11rem is where a line gives up and wraps
+   * (or the whole width, in a column narrower than that), and `max-w-96` stops a last tile alone
+   * on its line stretching across the column.
    */
-  row: "h-44 min-w-44 max-w-96 flex-1 basis-0",
+  row: "h-44 min-w-[min(11rem,100%)] max-w-96 flex-1 basis-0",
 };
 
 /** What a tile shows, for the words of its failures: a missing MP4 is not a missing image. */
@@ -302,31 +303,35 @@ export function MediaRow({
   className?: string;
 }) {
   const [open, setOpen] = useState<number | undefined>(undefined);
-  // What each tile drew, so the lightbox walks the same versions the row shows.
+  // What each tile drew, by tile, so the lightbox walks the same versions the row shows.
   const drawn = useRef(new Map<string, LoadedImage>());
   if (items.length === 0) return null;
-  const images = items.flatMap((item) => (item.kind === "image" ? [item.image] : []));
-  const shown = images.map((image) => pinned(image, drawn.current.get(image.key)));
-  let gallery = 0;
-  // The same file shown twice in one row is two tiles, so a repeat takes a suffix; the first keeps
-  // the image's own key, so a strip that grows does not remount the tiles it already drew.
+  // The same file shown twice in one row is two tiles, each with its own drawn version. A tile is
+  // therefore named by its image's key *and* which occurrence of it it is - a pair, so no path can
+  // forge another tile's name. Occurrences count from the start, so a row that grows at the end
+  // keeps the names, and the tiles, it already drew.
   const seen = new Map<string, number>();
+  const tiles = items.map((item) => {
+    if (item.kind === "other") return item;
+    const repeat = seen.get(item.image.key) ?? 0;
+    seen.set(item.image.key, repeat + 1);
+    return { ...item, tile: JSON.stringify([item.image.key, repeat]) };
+  });
+  const gallery = tiles.flatMap((tile) => (tile.kind === "image" ? [tile] : []));
+  const shown = gallery.map(({ image, tile }) => pinned(image, drawn.current.get(tile)));
   return (
     <div role="group" aria-label={label} data-image-strip="" className={cn("flex flex-wrap gap-2", className)}>
-      {items.map((item) => {
+      {tiles.map((item) => {
         if (item.kind === "other") return <Fragment key={`other:${item.key}`}>{item.node}</Fragment>;
-        const index = gallery++;
-        const { image } = item;
-        const repeat = seen.get(image.key) ?? 0;
-        seen.set(image.key, repeat + 1);
+        const index = gallery.indexOf(item);
         return (
           <ChatImageTile
-            key={repeat === 0 ? image.key : `${image.key}#${repeat}`}
-            image={image}
+            key={item.tile}
+            image={item.image}
             size={size}
             onOpen={() => setOpen(index)}
             onOpenInPanel={(at) => void openImageInPanel(at)}
-            onLoaded={(loaded) => drawn.current.set(image.key, loaded)}
+            onLoaded={(loaded) => drawn.current.set(item.tile, loaded)}
           />
         );
       })}
