@@ -905,7 +905,10 @@ async fn knows_the_worktrees_it_has_seen_and_forgets_one_that_disappeared() {
     .await;
     h.manager
         .handle(
-            ProjectCommand::WorktreeList { project_id, sizes: false },
+            ProjectCommand::WorktreeList {
+                project_id,
+                sizes: false,
+            },
             &Reply::discarding(),
         )
         .await;
@@ -1397,7 +1400,13 @@ async fn a_roster_installed_after_the_first_listing_still_reaches_the_worktree_m
         }]
     }));
     h.manager
-        .handle(ProjectCommand::WorktreeList { project_id, sizes: false }, &reply)
+        .handle(
+            ProjectCommand::WorktreeList {
+                project_id,
+                sizes: false,
+            },
+            &reply,
+        )
         .await;
     assert_eq!(
         seen.lock().unwrap()[1][0].last_activity_at.as_deref(),
@@ -2747,7 +2756,10 @@ async fn a_clean_worktree_nobody_is_in_is_idle_and_a_busy_or_dirty_one_is_not() 
     let rows = h.list(&project_id, &answers).await;
     assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
     let primary = rows.iter().find(|row| row.is_primary).expect("main");
-    assert_eq!(primary.idle, None, "the main checkout was offered for removal");
+    assert_eq!(
+        primary.idle, None,
+        "the main checkout was offered for removal"
+    );
     assert!(
         rows.iter().all(|row| row.disk_bytes.is_none()),
         "a plain listing measured a directory"
@@ -2876,7 +2888,11 @@ async fn only_if_idle_refuses_a_dirty_or_unpushed_worktree_even_when_forced() {
     std::fs::write(&scratch, "work in progress\n").unwrap();
     h.remove_if_idle(&created.worktree_id, true, &answers).await;
     let errors = answers.errors();
-    assert_eq!(errors.len(), 1, "a dirty worktree was removed by the cleanup");
+    assert_eq!(
+        errors.len(),
+        1,
+        "a dirty worktree was removed by the cleanup"
+    );
     assert_eq!(errors[0].1.as_deref(), Some("req-idle"));
     assert!(
         errors[0].0.contains("no longer idle") && errors[0].0.contains("uncommitted"),
@@ -2889,7 +2905,11 @@ async fn only_if_idle_refuses_a_dirty_or_unpushed_worktree_even_when_forced() {
     git(wt, &["commit", "-m", "wip"]).await;
     h.remove_if_idle(&created.worktree_id, true, &answers).await;
     let errors = answers.errors();
-    assert_eq!(errors.len(), 2, "an unpushed worktree was removed by the cleanup");
+    assert_eq!(
+        errors.len(),
+        2,
+        "an unpushed worktree was removed by the cleanup"
+    );
     assert!(errors[1].0.contains("1 commit"), "{}", errors[1].0);
     assert!(wt.exists());
     assert!(branch_exists(root.path(), "feat/keep").await);
@@ -2915,7 +2935,14 @@ async fn a_dirty_or_unpushed_submodule_keeps_a_worktree_and_a_clean_one_is_remov
     let url = upstream.path().display().to_string();
     git(
         root.path(),
-        &["-c", "protocol.file.allow=always", "submodule", "add", &url, "plugins"],
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            &url,
+            "plugins",
+        ],
     )
     .await;
     git(root.path(), &["commit", "-m", "plugins"]).await;
@@ -2927,7 +2954,13 @@ async fn a_dirty_or_unpushed_submodule_keeps_a_worktree_and_a_clean_one_is_remov
     let wt = Path::new(&created.path);
     git(
         wt,
-        &["-c", "protocol.file.allow=always", "submodule", "update", "--init"],
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+        ],
     )
     .await;
     let plugins = wt.join("plugins");
@@ -2946,7 +2979,8 @@ async fn a_dirty_or_unpushed_submodule_keeps_a_worktree_and_a_clean_one_is_remov
         None,
         "a dirty plugins/ checkout was idle"
     );
-    h.remove_if_idle(&created.worktree_id, false, &answers).await;
+    h.remove_if_idle(&created.worktree_id, false, &answers)
+        .await;
     let errors = answers.errors();
     assert_eq!(errors.len(), 1, "a dirty submodule was removed");
     assert!(errors[0].0.contains("plugins"), "{}", errors[0].0);
@@ -2964,15 +2998,24 @@ async fn a_dirty_or_unpushed_submodule_keeps_a_worktree_and_a_clean_one_is_remov
         None,
         "an unpushed submodule commit was idle"
     );
-    h.remove_if_idle(&created.worktree_id, false, &answers).await;
-    assert_eq!(answers.errors().len(), 2, "an unpushed submodule was removed");
+    h.remove_if_idle(&created.worktree_id, false, &answers)
+        .await;
+    assert_eq!(
+        answers.errors().len(),
+        2,
+        "an unpushed submodule was removed"
+    );
     assert!(wt.exists());
 
     // Gone from the submodule: nothing is at risk, and the cleanup removes the checkout.
     git(&plugins, &["branch", "-D", "local-work"]).await;
     let rows = h.list(&project_id, &answers).await;
     assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
-    h.remove_if_idle(&created.worktree_id, false, &answers).await;
+    h.remove_if_idle(&created.worktree_id, false, &answers)
+        .await;
     assert_eq!(answers.errors().len(), 2, "{:?}", answers.errors());
-    assert!(!wt.exists(), "a clean worktree with a submodule was not removed");
+    assert!(
+        !wt.exists(),
+        "a clean worktree with a submodule was not removed"
+    );
 }
