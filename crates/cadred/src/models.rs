@@ -341,11 +341,10 @@ fn bounded_detail(text: String) -> String {
 fn model_family(id: &str) -> Option<Vendor> {
     let id = id.to_ascii_lowercase();
     let last = id.rsplit('/').next().unwrap_or(&id);
-    // Bedrock spells the vendor with a dot rather than a slash (`openai.gpt-oss-120b-1:0`,
-    // `anthropic.claude-…`); the slash form is OpenRouter's (`openai/o3`).
-    if id.starts_with("openai/") || id.starts_with("openai.") {
-        return Some(Vendor::Codex);
-    }
+    // Bedrock spells the vendor namespace with a dot rather than a slash
+    // (`openai.gpt-oss-120b-1:0`). The namespace is stripped and the model part still classified,
+    // so `openai/text-embedding-3-small` stays unrecognised rather than becoming a Codex model.
+    let last = last.strip_prefix("openai.").unwrap_or(last);
     let starts_word = |word: &str| {
         last.strip_prefix(word).is_some_and(|rest| {
             rest.is_empty()
@@ -413,7 +412,12 @@ fn served_for_vendor(
     //    say), not an aggregator — the spelling cannot tell the two apart, and a menu reduced to
     //    `default` is useless against a gateway that requires an explicit model. The aggregator
     //    #1373 reported always names this engine's own models too, so rule 1 still covers it.
-    if kept.is_empty() {
+    // Counted without the `default` sentinel, which `endpoint_models` drops anyway: an endpoint
+    // serving `["default", "gpt-5"]` must not have the sentinel's survival suppress the fallback.
+    if kept
+        .iter()
+        .all(|model| model.id == crate::paths::DEFAULT_MODEL_SENTINEL)
+    {
         return models.iter().collect();
     }
     kept
@@ -3685,6 +3689,9 @@ mod tests {
             ("o4-mini", Some(Vendor::Codex)),
             ("o3:online", Some(Vendor::Codex)),
             ("openai.gpt-oss-120b-1:0", Some(Vendor::Codex)),
+            ("openai/text-embedding-3-small", None),
+            ("openai/whisper-1", None),
+            ("openai/claude-sonnet-4", Some(Vendor::Claude)),
             ("anthropic.claude-opus-4-1-v1:0", Some(Vendor::Claude)),
             ("omni-moderation", None),
             ("o", None),
@@ -3800,6 +3807,8 @@ mod tests {
             listed_ids(Vendor::Claude, &["gpt-5", "gemini-2.5-pro"]),
             ["gpt-5", "gemini-2.5-pro"]
         );
+        // An endpoint that also serves the `default` sentinel by name is still that router.
+        assert_eq!(listed_ids(Vendor::Claude, &["default", "gpt-5"]), ["gpt-5"]);
     }
 
     /// Other OpenAI spellings stay in a Codex list that also names `gpt-5`.
