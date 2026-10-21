@@ -819,6 +819,11 @@ pub(crate) struct State {
     pub session_meta_writable: bool,
 
     pub stopping_all: bool,
+    /// The vendors whose CLI an update is replacing right now (#1371). A conversation of one of
+    /// them is not awakened until the update is over: the chats the update ended stay resting, and
+    /// a message typed into one during the update would otherwise start the *old* binary -- a
+    /// process the confirmed plan never listed, holding open the file the update is replacing.
+    pub vendors_updating: HashSet<Vendor>,
     pub next_epoch: u64,
     /// Stamps [`LiveConversation::generation`]. Separate from `next_epoch`, which counts agent
     /// registrations: a T1 mints one of each and they answer different questions.
@@ -886,6 +891,7 @@ impl State {
             meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             session_meta_writable: true,
             stopping_all: false,
+            vendors_updating: HashSet::new(),
             next_epoch: 0,
             next_generation: 0,
             out: Vec::new(),
