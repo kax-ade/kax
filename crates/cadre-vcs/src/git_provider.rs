@@ -442,7 +442,8 @@ impl VcsProvider for GitProvider {
     ///   branches and stashes it had — and removing the worktree deletes it. So after the walk,
     ///   every git dir under `modules/` must be one the walk inspected.
     ///
-    /// The checkout's own **worktree-private refs** (`refs/worktree/*`, `refs/bisect/*`) are counted
+    /// The checkout's own **worktree-private refs** (`refs/worktree/*`, `refs/bisect/*`,
+    /// `refs/rewritten/*`) are counted
     /// with `HEAD`, because they too go with the worktree.
     ///
     /// "On a remote" means on a **remote-tracking branch** as of the last fetch; asking the remote
@@ -527,6 +528,7 @@ impl VcsProvider for GitProvider {
                     "HEAD",
                     "--glob=refs/worktree/*",
                     "--glob=refs/bisect/*",
+                    "--glob=refs/rewritten/*",
                     "--not",
                 ]);
                 if let Some(base) = base {
