@@ -127,8 +127,9 @@ and forwarding encrypted frames.
 
 **Alaya Lab** is the default for new settings; existing saved theme and font choices are retained.
 Choose it in **Settings > Appearance > Theme** for charcoal-teal surfaces and cyan
-accents in dark mode, or a cool-gray canvas, brighter panels and teal accents in light mode. The theme follows the
-Alaya Lab site's design system, with slim borders, 8px corners and comfortable controls.
+accents in dark mode, or white panels on a soft blue-gray window with bright cyan buttons in light
+mode. The theme follows the Alaya Studio design system: hairline-outlined panels, light
+Geologica text, 8px corners and comfortable controls.
 **Use theme fonts** applies its bundled Geologica heading and body fonts without changing your
 monospace choice. Selecting a theme alone preserves your font preferences; all fonts work offline.
 

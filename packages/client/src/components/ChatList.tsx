@@ -493,7 +493,7 @@ function DraftRow({
     <li
       className={cn(
         "group relative rounded-md",
-        active ? "bg-foreground/[0.16]" : "hover:bg-foreground/[0.08]",
+        active ? "bg-row-selected" : "hover:bg-row-hover",
       )}
     >
       <button
@@ -809,7 +809,7 @@ export const SessionRow = memo(function SessionRow({
    * Hoisted to a `const` because the rename editor below is the same row and has to look like it -
    * two copies of this would be two chances for the edit to change the row's colour.
    */
-  const shell = cn("group relative rounded-md", active ? "bg-foreground/[0.16]" : "hover:bg-foreground/[0.08]");
+  const shell = cn("group relative rounded-md", active ? "bg-row-selected" : "hover:bg-row-hover");
 
   /*
     The two row actions, and the one refusal either of them can carry.
@@ -958,7 +958,7 @@ export const SessionRow = memo(function SessionRow({
           .filter(Boolean).join(" ") || undefined}
         /*
           Which conversation the editor is showing, **said** rather than only painted.
-          `bg-foreground/[0.16]` was the whole of the claim, so a reader who cannot see the wash had
+          `bg-row-selected` was the whole of the claim, so a reader who cannot see the wash had
           no way to tell the open row from its neighbours -- in a list whose entire job is to say
           where you are. `aria-current="page"` is the same word `SessionViewSwitch` uses for the
           view you are on, and it is not `disabled`: the open row must stay clickable, because

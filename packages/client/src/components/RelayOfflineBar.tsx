@@ -75,7 +75,7 @@ export function RelayOfflineBar() {
         size="xs"
         variant="ghost"
         aria-label={t("connection.relayOffline.retryAria")}
-        className="shrink-0 text-primary hover:text-primary"
+        className="shrink-0 text-primary-ink hover:text-primary-ink"
         onClick={() => {
           /*
             Both halves of coming back, because either can be the one that is stuck.

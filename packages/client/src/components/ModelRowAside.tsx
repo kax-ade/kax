@@ -55,7 +55,7 @@ export function ModelRowAside({
     <span className="inline-flex items-center gap-2">
       {id}
       {option.longContextOnly === true ? (
-        <span className={cn(chip, "border-primary/50 text-primary")} title={t("session.transcript.longContextOnly")} data-testid="model-1m-fixed">
+        <span className={cn(chip, "border-primary-ink/50 text-primary-ink")} title={t("session.transcript.longContextOnly")} data-testid="model-1m-fixed">
           1M
         </span>
       ) : (

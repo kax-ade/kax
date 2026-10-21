@@ -746,13 +746,13 @@ function componentsFor(variant: MarkdownVariant): Components {
     },
     /**
      * The anchor's *colour* is set here rather than in `Link`, because it depends on what is
-     * behind it. In a chat the reader's own bubble is filled with `primary`, where `text-primary`
+     * behind it. In a chat the reader's own bubble is filled with `primary`, where `text-primary-ink`
      * is invisible - so a compact link inherits the bubble's own colour and is marked by its
-     * underline alone. A document always sits on `background`, where `primary` is legible and
+     * underline alone. A document always sits on `background`, where `primary-ink` is legible and
      * reads as a link at a glance.
      */
     a: (props) => (
-      <Link {...props} className={cn("underline underline-offset-2", compact ? "text-inherit" : "text-primary")} />
+      <Link {...props} className={cn("underline underline-offset-2", compact ? "text-inherit" : "text-primary-ink")} />
     ),
     // Only a document may read from disk - see `images.ts`. The flag is baked in here rather than
     // read from context so that the asymmetry between the two surfaces is a property of the

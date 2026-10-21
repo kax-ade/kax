@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
-import { resolveSurface, resolveTheme, type Mode } from "./resolve.js";
+import { resolveSurface, resolveTheme, resolveWeights, type Mode } from "./resolve.js";
 import { BUILTIN_THEMES } from "./builtins/index.js";
 import {
   MIN_ACCENT_CONTRAST,
@@ -233,6 +233,7 @@ describe("resolveTheme", () => {
       engineer away.
     */
     expect(failing).toEqual([
+      "alaya-lab light",
       "quiet-editorial light",
       "quiet-editorial dark",
       "technical-precision light",
@@ -308,17 +309,63 @@ describe("the surface tokens", () => {
     expect(vars["--surface-style"]).toBe("pop");
   });
 
-  it("count either half of the surface block as opting in", () => {
-    expect(resolveSurface({ surface: { borderWidth: "2px" } })["--surface-style"]).toBe("pop");
+  it("count only the shadow as popping -- a border alone outlines and keeps the soft shadows", () => {
+    expect(resolveSurface({ surface: { borderWidth: "2px" } })["--surface-style"]).toBe("flat");
+    expect(resolveSurface({ surface: { borderWidth: "2px" } })["--surface-border-width"]).toBe("2px");
     expect(resolveSurface({ surface: { popShadow: "3px" } })["--surface-style"]).toBe("pop");
     expect(resolveSurface({ surface: {} })["--surface-style"]).toBe("flat");
     expect(resolveSurface({})["--surface-style"]).toBe("flat");
   });
 
-  it("match the first-paint defaults styles.css hard-codes", () => {
+  it("match the first-paint defaults styles.css hard-codes, which are the default theme's", () => {
     const tokens = firstPaintTokens("light");
-    const flat = resolveSurface({});
-    expect(tokens["--surface-border-width"]).toBe(flat["--surface-border-width"]);
-    expect(tokens["--shadow-pop"]).toBe(flat["--shadow-pop"]);
+    const surface = resolveSurface(BUILTIN_THEMES.find((theme) => theme.id === "alaya-lab")!);
+    expect(tokens["--surface-border-width"]).toBe(surface["--surface-border-width"]);
+    expect(tokens["--shadow-pop"]).toBe(surface["--shadow-pop"]);
+  });
+});
+
+describe("the optional palette roles", () => {
+  it("fall back to the field they split from, so a palette without them resolves as before", () => {
+    const vars = resolveTheme(THEME, "light");
+    expect(vars["--input"]).toBe(THEME.light.border);
+    expect(vars["--primary-ink"]).toBe(THEME.light.accent);
+  });
+
+  it("give --input and --primary-ink their own colours when a palette names them", () => {
+    const vars = resolveTheme({ ...THEME, light: { ...THEME.light, input: "#888", accentInk: "#06c" } }, "light");
+    expect(vars["--input"]).toBe("#888");
+    expect(vars["--border"]).toBe(THEME.light.border);
+    expect(vars["--primary-ink"]).toBe("#06c");
+    expect(vars["--primary"]).toBe(THEME.light.accent);
+  });
+
+  it("paint list rows with the foreground washes they always had, until a palette names a wash", () => {
+    // Exactly what Tailwind compiled `hover:bg-foreground/[0.08]` and `bg-foreground/[0.16]` to.
+    const plain = resolveTheme(THEME, "light");
+    expect(plain["--row-hover"]).toBe("color-mix(in oklab, var(--foreground) 8%, transparent)");
+    expect(plain["--row-selected"]).toBe("color-mix(in oklab, var(--foreground) 16%, transparent)");
+    // With one: the measured hover, and the current row at twice its strength.
+    const tinted = resolveTheme(BUILTIN_THEMES.find((theme) => theme.id === "alaya-lab")!, "light");
+    expect(tinted["--row-hover"]).toBe("#27a6c01f");
+    expect(tinted["--row-selected"]).toBe("#27a6c03e");
+  });
+});
+
+describe("the font weight tokens", () => {
+  it("are Tailwind's own for a theme that sets none, so switching away from one resets them", () => {
+    expect(resolveWeights({})).toEqual({
+      "--font-weight-normal": "400",
+      "--font-weight-medium": "500",
+      "--font-weight-semibold": "600",
+      "--font-weight-bold": "700",
+    });
+  });
+
+  it("take a theme's weights, leaving the ones it does not name at the default", () => {
+    const vars = resolveTheme({ ...THEME, weights: { normal: 250, medium: 400 } }, "dark");
+    expect(vars["--font-weight-normal"]).toBe("250");
+    expect(vars["--font-weight-medium"]).toBe("400");
+    expect(vars["--font-weight-semibold"]).toBe("600");
   });
 });
