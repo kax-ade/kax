@@ -1,4 +1,4 @@
-import { resolveAccent, resolveFocusRing, resolveRaisedSurface } from "./contrast.js";
+import { parseColor, resolveAccent, resolveFocusRing, resolveRaisedSurface, toHex } from "./contrast.js";
 import type { Theme, ThemePalette } from "./schema.js";
 
 export type Mode = "light" | "dark";
@@ -38,7 +38,8 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
    * `--accent-foreground` stays the palette's own `fg`: the derivation is what adapts, and it prefers
    * a fill this foreground remains legible on rather than re-colouring the user's text.
    */
-  const accent = resolveAccent(p);
+  // Without the palette's `wash`, which tints list rows only - see `resolveRows`.
+  const accent = resolveAccent({ ...p, wash: undefined });
   /**
    * The raised surface: `--popover`, `--secondary` and `--muted`, which were the last three members
    * of the `p.surface` family to be fixed.
@@ -85,6 +86,7 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
     "--control-h": d.controlH,
     "--row-py": d.rowPy,
     ...surface,
+    ...resolveWeights(theme),
 
     "--background": p.bg,
     "--foreground": p.fg,
@@ -94,6 +96,8 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
     "--popover-foreground": p.fg,
     "--primary": p.accent,
     "--primary-foreground": p.accentFg,
+    // The accent as text or a thin line: links, a highlighted label. See `accentInk` in `schema.ts`.
+    "--primary-ink": p.accentInk ?? p.accent,
     "--secondary": raised,
     "--secondary-foreground": p.fg,
     "--muted": raised,
@@ -103,13 +107,38 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
     "--destructive": p.err,
     "--destructive-foreground": p.accentFg,
     "--border": p.border,
-    "--input": p.border,
+    "--input": p.input ?? p.border,
     "--ring": ring.color,
     "--ring-style": ring.style,
 
     "--color-ok": p.ok,
     "--color-warn": p.warn,
+    ...resolveRows(p),
   };
+}
+
+/**
+ * The hovered and the current row of a navigation list (the chat list, the pinned plugin band).
+ *
+ * Those rows were `hover:bg-foreground/[0.08]` and `bg-foreground/[0.16]` - a hover and a selection
+ * twice as strong - and without a `wash` these are exactly the two values Tailwind compiled those
+ * classes to, so nothing changes for such a palette. With one, the rows take the palette's tint,
+ * measured by the same ladder as `--accent` with the wash tried first, and the current row keeps
+ * the 2:1 ratio by doubling its alpha.
+ *
+ * **Rows only, not `--accent`.** That token is also the resting fill of outline buttons, text fields
+ * and the settings nav, and tinting those turned whole columns of the window cyan; the design system
+ * keeps them neutral and tints only the hovered and current item.
+ */
+function resolveRows(p: ThemePalette): Record<string, string> {
+  const wash = p.wash === undefined ? undefined : parseColor(resolveAccent(p));
+  if (wash === undefined) {
+    return {
+      "--row-hover": "color-mix(in oklab, var(--foreground) 8%, transparent)",
+      "--row-selected": "color-mix(in oklab, var(--foreground) 16%, transparent)",
+    };
+  }
+  return { "--row-hover": toHex(wash), "--row-selected": toHex({ ...wash, a: Math.min(wash.a * 2, 1) }) };
 }
 
 /**
@@ -132,6 +161,27 @@ export function resolveSurface(theme: Pick<Theme, "surface">): Record<string, st
   return {
     "--surface-border-width": width ?? "0px",
     "--shadow-pop": offset ? `${offset} ${offset} 0 0 var(--border)` : "0 0 #0000",
-    "--surface-style": width || offset ? "pop" : "flat",
+    // Only the shadow opts in to the pop gate. A border alone outlines the surfaces and leaves their
+    // own `shadow-*` utilities painting; gating on it would swap every soft shadow for "none".
+    "--surface-style": offset ? "pop" : "flat",
+  };
+}
+
+/** Tailwind's own weights, emitted when a theme sets none so that switching away from one resets them. */
+const DEFAULT_WEIGHTS = { normal: 400, medium: 500, semibold: 600, bold: 700 } as const;
+
+/**
+ * The four `--font-weight-*` tokens Tailwind's `font-*` utilities read, from `theme.weights`.
+ *
+ * Always all four, defaults included, for `resolveSurface`'s reason: `applyTheme` only ever *sets*
+ * properties, so a token a theme left out would keep the previous theme's value.
+ */
+export function resolveWeights(theme: Pick<Theme, "weights">): Record<string, string> {
+  const weights = { ...DEFAULT_WEIGHTS, ...theme.weights };
+  return {
+    "--font-weight-normal": String(weights.normal),
+    "--font-weight-medium": String(weights.medium),
+    "--font-weight-semibold": String(weights.semibold),
+    "--font-weight-bold": String(weights.bold),
   };
 }

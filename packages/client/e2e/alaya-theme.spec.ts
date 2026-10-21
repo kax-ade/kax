@@ -14,7 +14,7 @@ for (const mode of ["light", "dark"] as const) {
       const oldBodyFont = await page.evaluate(() => document.documentElement.style.getPropertyValue("--font-body"));
       await appearance.getByRole("combobox", { name: "theme", exact: true }).click();
       await page.getByRole("option", { name: "Alaya Lab", exact: true }).click();
-      await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--background"))).toBe(mode === "dark" ? "#131d20" : "#e5ecee");
+      await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--background"))).toBe(mode === "dark" ? "#131d20" : "#f5f9fa");
       expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--font-body"))).toBe(oldBodyFont);
       await appearance.getByRole("button", { name: "Use theme fonts", exact: true }).click();
       await expect(appearance.getByRole("combobox", { name: "display font", exact: true })).toContainText("Geologica");
@@ -29,8 +29,14 @@ for (const mode of ["light", "dark"] as const) {
 
       await gotoScenario(page, "buddy-alaya-lab", { query: { mode } });
       await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-      expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--primary"))).toBe(mode === "dark" ? "#80eaff" : "#086d83");
+      expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--primary"))).toBe(mode === "dark" ? "#80eaff" : "#4fd8f5");
       expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain("Geologica");
+      // The theme's light text weight, served by the bundled variable face rather than snapped to a cut.
+      expect(await page.evaluate(() => getComputedStyle(document.body).fontWeight)).toBe("250");
+      expect(await page.evaluate(async () => {
+        const faces = await document.fonts.load('250 14px "Geologica"');
+        return faces.length > 0 && faces.every((face) => face.status === "loaded" && face.weight === "100 900");
+      })).toBe(true);
       await page.screenshot({ path: `screenshots/alaya-lab-workbench-${mode}-${width}.png`, animations: "disabled" });
     });
   }

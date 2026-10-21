@@ -164,17 +164,25 @@ describe("contrastRatio", () => {
 });
 
 describe("resolveFocusRing", () => {
-  it("keeps the accent for every built-in theme, in both modes", () => {
+  it("keeps the accent for every built-in theme, in both modes - or the ink a light-fill accent names", () => {
     for (const theme of BUILTIN_THEMES) {
       for (const mode of ["light", "dark"] as const) {
         const palette = theme[mode];
         const ring = resolveFocusRing(palette);
-        expect(ring, `${theme.id} ${mode}`).toEqual({ color: palette.accent, style: "solid" });
+        // Alaya Lab light's accent is a pale cyan fill (1.68 on its page), so the ring is its ink.
+        const expected = theme.id === "alaya-lab" && mode === "light" ? palette.accentInk : palette.accent;
+        expect(ring, `${theme.id} ${mode}`).toEqual({ color: expected, style: "solid" });
         // Not merely "it chose the accent": the accent is measurably visible on both surfaces.
         expect(ringContrast(ring.color, palette.bg), `${theme.id} ${mode} bg`).toBeGreaterThanOrEqual(MIN_RING_CONTRAST);
         expect(ringContrast(ring.color, palette.surface), `${theme.id} ${mode} surface`).toBeGreaterThanOrEqual(MIN_RING_CONTRAST);
       }
     }
+  });
+
+  it("takes a named ink ahead of the foreground when the accent is too pale for the page", () => {
+    const palette = { bg: "#f5f9fa", surface: "#ffffff", fg: "#2b3134", accent: "#4fd8f5" };
+    expect(resolveFocusRing({ ...palette, accentInk: "#1a7690" })).toEqual({ color: "#1a7690", style: "solid" });
+    expect(resolveFocusRing(palette)).toEqual({ color: "#2b3134", style: "solid" });
   });
 
   it("abandons an accent that has collapsed onto the background", () => {
@@ -267,11 +275,21 @@ describe("resolveAccent", () => {
   it("is the base foreground wash for a palette whose foreground is usable", () => {
     for (const theme of BUILTIN_THEMES) {
       for (const mode of ["light", "dark"] as const) {
-        const palette = theme[mode];
+        // Without `wash`, as `theme/resolve.ts` calls it for `--accent`: the wash tints list rows only.
+        const palette = { ...theme[mode], wash: undefined };
         const expected = toHex({ ...parseColor(palette.fg)!, a: Math.round(ACCENT_ALPHA * 255) / 255 });
         expect(resolveAccent(palette), `${theme.id} ${mode}`).toBe(expected);
       }
     }
+  });
+
+  it("tints with a palette's own wash ahead of its foreground, escalating it until it shows", () => {
+    const palette = { bg: "#f5f9fa", surface: "#ffffff", fg: "#2b3134", accent: "#4fd8f5", muted: "#646b6e", wash: "#27a6c0" };
+    // 8% of that cyan is under the 1.1 floor on white; the ladder's next rung, 12%, clears it -
+    // which is also the design system's own selected-row tint.
+    expect(resolveAccent(palette)).toBe("#27a6c01f");
+    // A wash that cannot be seen at any strength yields to the foreground rather than winning.
+    expect(resolveAccent({ ...palette, wash: "#ffffff" })).toBe(resolveAccent({ ...palette, wash: undefined }));
   });
 
   it("stays subtler than a selection, which is the ranking VS Code's own trees use", () => {
@@ -511,7 +529,7 @@ describe("resolveRaisedSurface", () => {
         if (theme.id === "alaya-lab" && mode === "light") {
           const raised = resolveRaisedSurface(palette);
           expect(fillOn(expected, palette.bg)).toBeLessThan(MIN_RAISED_SURFACE_CONTRAST);
-          expect(raised).toBe("#d6dbdb");
+          expect(raised).toBe("#e5e6e6");
           expect(fillOn(raised, palette.bg)).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
           expect(fillOn(raised, palette.surface)).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
         } else expect(resolveRaisedSurface(palette), `${theme.id} ${mode}`).toBe(expected);
@@ -624,10 +642,34 @@ describe("paletteContrastFailures", () => {
     // no longer outlines a text field - nothing in the app draws a border - but `--input` is still
     // this value, and it is the whole of an unchecked switch's track.
     const failures = paletteContrastFailures({ ...PASSING, border: "#e7e7ec" });
-    expect(failures.map((f) => `${f.source}/${f.behind}`)).toEqual(["border/bg", "border/surface"]);
+    // Reported as `input`, the role being measured, which reads `border` for a palette without one.
+    expect(failures.map((f) => `${f.source}/${f.behind}`)).toEqual(["input/bg", "input/surface"]);
     expect(failures[0]!.ratio).toBeCloseTo(1.23, 2);
     expect(failures[0]!.floor).toBe(MIN_UI_COMPONENT_CONTRAST);
     expect(failures[0]!.why).toContain("switch track");
+  });
+
+  it("moves the field-edge floor onto `input` when a palette names one, freeing `border` to be a hairline", () => {
+    const hairline = "#e7e7ec"; // 1.23 against the window, the failure in the case above
+    expect(paletteContrastFailures({ ...PASSING, border: hairline, input: "#8f8f94" })).toEqual([]);
+    expect(paletteContrastFailures({ ...PASSING, input: hairline }).map((f) => `${f.source}/${f.behind}`))
+      .toEqual(["input/bg", "input/surface"]);
+  });
+
+  it("measures the accent's page floors on a named ink, and holds that ink to body text", () => {
+    // A pale fill carrying a dark label - Alaya Lab's light cyan - is 1.6 on white and fails as the
+    // accent itself; with an ink named it is judged as a labelled fill, and its label still is.
+    const fill = { ...PASSING, accent: "#4fd8f5", accentFg: "#06323d" };
+    expect(paletteContrastFailures(fill).map((f) => `${f.source}/${f.behind}`))
+      .toEqual(["accentInk/bg", "accentInk/surface"]);
+    expect(paletteContrastFailures({ ...fill, accentInk: "#1a7690" })).toEqual([]);
+    // The ink is text (`--primary-ink`), so 3:1 is not enough for it.
+    const faint = paletteContrastFailures({ ...fill, accentInk: "#0895bb" });
+    expect(faint.map((f) => `${f.source}/${f.behind}/${f.floor}`))
+      .toEqual(["accentInk/bg/4.5", "accentInk/surface/4.5"]);
+    // And the label on the fill is measured whether or not there is an ink.
+    expect(paletteContrastFailures({ ...fill, accentInk: "#1a7690", accentFg: "#ffffff" }).map((f) => f.source))
+      .toEqual(["accentFg"]);
   });
 
   it("holds text to 4.5 and a boundary to 3, rather than one number for both", () => {
