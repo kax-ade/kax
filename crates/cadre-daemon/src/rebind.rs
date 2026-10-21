@@ -285,6 +285,23 @@ impl SessionManager {
             if state.stopping_all {
                 return Plan::Done;
             }
+            // **Not while its CLI is being replaced (#1371).** A resting conversation CADRE
+            // started keeps its exited agent in the map, so a rebind carrying a mode reaches T1 and
+            // starts a process without passing through `awaken`'s identical check.
+            if let Some(vendor) = state.summaries.get(session_id).map(|s| s.vendor) {
+                if state.vendors_updating.contains(&vendor) {
+                    let label = cadre_protocol::providers::descriptor(vendor).label;
+                    state.reply_error(
+                        ctx,
+                        session_id,
+                        &format!(
+                            "{label} is being updated on this machine; try again once the update has finished"
+                        ),
+                        None,
+                    );
+                    return Plan::Done;
+                }
+            }
             // State first, and before the conversation lookup: a conversation nothing of ours
             // executes has a summary but no binding, so checking the binding first would answer
             // "unknown session" about one that plainly exists.
