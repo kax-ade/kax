@@ -5049,6 +5049,21 @@ export function createSessionStore(options: {
         case "worktree.status": {
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             ctx.worktreeStatuses.set(event.worktreeId, event.status);
+            /*
+              A checkout that changed is no longer known to be idle (#1385), and stays so until the
+              daemon judges it again in a listing: an edit followed by a commit reads clean, but the new
+              commit was never checked against the base or the remotes.
+            */
+            if (event.status.state !== "clean" || event.status.changedFiles !== 0) {
+              for (const [projectId, rows] of ctx.worktrees) {
+                if (!rows.some((w) => w.worktreeId === event.worktreeId && w.idle === true)) continue;
+                ctx.worktrees.set(projectId, rows.map((w) => {
+                  if (w.worktreeId !== event.worktreeId) return w;
+                  const { idle: _idle, diskBytes: _bytes, ...rest } = w;
+                  return rest;
+                }));
+              }
+            }
             if (event.files) {
               ctx.worktreeFiles.set(event.worktreeId, event.files);
             }

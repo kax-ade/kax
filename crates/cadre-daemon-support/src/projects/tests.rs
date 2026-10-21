@@ -3019,3 +3019,115 @@ async fn a_dirty_or_unpushed_submodule_keeps_a_worktree_and_a_clean_one_is_remov
         "a clean worktree with a submodule was not removed"
     );
 }
+
+/// **What `status` and `HEAD` cannot see** (#1385, raised by an independent review): an edit to a
+/// file marked `assume-unchanged`, and a commit held only by a worktree-private ref. Either keeps the
+/// worktree, and the cleanup refuses it.
+#[tokio::test]
+async fn a_hidden_edit_or_a_worktree_private_ref_keeps_a_worktree() {
+    let root = TempDir::new("cadre-wt-hidden");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/hidden", &answers).await;
+    let created = h.created_worktree();
+    let wt = Path::new(&created.path);
+
+    git(wt, &["update-index", "--assume-unchanged", "a.txt"]).await;
+    std::fs::write(wt.join("a.txt"), "edited but hidden\n").unwrap();
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "an edit hidden by assume-unchanged was idle"
+    );
+    h.remove_if_idle(&created.worktree_id, false, &answers)
+        .await;
+    assert_eq!(answers.errors().len(), 1, "a hidden edit was removed");
+    assert!(answers.errors()[0].0.contains("assume-unchanged"));
+    assert!(wt.exists());
+    git(wt, &["checkout", "--", "a.txt"]).await;
+    git(wt, &["update-index", "--no-assume-unchanged", "a.txt"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
+
+    // A commit only `refs/worktree/saved` holds: HEAD is back on main, the ref goes with the worktree.
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(wt, &["add", "b.txt"]).await;
+    git(wt, &["commit", "-m", "saved"]).await;
+    git(wt, &["update-ref", "refs/worktree/saved", "HEAD"]).await;
+    git(wt, &["reset", "--hard", "HEAD~1"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "a commit held by a worktree-private ref was idle"
+    );
+}
+
+/// **A deinitialised submodule still has a repository**, under the worktree's private `modules/`,
+/// with whatever branches it had. Its directory is empty, so the walk cannot inspect it — and it
+/// must refuse rather than delete it with the worktree.
+#[tokio::test]
+async fn a_deinitialised_submodule_with_its_repository_left_keeps_a_worktree() {
+    let root = TempDir::new("cadre-wt-deinit");
+    let upstream = TempDir::new("cadre-wt-deinitsrc");
+    init_repo(upstream.path()).await;
+    init_repo(root.path()).await;
+    let url = upstream.path().display().to_string();
+    git(
+        root.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            &url,
+            "plugins",
+        ],
+    )
+    .await;
+    git(root.path(), &["commit", "-m", "plugins"]).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/deinit", &answers).await;
+    let created = h.created_worktree();
+    let wt = Path::new(&created.path);
+    git(
+        wt,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+        ],
+    )
+    .await;
+    let plugins = wt.join("plugins");
+    git(&plugins, &["config", "user.email", "t@t.t"]).await;
+    git(&plugins, &["config", "user.name", "t"]).await;
+    git(&plugins, &["checkout", "-b", "local-work"]).await;
+    git(&plugins, &["commit", "--allow-empty", "-m", "only here"]).await;
+    git(&plugins, &["checkout", "--detach", "HEAD~1"]).await;
+    git(wt, &["submodule", "deinit", "plugins"]).await;
+
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "a worktree holding a deinitialised submodule's repository was idle"
+    );
+    h.remove_if_idle(&created.worktree_id, false, &answers)
+        .await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "a deinitialised submodule's repository was deleted"
+    );
+    assert!(errors[0].0.contains("not checked out"), "{}", errors[0].0);
+    assert!(wt.exists());
+}

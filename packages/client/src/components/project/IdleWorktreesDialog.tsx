@@ -43,7 +43,9 @@ export function IdleWorktreesDialog({
   );
   const [deselected, setDeselected] = useState<ReadonlySet<string>>(new Set());
   const [deleteRefs, setDeleteRefs] = useState(true);
-  const [confirming, setConfirming] = useState(false);
+  // The batch the reader confirmed, frozen when they asked to remove: a listing that lands during the
+  // confirmation must not add a worktree they never saw ticked.
+  const [confirming, setConfirming] = useState<{ ids: readonly string[]; deleteRefs: boolean }>();
   const [running, setRunning] = useState(false);
   // Rows that were acted on stay on screen with their outcome, after the store has dropped them.
   const [results, setResults] = useState<ReadonlyMap<string, { row: IdleWorktree; outcome: Outcome }>>(new Map());
@@ -62,19 +64,23 @@ export function IdleWorktreesDialog({
   const rows: IdleWorktree[] = [...live];
   for (const [id, { row }] of results) if (!live.some((r) => r.worktree.worktreeId === id)) rows.push(row);
   const pending = live.filter((r) => !results.has(r.worktree.worktreeId));
-  const chosen = pending.filter((r) => !deselected.has(r.worktree.worktreeId));
+  const selected = pending.filter((r) => !deselected.has(r.worktree.worktreeId));
+  const chosen = confirming === undefined ? selected : pending.filter((r) => confirming.ids.includes(r.worktree.worktreeId));
   const total = totalBytes(chosen);
   const removedCount = [...results.values()].filter((r) => r.outcome.kind === "removed").length;
 
   async function removeChosen(): Promise<void> {
+    if (confirming === undefined) return;
+    const batch = chosen;
+    const removeRefs = confirming.deleteRefs;
     setRunning(true);
     try {
       // One at a time: each is a `git worktree remove` against the same repository, whose lock a
       // concurrent second one would only collide with.
-      for (const row of chosen) {
+      for (const row of batch) {
         let outcome: Outcome;
         try {
-          await controller.removeWorktree(row.worktree.worktreeId, deleteRefs && row.worktree.ref !== "HEAD", false, { onlyIfIdle: true });
+          await controller.removeWorktree(row.worktree.worktreeId, removeRefs && row.worktree.ref !== "HEAD", false, { onlyIfIdle: true });
           outcome = { kind: "removed" };
         } catch (err) {
           outcome = { kind: "refused", reason: err instanceof Error ? err.message : String(err) };
@@ -83,7 +89,7 @@ export function IdleWorktreesDialog({
       }
     } finally {
       setRunning(false);
-      setConfirming(false);
+      setConfirming(undefined);
     }
   }
 
@@ -114,7 +120,7 @@ export function IdleWorktreesDialog({
                         className="mt-0.5 h-3.5 w-3.5"
                         aria-label={t("project.worktrees.idle.selectAria", { ref: row.worktree.ref })}
                         checked={!deselected.has(id)}
-                        disabled={running || confirming}
+                        disabled={running || confirming !== undefined}
                         onChange={(event) => {
                           const next = new Set(deselected);
                           if (event.target.checked) next.delete(id);
@@ -161,7 +167,7 @@ export function IdleWorktreesDialog({
               type="checkbox"
               className="mt-0.5 h-3.5 w-3.5"
               checked={deleteRefs}
-              disabled={running || confirming}
+              disabled={running || confirming !== undefined}
               onChange={(event) => setDeleteRefs(event.target.checked)}
             />
             <span className="min-w-0">
@@ -171,7 +177,7 @@ export function IdleWorktreesDialog({
           </label>
         ) : null}
 
-        {confirming ? (
+        {confirming !== undefined ? (
           <p className="text-xs text-destructive" data-idle-worktrees-confirm="">
             {t("project.worktrees.idle.confirm", {
               count: chosen.length,
@@ -184,16 +190,16 @@ export function IdleWorktreesDialog({
         ) : null}
 
         <DialogFooter>
-          <Button type="button" variant="ghost" onClick={confirming ? () => setConfirming(false) : onClose} disabled={running}>
-            {confirming ? t("project.worktrees.cancel") : t("project.worktrees.idle.close")}
+          <Button type="button" variant="ghost" onClick={confirming !== undefined ? () => setConfirming(undefined) : onClose} disabled={running}>
+            {confirming !== undefined ? t("project.worktrees.cancel") : t("project.worktrees.idle.close")}
           </Button>
-          {chosen.length === 0 ? null : confirming ? (
+          {chosen.length === 0 ? null : confirming !== undefined ? (
             <Button type="button" variant="destructive" disabled={running} data-idle-worktrees-submit="" onClick={() => void removeChosen()}>
               <Trash2 aria-hidden />
               {t("project.worktrees.idle.removeCta", { count: chosen.length })}
             </Button>
           ) : (
-            <Button type="button" variant="destructive" disabled={running} data-idle-worktrees-review="" onClick={() => setConfirming(true)}>
+            <Button type="button" variant="destructive" disabled={running} data-idle-worktrees-review="" onClick={() => setConfirming({ ids: selected.map((r) => r.worktree.worktreeId), deleteRefs })}>
               <Trash2 aria-hidden />
               {total.complete
                 ? t("project.worktrees.idle.reviewCtaSized", { count: chosen.length, size: formatBytes(total.bytes) })
