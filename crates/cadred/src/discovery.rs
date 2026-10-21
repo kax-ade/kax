@@ -295,6 +295,21 @@ pub async fn discover(
     base_url: &str,
     token: Option<&str>,
 ) -> Result<Discovered, (DiscoveryFailure, String)> {
+    discover_ranked(transport, base_url, token, &|_| 0).await
+}
+
+/// [`discover`], keeping the ids `rank` puts first when the endpoint serves more than the cap.
+///
+/// The answer is stably sorted by `rank` (lowest first) **before** [`MAX_DISCOVERED`] cuts it, so
+/// the endpoint's own order holds within a rank. The vendor harvest ranks an engine's own models
+/// first (#1373): an aggregator listing sixty-four Claude ids before `gpt-5` must still fill the
+/// Codex list, and the cap should cut the cross-vendor tail rather than the engine's own models.
+pub async fn discover_ranked(
+    transport: &dyn HttpTransport,
+    base_url: &str,
+    token: Option<&str>,
+    rank: &(dyn Fn(&str) -> u8 + Sync),
+) -> Result<Discovered, (DiscoveryFailure, String)> {
     let base_redacted = cadre_protocol::binding::redact_endpoint(base_url).into_owned();
     let url = match models_url(base_url) {
         Ok(url) => url,
@@ -333,7 +348,7 @@ pub async fn discover(
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response.body) else {
         return Err((DiscoveryFailure::NotJson, redacted));
     };
-    let (models, reported) = match ids_from(&value) {
+    let (models, reported) = match ids_from(&value, rank) {
         Some(pair) => pair,
         None => return Err((DiscoveryFailure::Unrecognised, redacted)),
     };
@@ -377,14 +392,19 @@ pub async fn discover(
 ///
 /// **Not `object`, not `owned_by`, not `type`.** Those name the *kind* of thing rather than the
 /// model, and rendering `"model"` as a display name in a picker would be worse than the id.
-fn ids_from(value: &serde_json::Value) -> Option<(Vec<DiscoveredModel>, usize)> {
+fn ids_from(
+    value: &serde_json::Value,
+    rank: &(dyn Fn(&str) -> u8 + Sync),
+) -> Option<(Vec<DiscoveredModel>, usize)> {
     let entries = value.get("data")?.as_array()?;
-    let mut ids: Vec<DiscoveredModel> = Vec::new();
+    // Every distinct id first, then ranked and cut: see [`discover_ranked`]. Bounded by the body
+    // already in memory, so holding the references costs nothing the parse did not.
+    let mut ids: Vec<(u8, &serde_json::Value, &str)> = Vec::new();
     /*
-      **The duplicate check reads this, not `ids`, and the difference is a bug an independent
-      review found.**
+      **The duplicate check reads this set, and the difference from checking the kept list is a
+      bug an independent review found.**
 
-      `ids` stops growing at `MAX_DISCOVERED`, so a repeat of an id that arrived *past* the cap
+      The kept list stops at `MAX_DISCOVERED`, so a repeat of an id that arrived *past* the cap
       would not be found in it — and `reported` would count that one id twice. On an aggregator
       listing a model once per upstream, which is exactly the case the cap exists for, the page
       would then name a number larger than the number of distinct ids the endpoint served. This set
@@ -407,28 +427,33 @@ fn ids_from(value: &serde_json::Value) -> Option<(Vec<DiscoveredModel>, usize)> 
         if !seen.insert(id) {
             continue;
         }
-        if ids.len() < MAX_DISCOVERED {
-            // The same bound and the same drop-rather-than-truncate rule the id gets, minus the
-            // consequence: an unusable *label* costs the label and the id becomes it, because a row
-            // is still selectable without a pretty name. `cadre_adapter::models` makes exactly this
-            // split between an id and the strings that decorate it.
-            let label = ["display_name", "displayName", "name"]
-                .into_iter()
-                .filter_map(|key| entry.get(key).and_then(serde_json::Value::as_str))
-                .map(str::trim)
-                .find(|name| {
-                    !name.is_empty()
-                        && name.len() <= MAX_ID_BYTES
-                        && !name.chars().any(char::is_control)
-                })
-                .map(str::to_string);
-            ids.push(DiscoveredModel {
-                id: id.to_string(),
-                label,
-            });
-        }
+        ids.push((rank(id), entry, id));
     }
-    Some((ids, seen.len()))
+    let reported = seen.len();
+    // Stable, so the endpoint's own order holds within a rank.
+    ids.sort_by_key(|(rank, _, _)| *rank);
+    let mut models: Vec<DiscoveredModel> = Vec::new();
+    for (_, entry, id) in ids.into_iter().take(MAX_DISCOVERED) {
+        // The same bound and the same drop-rather-than-truncate rule the id gets, minus the
+        // consequence: an unusable *label* costs the label and the id becomes it, because a row
+        // is still selectable without a pretty name. `cadre_adapter::models` makes exactly this
+        // split between an id and the strings that decorate it.
+        let label = ["display_name", "displayName", "name"]
+            .into_iter()
+            .filter_map(|key| entry.get(key).and_then(serde_json::Value::as_str))
+            .map(str::trim)
+            .find(|name| {
+                !name.is_empty()
+                    && name.len() <= MAX_ID_BYTES
+                    && !name.chars().any(char::is_control)
+            })
+            .map(str::to_string);
+        models.push(DiscoveredModel {
+            id: id.to_string(),
+            label,
+        });
+    }
+    Some((models, reported))
 }
 
 #[cfg(test)]
@@ -946,6 +971,35 @@ mod tests {
             MAX_DISCOVERED + 7,
             "and the real count is still reported"
         );
+    }
+
+    /// **A ranked discovery cuts the cap by rank, not by position** (#1373): an id the ranking puts
+    /// first survives the cap even when the endpoint lists it last, the endpoint's own order holds
+    /// within a rank, and the count of what was named is unchanged.
+    #[tokio::test]
+    async fn a_ranked_discovery_keeps_the_first_ranked_ids_through_the_cap() {
+        let mut ids: Vec<String> = (0..MAX_DISCOVERED + 3)
+            .map(|i| format!(r#"{{"id":"m-{i}"}}"#))
+            .collect();
+        ids.push(r#"{"id":"wanted-b"}"#.to_string());
+        ids.push(r#"{"id":"wanted-a","display_name":"Wanted A"}"#.to_string());
+        let fake = Fake::answering(200, &format!(r#"{{"data":[{}]}}"#, ids.join(",")));
+        let rank = |id: &str| u8::from(!id.starts_with("wanted"));
+        let found = discover_ranked(&fake, "https://gw.example/v1", None, &rank)
+            .await
+            .expect("discovered");
+        assert_eq!(found.models.len(), MAX_DISCOVERED);
+        assert_eq!(found.reported, MAX_DISCOVERED + 5);
+        assert_eq!(found.models[0].id, "wanted-b");
+        assert_eq!(found.models[1].id, "wanted-a");
+        assert_eq!(found.models[1].label.as_deref(), Some("Wanted A"));
+        assert_eq!(found.models[2].id, "m-0");
+        // Unranked, the same answer keeps the endpoint's first ids, as a profile's discovery does.
+        let fake = Fake::answering(200, &format!(r#"{{"data":[{}]}}"#, ids.join(",")));
+        let plain = discover(&fake, "https://gw.example/v1", None)
+            .await
+            .expect("discovered");
+        assert!(plain.models.iter().all(|model| model.id.starts_with("m-")));
     }
 
     /// **A repeat past the cap is still one model** — the defect an independent review found.

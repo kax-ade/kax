@@ -13821,6 +13821,85 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * **#1373, as the owner settled it**: an aggregating proxy (the reporter's cliproxyapi) serves
+     * GPT, Gemini, DeepSeek and Kimi to Claude, and translates them, so every one is listed — the
+     * cross-vendor rows badged — with Hide on each endpoint row and one already hidden, waiting in
+     * the Hidden list with its Restore.
+     */
+    id: "machine-settings-providers-models-proxy",
+    title: "Machine Settings — a proxy's cross-vendor models, badged, with one hidden",
+    description:
+      "Every id the endpoint serves is listed for Claude, own vendor's first. Another vendor's id wears "
+      + "a badge; Hide takes one out of this machine's Claude menus on this device, and Restore brings it back.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      store.getState().setHiddenModels("machine-studio", "claude", ["kimi-k3"]);
+      const cli = (id: string, label: string) =>
+        ({ vendor: "claude" as const, id, label, source: "vendor" as const, origin: "cli" as const });
+      const endpoint = (id: string) =>
+        ({ vendor: "claude" as const, id, label: id, source: "vendor" as const, origin: "endpoint" as const });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE,
+            models: [
+              cli("default", "Default"),
+              cli("sonnet", "Sonnet"),
+              endpoint("claude-fable-5-1"),
+              endpoint("claude-opus-5-5"),
+              endpoint("gpt-5.6-sol"),
+              endpoint("gemini-3-pro"),
+              endpoint("deepseek-v3.2"),
+              endpoint("kimi-k3"),
+            ],
+            harvest: [{ vendor: "claude" as const, outcome: "ok" as const, detail: "6 from http://10.0.0.5:18789/v1/models (4 not named as claude models, listed after those that are), plus the local CLI's own list" }],
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioProviderModels heading="The ids Studio Workstation can start Claude with." />,
+      );
+    },
+  },
+  {
+    /**
+     * **The composer's menu on that proxy** (#1373): Claude's own models first, then a section per
+     * other vendor, then the ids nothing names — and the one hidden on this machine left out.
+     */
+    id: "session-model-picker-proxy",
+    title: "Session - a proxy's models, in a section per vendor",
+    description:
+      "An aggregating proxy that translates can run every vendor's model for Claude, so all are offered: "
+      + "Claude's first, then OpenAI, Gemini and the unrecognised under their own headings. A model "
+      + "hidden on the machine's Models list is not offered.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      const endpoint = (id: string) =>
+        ({ vendor: "claude" as const, id, label: id, source: "vendor" as const, origin: "endpoint" as const });
+      store.getState().setMachineModels("machine-studio", [
+        ...MACHINE_MODELS_HARVESTED,
+        endpoint("claude-opus-5-5"),
+        endpoint("gpt-5.6-sol"),
+        endpoint("gemini-3-pro"),
+        endpoint("deepseek-v3.2"),
+        endpoint("kimi-k3"),
+      ]);
+      store.getState().setHiddenModels("machine-studio", "claude", ["kimi-k3"]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "claude-sonnet-4" }),
+        { active: true },
+      );
+      return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
+    },
+  },
+  {
     id: "machine-settings-providers-codex-file",
     title: "Machine Settings — Codex's two files",
     description:

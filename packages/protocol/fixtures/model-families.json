@@ -1,0 +1,121 @@
+{
+  "$comment": "The model-family spelling rules (#1373), one id at a time, including the near misses each rule must not catch. Read by BOTH classifiers' tests -- `model_family` in crates/cadred/src/models.rs and `modelFamily` in packages/client/src/components/modelFamily.ts -- so the daemon's ordering and the GUI's grouping cannot drift apart. `family` is the engine's wire name (`codex` is OpenAI's family), or null for an id the spelling does not name.",
+  "cases": [
+    {
+      "id": "claude-opus-5",
+      "family": "claude"
+    },
+    {
+      "id": "anthropic/claude-sonnet-4.5",
+      "family": "claude"
+    },
+    {
+      "id": "us.anthropic.claude-haiku-4-5-v1:0",
+      "family": "claude"
+    },
+    {
+      "id": "Claude-3-5-Sonnet",
+      "family": "claude"
+    },
+    {
+      "id": "sonnet",
+      "family": "claude"
+    },
+    {
+      "id": "sonnet-4.5",
+      "family": "claude"
+    },
+    {
+      "id": "opus",
+      "family": "claude"
+    },
+    {
+      "id": "opusx",
+      "family": null
+    },
+    {
+      "id": "gpt-5",
+      "family": "codex"
+    },
+    {
+      "id": "openai/gpt-4o-mini",
+      "family": "codex"
+    },
+    {
+      "id": "chatgpt-4o-latest",
+      "family": "codex"
+    },
+    {
+      "id": "codex-mini-latest",
+      "family": "codex"
+    },
+    {
+      "id": "o3",
+      "family": "codex"
+    },
+    {
+      "id": "o4-mini",
+      "family": "codex"
+    },
+    {
+      "id": "o3:online",
+      "family": "codex"
+    },
+    {
+      "id": "openai.gpt-oss-120b-1:0",
+      "family": "codex"
+    },
+    {
+      "id": "openai/text-embedding-3-small",
+      "family": null
+    },
+    {
+      "id": "openai/whisper-1",
+      "family": null
+    },
+    {
+      "id": "openai/claude-sonnet-4",
+      "family": "claude"
+    },
+    {
+      "id": "anthropic.claude-opus-4-1-v1:0",
+      "family": "claude"
+    },
+    {
+      "id": "omni-moderation",
+      "family": null
+    },
+    {
+      "id": "o",
+      "family": null
+    },
+    {
+      "id": "gemini-2.5-pro",
+      "family": "gemini"
+    },
+    {
+      "id": "google/gemini-3-flash",
+      "family": "gemini"
+    },
+    {
+      "id": "deepseek-v3.2",
+      "family": null
+    },
+    {
+      "id": "grok-4",
+      "family": null
+    },
+    {
+      "id": "kimi-k2",
+      "family": null
+    },
+    {
+      "id": "glm-5.3",
+      "family": null
+    },
+    {
+      "id": "fast",
+      "family": null
+    }
+  ]
+}
