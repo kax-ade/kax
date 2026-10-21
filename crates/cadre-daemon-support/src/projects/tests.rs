@@ -418,6 +418,7 @@ async fn refresh_emits_a_worktree_status_event_with_file_statuses() {
         worktree,
         on_status: Arc::new(move |event| sink.lock().unwrap().push(event)),
         debounce: WorktreeWatcherOptions::DEFAULT_DEBOUNCE,
+        file_status: super::FileStatusSlot::default(),
     });
     watcher.refresh().await.unwrap();
 
@@ -448,9 +449,81 @@ async fn omits_files_when_the_provider_does_not_support_file_status() {
         worktree,
         on_status: Arc::new(move |event| sink.lock().unwrap().push(event)),
         debounce: WorktreeWatcherOptions::DEFAULT_DEBOUNCE,
+        file_status: super::FileStatusSlot::default(),
     });
     watcher.refresh().await.unwrap();
     assert_eq!(events.lock().unwrap()[0].files, None);
+}
+
+/// A plugin's answer for this project's VCS kind, or none: a stand-in `cadre.vcsStatusProvider`.
+struct FakeSource(Option<Result<Vec<FileStatusEntry>, String>>);
+
+#[async_trait::async_trait]
+impl super::FileStatusSource for FakeSource {
+    async fn file_statuses(
+        &self,
+        _kind: &str,
+        _root: &std::path::Path,
+        _ignored: bool,
+    ) -> Option<Result<Vec<FileStatusEntry>, String>> {
+        self.0.clone()
+    }
+}
+
+/// Refresh once with `source` in the slot; the provider is the built-in fake.
+async fn refresh_with(source: Option<FakeSource>) -> Option<Vec<FileStatusEntry>> {
+    let (project, worktree) = watcher_fixture(&CAPS);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let slot = super::FileStatusSlot::default();
+    if let Some(source) = source {
+        slot.set(Arc::new(source));
+    }
+    let watcher = WorktreeWatcher::new(WorktreeWatcherOptions {
+        provider: Arc::new(FakeProvider { caps: &CAPS }),
+        project,
+        worktree,
+        on_status: Arc::new(move |event| sink.lock().unwrap().push(event)),
+        debounce: WorktreeWatcherOptions::DEFAULT_DEBOUNCE,
+        file_status: slot,
+    });
+    watcher.refresh().await.unwrap();
+    let files = events.lock().unwrap()[0].files.clone();
+    files
+}
+
+/// VCS status is the VCS plugins' job (owner, 2026-10-21): a plugin that claims the kind answers.
+#[tokio::test]
+async fn a_plugin_that_claims_the_kind_answers_instead_of_the_built_in_provider() {
+    let from_plugin = vec![FileStatusEntry {
+        path: "b.ts".into(),
+        status: FileEntryStatus::Added,
+    }];
+    assert_eq!(
+        refresh_with(Some(FakeSource(Some(Ok(from_plugin.clone()))))).await,
+        Some(from_plugin)
+    );
+}
+
+/// No plugin for the kind: the built-in provider answers, as before.
+#[tokio::test]
+async fn no_plugin_for_the_kind_falls_back_to_the_built_in_provider() {
+    let built_in = Some(vec![FileStatusEntry {
+        path: "a.ts".into(),
+        status: FileEntryStatus::Modified,
+    }]);
+    assert_eq!(refresh_with(Some(FakeSource(None))).await, built_in);
+    assert_eq!(refresh_with(None).await, built_in);
+}
+
+/// A plugin that claims the kind and fails leaves the list out: substituting the built-in answer
+/// would show one provider's view under another's name.
+#[tokio::test]
+async fn a_plugin_that_fails_reports_no_file_list_rather_than_the_built_in_one() {
+    assert_eq!(
+        refresh_with(Some(FakeSource(Some(Err("p4 not found".into()))))).await,
+        None
+    );
 }
 
 /// A recursive watch costs one handle per directory on Linux, so acting on `node_modules` is the

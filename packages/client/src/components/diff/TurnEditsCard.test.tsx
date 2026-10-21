@@ -1,4 +1,4 @@
-import { act, fireEvent, render, within } from "@testing-library/react";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
@@ -8,6 +8,7 @@ import { seedSession, seedTranscript, type SeedTranscriptEvent } from "../../sce
 import { TranscriptRuntimeProvider, TranscriptThread } from "../transcript/Transcript.js";
 import { sessionEdits } from "../../diff/fileEdits.js";
 import { turnOfRound } from "./TurnEditsCard.js";
+import { resetIgnoredPaths } from "../../diff/useIgnoredPaths.js";
 
 const openReview = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../openReview.js", () => ({ openReview }));
@@ -29,7 +30,7 @@ function mount(events: SeedTranscriptEvent[], running = false, worktrees: Worktr
   }
   seedTranscript(store, SESSION, events);
   const seeded = store.getState().transcripts.get(SESSION) ?? [];
-  const controller = { attach: vi.fn(), detach: vi.fn() } as unknown as Controller;
+  const controller = { attach: vi.fn(), detach: vi.fn(), readVcsStatus: vcsStatus } as unknown as Controller;
   return Object.assign(render(
     <AppProvider value={{ store, controller }}>
       <TranscriptRuntimeProvider events={seeded} sessionId={SESSION}>
@@ -52,9 +53,21 @@ const turn = (...edits: SeedTranscriptEvent[][]): SeedTranscriptEvent[] => [
 ];
 const rows = (card: HTMLElement) => [...card.querySelectorAll<HTMLElement>("[data-turn-edits-file]")].map((row) => row.querySelector(".font-mono")!.textContent);
 
+/** What the VCS says is ignored under each root, for the "Other files" cases. Reset per test. */
+let ignoredUnder: Record<string, string[]> = {};
+const vcsStatus = vi.fn(async (_machine: string, root: string) => ({
+  type: "vcs.status.result" as const, requestId: "r", root, kind: "git", available: true,
+  files: (ignoredUnder[root] ?? []).map((path) => ({ path, status: "ignored" as const })),
+}));
+
 const cards = () => [...document.querySelectorAll<HTMLElement>("[data-turn-edits]")];
 
-beforeEach(() => openReview.mockClear());
+beforeEach(() => {
+  openReview.mockClear();
+  vcsStatus.mockClear();
+  ignoredUnder = {};
+  resetIgnoredPaths();
+});
 
 describe("the turn card", () => {
   const twoTurns: SeedTranscriptEvent[] = [
@@ -171,7 +184,7 @@ describe("where the turn's files lie", () => {
     expect(card.querySelector("[data-diff-counts]")!.getAttribute("data-diff-counts")).toBe("+2 -1");
     expect(rows(card)).toEqual(["src/a.ts"]);
     const toggle = card.querySelector<HTMLElement>("[data-turn-edits-outside-toggle]")!;
-    expect(toggle.textContent).toContain("2 files outside the workspace");
+    expect(toggle.textContent).toContain("2 other files");
     fireEvent.click(toggle);
     expect(rows(card)).toEqual(["src/a.ts", "/Users/me/.zshrc", "/tmp/scratch.sh"]);
     expect(card.querySelector('[data-turn-edits-file="/tmp/scratch.sh"] [data-turn-edits-temp]')).not.toBeNull();
@@ -250,6 +263,29 @@ describe("where the turn's files lie", () => {
     expect(colour("/repo/a.ts")).toContain("text-warn");
     expect(colour("/repo/new.ts")).toContain("text-ok");
     expect(colour("/repo/old.ts")).toContain("text-destructive");
+  });
+
+  /**
+   * Files the checkout's VCS ignores fold into "Other files" with the ones outside the workspace,
+   * marked "ignored" (owner, 2026-10-21). A dot-file is *not* folded on its name: `.github/` is work.
+   */
+  it("folds files the VCS ignores into Other files, but not dot-files on their name", async () => {
+    ignoredUnder = { "/repo": ["dist/", "debug.log"] };
+    mount(turn(
+      edit("e1", "/repo/src/a.ts", "a", "b"),
+      edit("e2", "/repo/.github/ci.yml", "a", "b"),
+      edit("e3", "/repo/dist/bundle.js", "a", "b"),
+      edit("e4", "/repo/debug.log", "a", "b"),
+    ));
+    const card = cards()[0]!;
+    await waitFor(() => expect(card.textContent).toContain("Edited 2 files"));
+    expect(rows(card)).toEqual(["src/a.ts", ".github/ci.yml"]);
+    const toggle = card.querySelector<HTMLElement>("[data-turn-edits-outside-toggle]")!;
+    expect(toggle.textContent).toContain("2 other files");
+    fireEvent.click(toggle);
+    expect(card.querySelector('[data-turn-edits-file="/repo/dist/bundle.js"] [data-turn-edits-ignored]')).not.toBeNull();
+    expect(card.querySelector('[data-turn-edits-file="/repo/debug.log"] [data-turn-edits-ignored]')).not.toBeNull();
+    expect(vcsStatus).toHaveBeenCalledWith("m-1", "/repo", true);
   });
 
   it("still opens the Review at the file's whole path", () => {
