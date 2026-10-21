@@ -445,6 +445,26 @@ with either slash (`C:\Users\me\.tools\a.png` or `C:/Users/me/.tools/a.png`), an
 are kept, so a folder like `\.tools` stays `.tools`. Click a path to open it: an image opens in an
 image tab in the right panel, and any other file opens in Cadre's editor.
 
+Hover a path, or tab to it, and a small toolbar appears above it with four buttons:
+
+- **Open in Cadre** does the same as clicking the path.
+- **Show in folder** opens Explorer (Windows), Finder (macOS) or your file manager with the file
+  selected.
+- **Open with default app** opens the file in the program your system uses for it.
+- **Copy path** copies the full path.
+
+An image or video tile made from a file has the same toolbar in its top-left corner when you hover
+it, without **Open in Cadre** (click the picture for that).
+
+**Show in folder** and **Open with default app** work only in the desktop app, only for a chat on
+this computer, and only for a file inside the chat's project, one of its worktrees or the chat's
+working folder. For a chat on another machine, or on this machine reached through a server, the two
+buttons are greyed out and their tooltip says why. In a browser they are not shown.
+
+Opening a program, script, installer or shortcut (`.exe`, `.bat`, `.cmd`, `.ps1`, `.sh`, `.app`,
+`.command`, `.js`, `.vbs`, `.msi`, `.lnk` and similar, or a file marked executable) with its
+default app runs it. Cadre asks first. Choose **Run it** to go ahead, or **Show in folder instead**.
+
 Animated GIFs play in the chat like any other image. A video the agent puts in its answer the same
 way, as `![playtest](out/playtest.mp4)`, plays in place: MP4, WebM, MOV, M4V and OGV files are
 recognised, the player has the usual play, pause, seek, volume and full-screen controls, and the

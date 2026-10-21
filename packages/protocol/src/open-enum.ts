@@ -115,6 +115,7 @@ export const OPEN_ENUM_EXPORTS = [
   "AutomationOrigin",
   "AutomationSource",
   "FsDenialReason",
+  "FsNativeAction",
   "GoalStatus",
   "InjectedSpanKind",
   "LoopStatus",

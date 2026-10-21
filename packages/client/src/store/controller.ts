@@ -741,6 +741,18 @@ export interface Controller {
   mergeWorktree(worktreeId: string, into?: string): void;
   openReview(worktreeId: string): void;
   browseRoots(machineId: string, opts?: { signal?: AbortSignal }): Promise<{ home: string; roots: { name: string; path: string }[]; separator: string; scoped?: boolean }>;
+  /**
+   * Hand a file to a machine's own desktop: `reveal` shows it in the file manager, `open` opens it
+   * with the default program (#1378). Only a daemon reached over its local socket accepts it, and
+   * only for a file inside a project, a worktree or `sessionId`'s directory. Rejects with an
+   * `FsRequestError` whose `denied` is `executable` when opening would run the file and
+   * `allowExecutable` was not set.
+   */
+  openNative(
+    machineId: string,
+    path: string,
+    opts: { action: "reveal" | "open"; sessionId?: string; allowExecutable?: boolean },
+  ): Promise<void>;
   browseDir(machineId: string, path: string, opts?: { signal?: AbortSignal }): Promise<{ machineId: string; path: string; parent: string | null; entries: { name: string; path: string; isDir: boolean }[]; truncated?: boolean }>;
   /**
    * Create a directory on a machine, parents included.
@@ -6307,6 +6319,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     browseRoots(machineId, opts = {}) {
       return fsClient.roots(machineId, opts);
+    },
+    openNative(machineId, path, opts) {
+      return fsClient.openNative(machineId, path, opts);
     },
     searchSessions(machineIds, query, opts = {}) {
       return searchClient.searchAll(machineIds, query, opts);

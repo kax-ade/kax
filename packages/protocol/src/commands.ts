@@ -2,8 +2,8 @@ import { z } from "zod";
 import { PluginTurnOrigin } from "./events.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
-  FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
-  FsWriteFileCmd,
+  FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsOpenNativeCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd,
+  FsStatCmd, FsWriteFileCmd,
 } from "./fs.js";
 import { CustomModelInput, ModelEffort, PermissionMode, ProviderAuthMode, ProviderExecutableMethod, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { MentionRef } from "./mentions.js";
@@ -1260,6 +1260,8 @@ export const ClientCommand = z.discriminatedUnion("type", [
   FsMkdirCmd,
   FsDeleteCmd,
   FsRenameCmd,
+  // Additive (#1378): an older daemon drops it and the client's deadline reports the silence.
+  FsOpenNativeCmd,
   // Search across a machine's whole conversation history. Additive, and its older-daemon
   // failure mode is silence rather than a refusal: `SessionManager::handle` drops a command it
   // does not know, so the client's per-request deadline is what reports "this machine cannot

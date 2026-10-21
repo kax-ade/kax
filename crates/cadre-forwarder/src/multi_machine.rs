@@ -811,6 +811,8 @@ impl SessionTransport for MultiMachineTransport {
             ClientCommand::FsMkdirCmd(cmd) => self.send_to(&cmd.machine_id, command),
             ClientCommand::FsDeleteCmd(cmd) => self.send_to(&cmd.machine_id, command),
             ClientCommand::FsRenameCmd(cmd) => self.send_to(&cmd.machine_id, command),
+            // Addressed by machine like the rest; the daemon refuses it unless the caller is local.
+            ClientCommand::FsOpenNativeCmd(cmd) => self.send_to(&cmd.machine_id, command),
             ClientCommand::ProjectListCmd(_)
             | ClientCommand::ProjectRemoveCmd(_)
             | ClientCommand::ProjectReconnectCmd(_)

@@ -1176,6 +1176,27 @@ export const session = {
     fileOutside: "Outside this project - {{folder}} on {{machine}}",
     fileMissing: "Not found on {{machine}}",
     fileOpenFailed: "Could not open this file: {{reason}}",
+    /**
+     * The floating toolbar on a file link or a file tile (#1378, #1379, #1386). "Show in folder"
+     * rather than "Explorer" or "Finder", because one string serves every desktop.
+     */
+    fileActions: "Actions for {{name}}",
+    fileActionOpenInCadre: "Open in Cadre",
+    fileActionReveal: "Show in folder",
+    fileActionOpenDefault: "Open with default app",
+    fileActionCopyPath: "Copy path",
+    fileActionCopied: "Path copied",
+    fileActionCopyFailed: "Could not copy the path",
+    /** Why the two native actions are greyed out: the file is on a machine this window is not on. */
+    fileActionNotLocal: "{{machine}} is not this computer, so its files open there, not here",
+    /** The same pair while the window is connected through a server: even this computer's daemon refuses a relay caller. */
+    fileActionViaServer: "Only in local mode: through a server, files cannot be opened in other apps",
+    fileRunTitle: "Run {{name}}?",
+    fileRunBody:
+      "Opening {{name}} with its default program will run it as you, with everything you can reach. Only continue if you trust this file.",
+    fileRunConfirm: "Run it",
+    fileRunReveal: "Show in folder instead",
+    fileRunCancel: "Cancel",
     agentSpeaker: "Agent",
     /**
      * A person's turn when nobody could establish who wrote it. Never the role noun "Human": a turn

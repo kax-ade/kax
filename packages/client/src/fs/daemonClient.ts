@@ -350,6 +350,34 @@ export class DaemonFsClient {
   }
 
   /**
+   * Hand a file to the **daemon machine's** desktop: show it in the file manager, or open it with
+   * its default program (#1378). The daemon decides everything — the grants, the locality, whether
+   * the file would run — and a refusal arrives as an {@link FsRequestError} whose `denied` says
+   * which (`not-local`, `executable`, `outside-roots`, …).
+   */
+  openNative(
+    machineId: string,
+    path: string,
+    opts: FsRequestOptions & { action: "reveal" | "open"; sessionId?: string; allowExecutable?: boolean },
+  ): Promise<void> {
+    return this.mutate(
+      machineId,
+      path,
+      (requestId) => ({
+        type: "fs.openNative",
+        machineId,
+        path,
+        requestId,
+        action: opts.action,
+        ...(opts.sessionId === undefined ? {} : { sessionId: opts.sessionId }),
+        ...(opts.allowExecutable === undefined ? {} : { allowExecutable: opts.allowExecutable }),
+      }),
+      "fs.openNative.result",
+      opts,
+    );
+  }
+
+  /**
    * Read a file, reassembling its binary frames.
    *
    * The terminal `fs.readFile.result` states how many chunks and how many bytes were sent, and both

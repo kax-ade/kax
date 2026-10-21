@@ -25,6 +25,7 @@
  * under the reader, and its loading and error states are {@link TileStatus}, word for word.
  */
 
+import { TileFileActions } from "./TileFileActions.js";
 import { Repeat } from "lucide-react";
 import { useState } from "react";
 
@@ -83,6 +84,7 @@ export function ChatVideo({ video }: { video: GalleryImage }) {
           >
             <Repeat aria-hidden />
           </Button>
+          <TileFileActions source={video.source} />
         </>
       ) : (
         <TileStatus
