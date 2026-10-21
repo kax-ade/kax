@@ -395,6 +395,28 @@ while that session works; moving away restores the status dot.
 When the agent explained its thinking between those calls, that line shows its latest thought
 instead, for both Claude and Codex.
 
+#### When a step gets stuck
+
+The line under the last message says what the agent is doing now ("Running sleep…") and, past a
+minute with nothing new at all, how long it has gone without progress: **no progress for 12 min**.
+Any output counts as progress, including thinking and a subagent's work, and a chat waiting for you
+to approve something is never called stuck.
+
+When a step has made no progress for longer than the threshold (10 minutes unless you change it), a
+notice appears under the line, and a desktop notification is sent as described in
+[Being told when a session needs you](#being-told-when-a-session-needs-you). It names the step, or
+the tool call that finished last if the agent went quiet after it. Two buttons:
+
+- **Interrupt and continue** stops the turn and sends the agent a short message, in your own name,
+  saying the previous step made no progress and asking it to carry on, checking first whether the
+  step actually finished. The interrupted turn reads as cancelled, not failed. Anything already in
+  the queue goes with it. In a chat running in a terminal the button is **Interrupt** and only stops
+  the turn; type the next message yourself.
+- **Keep waiting** hides the notice for one more threshold.
+
+Set the threshold, or turn this off, in **Settings › Notifications › Warn when a step makes no
+progress**. It works for Claude and Codex alike, and is per device.
+
 The history rail shows one dot per prompt, including a session with only one round, with a minimum
 gap between the dots and the chat. A transcript loaded mid-reply also has a dot for its opening work.
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
@@ -1003,6 +1025,8 @@ CADRE can put a notification on your desktop when a session needs you:
 - an agent is waiting for you to **approve a permission**;
 - an agent **asked you a question**;
 - somebody **@-mentioned** you.
+- a running step has made **no progress** for longer than the threshold (see
+  [When a step gets stuck](#when-a-step-gets-stuck)).
 
 Clicking the notification brings CADRE to the front and opens that session, switching workspace if
 it is in another one. Sessions started by scripts (see

@@ -50,7 +50,7 @@ function petText(mood: PetMood, verb: ActivityVerb | undefined, target: string |
     case "error": return t("session.pet.error");
     case "thinking": return t("session.agent.thinking");
     case "working":
-      return describeActivity(t, { kind: "running", since: "", verb: verb ?? "working", ...(target === undefined ? {} : { target }) });
+      return describeActivity(t, { kind: "running", since: "", progressAt: "", verb: verb ?? "working", ...(target === undefined ? {} : { target }) });
   }
 }
 

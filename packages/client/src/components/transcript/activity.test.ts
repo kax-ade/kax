@@ -92,6 +92,7 @@ describe("sessionActivity", () => {
       verb: "reading",
       target: "convert.ts",
       toolCallId: "t-1",
+      progressAt: "2026-08-21T10:00:03Z",
     });
   });
 
@@ -114,7 +115,7 @@ describe("sessionActivity", () => {
       evt(3, "status", { phase: "thinking_tokens" }),
       evt(4, "status", { phase: "thinking_tokens" }),
     ]);
-    expect(activity).toEqual({ kind: "running", since: "2026-08-21T10:00:02Z", verb: "thinking" });
+    expect(activity).toEqual({ kind: "running", since: "2026-08-21T10:00:02Z", progressAt: "2026-08-21T10:00:04Z", verb: "thinking" });
   });
 
   it("keeps quoting the thought when a heartbeat lands after the words", () => {
@@ -138,7 +139,7 @@ describe("sessionActivity", () => {
       evt(3, "assistant_text", { text: "here is the answer" }),
       evt(4, "status", { phase: "thinking_tokens" }),
     ]);
-    expect(activity).toEqual({ kind: "running", since: "2026-08-21T10:00:01Z", verb: "thinking" });
+    expect(activity).toEqual({ kind: "running", since: "2026-08-21T10:00:01Z", progressAt: "2026-08-21T10:00:04Z", verb: "thinking" });
   });
 
   it("does not read a degradation notice as a heartbeat", () => {
@@ -380,6 +381,32 @@ describe("sessionActivity and a subagent's events (#1033)", () => {
   it("does not report what a subagent is running as this session's activity", () => {
     const own = [running(1), call(2, "t-1", "Bash", { command: "pnpm test" })];
     const child = evt(3, "tool_call", { toolCallId: "c-t", name: "Bash", input: { command: "rm -rf build" }, subagentId: "c-1" });
-    expect(sessionActivity([...own, child])).toEqual(sessionActivity(own));
+    // Everything but `progressAt`, which is the one field that *should* move: see the next case.
+    expect({ ...sessionActivity([...own, child]), progressAt: undefined }).toEqual({ ...sessionActivity(own), progressAt: undefined });
+  });
+
+  it("counts a subagent's work as progress, so a delegation that is busy never reads as stalled (#1396)", () => {
+    const own = [running(1), call(2, "t-1", "Task", { description: "audit" })];
+    const child = evt(9, "tool_call", { toolCallId: "c-t", name: "Bash", input: { command: "ls" }, subagentId: "c-1" });
+    expect(sessionActivity([...own, child])).toMatchObject({ verb: "delegating", progressAt: "2026-08-21T10:00:09Z" });
+  });
+});
+
+describe("what the stall notice measures (#1396)", () => {
+  it("is the newest event of the turn, or the edge when nothing followed it", () => {
+    expect(sessionActivity([running(1)])).toMatchObject({ progressAt: "2026-08-21T10:00:01Z" });
+    expect(sessionActivity([running(1), call(5, "t-1", "Bash", { command: "sleep 900" })]))
+      .toMatchObject({ verb: "running", target: "sleep", progressAt: "2026-08-21T10:00:05Z" });
+    // A heartbeat is the model still producing tokens, which is progress even with no words.
+    expect(sessionActivity([running(1), evt(7, "status", { phase: "thinking_tokens" })]))
+      .toMatchObject({ progressAt: "2026-08-21T10:00:07Z" });
+  });
+
+  it("names the call that finished last when the turn went quiet after it - the #1396 shape", () => {
+    const stuck = sessionActivity([running(1), call(2, "t-1", "Bash", { command: "sleep 1" }), result(3, "t-1")]);
+    expect(stuck).toEqual({ kind: "running", since: "2026-08-21T10:00:01Z", progressAt: "2026-08-21T10:00:03Z", verb: "working", after: "Bash" });
+    // Anything after the result is the agent moving on, so it no longer names the call.
+    const moved = sessionActivity([running(1), call(2, "t-1", "Bash", {}), result(3, "t-1"), evt(4, "assistant_text", { text: "done" })]);
+    expect(moved).not.toHaveProperty("after");
   });
 });
