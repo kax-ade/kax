@@ -155,7 +155,17 @@ export function ChatImageTile({
         >
           <ImageOff aria-hidden className="h-4 w-4 shrink-0" />
           <span className={size === "thumb" ? "sr-only" : "line-clamp-3"}>{failureText(state, machine)}</span>
-          {size === "inline" ? <span className="max-w-full truncate font-mono text-2xs text-muted-foreground">{image.name}</span> : null}
+          {/* The full path a file was looked for at, not only its name (#1374): "cannot find this
+              image" is only actionable when it says where it looked. */}
+          {size === "inline" ? (
+            <span
+              data-chat-image-path=""
+              title={image.source.kind === "file" ? image.source.path : image.name}
+              className="line-clamp-2 max-w-full break-all font-mono text-2xs text-muted-foreground"
+            >
+              {image.source.kind === "file" ? image.source.path : image.name}
+            </span>
+          ) : null}
           {state.reason === "unavailable" || state.reason === "failed" ? (
             <button
               type="button"

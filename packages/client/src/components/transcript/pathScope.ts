@@ -57,6 +57,9 @@ export interface ScopeContext {
   readonly home?: string | undefined;
 }
 
+/** Two leading separators: a UNC share, or POSIX's implementation-defined `//`. */
+const UNC = /^[/\\]{2}/u;
+
 /** Absolute already? POSIX root or a drive letter — the two shapes `normalize` preserves. */
 function isAbsolute(path: string): boolean {
   return /^(?:[A-Za-z]:)?[/\\]/u.test(path);
@@ -87,6 +90,11 @@ export function resolveFilePath(ref: FileRef, context: ScopeContext): string | u
  */
 function join(raw: string, base: string): string | undefined {
   if (raw.length === 0) return undefined;
+  // A UNC path (`\\server\share\x`, `//server/share/x`) is refused, not resolved: `normalize`
+  // collapses the leading pair into one separator, and `/server/share/x` is a *different* file - on
+  // Windows, a folder at the root of the current drive. The workbench's `cadre://` provider refuses
+  // UNC for the same reason (`toUriPath`), so such a path could not be opened anyway.
+  if (UNC.test(raw) || (!isAbsolute(raw) && UNC.test(base))) return undefined;
   const joined = isAbsolute(raw)
     ? normalize(raw)
     : base.length === 0
