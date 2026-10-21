@@ -602,6 +602,14 @@ Background commands, the files and images the agent wrote, and the MCP servers i
 Click a subagent, a command or a file to open it in the right-hand panel; click a server to open
 the MCP servers panel.
 
+**The goals come from the whole chat, not just what is on screen.** When you open a chat, CADRE
+reads its older history in the background, so a plan the agent set long before the last few hundred
+lines still shows up without you scrolling to the top. While that reading runs, the card's toggle in
+the chat header carries a small pulsing dot, and the **Core** section says *"Reading this session's
+history for its plan…"* in place of its goals. A very long chat is read only up to a memory budget
+(see [known limitations](./known-limitations.md#plugins)); its Core section then says an older plan
+may exist rather than that there is none.
+
 **The card is there from the first message.** Goals, Subagents and Outputs are always present, with
 a quiet line each - "No plan yet", "No subagents", "No files written yet" - in a chat where nothing
 has happened yet, so the card is in the same place at every point in the conversation. Background

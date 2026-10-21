@@ -255,8 +255,8 @@ reading in full rather than skimming:
 - **The read API has no way to ask about a loop, and one way to be misled about a plan.** Two limits
   a plugin author meets by writing against the family rather than by reading a changelog:
   - **There is no loop member.** `plugin.data.*` answers `machine`, `sessions.list`, `sessions.summary`,
-    `sessions.rounds`, `sessions.subagents`, `sessions.events`, `presence` and the four `vcs.*`
-    methods, and nothing else. A **loop** — a prompt a session re-sends on a schedule — is visible to
+    `sessions.rounds`, `sessions.subagents`, `sessions.events`, `sessions.plan`, `presence` and the
+    four `vcs.*` methods, and nothing else. A **loop** — a prompt a session re-sends on a schedule — is visible to
     the host's own Summary card (`components/transcript/automation.ts` folds the newest `loop` event),
     but the family exposes no method for it, and the one method that reads events cannot reach it
     either: `sessions.events` is `session.history`, which pages the vendor's transcript file, and the
@@ -273,8 +273,20 @@ reading in full rather than skimming:
     none, the window's newest plan did not fit, and an older page only holds superseded ones. A
     larger `maxBytes` for the same page brings it back when the caller's budget was what excluded it,
     but not when the plan — alone, or beside a newer `goal`/`loop`/`mcp_status` — is larger than the
-    whole page envelope; then this method cannot deliver it. The app's own Summary card reads a plan from a different source — its paged history and
-    its live event stream, joined — and no method exposes that.
+    whole page envelope; then this method cannot deliver it. **`sessions.plan` is the other way to
+    ask**: it answers the plan the app's own Summary card draws — the newest one in the live stream
+    and the history the app has read in the background — plus how much of the history that is
+    (`complete`, `reading`, `partial`, `unread`). Its answer is only as complete as that background
+    read, which covers chats open in a panel and stops at the memory budget below.
+- **The app holds a bounded amount of each chat's older history.** Every chat open in a panel has
+  its history read to the start in the background — the Summary toggle shows a small pulsing dot
+  while that runs — so its Goals list does not depend on how far you scrolled. That history lives in
+  memory, so it is capped: **24 MiB of events per chat**, and **96 MiB across all chats**, after
+  which the chat you looked at least recently gives its older history back (opening it again reads
+  it again). A chat larger than the per-chat budget — on one developer's machine, about 1% of
+  transcripts — keeps its "earlier messages not loaded" marker at the top and cannot be scrolled
+  back past it, and its Goals list says an older plan may exist instead of claiming there is none.
+  A chat on an engine that cannot page history at all is not read in the background either.
 - **What *is* enforced is a plugin's scope, and it is narrower than your own access.** A contribution
   declares the level it may stand at — machine, project or session — and that is checked on every
   open, so a session-bound section cannot read another session. That is a real bound, and it is the
