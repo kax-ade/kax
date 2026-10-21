@@ -271,9 +271,10 @@ pub fn is_cadre_process_name(name: &str) -> bool {
 ///
 /// - the OS names the port's owner and it is a `cadre` binary. Another CADRE daemon on this port
 ///   would have answered, so a `cadre` that does not is a wedged one;
-/// - `daemon.lock` records this port and a pid that is still alive, and the OS either could not
-///   name the owner or named that same pid. A *different* owner pid means the lock is out of date
-///   and the port belongs to someone else, which stays a conflict.
+/// - `daemon.lock` records this port and a pid that is still alive, and the OS could not name the
+///   owner. Any owner the OS does name and that is not `cadre` stays a conflict: a lock's pid can
+///   have been reused. A lock-only identification is reported but never killed (`daemon stop`
+///   requires the OS to name a cadre binary).
 #[must_use]
 pub fn unresponsive_daemon_pid(
     port: u16,
@@ -283,10 +284,13 @@ pub fn unresponsive_daemon_pid(
     if let Some(owner) = conflict.filter(|c| is_cadre_process_name(&c.process_name)) {
         return Some(owner.pid);
     }
-    let lock = lock.filter(|l| l.port == port && port != 0 && l.alive && l.pid > 0)?;
-    conflict
-        .is_none_or(|owner| owner.pid == lock.pid)
-        .then_some(lock.pid)
+    // An owner the OS *named* and that is not a cadre binary is a stranger, whatever the lock says:
+    // the lock's pid may have been reused (raised by an independent review).
+    if conflict.is_some() {
+        return None;
+    }
+    lock.filter(|l| l.port == port && port != 0 && l.alive && l.pid > 0)
+        .map(|l| l.pid)
 }
 
 /// # Errors
@@ -332,7 +336,8 @@ pub async fn probe_daemon(options: &ProbeOptions) -> Result<ProbeResult, String>
                 hint: DaemonErrorKind::Unresponsive.hint().to_string(),
                 conflict: Some(conflict.unwrap_or_else(|| PortConflict {
                     pid,
-                    process_name: "cadre".to_string(),
+                    // Not "cadre": nothing but the lock vouches for it, and `stop` must know that.
+                    process_name: "unknown".to_string(),
                     port,
                 })),
             });
@@ -633,13 +638,14 @@ mod tests {
             unresponsive_daemon_pid(7878, None, Some(&lock(56132, 7878, true))),
             Some(56132)
         );
+        // A named non-cadre owner is a stranger even when its pid matches the lock (pid reuse).
         assert_eq!(
             unresponsive_daemon_pid(
                 7878,
-                Some(&owner(56132, "cadre-renamed")),
+                Some(&owner(56132, "node")),
                 Some(&lock(56132, 7878, true))
             ),
-            Some(56132)
+            None
         );
         // Not ours: a stranger, a lock for another port, a dead lock pid, or a lock contradicted by
         // the OS.
