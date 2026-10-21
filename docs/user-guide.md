@@ -280,12 +280,14 @@ Open **Machine settings > Agents**, choose Claude or Codex, and press **Update C
 changes, a window shows the command CADRE will run (`claude update` or `codex update`, using the
 executable the page shows) and lists every Claude or Codex process running on the machine, one per
 line: its version, the folder it is working in, and its process ID. That includes
-ones CADRE did not start, such as a session in a terminal or an editor. Press **Close and update**
-to go ahead, or **Cancel** to leave everything running.
+ones CADRE did not start, such as a session in a terminal or an editor. The window also names each
+CADRE chat the update will stop. Press **Close and update** to go ahead, or **Cancel** to leave
+everything running.
 
 CADRE then stops its own chats with that agent, closes every listed process and runs the update.
-The window stays open and shows the update command's output as it runs, then what was closed. Unsaved work in those sessions is lost; each chat can be resumed
-afterwards. Only the machine's owner can update its agents; for a remote machine, use its
+The window stays open and shows the update command's output as it runs, then what was closed. Unsaved work in those sessions is lost, and a reply that was in progress is cancelled. Each
+chat stays in the list: send your next message in it and CADRE resumes the same conversation on the
+new version. Only the machine's owner can update its agents; for a remote machine, use its
 **Machine settings > Agents**. Gemini has no update command, so its button opens the install page.
 
 ### Restarting Codex's app-server daemon
