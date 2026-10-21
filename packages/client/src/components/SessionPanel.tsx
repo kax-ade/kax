@@ -1357,6 +1357,8 @@ export function SessionPanel({
   const summaryContent = useSummaryContent(sessionId, events);
   const summary = useSummaryCard(kind === "chat" ? panelElement : null);
   const summaryToggle = useRef<HTMLButtonElement>(null);
+  // The background history reader's progress, for the toggle's "reading history" mark.
+  const readingHistory = useSessionState((s) => s.historyReading.has(sessionId));
   const summaryId = useId();
 
   // Connected, and the daemon still does not list it: the session is gone rather than slow to
@@ -1410,7 +1412,7 @@ export function SessionPanel({
       <SessionHeader
         session={session}
         onClose={onClose}
-        summaryToggle={kind === "chat" ? <SummaryToggle ref={summaryToggle} state={summary} controls={summaryId} /> : undefined}
+        summaryToggle={kind === "chat" ? <SummaryToggle ref={summaryToggle} state={summary} controls={summaryId} reading={readingHistory} /> : undefined}
       />
       {branchDialog}
     </BranchContext.Provider>
