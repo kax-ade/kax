@@ -22,4 +22,7 @@ export const notifications = {
   mentionBody: "Open the session to read it.",
   someone: "Someone",
   untitled: "a session",
+  /** A running turn with no progress for the threshold set in Settings (#1396). */
+  stalledTitle: "No progress: {{session}}",
+  stalledBody: "Nothing has happened for {{minutes}} min. Open the session to interrupt and continue.",
 };

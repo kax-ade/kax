@@ -136,6 +136,10 @@ export const settings = {
     unsupported: "此浏览器无法显示通知。",
     perDevice: "此设置仅作用于这台设备。",
     systemHint: "如果没有任何通知出现，请在系统设置中确认已允许 CADRE 发送通知。",
+    stall: "某一步没有进展时提醒",
+    stallHint: "运行中的对话超过这个时间没有任何进展时，CADRE 会在对话下方提示，提供「中断并继续」，并发送通知。",
+    stallOff: "从不",
+    stallAfter: "{{minutes}} 分钟后",
   },
   experiments: {
     lead: "实验功能已经可以试用，但还不是 CADRE 的默认工作方式。每一项在你打开之前都是关闭的，并且只作用于这台设备。",

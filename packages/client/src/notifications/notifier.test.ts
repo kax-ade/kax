@@ -4,10 +4,10 @@
  * Driven through a fake engine and a fake sink, so every case is the wire in and the posts out:
  * the notifier reads nothing else.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DaemonEventMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { createSessionStore } from "../store/store.js";
-import { createNotifier, FRESH_MS, SEED_WINDOW_MS, SETTLE_MS, type NotificationRequest, type NotificationTarget } from "./notifier.js";
+import { createNotifier, FRESH_MS, SEED_WINDOW_MS, SETTLE_MS, STALL_SETTLE_MS, type NotificationRequest, type NotificationTarget } from "./notifier.js";
 
 const T0 = Date.parse("2026-10-12T10:00:00.000Z");
 
@@ -229,5 +229,142 @@ describe("notifier", () => {
     h.dispose();
     h.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }));
     expect(h.posted).toHaveLength(0);
+  });
+});
+
+describe("notifier: a stalled step (#1396)", () => {
+  const MIN = 60_000;
+  // The threshold is a persisted setting, so a case that turns it off must not leak into the next.
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+  const sleep = (seq: number, at = T0) => ev(seq, "tool_call", { toolCallId: "t-1", name: "Bash", input: { command: "sleep 900" } }, at);
+
+  it("posts once when a running turn has had no event for the threshold, and the click opens it", () => {
+    const h = harness();
+    h.fire(ev(5, "state_update", { state: "running" }));
+    h.fire(sleep(6));
+    h.advance(10 * MIN - 1);
+    expect(h.posted).toHaveLength(0);
+    h.advance(1);
+    expect(h.posted).toHaveLength(1);
+    expect(h.posted[0]!.request).toMatchObject({ kind: "stalled", title: "No progress: Fix the build" });
+    expect(h.posted[0]!.request.body).toContain("10 min");
+    h.click(h.posted[0]!.request.id);
+    expect(h.navigated).toEqual([{ contextId: h.store.getState().active.contextId, sessionId: "s1" }]);
+    h.advance(60 * MIN);
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it("is re-armed by any progress, a subagent's included, and dropped when the turn settles", () => {
+    const h = harness();
+    h.fire(ev(5, "state_update", { state: "running" }));
+    h.advance(8 * MIN);
+    h.fire(ev(6, "tool_call", { toolCallId: "c", name: "Bash", subagentId: "sub-1" }, T0 + 8 * MIN));
+    h.advance(8 * MIN);
+    expect(h.posted).toHaveLength(0);
+    h.fire(ev(7, "state_update", { state: "idle", stopReason: "end_turn" }, T0 + 16 * MIN));
+    h.posted.length = 0;
+    h.advance(60 * MIN);
+    expect(h.posted.filter((p) => p.request.kind === "stalled")).toHaveLength(0);
+  });
+
+  it("never calls a turn waiting on a person stuck, and Never turns it off", () => {
+    const h = harness();
+    h.fire(ev(5, "state_update", { state: "requires_action" }));
+    h.advance(30 * MIN);
+    expect(h.posted.filter((p) => p.request.kind === "stalled")).toHaveLength(0);
+    const off = harness();
+    off.store.getState().setStallMinutes(0);
+    off.fire(ev(5, "state_update", { state: "running" }));
+    off.advance(30 * MIN);
+    expect(off.posted).toHaveLength(0);
+  });
+
+  it("calls a session stuck at once when it went quiet long before this client saw it", () => {
+    const h = harness();
+    // A replay: at or below the roster's lastSeq (4), and forty minutes old.
+    h.fire(ev(3, "state_update", { state: "running" }, T0 - 41 * MIN));
+    h.fire(ev(4, "tool_call", { toolCallId: "t-1", name: "Bash" }, T0 - 40 * MIN));
+    // Not on the instant: the rest of the replay may still be in flight.
+    h.advance(STALL_SETTLE_MS - 1);
+    expect(h.posted).toHaveLength(0);
+    h.advance(1);
+    expect(h.posted).toHaveLength(1);
+    expect(h.posted[0]!.request.body).toContain("40 min");
+  });
+
+  it("does not let a subagent's own lifecycle speak for the parent", () => {
+    const h = harness();
+    h.fire(ev(5, "state_update", { state: "running" }));
+    h.fire(ev(6, "state_update", { state: "idle", stopReason: "end_turn", subagentId: "sub-1" }, T0 + MIN));
+    h.advance(11 * MIN);
+    expect(h.posted.filter((p) => p.request.kind === "stalled")).toHaveLength(1);
+    // …and a child starting does not arm a parent that is waiting on a person.
+    const w = harness();
+    w.fire(ev(5, "state_update", { state: "requires_action" }));
+    w.fire(ev(6, "state_update", { state: "running", subagentId: "sub-1" }));
+    w.advance(30 * MIN);
+    expect(w.posted.filter((p) => p.request.kind === "stalled")).toHaveLength(0);
+  });
+
+  it("ignores a replayed event older than what it already took", () => {
+    const h = harness();
+    h.fire(ev(10, "state_update", { state: "running" }));
+    h.fire(ev(7, "state_update", { state: "idle", stopReason: "end_turn" }));
+    h.advance(11 * MIN);
+    expect(h.posted.filter((p) => p.request.kind === "stalled")).toHaveLength(1);
+    const done = harness();
+    done.fire(ev(10, "state_update", { state: "idle", stopReason: "end_turn" }));
+    done.fire(ev(7, "state_update", { state: "running" }));
+    done.advance(30 * MIN);
+    expect(done.posted.filter((p) => p.request.kind === "stalled")).toHaveLength(0);
+  });
+
+  it("follows a threshold changed while a silence is being timed, either way", () => {
+    const up = harness();
+    up.fire(ev(5, "state_update", { state: "running" }));
+    up.store.getState().setStallMinutes(15);
+    up.advance(10 * MIN);
+    expect(up.posted).toHaveLength(0);
+    up.advance(5 * MIN);
+    expect(up.posted).toHaveLength(1);
+    localStorage.clear();
+    const on = harness();
+    on.store.getState().setStallMinutes(0);
+    on.fire(ev(5, "state_update", { state: "running" }));
+    on.advance(20 * MIN);
+    expect(on.posted).toHaveLength(0);
+    on.store.getState().setStallMinutes(5);
+    on.advance(STALL_SETTLE_MS);
+    expect(on.posted).toHaveLength(1);
+  });
+
+  it("drops its timers when the connection does, so a turn it can no longer see is not called stuck", () => {
+    const h = harness();
+    h.fire(ev(5, "state_update", { state: "running" }));
+    h.setStatus("disconnected");
+    h.advance(30 * MIN);
+    expect(h.posted).toHaveLength(0);
+  });
+
+  it("does not call a finished turn stuck when its idle arrives in a later replay frame", () => {
+    const h = harness();
+    h.fire(ev(3, "state_update", { state: "running" }, T0 - 60 * MIN));
+    h.advance(1_000);
+    h.fire(ev(4, "state_update", { state: "idle", stopReason: "end_turn" }, T0 - 50 * MIN));
+    h.advance(30 * MIN);
+    expect(h.posted.filter((p) => p.request.kind === "stalled")).toHaveLength(0);
+  });
+
+  it("re-arms a watch on reconnect even though the resumed events carry no new running edge", () => {
+    const h = harness();
+    h.fire(ev(5, "state_update", { state: "running" }));
+    h.fire(ev(6, "tool_call", { toolCallId: "t-1", name: "Bash" }, T0 + 1_000));
+    h.setStatus("disconnected");
+    h.advance(20 * MIN);
+    expect(h.posted).toHaveLength(0);
+    h.setStatus("connected");
+    h.advance(STALL_SETTLE_MS);
+    expect(h.posted.filter((p) => p.request.kind === "stalled")).toHaveLength(1);
   });
 });

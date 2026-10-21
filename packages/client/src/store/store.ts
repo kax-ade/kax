@@ -95,6 +95,7 @@ import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 import { DEFAULT_REPLY_LANGUAGE, isReplyLanguageSetting, type ReplyLanguageSetting } from "./replyLanguage.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
 import { DEFAULT_NOTIFICATION_MODE, isNotificationMode, type NotificationMode } from "../notifications/mode.js";
+import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../components/transcript/stall.js";
 import { loadHiddenModelSources, loadHiddenModels, withHiddenModels, type HiddenModelSources, type HiddenModels, type ModelSourceTag } from "../components/modelSources.js";
 import { DEFAULT_EFFORT, loadEffortByVendor, type EffortByVendor } from "../components/effort.js";
 import { keepsUpgradedFolders, keptFolderAdditions } from "../components/keptFolders.js";
@@ -906,6 +907,12 @@ export interface SessionState {
    */
   notificationMode: NotificationMode;
   /**
+   * After how many minutes without any progress a running turn is called stuck: the activity line
+   * offers "Interrupt and continue", and a desktop notification is posted (#1396). `0` is off. One
+   * of `STALL_MINUTES_OPTIONS`; per device, like {@link notificationMode}.
+   */
+  stallMinutes: number;
+  /**
    * The model sources switched off in a machine's Models list ("Show"), per vendor. Persisted, so
    * a source a person hid stays hidden across restarts, and honoured by the menus a chat's model is
    * picked from as well as by the list itself. Per device, like the rest of this document.
@@ -1279,6 +1286,8 @@ export interface SessionState {
   setSessionSidebarHidden(hidden: boolean): void;
   /** See {@link SessionState.notificationMode}. Set from Settings › Notifications. */
   setNotificationMode(mode: NotificationMode): void;
+  /** See {@link SessionState.stallMinutes}. Set from Settings › Notifications. */
+  setStallMinutes(minutes: number): void;
   /** See {@link SessionState.hiddenModelSources}. Set from a machine's Models list. */
   setHiddenModelSources(vendor: Vendor, hidden: readonly ModelSourceTag[]): void;
   /** See {@link SessionState.hiddenModels}. Set from a machine's Models list. */
@@ -1524,6 +1533,7 @@ interface PersistedSettings {
   sessionSidebarWidth: number;
   sessionSidebarHidden: boolean;
   notificationMode: NotificationMode;
+  stallMinutes: number;
   hiddenModelSources: HiddenModelSources;
   hiddenModels: HiddenModels;
   effortByVendor: EffortByVendor;
@@ -1681,6 +1691,8 @@ function defaultSettings(): PersistedSettings {
     sessionSidebarHidden: false,
     // Only while the app is not in front. See {@link SessionState.notificationMode}.
     notificationMode: DEFAULT_NOTIFICATION_MODE,
+    // See {@link SessionState.stallMinutes}.
+    stallMinutes: DEFAULT_STALL_MINUTES,
     // Every source shown. See {@link SessionState.hiddenModelSources}.
     hiddenModelSources: {},
     hiddenModels: {},
@@ -2193,6 +2205,8 @@ function parseSettings(raw: string | null | undefined): {
       notificationMode: isNotificationMode(persistedFields.notificationMode)
         ? persistedFields.notificationMode
         : fallback.notificationMode,
+      // Anything that is not one of the offered choices takes the default, as above.
+      stallMinutes: isStallMinutes(persistedFields.stallMinutes) ? persistedFields.stallMinutes : fallback.stallMinutes,
       // Entry by entry: an unknown vendor or tag costs that entry alone.
       hiddenModelSources: loadHiddenModelSources(persistedFields.hiddenModelSources),
       // Machine by machine and vendor by vendor, like the map above.
@@ -2694,6 +2708,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     sessionSidebarWidth: s.sessionSidebarWidth,
     sessionSidebarHidden: s.sessionSidebarHidden,
     notificationMode: s.notificationMode,
+    stallMinutes: s.stallMinutes,
     hiddenModelSources: s.hiddenModelSources,
     hiddenModels: s.hiddenModels,
     effortByVendor: s.effortByVendor,
@@ -3169,6 +3184,7 @@ export function createSessionStore(options: {
     sessionSidebarWidth: initial.sessionSidebarWidth,
     sessionSidebarHidden: initial.sessionSidebarHidden,
     notificationMode: initial.notificationMode,
+    stallMinutes: initial.stallMinutes,
     hiddenModelSources: initial.hiddenModelSources,
     hiddenModels: initial.hiddenModels,
     effortByVendor: initial.effortByVendor,
@@ -4306,6 +4322,11 @@ export function createSessionStore(options: {
     },
     setSessionSidebarHidden: (hidden) => { set({ sessionSidebarHidden: hidden }); saveSettings(currentSettings(get)); },
     setNotificationMode: (mode) => { set({ notificationMode: mode }); saveSettings(currentSettings(get)); },
+    setStallMinutes: (minutes) => {
+      if (!isStallMinutes(minutes)) return;
+      set({ stallMinutes: minutes });
+      saveSettings(currentSettings(get));
+    },
     setHiddenModelSources: (vendor, hidden) => {
       const next: HiddenModelSources = { ...get().hiddenModelSources };
       if (hidden.length === 0) delete next[vendor];

@@ -185,6 +185,11 @@ export const settings = {
     unsupported: "This browser cannot show notifications.",
     perDevice: "This setting is per device.",
     systemHint: "If nothing appears, check that notifications for CADRE are allowed in your system settings.",
+    /** The stalled-step threshold (#1396). `{{minutes}}` is a whole number. */
+    stall: "Warn when a step makes no progress",
+    stallHint: "When a running chat has shown no progress for this long, CADRE says so under the chat, offers Interrupt and continue, and sends a notification.",
+    stallOff: "Never",
+    stallAfter: "After {{minutes}} min",
   },
   /**
    * Things that are built and that the alpha is testing, each off until somebody switches it on.
