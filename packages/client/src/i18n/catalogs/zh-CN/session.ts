@@ -893,9 +893,10 @@ export const session = {
       expand_other: "显示 {{count}} 个文件",
       binary: "二进制",
       checkout: "位于 {{name}}",
-      outside_one: "工作区外的 {{count}} 个文件",
-      outside_other: "工作区外的 {{count}} 个文件",
+      outside_one: "其他 {{count}} 个文件",
+      outside_other: "其他 {{count}} 个文件",
       temp: "临时",
+      ignored: "已忽略",
     },
   },
   images: {

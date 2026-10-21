@@ -1699,10 +1699,12 @@ export const session = {
       /** After the title when every file lies in one worktree that is not the session's own. */
       checkout: "in {{name}}",
       /** The folded row holding files outside the session's folder and its project's worktrees. */
-      outside_one: "{{count}} file outside the workspace",
-      outside_other: "{{count}} files outside the workspace",
+      outside_one: "{{count}} other file",
+      outside_other: "{{count}} other files",
       /** Beside a file under the system's temp directory. */
       temp: "temp",
+      /** Beside a file its checkout's VCS ignores (a `.gitignore` rule), in the Other files group. */
+      ignored: "ignored",
     },
   },
   /** Images drawn in the chat: inline, in the per-turn strip, in the lightbox and the right panel. */
