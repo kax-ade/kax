@@ -211,6 +211,48 @@ export const workspace = {
     copy: "Copy",
     copied: "Copied",
 
+    /**
+     * The environment check (#1380): `components/home/environmentChecks.ts` produces the findings and
+     * `EnvironmentCheckPanel` renders them. Each `message.*` is one finding's sentence; the daemon's or
+     * the vendor's own words go beneath it, never into it.
+     */
+    checks: {
+      title: "Environment check",
+      redetect: "Check again",
+      checking: "Checking…",
+      pending: "Checking this machine…",
+      allClear: "No problems found on this machine.",
+      summary_one: "{{count}} thing to look at.",
+      summary_other: "{{count}} things to look at.",
+      copyUnavailable: "Could not copy. Run {{command}} in a terminal.",
+      severity: { error: "problem", warning: "warning", info: "note" },
+      message: {
+        nodeMissing: "No usable Node.js {{major}} or newer. Claude and plugin services need it.",
+        nodeConfiguredBroken: "The Node.js path chosen for CADRE does not run: {{path}}",
+        nodeReadFailed: "Could not check Node.js on this machine.",
+        providersReadFailed: "Could not check the agents on this machine.",
+        agentNotInstalled: "{{vendor}} is not installed.",
+        noAgentInstalled: "No agent is installed, so no chat can start on this machine.",
+        executableNotFound: "The {{vendor}} program CADRE was told to use is not there: {{path}}",
+        executableRejected: "{{vendor}} was found but would not run: {{path}}",
+        executableShim: "{{vendor}} starts through a .cmd shim ({{path}}). CADRE can use it, but a native executable is preferred — choose one in Machine settings › Agents if you have it.",
+        executableIdentity: "The {{vendor}} program at {{path}} may not be {{vendor}}.",
+        signedOut: "CADRE could not see a sign-in for {{vendor}}. If its chats fail to start, run {{command}} in a terminal.",
+        settingsUnreadable: "{{vendor}}'s settings file could not be read: {{path}}",
+        probeFailed: "{{vendor}} is configured, but a test message failed.",
+        probeFailedAt: "{{vendor}} is configured, but a test message to {{endpoint}} failed. Check that the address is right and reachable from this machine.",
+        cliOutdated: "{{vendor}} {{version}} is older than {{recommended}}, the version CADRE was tested with.",
+      },
+      fix: {
+        redetect: "Check again",
+        retest: "Test again",
+        openProviders: "Open Agents settings",
+        openNode: "Open Node.js settings",
+        openInstall: "Install instructions",
+        copyCommand: "Copy {{command}}",
+      },
+    },
+
     folderTitle: "Folder",
     folderLead: "Pick a folder to work in. You can add more later.",
     folderWaiting: "Waiting for an agent.",
