@@ -183,7 +183,7 @@ export function SessionSidebarFrame({ children }: { children: ReactNode }) {
         {/* The line only shows while it means something: under the pointer, mid-drag, or focused. */}
         <span
           aria-hidden
-          className="h-full w-0.5 rounded-full bg-transparent transition-colors group-hover:bg-primary/60 group-focus-visible:bg-primary group-data-[dragging]:bg-primary"
+          className="h-full w-0.5 rounded-full bg-transparent transition-colors group-hover:bg-primary-ink/60 group-focus-visible:bg-primary-ink group-data-[dragging]:bg-primary-ink"
         />
       </div>
     </div>
