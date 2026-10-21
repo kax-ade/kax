@@ -134,9 +134,9 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
         resource_dir.as_deref(),
         &paths::any_child_has_manifest,
     );
-    // The bundled Claude host, if this build shipped one. `None` in dev and in a build packed
-    // without `CADRE_BUNDLE_CLAUDE_HOST`, and `None` is the honest answer: the daemon then reports
-    // a missing host rather than a host that is silently absent.
+    // The bundled Claude host. Every installer ships one (#1366); `None` in dev and in a local
+    // build packed with `CADRE_BUNDLE_CLAUDE_HOST=0`, and `None` is the honest answer there: the
+    // daemon then reports a missing host rather than a host that is silently absent.
     let claude_host = paths::resolve_claude_host_bundle(is_dev, resource_dir.as_deref());
 
     Ok(paths::Paths {
@@ -184,8 +184,8 @@ fn cadre_exec(
     // a service is the daemon's own business -- found on the machine, or chosen or downloaded from
     // Settings -- and no longer travels in this environment.
     //
-    // `CADRE_CLAUDE_HOST` is set only when a host was actually bundled: a build packed without
-    // `CADRE_BUNDLE_CLAUDE_HOST` ships none, and setting the variable to a directory that does not
+    // `CADRE_CLAUDE_HOST` is set only when a host was actually bundled: a local build packed with
+    // `CADRE_BUNDLE_CLAUDE_HOST=0` ships none, and setting the variable to a directory that does not
     // exist would send `discover` looking in the wrong place instead of falling through to its own
     // candidates and reporting a clean "not found".
     let mut plugin_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();

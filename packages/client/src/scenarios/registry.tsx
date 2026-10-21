@@ -5436,6 +5436,17 @@ function machineSettingsRoute(section: MachineSettingsSection, vendor?: Vendor):
  * The unclaimed folder is not decoration -- it is the whole reason the Discovered list exists, and a
  * fixture without one photographs the section's empty state while looking like its populated one.
  */
+/**
+ * The daemon's refusal when an install has no Claude host (#1366), verbatim from
+ * `crates/cadred/src/adapters.rs`'s `missing_claude_host_reason`.
+ */
+const CLAUDE_HOST_MISSING = {
+  vendor: "claude",
+  reason: "the Claude host script was not found (claude-host/host.mjs), so Claude cannot start. "
+    + "Reinstall Gear Cadre from an official installer, which ships it, or set CADRE_CLAUDE_HOST to "
+    + "the script's path and restart the engine",
+} as const;
+
 function seedMachineSettings(store: StoreApi<SessionState>): void {
   seedMachines(store, [MACHINES[0]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
@@ -10815,6 +10826,26 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "spawn-draft-claude-host-missing",
+    title: "New chat - Claude unavailable because the install has no Claude host",
+    description:
+      "#1366: installers 0.2.20 to 0.2.22 shipped without `claude-host/host.mjs`, so the daemon refused "
+      + "Claude while the `claude` CLI was installed and signed in. Open the provider menu: Claude is "
+      + "listed, disabled, headed **Claude unavailable**, with the daemon's sentence naming the missing "
+      + "script and both fixes, and `Configure providers…` is offered as the way out. Before, the row "
+      + "only faded and read as \"this build has no Claude\".",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{
+        ...machine("machine-studio", "Studio Workstation", true, ["codex"]),
+        adapters: [{ vendor: "codex", mode: "sdk" }],
+        unavailable: [CLAUDE_HOST_MISSING],
+      }]);
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "codex", model: "default", text: "Start on the ingest rewrite." });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
     id: "spawn-draft-attach",
     title: "New chat - the paperclip, live because the worktree already exists",
     description:
@@ -13857,6 +13888,34 @@ export const SCENARIOS: Scenario[] = [
                 ? { ...entry, profiles: entry.profiles.map((p) => ({ ...p, models: DISCOVERED_MODEL_IDS })) }
                 : entry,
             ),
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-claude-unavailable",
+    title: "Machine Settings — Claude unavailable on this machine",
+    description:
+      "#1366: the CLI, its sign-in and its models all read fine, because the `claude` CLI is installed; "
+      + "what is missing is the Claude host the installer should have shipped. The page says so at the "
+      + "top, in the daemon's words, instead of looking healthy while the new-chat menu refuses Claude.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      seedMachines(store, [{ ...MACHINES[0], capabilities: ["codex"], unavailable: [CLAUDE_HOST_MISSING] }]);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,

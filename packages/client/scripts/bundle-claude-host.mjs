@@ -4,16 +4,21 @@
  *
  *   node scripts/bundle-claude-host.mjs [--out <file>]
  *
- * The default output is `src-tauri/claude-host/host.mjs`, the directory `scripts/tauri.mjs` adds to
- * `bundle.resources` when `CADRE_BUNDLE_CLAUDE_HOST=1` (and `pack-sidecar.mjs` builds, under the
- * same switch). **Without the switch nothing runs this.** It is a resource directory of its own,
- * not an entry under `plugin-bundles/`: `pack-sidecar.mjs` wipes that directory and refills it
- * from `listPackages()`, it is the plugins' id namespace, and the host is CADRE's own code rather
- * than a plugin. The host
- * inlines `@anthropic-ai/claude-agent-sdk`, which is not open-source (its `LICENSE.md` reads
- * "© Anthropic PBC. All rights reserved" and defers to Anthropic's legal agreements), and putting
- * it in an installer is a redistribution decision for the project's owner. Until that is made the
- * bundle is opt-in, and a default `tauri build` neither builds nor ships it.
+ * The default output is `src-tauri/claude-host/host.mjs`, the resource directory
+ * `src-tauri/tauri.conf.json` declares, and `pack-sidecar.mjs` (which `beforeBuildCommand` runs)
+ * builds it there for every `tauri build`. It is a resource directory of its own, not an entry
+ * under `plugin-bundles/`: `pack-sidecar.mjs` wipes that directory and refills it from
+ * `listPackages()`, it is the plugins' id namespace, and the host is CADRE's own code rather than a
+ * plugin.
+ *
+ * **Shipped by default, with the owner's approval (#1366, 2026-10-21).** The host inlines
+ * `@anthropic-ai/claude-agent-sdk`, which is not open-source (its `LICENSE.md` reads "© Anthropic
+ * PBC. All rights reserved" and defers to Anthropic's legal agreements), so putting it in an
+ * installer was a redistribution decision for the project's owner. Until it was made the bundle was
+ * opt-in, no release build set the switch, and 0.2.20 to 0.2.22 shipped installers on which the
+ * daemon disabled Claude for want of this one file. The owner chose to ship it, so the default is
+ * now on; `CADRE_BUNDLE_CLAUDE_HOST=0` opts a local build out, and an official (updater-enabled)
+ * build refuses that opt-out rather than publish another installer without Claude.
  *
  * What the output is:
  * - esbuild, `--bundle --minify --platform=node --format=esm`, so the installed app needs no
@@ -54,20 +59,52 @@ export const CLAUDE_HOST_RESOURCE_DIR = "claude-host";
 export const DEFAULT_OUTFILE = join(PACKAGE_DIR, "src-tauri", CLAUDE_HOST_RESOURCE_DIR, "host.mjs");
 
 /**
- * The one switch. `scripts/tauri.mjs` reads it to declare the resource, and `pack-sidecar.mjs` —
- * which `beforeBuildCommand` runs in the environment the Tauri CLI inherited from `tauri.mjs` —
- * reads it to build what that resource points at. One variable rather than a flag per script, so
- * the declaration and the build cannot disagree.
+ * The one switch. `scripts/tauri.mjs` reads it to drop the resource declaration, and
+ * `pack-sidecar.mjs` — which `beforeBuildCommand` runs in the environment the Tauri CLI inherited
+ * from `tauri.mjs` — reads it to skip the build. One variable rather than a flag per script, so the
+ * declaration and the build cannot disagree.
+ *
+ * **On unless it says `0`.** It was opt-in (only `1` turned it on) while redistribution was
+ * undecided, and an opt-in switch is exactly how three releases went out without it: the release
+ * workflow lives in another repository and nobody set the variable there. A default that ships the
+ * host needs no workflow to remember anything.
  */
 export const CLAUDE_HOST_SWITCH = "CADRE_BUNDLE_CLAUDE_HOST";
 
-/** Whether this build was asked to ship the Claude host. Only the exact value `1` opts in. */
-export function claudeHostOptedIn(env = process.env) {
-  return env[CLAUDE_HOST_SWITCH] === "1";
+/** Whether this build ships the Claude host. Only the exact value `0` opts out. */
+export function claudeHostBundled(env = process.env) {
+  return env[CLAUDE_HOST_SWITCH] !== "0";
 }
 
-/** The `bundle.resources` entry, as a `--config` overlay fragment. Merged, so it adds a key. */
+/** The `bundle.resources` entry `tauri.conf.json` declares for the host. */
 export const CLAUDE_HOST_RESOURCES = { [`${CLAUDE_HOST_RESOURCE_DIR}/`]: `${CLAUDE_HOST_RESOURCE_DIR}/` };
+
+/**
+ * The variable that marks an **official** build: the release workflow sets it so the updater has a
+ * feed, and no local build does (CONTRIBUTING.md, "Releases"). Read here only to refuse an opt-out.
+ */
+export const DISTRIBUTION_MARKER = "CADRE_UPDATE_FEED_URL";
+
+/**
+ * The `bundle.resources` fragment `scripts/tauri.mjs` adds to its `--config` overlay for a
+ * `tauri build`, or `undefined` when there is nothing to add.
+ *
+ * Shipping is the default and `tauri.conf.json` already declares the directory, so the only overlay
+ * is the opt-out's: a JSON merge patch `null`, which removes the declaration so `build.rs` does not
+ * demand a host this build chose not to make. **An official build may not opt out** — that would
+ * be #1366 again, by a different route — so with {@link DISTRIBUTION_MARKER} set this throws.
+ */
+export function claudeHostResourcesOverlay(env = process.env) {
+  if (claudeHostBundled(env)) return undefined;
+  if (env[DISTRIBUTION_MARKER]) {
+    throw new Error(
+      `${CLAUDE_HOST_SWITCH}=0 on an official build (${DISTRIBUTION_MARKER} is set). Every release `
+        + "installer must ship the Claude host; without it the daemon disables Claude (#1366). "
+        + `Unset ${CLAUDE_HOST_SWITCH}.`,
+    );
+  }
+  return { [`${CLAUDE_HOST_RESOURCE_DIR}/`]: null };
+}
 
 /**
  * The SDK's native-binary packages. In 0.3.287 the SDK builds their names at run time

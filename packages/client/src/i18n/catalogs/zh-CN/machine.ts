@@ -176,6 +176,8 @@ export const machine: Catalog["machine"] = {
     },
     lead: "{{machine}} 如何登录各个 agent，以及可以用哪些模型启动它们。",
     experimentalVendor: "此 alpha 版本对 {{vendor}} 的支持是实验性的。受支持的 agent 是 Claude 和 Codex；{{vendor}} 可能无法可靠地登录或启动。",
+    unavailableTitle: "{{vendor}} 在 {{machine}} 上不可用",
+    unavailableAria: "{{vendor}} 不可用",
 
     loading: "正在读取这台机器的供应方配置……",
     readFailed: "读取这台机器的供应方配置失败：{{message}}",
