@@ -8,7 +8,7 @@
  * also the correct behaviour for the web build where `platform.localDaemon` is `null`.
  */
 
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
 import { useSessionState } from "../react/context.js";
 import type { LocalDaemon } from "../platform/localDaemon.js";
 import { INERT_LOCAL_DAEMON, useLocalDaemon, type LocalDaemonControls } from "./useLocalDaemon.js";
@@ -20,6 +20,7 @@ export function LocalDaemonProvider({
   onRunning,
   pollIntervalMs,
   autoStart,
+  autoRestart,
   children,
 }: {
   daemon: LocalDaemon | null;
@@ -32,6 +33,8 @@ export function LocalDaemonProvider({
    * on for everyone would have the scenario page spawning processes.
    */
   autoStart?: boolean;
+  /** Restart a daemon that stopped by itself (#1368). Same caller, same reason, as `autoStart`. */
+  autoRestart?: boolean;
   children: ReactNode;
 }) {
   // The probe follows the setting the app dials, so editing the daemon URL re-targets both at once.
@@ -42,7 +45,26 @@ export function LocalDaemonProvider({
     ...(onRunning === undefined ? {} : { onRunning }),
     ...(pollIntervalMs === undefined ? {} : { pollIntervalMs }),
     ...(autoStart === undefined ? {} : { autoStart }),
+    ...(autoRestart === undefined ? {} : { autoRestart }),
   });
+  /*
+   * A dropped connection is the earliest sign the engine died or wedged, so it is probed then rather
+   * than at the next 10 s tick (#1368: "restarted within 10 seconds"). Only on the edge out of
+   * `connected`, so a connection that keeps failing does not turn into a probe per attempt.
+   */
+  const connection = useSessionState((s) => s.connection);
+  const wasConnected = useRef(false);
+  const { refresh } = controls;
+  useEffect(() => {
+    if (connection === "connected") {
+      wasConnected.current = true;
+      return;
+    }
+    if (wasConnected.current) {
+      wasConnected.current = false;
+      refresh();
+    }
+  }, [connection, refresh]);
   return <LocalDaemonContext.Provider value={controls}>{children}</LocalDaemonContext.Provider>;
 }
 

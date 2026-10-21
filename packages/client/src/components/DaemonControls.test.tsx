@@ -57,6 +57,8 @@ function controls(overrides: Partial<LocalDaemonControls> = {}): LocalDaemonCont
     loadLogs: vi.fn(),
     revealLog: vi.fn(),
     setMirror: vi.fn(),
+    autoRestart: null,
+    dismissAutoRestart: vi.fn(),
     addThisMachine: vi.fn(async () => null),
     ...overrides,
   };

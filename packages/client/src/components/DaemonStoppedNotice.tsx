@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactElement } from "react";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
+import { isUnresponsive } from "../daemon/status.js";
 
 /**
  * "The engine on this machine isn't running" — in the sidebar's notice stack, beside the two
@@ -43,6 +44,7 @@ export function DaemonStoppedNotice({
   const t = useT();
   const daemon = useLocalDaemonControls();
   const [dismissed, setDismissed] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   const state = daemon.status?.state;
   const down = state === "stopped" || state === "failed" || state === "starting";
@@ -50,10 +52,36 @@ export function DaemonStoppedNotice({
   useEffect(() => {
     if (state === "running") setDismissed(false);
   }, [state]);
-  if (!daemon.available || hidden || !down || dismissed) return null;
+  const notice = daemon.autoRestart;
+  if (!daemon.available || hidden) return null;
+  // The one-time "restarted for you" line (#1368), once the engine is back: one message, not one per
+  // image and per history page.
+  if (!down && notice !== null) {
+    return (
+      <div
+        role="alert"
+        aria-label={t("connection.daemonStopped.autoRestartedAria")}
+        data-testid="daemon-auto-restarted-notice"
+        data-kind={notice.kind}
+        className="m-2 rounded-md bg-warn/10 px-3 py-2 text-xs"
+      >
+        <p className="text-foreground">
+          {notice.kind === "restarted" ? t("connection.daemonStopped.autoRestarted") : t("connection.daemonStopped.autoRestartGaveUp")}
+        </p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button type="button" size="xs" variant="ghost" onClick={daemon.dismissAutoRestart}>
+            {t("connection.daemonStopped.dismiss")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (!down || dismissed) return null;
+  const unresponsive = isUnresponsive(daemon.status);
 
   const starting = daemon.busy === "start" || daemon.busy === "restart" || state === "starting";
-  const canStart = daemon.status?.canStart !== false;
+  const canStart = !unresponsive && daemon.status?.canStart !== false;
+  const restarting = daemon.busy === "restart";
   const failure = state === "failed" ? daemon.status?.error?.message : undefined;
 
   return (
@@ -65,14 +93,26 @@ export function DaemonStoppedNotice({
       role="alert"
       aria-label={t("connection.daemonStopped.ariaLabel")}
       data-testid="daemon-stopped-notice"
-      data-state={state}
+      data-state={unresponsive ? "unresponsive" : state}
       className="m-2 rounded-md bg-warn/10 px-3 py-2 text-xs"
     >
       <p className="font-medium text-foreground">
-        {state === "failed" ? t("connection.daemonStopped.titleFailed") : t("connection.daemonStopped.title")}
+        {unresponsive
+          ? t("connection.daemonStopped.titleUnresponsive")
+          : state === "failed"
+            ? t("connection.daemonStopped.titleFailed")
+            : t("connection.daemonStopped.title")}
       </p>
-      <p className="mt-1 text-muted-foreground">{t("connection.daemonStopped.body")}</p>
-      {failure ? (
+      <p className="mt-1 text-muted-foreground">
+        {unresponsive ? t("connection.daemonStopped.bodyUnresponsive") : t("connection.daemonStopped.body")}
+      </p>
+      {notice?.kind === "gave-up" ? (
+        <p className="mt-1 text-muted-foreground">{t("connection.daemonStopped.autoRestartGaveUp")}</p>
+      ) : null}
+      {confirming ? (
+        <p className="mt-1 text-foreground" data-testid="daemon-restart-confirm">{t("connection.daemonStopped.confirmRestart")}</p>
+      ) : null}
+      {failure && !unresponsive ? (
         // The CLI's own sentence, as text. The kind, the hint and the log are in Settings.
         <p className="mt-1 break-words font-mono text-xs text-muted-foreground">{failure}</p>
       ) : null}
@@ -87,6 +127,32 @@ export function DaemonStoppedNotice({
           >
             {starting ? t("connection.daemonStopped.starting") : t("connection.daemonStopped.start")}
           </Button>
+        ) : null}
+        {unresponsive && !confirming ? (
+          <Button
+            type="button"
+            size="xs" variant="outline"
+            aria-busy={restarting}
+            disabled={daemon.busy !== null}
+            onClick={() => setConfirming(true)}
+          >
+            {restarting ? t("connection.daemonStopped.restarting") : t("connection.daemonStopped.restart")}
+          </Button>
+        ) : null}
+        {unresponsive && confirming ? (
+          <>
+            {/* Confirmed first: ending a wedged engine interrupts every conversation it runs. */}
+            <Button
+              type="button"
+              size="xs" variant="outline"
+              onClick={() => { setConfirming(false); daemon.restart(); }}
+            >
+              {t("connection.daemonStopped.confirm")}
+            </Button>
+            <Button type="button" size="xs" variant="ghost" onClick={() => setConfirming(false)}>
+              {t("connection.daemonStopped.cancel")}
+            </Button>
+          </>
         ) : null}
         <Button
           type="button"

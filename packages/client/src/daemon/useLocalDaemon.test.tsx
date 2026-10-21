@@ -69,7 +69,7 @@ function fakeDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
 /** Renders the hook and exposes its latest value, so a test can drive the real React lifecycle. */
 function mountHook(
   daemon: LocalDaemon | null,
-  options: { onRunning?: () => void; autoStart?: boolean; pollIntervalMs?: number } = {},
+  options: { onRunning?: () => void; autoStart?: boolean; autoRestart?: boolean; pollIntervalMs?: number } = {},
 ) {
   const seen: { current: LocalDaemonControls | null } = { current: null };
   function Probe() {
@@ -628,6 +628,90 @@ describe("useLocalDaemon", () => {
       await flush();
       expect(daemon.start).not.toHaveBeenCalled();
       expect(seen.current?.status?.state).toBe("stopped");
+    });
+  });
+
+  describe("autoRestart (#1368)", () => {
+    const DIED: DaemonStatus = { ...STOPPED, uncleanExit: true };
+
+    async function tick(ms = 30): Promise<void> {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+      await flush();
+    }
+
+    it("starts a daemon that was running and died, once, and says so", async () => {
+      let answer: DaemonStatus = runningStatus();
+      const daemon = fakeDaemon({
+        status: vi.fn(async () => answer),
+        start: vi.fn(async () => { answer = runningStatus(); return answer; }),
+      });
+      const { seen } = mountHook(daemon, { autoRestart: true, pollIntervalMs: 5 });
+      await flush();
+      expect(daemon.start).not.toHaveBeenCalled();
+
+      answer = DIED;
+      await tick();
+      expect(daemon.start).toHaveBeenCalledTimes(1);
+      expect(seen.current?.autoRestart?.kind).toBe("restarted");
+
+      // Running again and staying up: nothing further fires.
+      await tick();
+      expect(daemon.start).toHaveBeenCalledTimes(1);
+      act(() => seen.current?.dismissAutoRestart());
+      expect(seen.current?.autoRestart).toBeNull();
+    });
+
+    it("does not restart a daemon the reader stopped", async () => {
+      let answer: DaemonStatus = runningStatus();
+      const daemon = fakeDaemon({
+        status: vi.fn(async () => answer),
+        stop: vi.fn(async () => { answer = STOPPED; return answer; }),
+      });
+      const { seen } = mountHook(daemon, { autoRestart: true, pollIntervalMs: 5 });
+      await flush();
+      act(() => seen.current?.stop());
+      await tick();
+      expect(daemon.start).not.toHaveBeenCalled();
+      expect(seen.current?.status?.state).toBe("stopped");
+      expect(seen.current?.autoRestart).toBeNull();
+    });
+
+    it("does not restart a daemon stopped cleanly from elsewhere", async () => {
+      let answer: DaemonStatus = runningStatus();
+      const daemon = fakeDaemon({ status: vi.fn(async () => answer) });
+      mountHook(daemon, { autoRestart: true, pollIntervalMs: 5 });
+      await flush();
+      answer = STOPPED;
+      await tick();
+      expect(daemon.start).not.toHaveBeenCalled();
+    });
+
+    it("never restarts an unresponsive daemon by itself", async () => {
+      let answer: DaemonStatus = runningStatus();
+      const daemon = fakeDaemon({ status: vi.fn(async () => answer) });
+      mountHook(daemon, { autoRestart: true, pollIntervalMs: 5 });
+      await flush();
+      answer = { state: "failed", url: URL, error: { kind: "unresponsive", message: "not responding" } };
+      await tick();
+      expect(daemon.start).not.toHaveBeenCalled();
+      expect(daemon.stop).not.toHaveBeenCalled();
+    });
+
+    it("gives up after the limit and leaves the daemon down, visibly", async () => {
+      let answer: DaemonStatus = runningStatus();
+      const daemon = fakeDaemon({
+        status: vi.fn(async () => answer),
+        start: vi.fn(async () => { answer = runningStatus(); return answer; }),
+      });
+      const { seen } = mountHook(daemon, { autoRestart: true, pollIntervalMs: 5 });
+      await flush();
+      for (let death = 0; death < 4; death += 1) {
+        answer = DIED;
+        await tick();
+        await tick();
+      }
+      expect(daemon.start).toHaveBeenCalledTimes(3);
+      expect(seen.current?.autoRestart?.kind).toBe("gave-up");
     });
   });
 });
