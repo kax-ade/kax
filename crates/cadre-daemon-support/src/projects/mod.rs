@@ -230,6 +230,10 @@ pub enum ProjectCommand {
     },
     WorktreeList {
         project_id: String,
+        /// Measure each idle checkout's directory (#1385). See [`WorktreeManager::list_judged`].
+        ///
+        /// [`WorktreeManager::list_judged`]: worktree_manager::WorktreeManager::list_judged
+        sizes: bool,
     },
     WorktreeCreate {
         project_id: String,
@@ -243,6 +247,8 @@ pub enum ProjectCommand {
         delete_ref: bool,
         /// Remove a checkout holding uncommitted changes. `false` lets git refuse one.
         force: bool,
+        /// Remove it only if it is still idle, judged now; `force` is then ignored (#1385).
+        only_if_idle: bool,
         /// Echoed on the `removed` lifecycle and on a refusal (#1138).
         request_id: Option<String>,
     },

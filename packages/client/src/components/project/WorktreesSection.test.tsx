@@ -1,5 +1,5 @@
 import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
@@ -7,6 +7,7 @@ import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { ORG_PROJECT_PREFIX, type ProjectEntry } from "../session-list.js";
 import { ProjectEditPanel } from "./ProjectSettingsPage.js";
+import { EnvironmentCheckPanel } from "../home/EnvironmentCheckPanel.js";
 
 /**
  * The Worktrees page (#1138), as a user meets it: what it lists, what it offers when, and what it
@@ -411,5 +412,140 @@ describe("WorktreesSection", () => {
 
     expect(await screen.findByText(/Start a chat here first/)).toBeTruthy();
     expect(controller.openReview).not.toHaveBeenCalled();
+  });
+});
+
+/*
+  #1385: the daemon's `idle` verdict, drawn as "can be discarded", and the batch cleanup that removes
+  only through `worktree.remove{onlyIfIdle}` after a confirmation.
+*/
+describe("idle worktrees", () => {
+  const MAIN = worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" });
+
+  it("marks an idle worktree as discardable and offers the cleanup with its count", () => {
+    mount({ worktrees: [MAIN, worktree({ worktreeId: "wt-1", ref: "feat/one", idle: true }), worktree({ worktreeId: "wt-2", ref: "feat/two", path: "/w/two" })] });
+
+    expect(within(row("feat/one")).getByText("idle — can be discarded")).toBeTruthy();
+    expect(within(row("feat/two")).queryByText("idle — can be discarded")).toBeNull();
+    expect(screen.getByRole("button", { name: /Clean up idle \(1\)/ })).toBeTruthy();
+  });
+
+  it("withdraws the verdict when the checkout changes or a chat starts in it", async () => {
+    const busy = mount({ worktrees: [MAIN, worktree({ worktreeId: "wt-1", ref: "feat/one", idle: true })], sessionWorktreeId: "wt-1" });
+    expect(within(row("feat/one")).queryByText("idle — can be discarded")).toBeNull();
+    busy.view.unmount();
+
+    const { store } = mount({ worktrees: [MAIN, worktree({ worktreeId: "wt-1", ref: "feat/one", idle: true })] });
+    expect(within(row("feat/one")).getByText("idle — can be discarded")).toBeTruthy();
+    act(() => store.getState().applyEvent({ type: "worktree.status", worktreeId: "wt-1", status: { state: "dirty", changedFiles: 1 } }));
+    await waitFor(() => expect(within(row("feat/one")).queryByText("idle — can be discarded")).toBeNull());
+    // Committed: clean again, but the new commit was never judged, so the verdict stays withdrawn.
+    act(() => store.getState().applyEvent({ type: "worktree.status", worktreeId: "wt-1", status: { state: "clean", changedFiles: 0 } }));
+    expect(within(row("feat/one")).queryByText("idle — can be discarded")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Clean up idle/ })).toBeNull();
+  });
+
+  it("measures on open, confirms before removing, and removes only with onlyIfIdle", async () => {
+    const user = userEvent.setup();
+    const removeWorktree = vi.fn(async (id: string) => {
+      if (id === "wt-2") throw new Error("not removed, because it is no longer idle: the worktree has 1 uncommitted change: x.txt");
+      return worktree({ worktreeId: id });
+    });
+    const controller = stubController({ removeWorktree } as Partial<Controller>);
+    mount({
+      controller,
+      worktrees: [
+        MAIN,
+        worktree({ worktreeId: "wt-1", ref: "feat/one", idle: true, diskBytes: 1_200_000_000 }),
+        worktree({ worktreeId: "wt-2", ref: "feat/two", path: "/w/two", idle: true, diskBytes: 300_000_000 }),
+      ],
+    });
+
+    await user.click(screen.getByRole("button", { name: /Clean up idle \(2\)/ }));
+    expect(controller.listWorktrees).toHaveBeenCalledWith("p-1", { sizes: true });
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("1.2 GB")).toBeTruthy();
+
+    await user.click(within(dialog).getByRole("button", { name: /Remove 2 \(1\.5 GB\)/ }));
+    // A confirmation, and nothing removed yet.
+    expect(within(dialog).getByText(/Delete 2 worktree folders, freeing 1\.5 GB/)).toBeTruthy();
+    expect(removeWorktree).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole("button", { name: "Delete 2" }));
+    await waitFor(() => expect(removeWorktree).toHaveBeenCalledTimes(2));
+    expect(removeWorktree).toHaveBeenCalledWith("wt-1", true, false, { onlyIfIdle: true });
+    expect(removeWorktree).toHaveBeenCalledWith("wt-2", true, false, { onlyIfIdle: true });
+    // The refusal is shown on its row.
+    expect(await within(dialog).findByText(/no longer idle/)).toBeTruthy();
+  });
+
+  it("leaves out a worktree the reader unticks", async () => {
+    const user = userEvent.setup();
+    const controller = stubController();
+    mount({
+      controller,
+      worktrees: [MAIN, worktree({ worktreeId: "wt-1", ref: "feat/one", idle: true }), worktree({ worktreeId: "wt-2", ref: "feat/two", path: "/w/two", idle: true })],
+    });
+    await user.click(screen.getByRole("button", { name: /Clean up idle \(2\)/ }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByLabelText("remove the worktree feat/two"));
+    await user.click(within(dialog).getByLabelText(/Also delete their branches/));
+    await user.click(within(dialog).getByRole("button", { name: /Remove 1/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete 1" }));
+    await waitFor(() => expect(controller.removeWorktree).toHaveBeenCalledTimes(1));
+    expect(controller.removeWorktree).toHaveBeenCalledWith("wt-1", false, false, { onlyIfIdle: true });
+  });
+
+  it("keeps a measured size across a plain listing while the row stays idle", () => {
+    const { store } = mount({ worktrees: [MAIN, worktree({ worktreeId: "wt-1", idle: true, diskBytes: 42 })] });
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [MAIN, worktree({ worktreeId: "wt-1", idle: true })] });
+    expect(store.getState().worktrees.get("p-1")?.[1]?.diskBytes).toBe(42);
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [MAIN, worktree({ worktreeId: "wt-1" })] });
+    expect(store.getState().worktrees.get("p-1")?.[1]?.diskBytes).toBeUndefined();
+  });
+});
+
+describe("idle worktree cleanup, held state", () => {
+  const MAIN = worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" });
+
+  it("removes exactly the batch that was confirmed, not a row that arrived during the confirmation", async () => {
+    const user = userEvent.setup();
+    const controller = stubController();
+    const { store } = mount({ controller, worktrees: [MAIN, worktree({ worktreeId: "wt-1", ref: "feat/one", idle: true })] });
+    await user.click(screen.getByRole("button", { name: /Clean up idle \(1\)/ }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: /Remove 1/ }));
+    act(() => store.getState().applyEvent({
+      type: "worktree.list.result",
+      projectId: "p-1",
+      worktrees: [MAIN, worktree({ worktreeId: "wt-1", ref: "feat/one", idle: true }), worktree({ worktreeId: "wt-2", ref: "feat/two", path: "/w/two", idle: true })],
+    }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete 1" }));
+    await waitFor(() => expect(controller.removeWorktree).toHaveBeenCalledTimes(1));
+    expect(controller.removeWorktree).toHaveBeenCalledWith("wt-1", true, false, { onlyIfIdle: true });
+  });
+
+  it("keeps Home's cleanup open after the finding that opened it goes away", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setActiveScope({ contextId: "local" });
+    store.getState().applyEvent({ type: "project.lifecycle", change: "added", project: PROJECT });
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [MAIN, worktree({ worktreeId: "wt-1", idle: true })] });
+    const controller = stubController();
+    const props = { machine: { machineId: "m-1", name: "Studio" }, checking: false, pending: false, onRedetect: () => {}, onRetest: () => {} };
+    const finding = { id: "idle-worktrees", severity: "info" as const, message: "idleWorktrees" as const, params: { count: "1" }, fix: { kind: "reviewIdleWorktrees" as const } };
+    const view = render(
+      <AppProvider value={{ store, controller }}>
+        <EnvironmentCheckPanel findings={[finding]} {...props} />
+      </AppProvider>,
+    );
+    await user.click(screen.getByTestId("environment-fix-idle-worktrees"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    view.rerender(
+      <AppProvider value={{ store, controller }}>
+        <EnvironmentCheckPanel findings={[]} {...props} />
+      </AppProvider>,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
   });
 });

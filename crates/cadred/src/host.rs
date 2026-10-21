@@ -653,6 +653,7 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
         },
         ClientCommand::WorktreeListCmd(cmd) => ProjectCommand::WorktreeList {
             project_id: cmd.project_id.clone(),
+            sizes: cmd.sizes.unwrap_or(false),
         },
         ClientCommand::WorktreeCreateCmd(cmd) => ProjectCommand::WorktreeCreate {
             project_id: cmd.project_id.clone(),
@@ -668,6 +669,7 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
             delete_ref: cmd.delete_ref.unwrap_or(false),
             // The same rule for the same reason: absent lets git refuse a dirty checkout.
             force: cmd.force.unwrap_or(false),
+            only_if_idle: cmd.only_if_idle.unwrap_or(false),
             request_id: cmd.request_id.clone(),
         },
         ClientCommand::WorktreeMergeCmd(cmd) => ProjectCommand::WorktreeMerge {
@@ -2168,6 +2170,7 @@ mod tests {
             worktree_id: "w1".into(),
             delete_ref: None,
             force: None,
+            only_if_idle: None,
             request_id: None,
         });
         assert_eq!(
@@ -2176,6 +2179,42 @@ mod tests {
                 worktree_id: "w1".into(),
                 delete_ref: false,
                 force: false,
+                only_if_idle: false,
+                request_id: None,
+            })
+        );
+    }
+
+    #[test]
+    fn the_cleanup_flags_reach_the_project_command() {
+        // #1385: `sizes` and `onlyIfIdle` are carried, not dropped by the mapping.
+        let list = ClientCommand::WorktreeListCmd(cadre_protocol::generated::WorktreeListCmd {
+            r#type: cadre_protocol::generated::WorktreeListCmd::TYPE.to_string(),
+            project_id: "p1".into(),
+            sizes: Some(true),
+        });
+        assert_eq!(
+            project_command(&list),
+            Some(ProjectCommand::WorktreeList {
+                project_id: "p1".into(),
+                sizes: true,
+            })
+        );
+        let remove = ClientCommand::WorktreeRemoveCmd(WorktreeRemoveCmd {
+            r#type: WorktreeRemoveCmd::TYPE.to_string(),
+            worktree_id: "w1".into(),
+            delete_ref: Some(true),
+            force: None,
+            only_if_idle: Some(true),
+            request_id: None,
+        });
+        assert_eq!(
+            project_command(&remove),
+            Some(ProjectCommand::WorktreeRemove {
+                worktree_id: "w1".into(),
+                delete_ref: true,
+                force: false,
+                only_if_idle: true,
                 request_id: None,
             })
         );

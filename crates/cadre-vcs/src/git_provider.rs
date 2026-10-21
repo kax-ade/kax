@@ -77,7 +77,7 @@ use serde_json::Value;
 use crate::error::{Result, VcsError};
 use crate::path::normalize;
 use crate::provider::{
-    CreateWorktreeParams, DetectResult, MergeParams, MergeResult, ProviderWorktree,
+    CreateWorktreeParams, DetectResult, DiscardVerdict, MergeParams, MergeResult, ProviderWorktree,
     RemoveWorktreeParams, VcsProvider,
 };
 use crate::run::{GitRunner, RealGitRunner, RunResult};
@@ -415,6 +415,201 @@ impl VcsProvider for GitProvider {
         Ok(MergeResult::failed(message))
     }
 
+    /// Would removing this checkout lose anything? (#1385)
+    ///
+    /// Walks the checkout and then every **initialised** submodule under it, depth first, and asks
+    /// each two questions:
+    ///
+    /// 1. **Anything uncommitted?** `status --porcelain` with `--untracked-files=all` and
+    ///    `--ignore-submodules=none`, so neither a `status.showUntrackedFiles=no` nor a `.gitmodules`
+    ///    `ignore = dirty` in somebody's config can hide a file from this question. Ignored files
+    ///    (`target/`, `node_modules/`) are not work and are not counted.
+    /// 2. **Any commit nowhere else?** In the checkout itself that is `rev-list HEAD --not <base>
+    ///    --remotes`: the commits only this checkout's branch reaches. Other branches of the
+    ///    repository are not counted, because they live in the shared object store and outlive the
+    ///    checkout. A **submodule** is different, and the difference is measured: in a linked
+    ///    worktree its git dir is `.git/worktrees/<name>/modules/<path>`, private to the worktree,
+    ///    so removing the checkout deletes every ref in it. There the question is `rev-list --all
+    ///    --not --remotes` — every local branch, tag and stash.
+    ///
+    /// Two more refusals close what those two questions cannot see (raised by an independent review):
+    ///
+    /// * **A hidden edit.** An index entry marked `assume-unchanged` or `skip-worktree` is not
+    ///   compared with the file, so an edit to it never reaches `status`. Any such entry is a refusal
+    ///   (`ls-files -v`: a lower-case tag or `S`). A sparse checkout therefore never reads as idle.
+    /// * **A repository with no checkout.** A submodule that was deinitialised, or dropped from
+    ///   `.gitmodules`, keeps its git dir under the worktree's private `modules/` — with whatever
+    ///   branches and stashes it had — and removing the worktree deletes it. So after the walk,
+    ///   every git dir under `modules/` must be one the walk inspected.
+    ///
+    /// The checkout's own **worktree-private refs** (`refs/worktree/*`, `refs/bisect/*`,
+    /// `refs/rewritten/*`) are counted
+    /// with `HEAD`, because they too go with the worktree.
+    ///
+    /// "On a remote" means on a **remote-tracking branch** as of the last fetch; asking the remote
+    /// itself would put a network round trip in every listing.
+    ///
+    /// Any git failure is a [`DiscardVerdict::Keep`] naming it, never a "safe": a base that does not
+    /// resolve, a submodule with a broken git dir.
+    async fn discard_verdict(
+        &self,
+        worktree_path: &Path,
+        base: Option<&str>,
+        _config: Option<&Value>,
+    ) -> Result<DiscardVerdict> {
+        if let Some(base) = base {
+            validate_ref(base, "a base ref")?;
+        }
+        let mut pending: Vec<PathBuf> = vec![worktree_path.to_path_buf()];
+        let mut submodules = false;
+        let mut top_git_dir: Option<PathBuf> = None;
+        let mut inspected: Vec<PathBuf> = Vec::new();
+        while let Some(dir) = pending.pop() {
+            let top = dir.as_path() == worktree_path;
+            let label = if top {
+                "the worktree".to_string()
+            } else {
+                let relative = dir.strip_prefix(worktree_path).unwrap_or(&dir);
+                format!("submodule {}", relative.display())
+            };
+
+            let status = self
+                .git(
+                    &dir,
+                    &[
+                        "status",
+                        "--porcelain=v1",
+                        "-z",
+                        "--untracked-files=all",
+                        "--ignore-submodules=none",
+                    ],
+                )
+                .await?;
+            if !status.succeeded() {
+                return Ok(DiscardVerdict::Keep(format!(
+                    "git status failed in {label}: {}",
+                    status.message()
+                )));
+            }
+            let git_dir = self.git(&dir, &["rev-parse", "--absolute-git-dir"]).await?;
+            if !git_dir.succeeded() || git_dir.stdout.trim().is_empty() {
+                return Ok(DiscardVerdict::Keep(format!(
+                    "could not find the repository of {label}: {}",
+                    git_dir.message()
+                )));
+            }
+            let git_dir = PathBuf::from(git_dir.stdout.trim());
+            if top {
+                top_git_dir = Some(git_dir.clone());
+            }
+            inspected.push(canonical(&git_dir));
+
+            let entries = parse_status_z(&status.stdout);
+            if !entries.is_empty() {
+                // The first few paths, so "1 uncommitted change: plugins" says where to look — a
+                // dirty submodule surfaces here first, as its own path in the superproject.
+                let named: Vec<&str> = entries.iter().take(3).map(|e| e.path.as_str()).collect();
+                let more = if entries.len() > named.len() {
+                    ", …"
+                } else {
+                    ""
+                };
+                return Ok(DiscardVerdict::Keep(format!(
+                    "{label} has {} uncommitted change{}: {}{more}",
+                    entries.len(),
+                    if entries.len() == 1 { "" } else { "s" },
+                    named.join(", ")
+                )));
+            }
+
+            let mut args: Vec<&str> = vec!["rev-list", "--count"];
+            if top {
+                args.extend([
+                    "HEAD",
+                    "--glob=refs/worktree/*",
+                    "--glob=refs/bisect/*",
+                    "--glob=refs/rewritten/*",
+                    "--not",
+                ]);
+                if let Some(base) = base {
+                    args.push(base);
+                }
+                args.push("--remotes");
+            } else {
+                args.extend(["--all", "--not", "--remotes"]);
+            }
+            args.push("--");
+            let unshared = self.git(&dir, &args).await?;
+            if !unshared.succeeded() {
+                return Ok(DiscardVerdict::Keep(format!(
+                    "could not tell which commits in {label} are unpushed: {}",
+                    unshared.message()
+                )));
+            }
+            let count: u64 = unshared.stdout.trim().parse().unwrap_or(u64::MAX);
+            if count > 0 {
+                let elsewhere = match (top, base) {
+                    (true, Some(base)) => format!("on {base} or any remote"),
+                    _ => "on any remote".to_string(),
+                };
+                return Ok(DiscardVerdict::Keep(if count == u64::MAX {
+                    format!("could not count the commits in {label}")
+                } else {
+                    format!(
+                        "{label} has {count} commit{} that {} not {elsewhere}",
+                        if count == 1 { "" } else { "s" },
+                        if count == 1 { "is" } else { "are" }
+                    )
+                }));
+            }
+
+            let flagged = self.git(&dir, &["ls-files", "-v", "-z"]).await?;
+            if !flagged.succeeded() {
+                return Ok(DiscardVerdict::Keep(format!(
+                    "could not read the index of {label}: {}",
+                    flagged.message()
+                )));
+            }
+            if let Some(path) = parse_hidden_z(&flagged.stdout) {
+                return Ok(DiscardVerdict::Keep(format!(
+                    "{label} has files git is told not to check for changes (assume-unchanged or \
+                     skip-worktree), such as {path}"
+                )));
+            }
+
+            let listed = self.git(&dir, &["ls-files", "--stage", "-z"]).await?;
+            if !listed.succeeded() {
+                return Ok(DiscardVerdict::Keep(format!(
+                    "could not list the submodules of {label}: {}",
+                    listed.message()
+                )));
+            }
+            for path in parse_gitlinks_z(&listed.stdout) {
+                let submodule = dir.join(path);
+                if submodule.join(".git").exists() {
+                    submodules = true;
+                    pending.push(submodule);
+                }
+            }
+        }
+        if let Some(top_git_dir) = top_git_dir {
+            let modules = top_git_dir.join("modules");
+            if let Some(orphan) = module_git_dirs(&modules)
+                .into_iter()
+                .find(|found| !inspected.contains(&canonical(found)))
+            {
+                let name = orphan.strip_prefix(&modules).unwrap_or(&orphan);
+                return Ok(DiscardVerdict::Keep(format!(
+                    "submodule {} is not checked out but still has a repository in this worktree",
+                    name.display()
+                )));
+            }
+        }
+        Ok(DiscardVerdict::Safe {
+            needs_force: submodules,
+        })
+    }
+
     async fn current_ref(&self, worktree_path: &Path, _config: Option<&Value>) -> Result<String> {
         let result = self
             .git(worktree_path, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -559,6 +754,65 @@ fn parse_status_z(stdout: &str) -> Vec<StatusEntry> {
     entries
 }
 
+/// The first path `git ls-files -v -z` marks as not compared with the worktree: a lower-case tag is
+/// `assume-unchanged`, `S` is `skip-worktree`.
+fn parse_hidden_z(stdout: &str) -> Option<&str> {
+    stdout.split('\0').find_map(|record| {
+        let (tag, path) = record.split_once(' ')?;
+        let hidden = tag.len() == 1 && (tag == "S" || tag.chars().all(|c| c.is_ascii_lowercase()));
+        hidden.then_some(path)
+    })
+}
+
+/// Every git dir under a `modules/` directory, nested ones included (`modules/a/modules/b`). A git
+/// dir is a directory holding both `HEAD` and `objects`; a module name may contain slashes, so any
+/// other directory is descended into. Inside a git dir only its own `modules/` is.
+fn module_git_dirs(modules: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![modules.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if dir != modules && dir.join("HEAD").is_file() && dir.join("objects").is_dir() {
+            found.push(dir.clone());
+            let nested = dir.join("modules");
+            if nested.is_dir() {
+                pending.push(nested);
+            }
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(entry.path());
+            }
+        }
+    }
+    found
+}
+
+/// `path` with symlinks resolved, or as given when it cannot be.
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The submodule paths in `git ls-files --stage -z`: the entries of mode `160000` (a gitlink).
+///
+/// Each record is `<mode> <object> <stage>\t<path>`. A conflicted gitlink appears once per stage,
+/// so a path is reported once.
+fn parse_gitlinks_z(stdout: &str) -> Vec<&str> {
+    let mut paths: Vec<&str> = Vec::new();
+    for record in stdout.split('\0') {
+        let Some((meta, path)) = record.split_once('\t') else {
+            continue;
+        };
+        if meta.starts_with("160000 ") && !path.is_empty() && !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
 /// Parse `git worktree list --porcelain -z`.
 ///
 /// Records are separated by an empty field (NUL NUL); within a record each field is
@@ -642,6 +896,27 @@ mod tests {
     // machine (git 2.53.0.vfs.0.7, Windows 11), captured 2026-08-15 from a temp repo built with
     // `git init -b main`, one commit, then the edits each test names. NUL bytes are written as
     // `\0` here and were rendered as `@` when captured via `tr '\0' '@'`.
+
+    #[test]
+    fn hidden_index_entries_are_assume_unchanged_or_skip_worktree() {
+        // `git ls-files -v -z`: `H` cached, `h` assume-unchanged, `S` skip-worktree.
+        assert_eq!(parse_hidden_z("H a.txt\0H b.txt\0"), None);
+        assert_eq!(parse_hidden_z("H a.txt\0h my file\0"), Some("my file"));
+        assert_eq!(parse_hidden_z("S sparse/x\0"), Some("sparse/x"));
+        assert_eq!(parse_hidden_z(""), None);
+    }
+
+    #[test]
+    fn gitlinks_are_the_mode_160000_entries_once_each() {
+        // `git ls-files --stage -z` in a repo with a submodule and a file, then a conflicted gitlink
+        // listed at stages 1-3. Mode is the first field; the path follows a tab.
+        let out = "100644 8688a8ca6cf509b12d9b25114e11207f53ac3fd1 0\t.gitmodules\0\
+                   160000 41af3c3780efc1dd236c81eaf9623b0151a12e2b 0\tplugins\0\
+                   160000 41af3c3780efc1dd236c81eaf9623b0151a12e2b 1\tsp ace\0\
+                   160000 51af3c3780efc1dd236c81eaf9623b0151a12e2b 2\tsp ace\0";
+        assert_eq!(parse_gitlinks_z(out), vec!["plugins", "sp ace"]);
+        assert!(parse_gitlinks_z("").is_empty());
+    }
 
     #[test]
     fn parses_a_quoted_space_path_without_the_quotes() {
