@@ -208,6 +208,8 @@ export const summary = {
     planPartial: "The session's history was not read to the start, so an older plan may exist.",
     /** The host is still paging the history in, in the background; the section asks again shortly. */
     planReading: "Reading this session's history for its plan…",
+    /** The host cut the plan to fit the plugin bridge. */
+    planTruncated: "This plan was shortened to fit this section; the full plan is in the chat.",
     planStale: "This plan may have been superseded: the host dropped events from the page it was read from.",
     unreadable: "The host answered with a shape this section cannot read.",
     notBound: "This section is not bound to a session yet.",

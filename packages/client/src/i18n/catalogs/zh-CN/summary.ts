@@ -133,6 +133,7 @@ export const summary = {
     planRefused: "无法读取此会话的计划。",
     planPartial: "未读取到此会话历史的最前面，可能还有更早的计划。",
     planReading: "正在读取此会话的历史以查找计划…",
+    planTruncated: "此计划为适应本区块已被截短，完整计划见对话。",
     planStale: "此计划可能已被取代：宿主机在返回该页时丢弃了部分事件。",
     unreadable: "宿主机返回了本区块无法读取的数据结构。",
     notBound: "此区块尚未绑定到会话。",
