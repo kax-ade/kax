@@ -141,6 +141,10 @@ impl ProviderCliUpdater {
                 "an update of {label} is already running on this machine"
             ));
         };
+        // **No chat of this vendor resumes until the update is over (#1371).** The chats stopped
+        // below stay resting rather than retired, so a message typed into one would otherwise
+        // start the old binary mid-update. Held until this function returns, whichever way.
+        let _resting = VendorUpdateMark::begin(&self.manager, cmd.vendor);
         // The confirmed chats only: one started after the plan was never shown, so it keeps running
         // (its process then appears below as unconfirmed rather than being closed).
         let sessions = self
@@ -269,6 +273,29 @@ impl Drop for UpdateGuard {
         if let Some(set) = updating.as_mut() {
             set.remove(&self.0);
         }
+    }
+}
+
+/// Holds [`SessionManager::begin_vendor_update`] for one update, releasing it on drop -- early
+/// returns and panics included, so a failed update never leaves a vendor's chats unresumable.
+struct VendorUpdateMark {
+    manager: SessionManager,
+    vendor: Vendor,
+}
+
+impl VendorUpdateMark {
+    fn begin(manager: &SessionManager, vendor: Vendor) -> Self {
+        manager.begin_vendor_update(vendor);
+        Self {
+            manager: manager.clone(),
+            vendor,
+        }
+    }
+}
+
+impl Drop for VendorUpdateMark {
+    fn drop(&mut self) {
+        self.manager.end_vendor_update(self.vendor);
     }
 }
 

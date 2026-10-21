@@ -3371,6 +3371,19 @@ impl SessionManager {
                 state.emit_error(session_id, &format!("unknown session {session_id}"), None);
                 return Plan::Refused;
             };
+            // **Not while its CLI is being replaced (#1371).** See `State::vendors_updating`.
+            if state.vendors_updating.contains(&summary.vendor) {
+                let label = cadre_protocol::providers::descriptor(summary.vendor).label;
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    &format!(
+                        "{label} is being updated on this machine; send your message again once the update has finished"
+                    ),
+                    None,
+                );
+                return Plan::Refused;
+            }
             let who = identity_of(ctx, None);
             if state.refuse_observer(ctx, session_id, &who.user_id, None) {
                 return Plan::Refused;
@@ -4717,6 +4730,23 @@ impl SessionManager {
                 .map(|s| s.session_id.clone())
                 .collect()
         })
+    }
+
+    /// Mark `vendor`'s CLI as being updated, so no conversation of it is awakened until
+    /// [`Self::end_vendor_update`]. Taken by the update **before** [`Self::stop_sessions`] and
+    /// released after the update command has exited, which is the whole window in which a resumed
+    /// chat would start the old binary. See `State::vendors_updating`.
+    pub fn begin_vendor_update(&self, vendor: Vendor) {
+        self.inner.with_state(|state| {
+            state.vendors_updating.insert(vendor);
+        });
+    }
+
+    /// Release [`Self::begin_vendor_update`].
+    pub fn end_vendor_update(&self, vendor: Vendor) {
+        self.inner.with_state(|state| {
+            state.vendors_updating.remove(&vendor);
+        });
     }
 
     /// End the agent of those of `ids` this daemon is still executing for `vendor`, and leave each

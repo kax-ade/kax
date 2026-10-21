@@ -260,6 +260,57 @@ async fn a_chat_a_cli_update_ended_resumes_on_the_next_message() {
     );
 }
 
+/// **#1371 review.** While the CLI is being replaced, a message into a chat the update ended is
+/// refused by name rather than resuming the old binary mid-update; once the update is over, the
+/// same message resumes it.
+#[tokio::test]
+async fn a_chat_is_not_resumed_while_its_cli_is_being_updated() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let confirmed = h.manager.executing_for(Vendor::Claude);
+    h.manager.begin_vendor_update(Vendor::Claude);
+    h.manager.stop_sessions(Vendor::Claude, &confirmed).await;
+    h.settle().await;
+
+    let out = Sink::new();
+    h.manager
+        .handle(
+            input("s-1", "too soon"),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(
+        h.adapter.starts().len(),
+        1,
+        "nothing was started mid-update"
+    );
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Dead);
+    assert!(
+        out.error_text()
+            .contains("is being updated on this machine"),
+        "the refusal says why: {}",
+        out.error_text()
+    );
+
+    h.manager.end_vendor_update(Vendor::Claude);
+    h.manager
+        .handle(
+            input("s-1", "now"),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Alive);
+    assert_eq!(
+        h.adapter.last_session().unwrap().sent(),
+        vec!["now".to_string()]
+    );
+}
+
 /// The Codex half of #1371, which is the vendor the report came from. A Codex rollout is named
 /// after a thread id the agent reports only once it is running, so resuming on CADRE's session id
 /// would resume nothing: the ended chat has to keep the thread id it learned and resume on that.
