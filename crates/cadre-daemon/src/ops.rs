@@ -3164,6 +3164,9 @@ impl SessionManager {
     /// on remembering which paths those are. An arm nobody drained would fire late, into a session
     /// that had moved on.
     pub(crate) async fn run_due_flushes(&self) {
+        // Models picked mid-turn first, so a queued follow-up is the first turn under the new one
+        // rather than the last under the old (#1418). See `apply_due_models`.
+        self.apply_due_models().await;
         let due = self.inner.with_state(crate::state::State::take_flush_due);
         for session_id in &due {
             self.flush_queue(session_id).await;
