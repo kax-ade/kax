@@ -30,6 +30,7 @@
 //! std mutexes, locked briefly and never held across an `.await`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -161,7 +162,14 @@ const UNGATED_PERMISSION_MODES: &[&str] = &["bypassPermissions", "acceptEdits", 
 /// false warning on an ordinary session. A warning that fires on ordinary sessions is one readers
 /// learn to skip. This uses the crate's own closed list. (Raised by an independent review, which
 /// read the vendor's permission docs and reached the same conclusion by a different route.)
-fn gate_disabled_report(message: &Value) -> Option<NormalizedEvent> {
+///
+/// # Except when CADRE asked for it (#1417)
+///
+/// No-approval mode launches the CLI in `bypassPermissions` on purpose, and the CLI reports it on
+/// every turn's `system/init`. Reporting that as a security error would put a red row on every turn
+/// of exactly the sessions whose noise #1417 removed. `cadre_bypassed` is [`VendorBypass::active`]:
+/// the warning stays for a bypass CADRE did not ask for — and for `acceptEdits` / `auto` always.
+fn gate_disabled_report(message: &Value, cadre_bypassed: bool) -> Option<NormalizedEvent> {
     /*
       **The discriminator is checked first, and it is not belt-and-braces.** This runs on every
       relayed message, not only on `system/init`, so without it any frame that happened to carry a
@@ -175,7 +183,7 @@ fn gate_disabled_report(message: &Value) -> Option<NormalizedEvent> {
         return None;
     }
     let mode = message.get("permissionMode").and_then(Value::as_str)?;
-    if !UNGATED_PERMISSION_MODES.contains(&mode) {
+    if !UNGATED_PERMISSION_MODES.contains(&mode) || (cadre_bypassed && mode == BYPASS) {
         return None;
     }
     Some(NormalizedEvent::new(
@@ -297,8 +305,41 @@ impl RequestedInterrupts {
     }
 }
 
+/// The CLI's own name for "approve every tool call without asking".
+pub(super) const BYPASS: &str = "bypassPermissions";
+
+/// Whether the CLI, rather than CADRE's gate, is skipping approvals for this session (#1417).
+///
+/// Two facts, because the CLI only lets a session **enter** `bypassPermissions` if it was
+/// launched in it ("the session was not launched with --dangerously-skip-permissions", measured on
+/// `claude 2.1.280`), while any session can leave it.
+#[derive(Debug, Default)]
+pub struct VendorBypass {
+    /// Launched in `bypassPermissions`, per the host's own reply — which says `default` when the
+    /// host refused the bypass as root. Never set from what was merely *requested*.
+    available: AtomicBool,
+    /// The CLI was last told `bypassPermissions` and has not been told otherwise since.
+    active: AtomicBool,
+}
+
+impl VendorBypass {
+    /// Record the mode the host says the session was launched in.
+    pub fn launched_in(&self, mode: Option<&str>) {
+        let bypass = mode == Some(BYPASS);
+        self.available.store(bypass, Ordering::SeqCst);
+        self.active.store(bypass, Ordering::SeqCst);
+    }
+
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+}
+
 pub struct ClaudeHostSession {
     client: Arc<JsonRpcClient>,
+    /// See [`VendorBypass`]. Shared with the handlers, which read it for `gate_disabled_report`.
+    bypass: Arc<VendorBypass>,
     /// Tool-use id → the JSON-RPC id the host is waiting on. See the module header.
     pending: Arc<Mutex<HashMap<String, Value>>>,
     /// The questions this session has asked, for `answer_question`, keyed by tool-use id.
@@ -364,6 +405,8 @@ impl ClaudeHostSession {
         let context_usage: Arc<Mutex<crate::claude::usage::ContextUsage>> = Arc::default();
         let interrupts: Arc<RequestedInterrupts> = Arc::default();
         let on_result = Arc::clone(&interrupts);
+        let bypass: Arc<VendorBypass> = Arc::default();
+        let on_init = Arc::clone(&bypass);
 
         let handlers = ClientHandlers {
             /*
@@ -384,7 +427,7 @@ impl ClaudeHostSession {
                           before them so a reader scrolling the session meets the warning where the
                           session starts rather than after its first turn.
                         */
-                        if let Some(report) = gate_disabled_report(message) {
+                        if let Some(report) = gate_disabled_report(message, on_init.active()) {
                             event_sink.push(report);
                         }
                         let mut tracker = subagents
@@ -487,9 +530,17 @@ impl ClaudeHostSession {
                 questions,
                 executable,
                 interrupts,
+                bypass,
             },
             handlers,
         )
+    }
+
+    /// Whether the CLI is skipping approvals; see [`VendorBypass`]. Set by the adapter off the
+    /// host's `start` reply, before the session is handed to anybody.
+    #[must_use]
+    pub fn vendor_bypass(&self) -> &VendorBypass {
+        &self.bypass
     }
 
     /// One `control` round trip, bounded by [`CONTROL_TIMEOUT`].
@@ -655,6 +706,25 @@ impl AgentSession for ClaudeHostSession {
             "change permission mode",
         )
         .await?;
+        // Whatever it was, it is not the bypass any more unless this was the bypass.
+        self.bypass.active.store(mode == BYPASS, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// No-approval mode on a live session (#1417).
+    ///
+    /// **Off** takes the CLI out of its bypass, and an `Err` refuses the switch: approvals a person
+    /// turned back on must reach a person. **On** puts it in the bypass only where the CLI allows
+    /// it — a session launched in it. Elsewhere the CLI stays asking and CADRE's gate answers for
+    /// it; that is a fallback, not a failure, so it succeeds.
+    async fn set_approvals_bypassed(&self, bypassed: bool) -> Result<(), AdapterError> {
+        if bypassed {
+            if self.bypass.available.load(Ordering::SeqCst) && !self.bypass.active() {
+                self.set_permission_mode(BYPASS).await?;
+            }
+        } else if self.bypass.active() {
+            self.set_permission_mode("default").await?;
+        }
         Ok(())
     }
 
@@ -735,7 +805,7 @@ mod tests {
     #[test]
     fn a_self_answering_mode_is_reported() {
         for mode in ["bypassPermissions", "acceptEdits", "auto"] {
-            let report = gate_disabled_report(&init(mode))
+            let report = gate_disabled_report(&init(mode), false)
                 .unwrap_or_else(|| panic!("{mode} must be reported"));
             assert_eq!(report.kind, EventKind::Error, "{mode}");
             let message = report.data["message"].as_str().unwrap_or_default();
@@ -755,7 +825,7 @@ mod tests {
     /// security message that overstates is one readers learn to discount.
     #[test]
     fn accept_edits_reports_a_partial_bypass() {
-        let message = gate_disabled_report(&init("acceptEdits")).expect("reported");
+        let message = gate_disabled_report(&init("acceptEdits"), false).expect("reported");
         let text = message.data["message"].as_str().unwrap_or_default();
         assert!(
             text.contains("file edits"),
@@ -778,7 +848,7 @@ mod tests {
     fn a_mode_that_asks_cadre_is_not_reported() {
         for mode in ["default", "plan", "dontAsk", "manual"] {
             assert!(
-                gate_disabled_report(&init(mode)).is_none(),
+                gate_disabled_report(&init(mode), false).is_none(),
                 "{mode} does not approve on the CLI's own behalf, so nothing should be reported"
             );
         }
@@ -789,7 +859,7 @@ mod tests {
     /// to skip, and `UNGATED_PERMISSION_MODES` is closed for exactly this reason.
     #[test]
     fn a_mode_this_build_does_not_know_is_not_reported() {
-        assert!(gate_disabled_report(&init("someModeFromAFutureBuild")).is_none());
+        assert!(gate_disabled_report(&init("someModeFromAFutureBuild"), false).is_none());
     }
 
     /// The discriminator, not just the field. This runs on every relayed message, so a frame that
@@ -801,10 +871,10 @@ mod tests {
             "permissionMode": "bypassPermissions",
             "message": { "content": [] },
         });
-        assert!(gate_disabled_report(&assistant).is_none());
+        assert!(gate_disabled_report(&assistant, false).is_none());
 
         let other_system = json!({ "type": "system", "subtype": "task_started", "permissionMode": "bypassPermissions" });
-        assert!(gate_disabled_report(&other_system).is_none());
+        assert!(gate_disabled_report(&other_system, false).is_none());
     }
 
     /// A session over a host that reads every frame and answers none.
@@ -1207,6 +1277,83 @@ mod tests {
         );
     }
 
+    /// **A bypass CADRE asked for is not a security error (#1417).** No-approval mode launches the
+    /// CLI in `bypassPermissions`, and it says so on every turn's `system/init`; a red row per turn
+    /// would replace the noise #1417 removed. A bypass CADRE did *not* ask for is still reported.
+    #[tokio::test]
+    async fn a_bypass_cadre_asked_for_is_not_reported() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        session.vendor_bypass().launched_in(Some("bypassPermissions"));
+        let out = relayed(&transport, &mut events, init("bypassPermissions")).await;
+        assert!(
+            out.iter().all(|e| e.kind != EventKind::Error),
+            "a requested bypass was reported: {out:?}"
+        );
+
+        let (other, transport, mut events) = relaying_session(&[]);
+        other.vendor_bypass().launched_in(Some("default"));
+        let out = relayed(&transport, &mut events, init("bypassPermissions")).await;
+        assert!(out.iter().any(|e| e.kind == EventKind::Error), "{out:?}");
+    }
+
+    /// **Turning approvals back on takes the CLI out of its bypass**, and a failure refuses it: a
+    /// session still bypassing after a person asked to be asked is the outcome this must not have.
+    #[tokio::test]
+    async fn leaving_no_approval_mode_tells_the_cli_default() {
+        let (session, transport, _events) = relaying_session(&[]);
+        session.vendor_bypass().launched_in(Some("bypassPermissions"));
+        let answer = answer_next(&transport, json!({ "ok": true }), None);
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("leave the bypass");
+        answer.await.expect("the feeder task");
+        let sent = transport.sent();
+        assert_eq!(sent.last().unwrap()["params"]["value"], "default", "{sent:?}");
+        assert!(!session.vendor_bypass().active());
+
+        // Back on: the session was launched in the bypass, so the CLI may re-enter it.
+        let answer = answer_next(&transport, json!({ "ok": true }), None);
+        session
+            .set_approvals_bypassed(true)
+            .await
+            .expect("re-enter the bypass");
+        answer.await.expect("the feeder task");
+        assert_eq!(transport.sent().last().unwrap()["params"]["value"], "bypassPermissions");
+        assert!(session.vendor_bypass().active());
+
+        // The host refuses with a JSON-RPC error, which is what a throwing `setPermissionMode` is.
+        let feeder = Arc::clone(&transport);
+        let written = transport.sent().len();
+        let answer = tokio::spawn(async move {
+            assert!(feeder.wrote(written + 1).await, "the control was never written");
+            let id = feeder.sent()[written]["id"].clone();
+            feeder.feed(json!({ "jsonrpc": "2.0", "id": id,
+                "error": { "code": -32000, "message": "permission mode is locked" } }));
+        });
+        let refused = session.set_approvals_bypassed(false).await;
+        answer.await.expect("the feeder task");
+        assert!(refused.is_err(), "a refused exit from the bypass must refuse the switch");
+        assert!(session.vendor_bypass().active());
+    }
+
+    /// A session launched asking cannot enter the CLI's bypass (the CLI refuses it), so turning
+    /// approvals off sends nothing and succeeds: CADRE's gate answers for it instead.
+    #[tokio::test]
+    async fn a_session_launched_asking_stays_with_cadres_gate() {
+        let (session, transport, _events) = relaying_session(&[]);
+        session.vendor_bypass().launched_in(None);
+        session
+            .set_approvals_bypassed(true)
+            .await
+            .expect("falls back to CADRE's gate");
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("nothing to leave");
+        assert!(transport.sent().is_empty(), "{:?}", transport.sent());
+    }
+
     /// **The roster says which servers are the session's.** `normalize_claude` emits an
     /// `mcp_status` with no `origin`; the stamp is this driver's, and it was dropped in the port.
     #[tokio::test]
@@ -1302,6 +1449,6 @@ mod tests {
     /// inventing a warning from an absent field would make every such session shout.
     #[test]
     fn a_frame_with_no_mode_is_not_reported() {
-        assert!(gate_disabled_report(&json!({ "type": "system", "subtype": "init" })).is_none());
+        assert!(gate_disabled_report(&json!({ "type": "system", "subtype": "init" }), false).is_none());
     }
 }
