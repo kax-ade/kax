@@ -5,7 +5,7 @@ import type { ClientCommandMsg, DaemonEventMsg, FolderVerdictMsg } from "@cadre/
  * #1382), by path. A path not in the map is an ordinary folder. Cleared for every scenario.
  */
 export const scenarioFolderVerdicts = new Map<string, Omit<FolderVerdictMsg, "path">>();
-import type { SessionTransport } from "@cadre/transport/client";
+import type { SessionTransport, TransportInfo } from "@cadre/transport/client";
 
 export interface ScenarioHandle {
   sent: ClientCommandMsg[];
@@ -21,6 +21,22 @@ declare global {
 export class MockSessionTransport implements SessionTransport {
   public readonly sent: ClientCommandMsg[] = [];
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
+
+  /**
+   * @param reportTransport What `transportInfo()` answers: the data path the scenario seeded.
+   *   The controller writes `engine.transportInfo()` into the store after **every** inbound event,
+   *   so a mock that reported nothing erased a seeded `direct` / `p2p` the moment it answered any
+   *   command - which is how the `machine.environment.check` reply (#1380) took the transport chip
+   *   off `local-boot`'s connection page.
+   */
+  constructor(private readonly reportTransport: () => TransportInfo | undefined = () => undefined) {}
+
+  transportInfo(): TransportInfo {
+    // `undefined` when the scenario seeded no transport (a disconnected one), which is exactly what
+    // the engine passes on: it reads this as `client?.transportInfo?.()` into a `TransportInfo |
+    // undefined` slot. The interface is stricter because every real transport always has a mode.
+    return this.reportTransport() as TransportInfo;
+  }
 
   async connect(): Promise<void> {
     return Promise.resolve();
