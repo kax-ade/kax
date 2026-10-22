@@ -6174,6 +6174,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       dropHistory(sessionId);
       store.getState().setHistoryOpen(sessionId, false);
       engine.send({ type: "session.detach", sessionId });
+      // A closed chat's history is now evictable, which may be the room a chat still open was
+      // refused for (`historyRoomLeft`): offer the open ones their turn again. `queueHistory` skips
+      // any with nothing left to read, so this is a no-op for the usual case.
+      for (const open of attachCounts.keys()) queueHistory(open);
     },
     sendInput,
     removeQueued,
