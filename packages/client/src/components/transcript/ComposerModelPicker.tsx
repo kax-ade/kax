@@ -67,7 +67,10 @@ export function ComposerModelPicker({
   writable: boolean;
   /** Allows a separate provider fork even when this conversation's settings are read-only. */
   forkable?: boolean;
-  /** True while a turn is in flight, which is the state the daemon refuses a rebind in. */
+  /**
+   * True while a turn is in flight. A reason to refuse only against a daemon that would apply the
+   * switch to the running turn - see `SessionSummary.modelSwitchDefers` and #1418.
+   */
   busy: boolean;
   /** The vendor as a person writes it, for the refusal sentence. Owned by the caller, which has it. */
   vendorName: string;
@@ -97,8 +100,24 @@ export function ComposerModelPicker({
   const resting = useSessionState((s) => s.sessions.get(sessionId)?.state === "dead");
   const machineId = useSessionState((s) => s.sessions.get(sessionId)?.machineId);
   const bindingModel = useSessionState((s) => s.sessions.get(sessionId)?.model);
+  /*
+    A model picked mid-turn that the daemon is holding for the end of the turn (#1418).
+
+    The picker draws it as the selection, because it *is* what the next message runs under, and
+    labels it "takes effect next turn" so nobody reads it as the model answering right now. Still
+    the daemon's word rather than the click's: it arrives on the summary, so every window agrees,
+    and a refused pick never shows here. Drawing it as the value also keeps "never mind"
+    expressible - re-picking the running model is a change Radix raises, and the daemon answers it
+    by withdrawing the waiting pick.
+  */
+  const pendingModel = useSessionState((s) => s.sessions.get(sessionId)?.pendingModel);
+  // Whether this session's daemon holds a mid-turn pick for the next turn. An older one applies it
+  // at once, into the reply in flight, so against it the picker still waits for the turn.
+  const defers = useSessionState((s) => s.sessions.get(sessionId)?.modelSwitchDefers === true);
   const recorded = useMemo(() => mirrorMetadata(mirrorEvents ?? []), [mirrorEvents]);
-  const current = mirrorEvents === undefined ? bindingModel : recorded.model ?? bindingModel;
+  const running = mirrorEvents === undefined ? bindingModel : recorded.model ?? bindingModel;
+  // What the next message runs under: the waiting pick, else the running model.
+  const current = (mirrorEvents === undefined ? pendingModel : undefined) ?? running;
   /*
     The approval mode the *daemon* reports for this session, never a local preference.
 
@@ -241,7 +260,7 @@ export function ComposerModelPicker({
     ? t("session.transcript.modelVendorWhy", { vendor: vendorName })
     : !writable
       ? t("session.transcript.modelUnavailableWhy")
-      : busy && !resting
+      : busy && !resting && !defers
         ? t("session.transcript.modelBusyWhy")
         : undefined;
   // Not a reason of its own: a machine that has advertised nothing yet still offers the vendor's own
@@ -278,8 +297,9 @@ export function ComposerModelPicker({
     one built for the command.
 
     **Gated on `disabled`**, so the command cannot reach past a refusal the trigger is already
-    stating: opening a menu over a Codex session, or one mid-turn, would offer a choice the daemon
-    would refuse. The send seam has its own check for the vendor case (`refusal` on the
+    stating: opening a menu over a Codex session would offer a choice the daemon would refuse. A turn
+    in flight is such a refusal only against a daemon that does not hold the pick for the next turn
+    (#1418). The send seam has its own check for the vendor case (`refusal` on the
     advertisement); this is the same answer at the other end, and the two agreeing is the point.
 
     Skipping the initial `0` matters: without it every pane would open its model menu on mount.
@@ -369,6 +389,15 @@ export function ComposerModelPicker({
           )}</ModelMenuGroups>
         </SelectContent>
       </Select>
+      {pendingModel !== undefined && mirrorEvents === undefined && pendingModel !== running ? (
+        <span
+          data-testid="composer-model-next-turn"
+          title={t("session.transcript.modelNextTurnWhy", { model: option?.label ?? pendingModel })}
+          className="shrink-0 whitespace-nowrap rounded-full bg-warn/15 px-1.5 py-0.5 text-2xs text-warn"
+        >
+          {t("session.transcript.modelNextTurn")}
+        </span>
+      ) : null}
       {/*
         How hard the next message is thought about, immediately right of the model it applies to. Not
         under `busy`: like a message typed mid-turn, the level waits with the message for the turn it

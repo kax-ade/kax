@@ -3169,6 +3169,9 @@ impl SessionManager {
     /// on remembering which paths those are. An arm nobody drained would fire late, into a session
     /// that had moved on.
     pub(crate) async fn run_due_flushes(&self) {
+        // Models picked mid-turn first, so a queued follow-up is the first turn under the new one
+        // rather than the last under the old (#1418). See `apply_due_models`.
+        self.apply_due_models().await;
         let due = self.inner.with_state(crate::state::State::take_flush_due);
         for session_id in &due {
             self.flush_queue(session_id).await;
@@ -3249,6 +3252,17 @@ impl SessionManager {
                 .get(session_id)
                 .is_none_or(|s| s.interrupting || s.queued().is_empty())
             {
+                return None;
+            }
+            /*
+              **Not while a model picked mid-turn is still waiting to be applied (#1418).** The
+              queue is the next turn, and the pick was made for the next turn. `run_due_flushes`
+              applies due picks first, but two drains can overlap - a command's tail and the pump
+              - and the one that did not take the pick could otherwise deliver the queue under the
+              old model while the other waits on the rebind gate. `apply_due_models` re-arms the
+              flush once the pick is spent.
+            */
+            if state.pending_models.contains_key(session_id) {
                 return None;
             }
             /*

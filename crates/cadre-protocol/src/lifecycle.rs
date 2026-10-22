@@ -778,6 +778,17 @@ impl Lifecycle {
             // §4.2: the process executing this conversation was replaced. Whatever it was doing is
             // not being done any more; the conversation continues under a new binding, whose first
             // output resumes `running`.
+            //
+            // **Not a T0** (`restarted: false`), which replaced nothing: the model or the approval
+            // mode moved in place and the same process carries on with the same turn. Settling on
+            // one reported a running turn as finished the moment somebody changed the approval
+            // mode mid-reply - and with a model held for the next turn (#1418), that false edge
+            // would release it into the turn it was held back from.
+            EventKind::BindingChanged
+                if data.get("restarted").and_then(Value::as_bool) == Some(false) =>
+            {
+                (Trigger::Ignore, None)
+            }
             EventKind::BindingChanged => (Trigger::Settle, Some(StopReason::Rebound)),
             // Raw vendor material that precedes the vocabulary. Whatever it says arrives again
             // normalized, so reading it here would count one fact twice.
@@ -1846,5 +1857,19 @@ mod tests {
             serde_json::to_value(&resumed).unwrap(),
             json!({ "state": "running" })
         );
+    }
+
+    /// A T0 rebind changes the model or the approval mode in place: the turn goes on (#1418).
+    #[test]
+    fn an_in_place_rebind_does_not_settle_the_turn() {
+        let mut machine = at(&SessionActivityState::Running);
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::BindingChanged,
+                &json!({ "tier": "T0", "restarted": false }),
+            )),
+            None
+        );
+        assert_eq!(*machine.state(), SessionActivityState::Running);
     }
 }

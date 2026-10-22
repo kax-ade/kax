@@ -12940,6 +12940,13 @@
           "type": "string",
           "minLength": 1
         },
+        "pendingModel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modelSwitchDefers": {
+          "type": "boolean"
+        },
         "permissionMode": {
           "$ref": "#/$defs/PermissionMode"
         },
