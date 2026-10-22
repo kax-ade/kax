@@ -19054,7 +19054,7 @@ export const SCENARIOS: Scenario[] = [
         environment: [
           {
             id: "endpoint-unreachable:machine:ANTHROPIC_BASE_URL", kind: "endpoint-unreachable", subject: "ANTHROPIC_BASE_URL",
-            target: "http://10.121.15.100:18789", detail: "10.121.15.100:18789 did not answer within 2s",
+            target: "http://192.0.2.20:18789", detail: "192.0.2.20:18789 did not answer within 2s",
           },
           {
             id: "mcp-unreachable:codex:unityMCP", kind: "mcp-unreachable", vendor: "codex", subject: "unityMCP",
@@ -19072,8 +19072,8 @@ export const SCENARIOS: Scenario[] = [
             edit: { action: "remove-key", target: "codex-config", path: ["features", "rmcp_client"], file: config, key: "features.rmcp_client", before: "true" },
           },
           {
-            id: "model-not-served:codex:http://10.121.15.100:18789", kind: "model-not-served", vendor: "codex", subject: "http://10.121.15.100:18789/v1/models",
-            target: "http://10.121.15.100:18789/v1/models", models: unserved,
+            id: "model-not-served:codex:http://192.0.2.20:18789", kind: "model-not-served", vendor: "codex", subject: "http://192.0.2.20:18789/v1/models",
+            target: "http://192.0.2.20:18789/v1/models", models: unserved,
           },
         ],
       });
