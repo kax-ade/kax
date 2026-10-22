@@ -1285,6 +1285,107 @@ mod tests {
         assert_eq!(out[0].data["interrupted"], json!(true));
     }
 
+    /// Everything relayed until the stream goes quiet.
+    async fn drained(events: &mut crate::queue::Events) -> Vec<NormalizedEvent> {
+        let mut out = Vec::new();
+        while let Ok(Some(event)) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), events.recv()).await
+        {
+            out.push(event);
+        }
+        out
+    }
+
+    /// The uuid the session sent its `nth` message with, as the CLI echoes it on that turn's
+    /// `result` (`user_message_uuid`, measured on `claude 2.1.280`). `null` from a session that
+    /// sends none.
+    fn sent_uuid(transport: &crate::jsonrpc::ScriptedTransport, nth: usize) -> Value {
+        transport
+            .sent()
+            .iter()
+            .filter(|frame| frame["method"] == INPUT)
+            .nth(nth)
+            .map(|frame| frame["params"]["uuid"].clone())
+            .expect("that message was sent")
+    }
+
+    /// The `result` the CLI writes for the turn the `nth` message started.
+    fn result_of(
+        transport: &crate::jsonrpc::ScriptedTransport,
+        nth: usize,
+        aborted: bool,
+    ) -> Value {
+        let uuid = sent_uuid(transport, nth);
+        let mut frame = if aborted {
+            aborted_result()
+        } else {
+            json!({ "type": "result", "subtype": "success", "is_error": false,
+                    "terminal_reason": "completed", "result": "done" })
+        };
+        if !uuid.is_null() {
+            frame["user_message_uuid"] = uuid.clone();
+            frame["user_message_uuids"] = json!([uuid]);
+        }
+        frame
+    }
+
+    /// The relayed events that would end whatever round the daemon has open: a settling `result`
+    /// that does not say it belongs to an interrupted turn. (The daemon drops a marked one once it
+    /// has opened a newer round, and only the daemon knows when that was.)
+    fn unmarked_settles(out: &[NormalizedEvent]) -> Vec<&NormalizedEvent> {
+        out.iter()
+            .filter(|e| e.kind == EventKind::Status && e.data["phase"] == "result")
+            .filter(|e| e.data.get("interruptedTurn") != Some(&json!(true)))
+            .collect()
+    }
+
+    /// **Race A** (left open by #1397). The daemon's delivery logs the new `user_message` — opening
+    /// the new round — and then changes the reasoning effort before it calls `send`. The aborted
+    /// `result` of the interrupted turn lands inside that control round trip. It was relayed as an
+    /// ordinary settle, and the daemon ended the new round with it as `cancelled`.
+    #[tokio::test]
+    async fn race_a_an_aborted_result_during_the_effort_change_is_not_an_ordinary_settle() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        accepted_send(&session, &transport).await;
+        acknowledged_interrupt(&session, &transport).await;
+        let answer = answer_next(
+            &transport,
+            json!({ "ok": true }),
+            Some(result_of(&transport, 0, true)),
+        );
+        session.set_effort("high").await.expect("effort changed");
+        answer.await.expect("the feeder task");
+        accepted_send(&session, &transport).await;
+        let out = drained(&mut events).await;
+        assert!(
+            unmarked_settles(&out).is_empty(),
+            "the interrupted turn's result can settle the new round: {out:?}"
+        );
+    }
+
+    /// **Race B** (left open by #1397). The turn finished on its own just as it was interrupted, so
+    /// its `result` is a success, and it arrives after the next send. It belongs to the old turn and
+    /// must not settle the new one; the new turn's own `result` still does.
+    #[tokio::test]
+    async fn race_b_the_old_turns_natural_result_after_send_now_is_not_an_ordinary_settle() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        accepted_send(&session, &transport).await;
+        acknowledged_interrupt(&session, &transport).await;
+        accepted_send(&session, &transport).await;
+        let out = relayed(&transport, &mut events, result_of(&transport, 0, false)).await;
+        assert!(
+            unmarked_settles(&out).is_empty(),
+            "the old turn's natural result can settle the new round: {out:?}"
+        );
+
+        let out = relayed(&transport, &mut events, result_of(&transport, 1, false)).await;
+        assert_eq!(
+            unmarked_settles(&out).len(),
+            1,
+            "the new turn's own result must settle it: {out:?}"
+        );
+    }
+
     /// **The report reaches the event stream**, not merely `gate_disabled_report`'s return value.
     /// The port lost it at the call site, which no test of the function alone can see.
     #[tokio::test]

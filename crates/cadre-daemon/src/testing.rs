@@ -158,6 +158,9 @@ struct FakeState {
     interrupt_error: Option<String>,
     interrupt_already_idle: bool,
     interrupt_gate: Option<Arc<tokio::sync::Notify>>,
+    /// Holds `set_effort` open after it is recorded, so a test can put an agent event inside the
+    /// control round trip a delivery makes between its `user_message` and its `send`.
+    effort_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub struct FakeSession {
@@ -268,6 +271,12 @@ impl FakeSession {
 
     pub fn hold_interrupt(&self, gate: Arc<tokio::sync::Notify>) {
         self.state.lock().unwrap().interrupt_gate = Some(gate);
+    }
+
+    /// Hold every later `set_effort` until `gate` is notified. The effort is recorded first, so
+    /// [`Self::efforts`] says when the call is in flight.
+    pub fn hold_effort(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().effort_gate = Some(gate);
     }
 
     /// The per-agent calls made on this session: `stop:<agent id>`, `background:<tool call id>`.
@@ -468,9 +477,15 @@ impl AgentSession for FakeSession {
     }
 
     async fn set_effort(&self, effort: &str) -> Result<(), AgentError> {
-        let mut state = self.state.lock().unwrap();
-        state.efforts.push(effort.to_string());
-        match state.effort_error.clone() {
+        let (error, gate) = {
+            let mut state = self.state.lock().unwrap();
+            state.efforts.push(effort.to_string());
+            (state.effort_error.clone(), state.effort_gate.clone())
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        match error {
             Some(message) => Err(AgentError::new(message)),
             None => Ok(()),
         }
