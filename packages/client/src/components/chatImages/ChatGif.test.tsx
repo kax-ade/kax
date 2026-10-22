@@ -38,7 +38,7 @@ const host: FileLinkHost = {
 /** The colour last painted at the canvas's first pixel, as `[r, g, b]`. */
 let painted: number[] = [];
 let paints = 0;
-let getContext: ReturnType<typeof vi.fn>;
+let getContext: ReturnType<typeof vi.fn<[], CanvasRenderingContext2D | null>>;
 
 function fakeContext(): CanvasRenderingContext2D {
   return {
@@ -70,7 +70,7 @@ beforeEach(() => {
   URL.revokeObjectURL = vi.fn();
   painted = [];
   paints = 0;
-  getContext = vi.fn(() => fakeContext());
+  getContext = vi.fn<[], CanvasRenderingContext2D | null>(() => fakeContext());
   HTMLCanvasElement.prototype.getContext = getContext as unknown as HTMLCanvasElement["getContext"];
   setReducedMotion(false);
 });

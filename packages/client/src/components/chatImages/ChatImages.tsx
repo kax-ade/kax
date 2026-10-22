@@ -153,6 +153,8 @@ export function ChatImageTile({
       className={cn(
         "group relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted align-top",
         FRAME[size],
+        // Room for the GIF's control bar under a small picture: its seek bar needs a usable length.
+        gif !== undefined && size === "inline" && "min-w-60",
       )}
     >
       {state.status === "ready" ? (
