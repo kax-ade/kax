@@ -31,6 +31,8 @@ export function NotificationSettings() {
   const setMode = useSessionState((s) => s.setNotificationMode);
   const stallMinutes = useSessionState((s) => s.stallMinutes);
   const setStallMinutes = useSessionState((s) => s.setStallMinutes);
+  const notifyBackgroundTasks = useSessionState((s) => s.notifyBackgroundTasks);
+  const setNotifyBackgroundTasks = useSessionState((s) => s.setNotifyBackgroundTasks);
   // Re-read after asking, so a "blocked" the browser just decided is said at once.
   const [permission, setPermission] = useState(() => browserPermission(platform.kind));
 
@@ -104,6 +106,23 @@ export function NotificationSettings() {
           {t("settings.notifications.stallHint")}
         </span>
       </div>
+      {/* Background tasks (#1387): an opt-out for their notifications alone; the mode above still rules. */}
+      <label className="flex cursor-pointer items-start gap-2">
+        <input
+          type="checkbox"
+          data-testid="settings-notify-background-tasks"
+          checked={notifyBackgroundTasks}
+          onChange={(event) => setNotifyBackgroundTasks(event.target.checked)}
+          aria-describedby="settings-notify-background-tasks-hint"
+          className="mt-0.5"
+        />
+        <span className="min-w-0">
+          <span className="block text-sm font-medium">{t("settings.notifications.backgroundTasks")}</span>
+          <span id="settings-notify-background-tasks-hint" className="block text-xs text-muted-foreground">
+            {t("settings.notifications.backgroundTasksHint")}
+          </span>
+        </span>
+      </label>
       <p className="text-xs text-muted-foreground">
         {platform.kind === "tauri" ? `${t("settings.notifications.systemHint")} ` : ""}
         {t("settings.notifications.perDevice")}

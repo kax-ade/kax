@@ -32,6 +32,22 @@
  * {@link SEED_WINDOW_MS}. A first mention in a session this client is not receiving, landing inside
  * that window, is therefore missed — the cost of not re-announcing every outstanding mention on
  * every reconnect.
+ *
+ * ## Background tasks
+ *
+ * A plugin job - Asset Studio's image generation, an Unreal build, any plugin tool that answers
+ * with a job (`components/transcript/background-tasks.ts`) - is posted when an answer about it says
+ * it is done or failed, and once if it gets stuck (#1387): the plugin calls it `unresponsive`, or a
+ * fresh answer said it was still going and nothing more is heard of it for the stalled-step
+ * threshold. A job is heard of only through the agent's tool calls, so "done" fires when the
+ * agent's check lands, not when the plugin finishes. A settled answer about a job this notifier
+ * never saw running is posted only when its `finishedAt` is recent: an agent reading yesterday's
+ * operation is not news. Settings › Notifications › *Notify about background tasks* turns these
+ * off alone.
+ *
+ * Background **shells** and **subagents** are not posted on their own: when one ends, the vendor
+ * hands the agent its notification and the agent takes a turn over it, whose end is the "done"
+ * already posted above.
  */
 import type {
   AgentQuestionData,
@@ -49,6 +65,7 @@ import { sessionTitle } from "../components/session-list.js";
 import { t } from "../i18n/index.js";
 import type { NotificationMode } from "./mode.js";
 import { stalledMinutes } from "../components/transcript/stall.js";
+import { PLUGIN_TOOL_PREFIX, mergeJob, pluginJobOf, pluginOfTool, unsettled, type PluginJob } from "../components/transcript/background-tasks.js";
 
 /** What a notification is about. */
 export type NotificationKind = "done" | "error" | "approval" | "question" | "mention" | "stalled";
@@ -163,6 +180,18 @@ export function createNotifier(options: NotifierOptions): () => void {
   const mentionCounts = new Map<string, number>();
   /** When a mention was last posted per session, from either signal, so the other one stays quiet. */
   const mentionPostedAt = new Map<string, number>();
+  /** Plugin tool calls by session and call id, so their answers can be read as jobs. */
+  const pluginCalls = new Map<string, string>();
+  /**
+   * Plugin jobs outstanding as far as this notifier has seen - an answer said queued or running and
+   * none since said it settled - with what that answer said, by session, plugin and job id.
+   */
+  const jobsSeenRunning = new Map<string, PluginJob>();
+  /**
+   * The "no news" watch over unsettled plugin jobs, by session and job id: one timer each, re-armed
+   * by every fresh answer and dropped when one says the job settled.
+   */
+  const jobWatch = new Map<string, { handle: unknown; generation: number; heardAt: number; target: NotificationTarget; job: PluginJob }>();
   let connectedAt: number | undefined = engine.status() === "connected" ? now() : undefined;
   let lastStatus = engine.status();
 
@@ -253,6 +282,30 @@ export function createNotifier(options: NotifierOptions): () => void {
     if (kind === "assistant_text" && typeof data?.text === "string" && data.text.trim() !== "") {
       remember(lastText, keyOf(contextId, event.sessionId), data.text, MAX_KEYS);
     }
+    // Kept even for a replay, like the bookkeeping above: a job seen running in the replay is one
+    // whose later "done" is news.
+    let job: PluginJob | undefined;
+    const callId = typeof data?.toolCallId === "string" ? data.toolCallId : undefined;
+    if (callId !== undefined && kind === "tool_call" && typeof data?.name === "string" && data.name.startsWith(PLUGIN_TOOL_PREFIX)) {
+      remember(pluginCalls, `${keyOf(contextId, event.sessionId)}\u0000${callId}`, data.name, MAX_KEYS);
+    }
+    const toolName = callId === undefined ? undefined : pluginCalls.get(`${keyOf(contextId, event.sessionId)}\u0000${callId}`);
+    let jobKey = "";
+    if (toolName !== undefined && kind === "tool_result" && data?.isError !== true) {
+      const answer = pluginJobOf(data?.output);
+      if (answer !== undefined) {
+        jobKey = `${keyOf(contextId, event.sessionId)}\u0000${pluginOfTool(toolName)}\u0000${answer.id}`;
+        job = mergeJob(answer, jobsSeenRunning.get(jobKey));
+      }
+    }
+    const jobWasRunning = job !== undefined && jobsSeenRunning.has(jobKey);
+    if (job !== undefined && unsettled(job.status)) {
+      remember(jobsSeenRunning, jobKey, job, MAX_KEYS);
+    } else if (job !== undefined) {
+      // Settled, even in a replay: a later answer about it is history, not a job finishing now.
+      jobsSeenRunning.delete(jobKey);
+      unwatchJob(jobKey);
+    }
     if ((kind === "approval_resolved" || kind === "question_answered" || kind === "permission_withdrawn")
       && typeof data?.requestId === "string") {
       settled.add(`${contextId}:${event.sessionId}:${data.requestId}`);
@@ -314,9 +367,86 @@ export function createNotifier(options: NotifierOptions): () => void {
         );
         return;
       }
+      case "tool_result": {
+        if (job === undefined) return;
+        if (unsettled(job.status)) watchJob(jobKey, target, job, event.ts);
+        if (!state.notifyBackgroundTasks) return;
+        postJob(jobKey, target, session, job, jobWasRunning);
+        return;
+      }
       default:
         return;
     }
+  }
+
+  function jobLabel(job: PluginJob): string {
+    return job.label ?? job.jobKind ?? t("notifications.aTask");
+  }
+
+  /** Post what `job`'s newest answer says, if it is news. See "Background tasks" above. */
+  function postJob(key: string, target: NotificationTarget, session: string, job: PluginJob, wasRunning: boolean): void {
+    const label = jobLabel(job);
+    if (job.status === "stuck") {
+      if (!rememberKey(`taskStuck:${key}`)) return;
+      post("stalled", target, t("notifications.taskStuckTitle", { session }), t("notifications.taskUnresponsiveBody", { task: label }));
+      return;
+    }
+    if (unsettled(job.status) || job.status === "cancelled") return;
+    if (!wasRunning) {
+      const finished = job.finishedAt === undefined ? Number.NaN : Date.parse(job.finishedAt);
+      if (Number.isNaN(finished) || now() - finished > FRESH_MS) return;
+    }
+    if (!rememberKey(`task:${key}`)) return;
+    if (job.status === "done") post("done", target, t("notifications.taskDoneTitle", { session }), label);
+    else post("error", target, t("notifications.taskFailedTitle", { session }), job.error === undefined ? label : `${label}: ${job.error}`);
+  }
+
+  function unwatchJob(key: string): void {
+    const held = jobWatch.get(key);
+    if (held !== undefined) clearTimer(held.handle);
+    jobWatch.delete(key);
+  }
+
+  function watchJob(key: string, target: NotificationTarget, job: PluginJob, ts: string): void {
+    const at = Date.parse(ts);
+    unwatchJob(key);
+    jobWatch.set(key, { handle: undefined, generation: ++generation, heardAt: Number.isNaN(at) ? now() : at, target, job });
+    if (jobWatch.size > MAX_KEYS) unwatchJob(jobWatch.keys().next().value as string);
+    armJob(key);
+  }
+
+  /**
+   * (Re)start `key`'s "no news" timer against the threshold as it is set now. Not while disconnected:
+   * silence then is the link's, not the job's, and reconnecting re-arms it.
+   */
+  function armJob(key: string): void {
+    const entry = jobWatch.get(key);
+    if (entry === undefined) return;
+    clearTimer(entry.handle);
+    entry.handle = undefined;
+    entry.generation = ++generation;
+    if (lastStatus !== "connected") return;
+    const limit = store.getState().stallMinutes * 60_000;
+    if (limit <= 0) return;
+    const armed = entry.generation;
+    entry.handle = setTimer(() => {
+      const current = jobWatch.get(key);
+      if (current?.generation !== armed) return;
+      current.handle = undefined;
+      const threshold = store.getState().stallMinutes * 60_000;
+      if (threshold <= 0) return;
+      if (now() - current.heardAt < threshold) {
+        armJob(key);
+        return;
+      }
+      const state = store.getState();
+      if (!state.notifyBackgroundTasks || state.active.contextId !== current.target.contextId) return;
+      const summary = state.sessions.get(current.target.sessionId);
+      if (quiet(summary)) return;
+      if (!rememberKey(`taskStuck:${key}`)) return;
+      post("stalled", current.target, t("notifications.taskStuckTitle", { session: titleOf(summary) }),
+        t("notifications.taskStuckBody", { task: jobLabel(current.job), minutes: stalledMinutes(now() - current.heardAt) }));
+    }, Math.max(STALL_SETTLE_MS, entry.heardAt + limit - now()));
   }
 
   function unwatch(key: string): void {
@@ -328,6 +458,7 @@ export function createNotifier(options: NotifierOptions): () => void {
   /** Forget every watch, for good: the notifier is going away. */
   function unwatchAll(): void {
     for (const key of [...stallWatch.keys()]) unwatch(key);
+    for (const key of [...jobWatch.keys()]) unwatchJob(key);
     running.clear();
     stallSeq.clear();
   }
@@ -342,7 +473,7 @@ export function createNotifier(options: NotifierOptions): () => void {
    * the turn finished before anything is posted.
    */
   function suspendAll(): void {
-    for (const entry of stallWatch.values()) {
+    for (const entry of [...stallWatch.values(), ...jobWatch.values()]) {
       clearTimer(entry.handle);
       entry.handle = undefined;
       entry.generation = ++generation;
@@ -426,7 +557,10 @@ export function createNotifier(options: NotifierOptions): () => void {
   const unsubscribeStallSetting = store.subscribe((state) => {
     if (state.stallMinutes === lastStallMinutes) return;
     lastStallMinutes = state.stallMinutes;
+    // Disconnected, the watches stay suspended: reconnecting re-arms them against the new value.
+    if (lastStatus !== "connected") return;
     for (const key of stallWatch.keys()) arm(key);
+    for (const key of jobWatch.keys()) armJob(key);
   });
 
   function mentionedRecently(key: string): boolean {
@@ -441,8 +575,10 @@ export function createNotifier(options: NotifierOptions): () => void {
     connectedAt = status === "connected" ? now() : undefined;
     // A pending stall timer for a connection that dropped would post about a turn this client can no
     // longer see finish. See `suspendAll` for why the watches are kept and re-armed on reconnect.
-    if (status === "connected") for (const key of stallWatch.keys()) arm(key);
-    else suspendAll();
+    if (status === "connected") {
+      for (const key of stallWatch.keys()) arm(key);
+      for (const key of jobWatch.keys()) armJob(key);
+    } else suspendAll();
     mentionCounts.clear();
   }
 

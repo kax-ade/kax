@@ -957,6 +957,25 @@ export const session = {
    * page, the child pane). `agent.board*` describes the same delegations as the parent's tool
    * calls; these describe them as things you can open. Vendor names are product names, untranslated.
    */
+  /**
+   * The background-tasks row under the chat (#1387, `BackgroundTasks.tsx`): background shells and
+   * plugin jobs such as an image generation. `{{summary}}` is the joined counts, `{{status}}` one of
+   * the status words below.
+   */
+  backgroundTasks: {
+    heading: "Background tasks: {{summary}}",
+    count: "{{count}} {{status}}",
+    queued: "queued",
+    running: "running",
+    stuck: "stuck",
+    failed: "failed",
+    done: "done",
+    cancelled: "cancelled",
+    kindShell: "shell",
+    kindJob: "job",
+    /** After a stuck job: how long since anything was heard of it. */
+    quietFor: "no update for {{minutes}} min",
+  },
   subagents: {
     aria: "subagents of this chat",
     running_one: "{{count}} subagent running",
