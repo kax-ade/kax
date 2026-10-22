@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { StoreApi } from "zustand";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import type { SessionState } from "../store/store.js";
@@ -94,7 +94,13 @@ export function useAutoRegisterFolders(): void {
   const page = useWorkspacePage();
   const may = useSessionState((s) => mayAutoRegister(s, page));
   // Asked only while a pass could act on the answer: an install with the switch off never sends it.
-  const verdict = useFolderVerdicts(enabled && may ? folders : NO_FOLDERS);
+  // Only the folders it could still act on: a handled one is never registered again, so re-asking the
+  // machine about it every five minutes would only wake its disks.
+  const pending = useMemo(
+    () => (enabled && may ? foldersToAutoRegister(folders, { enabled, handled }) : NO_FOLDERS),
+    [enabled, may, folders, handled],
+  );
+  const verdict = useFolderVerdicts(pending, { freshOnly: true });
   const running = useRef(false);
   // Bumped when a pass ends, so a folder detected *during* it gets its own pass rather than waiting
   // for something unrelated to re-render.

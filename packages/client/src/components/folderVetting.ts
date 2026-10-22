@@ -135,7 +135,10 @@ export function requestVerdicts(
  * The verdict for each of `folders`, asking the machine about any it has not answered. Re-renders as
  * answers arrive. Pass `[]` to ask nothing (auto register, while it is not allowed to act).
  */
-export function useFolderVerdicts(folders: readonly DiscoveredFolder[]): (folder: Pick<DiscoveredFolder, "machineId" | "path">) => Verdict {
+export function useFolderVerdicts(
+  folders: readonly DiscoveredFolder[],
+  { freshOnly = false }: { freshOnly?: boolean } = {},
+): (folder: Pick<DiscoveredFolder, "machineId" | "path">) => Verdict {
   const controller = useController();
   const cache = cacheFor(controller);
   const subscribe = useCallback((listener: () => void) => {
@@ -154,14 +157,17 @@ export function useFolderVerdicts(folders: readonly DiscoveredFolder[]): (folder
     return () => clearInterval(timer);
   }, [controller, folders]);
   return useMemo(
-    // A stale verdict is no verdict: auto register must not act on what a folder *was* while the
-    // question about what it is now is still out.
+    // `freshOnly`: a stale verdict is no verdict, so auto register never acts on what a folder *was*
+    // while the question about what it is now is still out. A page keeps showing the last answer
+    // while it is re-asked, rather than dropping every verdict -- and the home directory back into
+    // the list -- for the length of a round trip every five minutes.
     () => (folder) => {
       const entry = cache.entries.get(folderKey(folder));
-      return entry === undefined || Date.now() - entry.at >= FRESH_MS ? undefined : entry.verdict;
+      if (entry === undefined) return undefined;
+      return freshOnly && Date.now() - entry.at >= FRESH_MS ? undefined : entry.verdict;
     },
     // `version` is the cache's change counter: a new one is a new answer.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` stands for `cache.entries`, which mutates in place
-    [cache, version],
+    [cache, version, freshOnly],
   );
 }

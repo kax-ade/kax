@@ -26,6 +26,9 @@ use cadre_protocol::generated::{
     ProjectVetFoldersResult,
 };
 
+/// `ProjectVetFoldersCmd.paths`' `.max(500)`.
+const MAX_PATHS: usize = 500;
+
 /// What the verdicts are measured against: this machine's home, temp, install and system folders.
 ///
 /// Injected rather than read inside [`vet`], so a test can point every one of them at a temporary
@@ -52,6 +55,11 @@ impl VetContext {
             // every project on the machine as "CADRE's own": a binary run from `~` or `/usr/bin` is
             // not an install folder in any sense that helps here.
             .filter(|dir| over_broad_kind(dir, &home).is_none() && !holds_home(dir))
+            // A portable binary run from `~/Downloads` or `~/bin`: its folder is the person's own,
+            // and calling it CADRE's would untick every project kept beside it.
+            .filter(|dir| {
+                home.as_os_str().is_empty() || dir.parent().map(resolve) != Some(resolve(&home))
+            })
             .collect();
         // The same for a temp directory that holds the home directory -- a throwaway account, or a
         // test daemon -- which would otherwise call every project of that user temporary.
@@ -62,7 +70,12 @@ impl VetContext {
         Self {
             temp,
             install,
-            system: system_trees(&home),
+            // Filtered like the two above: a service account whose home is `/var/lib/<svc>`, or a
+            // Windows daemon running as LocalSystem, would otherwise call every project a system one.
+            system: system_trees(&home)
+                .into_iter()
+                .filter(|dir| !holds_home(dir))
+                .collect(),
             home,
         }
     }
@@ -116,7 +129,14 @@ pub fn answer_with(cmd: &ProjectVetFoldersCmd, ctx: &VetContext) -> DaemonEvent 
         r#type: ProjectVetFoldersResult::TYPE.to_string(),
         request_id: cmd.request_id.clone(),
         machine_id: cmd.machine_id.clone(),
-        folders: cmd.paths.iter().map(|path| vet(path, ctx)).collect(),
+        // The protocol's own ceiling, enforced here too: a peer that skips the schema check must not
+        // be able to make one request stat the whole disk.
+        folders: cmd
+            .paths
+            .iter()
+            .take(MAX_PATHS)
+            .map(|path| vet(path, ctx))
+            .collect(),
     })
 }
 

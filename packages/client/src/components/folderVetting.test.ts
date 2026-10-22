@@ -74,12 +74,15 @@ describe("folder verdicts (#1382)", () => {
   it("reads a stale verdict as none, so nothing acts on what a folder was", async () => {
     const controller = { vetFolders: vi.fn(async (_m: string, paths: readonly string[]) => paths.map((path) => ({ path }))) };
     await act(async () => { requestVerdicts(controller, [folder("a", "/work/stale")]); });
-    const { result } = renderHook(() => useFolderVerdicts([]), { wrapper: wrapperFor(controller) });
+    const { result } = renderHook(() => useFolderVerdicts([], { freshOnly: true }), { wrapper: wrapperFor(controller) });
+    const page = renderHook(() => useFolderVerdicts([]), { wrapper: wrapperFor(controller) });
     expect(result.current(folder("a", "/work/stale"))).toEqual({ path: "/work/stale" });
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now + 6 * 60_000);
     try {
       expect(result.current(folder("a", "/work/stale"))).toBeUndefined();
+      // A page keeps the last answer on screen while it is re-asked, rather than dropping it.
+      expect(page.result.current(folder("a", "/work/stale"))).toEqual({ path: "/work/stale" });
     } finally {
       vi.restoreAllMocks();
     }
