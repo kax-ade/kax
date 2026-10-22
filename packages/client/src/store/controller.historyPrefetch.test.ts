@@ -140,8 +140,8 @@ describe("background history reader", () => {
     controller.dispose?.();
   });
 
-  it("reads nothing more for a session the memory budget capped", async () => {
-    const { engine, store, controller, historyCommands } = harness();
+  it("reads nothing more in the background for a capped session, but still answers a scroll up", async () => {
+    const { engine, store, controller, historyCommands, answer } = harness();
     engine.emit(roster("s-1"));
     store.getState().patchContext(store.getState().active.contextId, (ctx) => {
       ctx.history.set("s-1", { events: [], cursor: "c", hasMore: true, capped: true });
@@ -149,8 +149,14 @@ describe("background history reader", () => {
     controller.attach("s-1");
     await tick();
     expect(historyCommands()).toHaveLength(0);
-    await expect(controller.loadOlderHistory("s-1")).resolves.toEqual({ fetched: 0, hasMore: true });
+    await expect(controller.loadOlderHistory("s-1", { background: true })).resolves.toEqual({ fetched: 0, hasMore: true });
     expect(historyCommands()).toHaveLength(0);
+    // The reader scrolls up: the cap bounds background reading, not how far a person may scroll.
+    const scrolled = controller.loadOlderHistory("s-1");
+    expect(historyCommands()).toHaveLength(1);
+    expect(historyCommands()[0].before).toBe("c");
+    answer(historyCommands()[0], { seqs: [5], hasMore: false });
+    await expect(scrolled).resolves.toEqual({ fetched: 1, hasMore: false });
     controller.dispose?.();
   });
 
