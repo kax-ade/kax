@@ -481,7 +481,7 @@ describe("no-approval mode (#1417)", () => {
   it("starts as default rather than not at all where claude refuses bypass as root", async () => {
     const { query, state } = fakeQuery();
     const session = new Session(collector().emit, query, { getuid: () => 0 });
-    await session.start({ executable: "/usr/bin/claude", permissionMode: "bypassPermissions", env: { IS_SANDBOX: "" } });
+    await session.start({ executable: "/usr/bin/claude", permissionMode: "bypassPermissions", env: { IS_SANDBOX: "", CLAUDE_CODE_BUBBLEWRAP: "" } });
     expect(state.options.permissionMode).toBe("default");
     expect(state.options.allowDangerouslySkipPermissions).toBeUndefined();
     expect(session.permissionMode).toBe("default");
