@@ -12531,6 +12531,42 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "no-approval-mode",
+    title: "No-approval mode (#1417)",
+    description:
+      "A session with approvals switched off: the gate's automatic approvals stay out of the chat, so only the tool calls and their results show.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = "session-no-approval";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        { ...claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 12 }), permissionMode: "bypass" },
+        { active: true },
+      );
+      // What a daemon from before #1417 produced for every call, now marked `automatic`.
+      const automatic = (requestId: string, tool: string, input: Record<string, unknown>) => [
+        { ts: minutesAgo(9), kind: "permission_request", data: { requestId, tool, input } },
+        {
+          ts: minutesAgo(9),
+          kind: "approval_resolved",
+          data: { requestId, userId: "u-1", name: "joker", decision: "allow", scope: "once", origin: "local", automatic: true },
+        },
+      ];
+      seedTranscript(store, sessionId, [
+        { ts: minutesAgo(10), kind: "user_message", data: { text: "读一下 README.md，再运行 `dir`", userId: "u-1", name: "joker" } },
+        ...automatic("toolu_01", "Read", { file_path: "README.md" }),
+        { ts: minutesAgo(9), kind: "tool_call", data: { toolCallId: "toolu_01", name: "Read", input: { file_path: "README.md" } } },
+        { ts: minutesAgo(9), kind: "tool_result", data: { toolCallId: "toolu_01", output: "# CADRE\n\nA multi-agent control plane." } },
+        ...automatic("toolu_02", "Bash", { command: "dir" }),
+        { ts: minutesAgo(8), kind: "tool_call", data: { toolCallId: "toolu_02", name: "Bash", input: { command: "dir" } } },
+        { ts: minutesAgo(8), kind: "tool_result", data: { toolCallId: "toolu_02", output: "README.md  crates  packages  services" } },
+        { ts: minutesAgo(8), kind: "assistant_text", data: { text: "README 介绍了 CADRE；目录里有 crates、packages 和 services。" } },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     id: "local-attribution",
     title: "Local approval and disabled file writes (#893)",
     description:
