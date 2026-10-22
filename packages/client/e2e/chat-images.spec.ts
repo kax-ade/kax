@@ -85,6 +85,9 @@ test.describe.serial("chat images", () => {
     await expect(img).toBeVisible();
     expect(await img.evaluate((el) => (el as HTMLImageElement).src.startsWith("blob:"))).toBe(true);
     await expect(page.locator(".tabs-container .tab", { hasText: "frames.svg" })).toHaveCount(1);
+    // The tab says which file it is, as a file tab does: its whole path on hover (owner, 2026-10-22).
+    await page.locator(".tabs-container .tab", { hasText: "frames.svg" }).hover();
+    await expect(page.locator(".workbench-hover, .monaco-hover").filter({ hasText: /\/frames\.svg/ }).first()).toBeVisible();
 
     // A second press is a focus, not a second tab.
     await tile.hover();

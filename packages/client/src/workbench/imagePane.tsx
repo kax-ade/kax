@@ -27,6 +27,7 @@ import { cn } from "../lib/utils.js";
 import { isWorkbenchStarted } from "./host.js";
 import { IMAGE_PANE_SCHEME, IMAGE_PANE_TYPE_ID } from "./imageColumn.js";
 import { addPortal, type PortalHandle } from "./portals.js";
+import { fileTabDescription, fileTabTitle } from "./tabDescription.js";
 
 interface Disposable {
   dispose(): void;
@@ -138,6 +139,19 @@ export function registerImagePane(): Promise<ImagePaneApi> {
 
       get typeId(): string {
         return ImagePaneInput.ID;
+      }
+
+      /**
+       * A file image's folder, so two same-named pictures read apart (`tabDescription.ts`). An
+       * inline or fetched image has no folder to name.
+       */
+      override getDescription(verbosity?: number): string {
+        return this.image.source.kind === "file" ? fileTabDescription(this.image.source.path, verbosity) : "";
+      }
+
+      /** The whole path on hover, as a file tab's. */
+      override getTitle(verbosity?: number): string {
+        return this.image.source.kind === "file" ? fileTabTitle(this.getName(), this.image.source.path, verbosity) : this.getName();
       }
 
       override matches(other: unknown): boolean {
