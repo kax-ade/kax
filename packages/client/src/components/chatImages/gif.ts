@@ -331,6 +331,14 @@ export class GifCompositor {
   }
 
   /**
+   * Let go of every checkpoint: a player scrolled out of view keeps only its one frame buffer, so a
+   * long chat full of GIFs holds the budget for the ones on screen, not for all of them.
+   */
+  trim(): void {
+    this.checkpoints.clear();
+  }
+
+  /**
    * The canvas after frame `n` has been drawn. The returned buffer is the compositor's own and is
    * overwritten by the next call: copy it (or paint it) before asking for another frame.
    */
@@ -467,5 +475,9 @@ export function nextFrame(n: number, count: number, loop: boolean): number | und
   return loop ? 0 : undefined;
 }
 
-/** The largest canvas the player will build; anything bigger stays a plain `<img>`. */
-export const MAX_PLAYER_PIXELS = 4096 * 4096;
+/**
+ * The largest canvas the player will build; anything bigger stays a plain `<img>`. 2560x1600 is
+ * 16 MiB per RGBA buffer, and the player holds two (the compositor's and the canvas's ImageData)
+ * besides the canvas itself.
+ */
+export const MAX_PLAYER_PIXELS = 2560 * 1600;

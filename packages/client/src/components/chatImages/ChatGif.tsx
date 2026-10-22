@@ -127,6 +127,11 @@ export function GifPlayer({
     }
   }, [frame, compositor, gif, broken, canvas]);
 
+  // Off screen, the checkpoints go: they are only a faster seek, and are rebuilt as it plays again.
+  useEffect(() => {
+    if (!visible) compositor.trim();
+  }, [visible, compositor]);
+
   // The clock: one timer per frame, for that frame's own delay. Off screen, it stops.
   useEffect(() => {
     if (!playing || !visible || broken) return;

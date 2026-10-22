@@ -162,6 +162,17 @@ describe("GifCompositor", () => {
     expect(c.decoded - before).toBe(7);
   });
 
+  it("lets go of its checkpoints on trim, and still draws every frame right", () => {
+    const frames: FrameSpec[] = Array.from({ length: 12 }, (_, i) => ({ width: 2, height: 1, pixels: [i % 4, (i + 1) % 4] }));
+    const bytes = encodeGif(2, 1, frames);
+    const c = new GifCompositor(bytes, parseGif(bytes));
+    const want = frames.map((_, n) => c.frame(n).slice());
+    expect(c.checkpointCount).toBeGreaterThan(0);
+    c.trim();
+    expect(c.checkpointCount).toBe(0);
+    for (const n of [5, 0, 11, 3]) expect(c.frame(n)).toEqual(want[n]);
+  });
+
   it("keeps no checkpoint at all when even one would bust the budget", () => {
     const bytes = encodeGif(2, 1, [
       { width: 2, height: 1, pixels: [1, 1] },
