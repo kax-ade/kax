@@ -21,7 +21,7 @@ function withStore(node: React.ReactNode) {
 beforeEach(() => store.getState().setAutoRegisterFolders(false));
 
 function importer(overrides: Partial<LocalImport> = {}): LocalImport {
-  return { folders, busy: false, result: undefined, verdict: () => null, run: vi.fn(async () => {}), ...overrides };
+  return { folders, busy: false, result: undefined, verdict: (folder) => ({ path: folder.path }), run: vi.fn(async () => {}), ...overrides };
 }
 
 it("imports only selected folders and supports deselecting all", () => {
@@ -199,5 +199,12 @@ describe("with the machine's verdicts", () => {
     expect((screen.getByRole("checkbox", { name: "/work/notes" }) as HTMLInputElement).checked).toBe(true);
     // Unticked by hand stays unticked, though the machine now suggests it.
     expect((screen.getByRole("checkbox", { name: "/work/api" }) as HTMLInputElement).checked).toBe(false);
+  });
+  /** No answer came (a deadline, a refusal): that might be the home directory, so nothing is pre-ticked. */
+  it("ticks nothing the machine did not answer about", () => {
+    render(withStore(<SessionImport importer={vetted({ verdict: () => null })} />));
+    for (const path of ["/work/api", "/Users/me"]) {
+      expect((screen.getByRole("checkbox", { name: path }) as HTMLInputElement).checked).toBe(false);
+    }
   });
 });

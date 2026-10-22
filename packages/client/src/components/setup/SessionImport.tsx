@@ -85,7 +85,9 @@ export function SessionImport({ importer, standalone = false }: { importer: Loca
   const vetting = importer.folders.some((folder) => importer.verdict(folder) === undefined);
   const suggested = (folder: Folder): boolean => {
     const verdict = importer.verdict(folder);
-    return verdict !== undefined && !isCautioned(verdict);
+    // Only a folder the machine *answered* about is suggested: `null` (no answer came) might be the
+    // home directory, and a ticked home directory is the defect this list exists to remove.
+    return verdict !== undefined && verdict !== null && !isCautioned(verdict);
   };
   const startsTicked = (folder: Folder): boolean =>
     selection.base === "every" || (selection.base === "suggested" && suggested(folder));

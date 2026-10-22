@@ -246,4 +246,13 @@ describe("useAutoRegisterFolders", () => {
     await act(async () => { answer([{ path: API.path }, { path: NOTES.path }]); });
     await waitFor(() => expect(imports.calls).toEqual([API.path, NOTES.path]));
   });
+  /** A folder it already handled is never registered again, so the machine is not asked about it. */
+  it("asks the machine only about folders it could still register", async () => {
+    const vetFolders = vi.fn(async (_machineId: string, paths: readonly string[]) => paths.map((path) => ({ path })));
+    const { store, wrapper } = harness({ controller: { vetFolders } });
+    store.getState().markAutoRegistered([autoRegisterKey(API)]);
+    renderHook(() => useAutoRegisterFolders(), { wrapper });
+    await waitFor(() => expect(imports.calls).toEqual([NOTES.path]));
+    expect(vetFolders.mock.calls.flatMap(([, paths]) => paths)).toEqual([NOTES.path]);
+  });
 });
