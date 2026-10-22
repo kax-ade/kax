@@ -4,8 +4,8 @@ import { prefillDetected } from "./pluginSettingDetected.js";
 
 const godot: PluginSettingFieldMsg = { key: "godotPath", kind: "text", label: "Godot executable" };
 const timeout: PluginSettingFieldMsg = { key: "renderTimeoutMs", kind: "text", label: "Render timeout" };
-const winget = "C:\\Users\\you\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GodotEngine.GodotEngine_8wekyb3d8bbwe\\Godot_v4.7-stable_win64.exe";
-const scoop = "C:\\Users\\you\\scoop\\apps\\godot\\current\\godot.exe";
+const winget = "C:\\Users\\ann\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GodotEngine.GodotEngine_8wekyb3d8bbwe\\Godot_v4.7-stable_win64.exe";
+const scoop = "C:\\Users\\ann\\scoop\\apps\\godot\\current\\godot.exe";
 
 describe("prefillDetected (#1384)", () => {
   it("fills an empty box with the one Godot found", () => {
