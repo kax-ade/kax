@@ -146,7 +146,7 @@ async fn a_dead_proxy_variable_is_flagged_and_a_proxied_base_url_is_not_connecte
         format!("http://user:secret@127.0.0.1:{}", home.dead),
     );
     ctx.env
-        .insert("ANTHROPIC_BASE_URL".into(), "http://10.255.255.1:9".into());
+        .insert("ANTHROPIC_BASE_URL".into(), "http://192.0.2.1:9".into());
     let issues = check(&ctx).await;
     let proxy = issues
         .iter()
