@@ -81,6 +81,9 @@ portable-pty = "0.9"
 # in the workspace graph through `cadre-archive` and `cadre-crypto`.
 base64 = { workspace = true }
 sha2 = { workspace = true }
+# The uuid each Claude message is sent under, which the CLI echoes on that turn's `result`: the one
+# way to tell an interrupted turn's late `result` from the next turn's (#1372).
+uuid = { workspace = true }
 
 [dev-dependencies]
 # `start_paused = true` for the deadline tests: `SessionApprovals` refuses after 600 s, and a test

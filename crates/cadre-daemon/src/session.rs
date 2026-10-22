@@ -73,6 +73,32 @@ struct PendingAuthor {
     at: Option<i64>,
 }
 
+/// What an interrupted turn's late `result` still means (#1372).
+///
+/// The CLI writes an interrupted turn's `result` after it acknowledges the interrupt, sometimes
+/// seconds later. The adapter marks every event made from it with
+/// [`cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY`], and this decides what the mark means.
+///
+/// **Decided here, at the moment the event is applied, because nowhere earlier can.** A delivery logs
+/// its `user_message` — opening the new round — before it calls `send`, and may change the reasoning
+/// effort in between (Race A). The adapter only learns of the new turn at `send`, and an event it
+/// relayed before then can still be waiting in the pump. Under the state lock, the daemon knows
+/// exactly whether it has opened the round yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InterruptedTurn {
+    /// No confirmed interrupt is waiting on its turn's `result`, or one is being requested. A marked
+    /// event settles as usual: if the interrupt is then refused, it is what ends the turn.
+    #[default]
+    None,
+    /// An interrupt was confirmed and no round has opened since. A marked event still settles: after
+    /// a plain Stop, a killed tool's late `tool_result` can have put the session back to `running`,
+    /// and this `result` is what settles it again.
+    Stopped,
+    /// A round opened after the confirmed interrupt. A marked event belongs to the turn that round
+    /// replaced, and is dropped: it would end the new round, as `cancelled` or as finished.
+    Replaced,
+}
+
 pub(crate) struct Session {
     pub session_id: String,
     /// Cloned out from under the state lock whenever an `.await` is needed. Never awaited in place.
@@ -82,6 +108,9 @@ pub(crate) struct Session {
     pub epoch: u64,
     /// Hold queue delivery and new sends until Stop has settled or failed.
     pub interrupting: bool,
+    /// Whether a round has opened since the last confirmed interrupt, which decides what becomes of
+    /// that turn's late `result`. See [`InterruptedTurn`].
+    pub interrupted_turn: InterruptedTurn,
     /// The reasoning effort this agent was last given, behind the lock every delivery holds from
     /// applying a message's level until its send returns — so two deliveries cannot interleave one's
     /// level with the other's text. Per registration, like the agent: a rebuilt process starts at the
@@ -295,6 +324,7 @@ impl Session {
             agent,
             epoch,
             interrupting: false,
+            interrupted_turn: InterruptedTurn::default(),
             effort: Arc::default(),
             activity: tokio::sync::watch::channel(
                 cadre_protocol::generated::SessionActivityState::Idle,
