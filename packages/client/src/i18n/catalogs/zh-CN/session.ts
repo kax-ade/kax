@@ -641,6 +641,7 @@ export const session = {
     providerAria: "运行此会话的服务方",
     providerPlaceholder: "服务方",
     providerWhy: "服务方在会话创建时确定，无法在此更改。",
+    modelBusyWhy: "请等待当前回合结束后再更改模型。",
     modelNextTurn: "下一轮生效",
     modelNextTurnWhy: "{{model}} 将从下一轮开始使用，正在进行的回复仍使用当前模型。",
     modelVendorWhy: "{{vendor}} 无法在不重启代理的情况下更改模型。",

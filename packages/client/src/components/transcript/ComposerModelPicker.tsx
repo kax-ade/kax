@@ -57,6 +57,7 @@ export function ComposerModelPicker({
   sessionId,
   writable,
   forkable = writable,
+  busy,
   vendorName,
   openRequest = 0,
   mirrorEvents,
@@ -66,6 +67,11 @@ export function ComposerModelPicker({
   writable: boolean;
   /** Allows a separate provider fork even when this conversation's settings are read-only. */
   forkable?: boolean;
+  /**
+   * True while a turn is in flight. A reason to refuse only against a daemon that would apply the
+   * switch to the running turn - see `SessionSummary.modelSwitchDefers` and #1418.
+   */
+  busy: boolean;
   /** The vendor as a person writes it, for the refusal sentence. Owned by the caller, which has it. */
   vendorName: string;
   /**
@@ -105,6 +111,9 @@ export function ComposerModelPicker({
     by withdrawing the waiting pick.
   */
   const pendingModel = useSessionState((s) => s.sessions.get(sessionId)?.pendingModel);
+  // Whether this session's daemon holds a mid-turn pick for the next turn. An older one applies it
+  // at once, into the reply in flight, so against it the picker still waits for the turn.
+  const defers = useSessionState((s) => s.sessions.get(sessionId)?.modelSwitchDefers === true);
   const recorded = useMemo(() => mirrorMetadata(mirrorEvents ?? []), [mirrorEvents]);
   const running = mirrorEvents === undefined ? bindingModel : recorded.model ?? bindingModel;
   // What the next message runs under: the waiting pick, else the running model.
@@ -251,7 +260,9 @@ export function ComposerModelPicker({
     ? t("session.transcript.modelVendorWhy", { vendor: vendorName })
     : !writable
       ? t("session.transcript.modelUnavailableWhy")
-      : undefined;
+      : busy && !resting && !defers
+        ? t("session.transcript.modelBusyWhy")
+        : undefined;
   // Not a reason of its own: a machine that has advertised nothing yet still offers the vendor's own
   // `default`, so an empty list here means the machine cannot run this vendor - which is a state
   // `writable` and the composer's own note already speak for.
@@ -287,7 +298,8 @@ export function ComposerModelPicker({
 
     **Gated on `disabled`**, so the command cannot reach past a refusal the trigger is already
     stating: opening a menu over a Codex session would offer a choice the daemon would refuse. A turn
-    in flight is not such a refusal any more - the pick waits for the turn (#1418). The send seam has its own check for the vendor case (`refusal` on the
+    in flight is such a refusal only against a daemon that does not hold the pick for the next turn
+    (#1418). The send seam has its own check for the vendor case (`refusal` on the
     advertisement); this is the same answer at the other end, and the two agreeing is the point.
 
     Skipping the initial `0` matters: without it every pane would open its model menu on mount.

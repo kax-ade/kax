@@ -10475,7 +10475,7 @@ export const SCENARIOS: Scenario[] = [
         data: { state: "running" },
         ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 2)).toISOString(),
       });
-      const sessionId = seedActiveTranscript(store, "session-claude", events, { model: "opus[1m]" });
+      const sessionId = seedActiveTranscript(store, "session-claude", events, { model: "opus[1m]", modelSwitchDefers: true });
       store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
       return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
     },
@@ -10502,6 +10502,7 @@ export const SCENARIOS: Scenario[] = [
       const sessionId = seedActiveTranscript(store, "session-claude", events, {
         model: "opus[1m]",
         pendingModel: "sonnet",
+        modelSwitchDefers: true,
       });
       store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
