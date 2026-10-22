@@ -239,7 +239,8 @@ describe("the start frame, through the host and the real SDK, to the process it 
     option is part of what is checked.
   */
   it("launches claude in bypassPermissions, and makes bypass available only then", { timeout: 60_000 }, async () => {
-    const { reply, launch } = await startAgainstFake({ permissionMode: "bypassPermissions" });
+    // `IS_SANDBOX` so a root CI runner does not take the root downgrade, which is tested apart.
+    const { reply, launch } = await startAgainstFake({ permissionMode: "bypassPermissions", env: { IS_SANDBOX: "1" } });
     expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
     const argv = launch.argv.join(" ");
     expect(argv).toMatch(/--permission-mode[ =]bypassPermissions/);

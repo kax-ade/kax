@@ -435,13 +435,12 @@ impl AgentAdapter for ClaudeHostAdapter {
           The stamp is taken from the catalog, which keys on the executable — and it is read here
           rather than at spawn time because `start` has already resolved the executable above.
         */
-        // Who answers approvals from here on: the CLI only if the host really launched it in its
-        // bypass, which a root refusal turns into `default` (#1417). An older host that does not
-        // say is read as "not bypassing", which leaves CADRE's gate answering — the safe reading.
-        session.vendor_bypass().launched_in(
-            init.get("permissionMode")
-                .and_then(serde_json::Value::as_str),
-        );
+        // Who answers approvals from here on: the CLI if the host launched it in its bypass, which a
+        // root refusal turns into `default` (#1417). A host too old to say is taken at the mode
+        // requested — see `VendorBypass::launched_in` for why that is the safe reading.
+        session
+            .vendor_bypass()
+            .launched_in(launch_permission_mode(&opts), init.get("permissionMode"));
 
         if let Some(init) = init.get("init") {
             let list = crate::models::claude_models_from_initialize(init);

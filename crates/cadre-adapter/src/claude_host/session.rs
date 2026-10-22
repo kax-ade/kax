@@ -323,8 +323,19 @@ pub struct VendorBypass {
 }
 
 impl VendorBypass {
-    /// Record the mode the host says the session was launched in.
-    pub fn launched_in(&self, mode: Option<&str>) {
+    /// Record the mode the session was launched in.
+    ///
+    /// `reported` is the host's `permissionMode` field: a string or `null` from a host that says,
+    /// `None` from one that predates the field. **A host that does not say is taken at the mode
+    /// requested**, not at "asking": an older host forwards `bypassPermissions` to the SDK all the
+    /// same, and reading it as asking would let a later switch back to asking send the CLI nothing.
+    /// Over-assuming the bypass costs one redundant `default`; under-assuming it leaves the CLI
+    /// approving by itself. (Raised by an independent review.)
+    pub fn launched_in(&self, requested: Option<&str>, reported: Option<&Value>) {
+        let mode = match reported {
+            Some(value) => value.as_str(),
+            None => requested,
+        };
         let bypass = mode == Some(BYPASS);
         self.available.store(bypass, Ordering::SeqCst);
         self.active.store(bypass, Ordering::SeqCst);
@@ -700,14 +711,24 @@ impl AgentSession for ClaudeHostSession {
     }
 
     async fn set_permission_mode(&self, mode: &str) -> Result<(), AdapterError> {
+        /*
+          **Into the bypass is recorded before the round trip, and stays recorded if it fails.** A
+          control that timed out may still have been applied (a late reply is discarded), and a
+          bypass CADRE believes absent is one a later switch back to asking would not undo. Out of
+          it is recorded only once the CLI said yes. (Raised by an independent review.)
+        */
+        if mode == BYPASS {
+            self.bypass.active.store(true, Ordering::SeqCst);
+        }
         self.control(
             "setPermissionMode",
             json!({ "control": "setPermissionMode", "value": mode }),
             "change permission mode",
         )
         .await?;
-        // Whatever it was, it is not the bypass any more unless this was the bypass.
-        self.bypass.active.store(mode == BYPASS, Ordering::SeqCst);
+        if mode != BYPASS {
+            self.bypass.active.store(false, Ordering::SeqCst);
+        }
         Ok(())
     }
 
@@ -722,7 +743,9 @@ impl AgentSession for ClaudeHostSession {
             if self.bypass.available.load(Ordering::SeqCst) && !self.bypass.active() {
                 self.set_permission_mode(BYPASS).await?;
             }
-        } else if self.bypass.active() {
+        } else if self.bypass.active() || self.bypass.available.load(Ordering::SeqCst) {
+            // Whenever the CLI could be bypassing, not only when CADRE believes it is: a
+            // redundant `default` costs a round trip, a missing one leaves nobody asked.
             self.set_permission_mode("default").await?;
         }
         Ok(())
@@ -1285,7 +1308,7 @@ mod tests {
         let (session, transport, mut events) = relaying_session(&[]);
         session
             .vendor_bypass()
-            .launched_in(Some("bypassPermissions"));
+            .launched_in(None, Some(&json!("bypassPermissions")));
         let out = relayed(&transport, &mut events, init("bypassPermissions")).await;
         assert!(
             out.iter().all(|e| e.kind != EventKind::Error),
@@ -1293,7 +1316,9 @@ mod tests {
         );
 
         let (other, transport, mut events) = relaying_session(&[]);
-        other.vendor_bypass().launched_in(Some("default"));
+        other
+            .vendor_bypass()
+            .launched_in(None, Some(&json!("default")));
         let out = relayed(&transport, &mut events, init("bypassPermissions")).await;
         assert!(out.iter().any(|e| e.kind == EventKind::Error), "{out:?}");
     }
@@ -1305,7 +1330,7 @@ mod tests {
         let (session, transport, _events) = relaying_session(&[]);
         session
             .vendor_bypass()
-            .launched_in(Some("bypassPermissions"));
+            .launched_in(None, Some(&json!("bypassPermissions")));
         let answer = answer_next(&transport, json!({ "ok": true }), None);
         session
             .set_approvals_bypassed(false)
@@ -1354,12 +1379,74 @@ mod tests {
         assert!(session.vendor_bypass().active());
     }
 
+    /// **A bypass entry that timed out is still undone by the switch back to asking.** The CLI may
+    /// have applied it; the reply was merely lost. (Raised by an independent review.)
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_bypass_entry_is_still_left_on_the_way_out() {
+        let (session, transport, _events) = relaying_session(&[]);
+        session
+            .vendor_bypass()
+            .launched_in(None, Some(&json!("bypassPermissions")));
+        let answer = answer_next(&transport, json!({ "ok": true }), None);
+        session.set_approvals_bypassed(false).await.expect("leave");
+        answer.await.expect("the feeder task");
+        // Re-enter, and the host never answers: the 120 s bound passes in no real time.
+        assert!(session.set_approvals_bypassed(true).await.is_err());
+        assert!(
+            session.vendor_bypass().active(),
+            "an unanswered entry may have landed"
+        );
+        let before = transport.sent().len();
+        let answer = answer_next(&transport, json!({ "ok": true }), None);
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("leave again");
+        answer.await.expect("the feeder task");
+        assert_eq!(
+            transport.sent().len(),
+            before + 1,
+            "the way out must be said"
+        );
+        assert_eq!(
+            transport.sent().last().unwrap()["params"]["value"],
+            "default"
+        );
+    }
+
+    /// **A host that does not report its launch mode is taken at the mode requested**, so an older
+    /// host started in the bypass is still taken out of it.
+    #[tokio::test]
+    async fn a_host_that_does_not_say_is_taken_at_the_requested_mode() {
+        let (session, transport, _events) = relaying_session(&[]);
+        session
+            .vendor_bypass()
+            .launched_in(Some("bypassPermissions"), None);
+        assert!(session.vendor_bypass().active());
+        let answer = answer_next(&transport, json!({ "ok": true }), None);
+        session.set_approvals_bypassed(false).await.expect("leave");
+        answer.await.expect("the feeder task");
+        assert_eq!(
+            transport.sent().last().unwrap()["params"]["value"],
+            "default"
+        );
+
+        // And a host that says `null` (a root downgrade reports the mode it used) is believed.
+        let (asking, _transport, _events) = relaying_session(&[]);
+        asking
+            .vendor_bypass()
+            .launched_in(Some("bypassPermissions"), Some(&json!("default")));
+        assert!(!asking.vendor_bypass().active());
+    }
+
     /// A session launched asking cannot enter the CLI's bypass (the CLI refuses it), so turning
     /// approvals off sends nothing and succeeds: CADRE's gate answers for it instead.
     #[tokio::test]
     async fn a_session_launched_asking_stays_with_cadres_gate() {
         let (session, transport, _events) = relaying_session(&[]);
-        session.vendor_bypass().launched_in(None);
+        session
+            .vendor_bypass()
+            .launched_in(None, Some(&Value::Null));
         session
             .set_approvals_bypassed(true)
             .await
