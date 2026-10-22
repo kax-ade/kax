@@ -77,13 +77,36 @@ const unsupportedFor = (subtype) =>
  * (which the Rust side already spawned with `env` applied), then the entrypoint, then the caller's
  * explicit `env`.
  *
- * The order is the deleted Rust driver's (`apply_child_env_overrides`, #977): the entrypoint beats an
+ * The order is the deleted Rust driver's (`apply_child_launchEnvoverrides`, #977): the entrypoint beats an
  * **inherited** value — every shell a Claude Code session opens exports one, and a daemon started
  * from such a shell would otherwise stamp CADRE's sessions `cli` or `sdk-cli` — while a value the
  * caller set explicitly for this spawn still wins.
  */
 export function childEnv(env) {
   return { ...process.env, CLAUDE_CODE_ENTRYPOINT: CADRE_ENTRYPOINT, ...(env ?? {}) };
+}
+
+/** The vendor's own name for "approve every tool call without asking" (#1417). */
+export const BYPASS = "bypassPermissions";
+
+/**
+ * Would `claude` refuse to start in {@link BYPASS} here?
+ *
+ * The CLI exits at launch — "--dangerously-skip-permissions cannot be used with root/sudo privileges
+ * for security reasons" — when its permission mode is `bypassPermissions` or bypass is merely made
+ * available, the process runs as uid 0, and neither `IS_SANDBOX=1` nor `CLAUDE_CODE_BUBBLEWRAP` is
+ * in its environment (`claude 2.1.280`, read off the binary). The test is the CLI's, on the
+ * environment the CLI will actually get (`childEnv`). Windows has no `getuid` and no such refusal.
+ *
+ * Asking in that state would not degrade: the session would fail to start at all. So the host
+ * starts it in `default` instead, and CADRE's own gate goes on answering every request with allow —
+ * the behaviour before #1417, slower and noisier but working.
+ */
+export function bypassRefusedAsRoot(env, getuid = () => process.getuid?.()) {
+  return typeof getuid === "function"
+    && getuid() === 0
+    && env.IS_SANDBOX !== "1"
+    && !env.CLAUDE_CODE_BUBBLEWRAP;
 }
 
 /**
@@ -151,6 +174,13 @@ export class Session {
   #started;
   /** The options the last `start` passed to the SDK. Read by tests; never by the host. */
   lastOptions;
+  /**
+   * The permission mode this session was really launched in, which the host reports back: it
+   * differs from the one asked for when {@link bypassRefusedAsRoot} turned a bypass into
+   * `default`. `undefined` when none was passed.
+   */
+  permissionMode;
+  #getuid;
 
   /**
    * @param emit Called with one frame head per event. The host owns the stream; this owns the
@@ -160,9 +190,10 @@ export class Session {
    *   permission that never expires, `settingSources` — are exactly the ones a live session makes
    *   slow and non-deterministic. Same seam the Rust side gets from its `Transport` trait.
    */
-  constructor(emit, queryFn = query) {
+  constructor(emit, queryFn = query, { getuid = () => process.getuid?.() } = {}) {
     this.#emit = emit;
     this.#queryFn = queryFn;
+    this.#getuid = getuid;
   }
 
   /**
@@ -212,6 +243,24 @@ export class Session {
       must be able to read what was passed even when the query function throws, and that is exactly
       the case where the boundary matters most.
     */
+    const launchEnv = childEnv(env);
+    /*
+      **No-approval mode is the CLI's own, not an approval answered on its behalf (#1417).** CADRE's
+      gate used to answer every request itself, so each tool call put a "requested" and an
+      "approved" row in the chat — 670 rows over one session's 335 calls. `bypassPermissions` makes
+      the CLI skip `canUseTool` for tools, while `AskUserQuestion` still reaches it (measured
+      against `claude 2.1.280`), so questions keep working.
+
+      `allowDangerouslySkipPermissions` is passed **only** with bypass itself. It makes bypass
+      *available* to a session in any mode, and a plan-mode session with bypass available is one
+      the CLI lets auto-approve more; a session started asking has no business carrying it. The cost
+      is that a session started asking cannot enter vendor bypass later (the CLI refuses
+      `setPermissionMode("bypassPermissions")` without it) — CADRE's gate answers for it instead.
+    */
+    const launchMode = permissionMode === BYPASS && bypassRefusedAsRoot(launchEnv, this.#getuid)
+      ? "default"
+      : permissionMode;
+    this.permissionMode = launchMode;
     const options = {
       pathToClaudeCodeExecutable: executable,
       // The security boundary. See the module header.
@@ -226,9 +275,10 @@ export class Session {
       */
       // Always passed, never omitted: an omitted `env` would let the SDK stamp `sdk-ts`. See
       // `childEnv`.
-      env: childEnv(env),
+      env: launchEnv,
       ...(model === undefined ? {} : { model }),
-      ...(permissionMode === undefined ? {} : { permissionMode }),
+      ...(launchMode === undefined ? {} : { permissionMode: launchMode }),
+      ...(launchMode === BYPASS ? { allowDangerouslySkipPermissions: true } : {}),
       ...(resume === undefined ? {} : { resume }),
       ...(forkSession === undefined ? {} : { forkSession }),
       ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),

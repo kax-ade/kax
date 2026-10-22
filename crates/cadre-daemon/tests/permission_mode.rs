@@ -93,6 +93,9 @@ async fn bypass_answers_the_next_request_in_the_name_of_whoever_switched_it_off(
         json!({
             "requestId": "r-1", "userId": "u-owner", "name": "Owner",
             "decision": "allow", "scope": "once",
+            // Nobody was asked, and the record says so (#1417) -- what lets a renderer keep the
+            // pair out of the chat while the ledger keeps the name.
+            "automatic": true,
         })
     );
     // And it really reached the agent, rather than being recorded and dropped.
@@ -427,7 +430,7 @@ async fn a_spawn_that_asks_for_bypass_is_answered_in_the_spawners_name() {
         resolutions(&h).pop().unwrap(),
         json!({
             "requestId": "r-1", "userId": "u-owner", "name": "Owner",
-            "decision": "allow", "scope": "once",
+            "decision": "allow", "scope": "once", "automatic": true,
         }),
         "the spawner owns the decision they asked for",
     );
@@ -508,6 +511,108 @@ async fn plan_reaches_the_vendor_and_leaving_it_says_default() {
         vec!["plan".to_string(), "default".to_string()],
         "ask/bypass must send the CLI nothing",
     );
+}
+
+// ------------------------------------------------- the vendor's own bypass (#1417)
+
+/// **A spawn in no-approval mode tells the driver**, so Claude can launch in its own bypass and
+/// raise no request at all. Without it every tool call put a request and an approval in the chat.
+#[tokio::test]
+async fn a_spawn_in_no_approval_mode_asks_the_driver_to_bypass() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
+    let mut command = spawn_command();
+    if let ClientCommand::SessionSpawn(spawn) = &mut command {
+        spawn.args.permission_mode = Some(PermissionMode::Bypass);
+    }
+    h.manager
+        .handle(command, &quiet_ctx("c-owner", Some(OWNER)))
+        .await;
+    h.settle().await;
+    let start = h.adapter.starts().pop().expect("a start");
+    assert!(
+        start.bypass_approvals,
+        "no-approval mode must reach the driver"
+    );
+    // Still not a vendor mode: the driver decides what bypass means for its vendor.
+    assert_eq!(start.permission_mode, None);
+
+    // And a session that asks is never told to bypass.
+    let asking = live().await;
+    assert!(
+        !asking
+            .adapter
+            .starts()
+            .pop()
+            .expect("a start")
+            .bypass_approvals
+    );
+}
+
+/// **Live switches tell the driver, in the order that never leaves a plan bypassing**: leaving
+/// no-approval mode before the vendor's mode moves, entering it after.
+#[tokio::test]
+async fn a_live_switch_tells_the_driver_in_and_out_of_the_bypass() {
+    let h = live().await;
+    let owner = quiet_ctx("c-owner", Some(OWNER));
+    let session = h.adapter.sessions().pop().expect("a started session");
+
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
+    assert_eq!(session.approvals_bypassed(), vec![(true, 0)]);
+
+    // bypass -> plan: out of the bypass first (0 vendor modes sent), then `plan`.
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Plan), &owner)
+        .await;
+    assert_eq!(session.approvals_bypassed(), vec![(true, 0), (false, 0)]);
+    assert_eq!(session.permission_modes(), vec!["plan".to_string()]);
+
+    // plan -> bypass: `default` leaves the plan, and only then the bypass.
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
+    assert_eq!(
+        session.permission_modes(),
+        vec!["plan".to_string(), "default".to_string()]
+    );
+    assert_eq!(
+        session.approvals_bypassed(),
+        vec![(true, 0), (false, 0), (true, 2)]
+    );
+}
+
+/// **A driver that cannot leave its bypass refuses the switch back to asking**, and the gate stays
+/// what the session reports: a picker that says "asks" over a CLI still approving by itself is the
+/// outcome this must not have.
+#[tokio::test]
+async fn a_bypass_the_driver_cannot_leave_refuses_the_switch() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        approvals_bypassed_error: Some("permission mode is locked".to_string()),
+        ..HarnessOptions::default()
+    });
+    h.spawn(&quiet_ctx("c-owner", Some(OWNER))).await;
+    let replies = Sink::new();
+    let owner = ctx("c-owner", Some(OWNER), &replies);
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Ask), &owner)
+        .await;
+    h.settle().await;
+    assert!(
+        replies.error_text().contains("permission mode is locked"),
+        "{}",
+        replies.error_text()
+    );
+    // Still bypass, so the gate still answers -- the mode and the vendor agree.
+    ask(&h, "r-1", "Bash").await;
+    assert_eq!(resolutions(&h).len(), 1);
 }
 
 /// The mode a session is in reaches **every** viewer, on the summary.

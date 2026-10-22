@@ -133,6 +133,9 @@ struct FakeState {
     /// gate and must reach no agent at all, so a test that switched them and found an entry here
     /// would have found the daemon handing tool permissions to the CLI.
     permission_modes: Vec<String>,
+    /// Every `set_approvals_bypassed`, with how many vendor modes had been sent before it — so a
+    /// test can assert the order the two are told in (#1417).
+    approvals_bypassed: Vec<(bool, usize)>,
     /// Every reasoning effort this session was asked for, in order.
     efforts: Vec<String>,
     /// Set to make `set_effort` refuse, as a session that cannot change it does.
@@ -179,6 +182,8 @@ pub struct FakeSession {
     /// request, which the daemon has to report rather than leave a picker sitting on a mode the
     /// session is not in.
     permission_mode_error: Option<String>,
+    /// A `set_approvals_bypassed(false)` that fails — a vendor that cannot leave its own bypass.
+    approvals_bypassed_error: Option<String>,
     /// Decremented exactly once, on the first `stop`. See [`FakeAdapter::live_peak`].
     live: Arc<Mutex<LiveAgents>>,
     stopped: Mutex<bool>,
@@ -325,6 +330,13 @@ impl FakeSession {
     #[must_use]
     pub fn permission_modes(&self) -> Vec<String> {
         self.state.lock().unwrap().permission_modes.clone()
+    }
+
+    /// Every no-approval switch this session was told about, and how many vendor modes preceded
+    /// each. See `AgentSession::set_approvals_bypassed`.
+    #[must_use]
+    pub fn approvals_bypassed(&self) -> Vec<(bool, usize)> {
+        self.state.lock().unwrap().approvals_bypassed.clone()
     }
 
     /// This session's event queue, so a test can make the agent talk **after** a command returned.
@@ -479,6 +491,18 @@ impl AgentSession for FakeSession {
         Ok(())
     }
 
+    async fn set_approvals_bypassed(&self, bypassed: bool) -> Result<(), AgentError> {
+        if !bypassed {
+            if let Some(message) = self.approvals_bypassed_error.clone() {
+                return Err(AgentError::new(message));
+            }
+        }
+        let mut state = self.state.lock().unwrap();
+        let sent = state.permission_modes.len();
+        state.approvals_bypassed.push((bypassed, sent));
+        Ok(())
+    }
+
     async fn stop_all_subagents(&self) -> Result<usize, AgentError> {
         let mut state = self.state.lock().unwrap();
         state.stop_calls.push("stop_all_subagents");
@@ -603,6 +627,8 @@ pub struct FakeAdapterOptions {
     /// Every `set_permission_mode` on a session this adapter starts fails with this message —
     /// a `claude` build that does not know the control request.
     pub permission_mode_error: Option<String>,
+    /// Every `set_approvals_bypassed(false)` on a session this adapter starts fails with this.
+    pub approvals_bypassed_error: Option<String>,
     /// What [`crate::adapter::AgentAdapter::models`] answers with.
     ///
     /// **Behind a lock so a test can fill it after registration**, which is the shape of the real
@@ -810,6 +836,7 @@ impl AgentAdapter for FakeAdapter {
                 Arc::new(memo)
             },
             permission_mode_error: self.options.permission_mode_error.clone(),
+            approvals_bypassed_error: self.options.approvals_bypassed_error.clone(),
             live: Arc::clone(&self.live),
             stopped: Mutex::new(false),
         });

@@ -172,6 +172,9 @@
         },
         "origin": {
           "$ref": "#/$defs/AttributionOrigin"
+        },
+        "automatic": {
+          "type": "boolean"
         }
       },
       "required": [

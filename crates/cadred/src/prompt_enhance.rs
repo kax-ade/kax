@@ -838,6 +838,7 @@ impl PromptEnhancer {
                 // `None` is the machine's own default model, exactly as a session would get it.
                 model,
                 permission_mode: None,
+                bypass_approvals: false,
                 // Empty, so nothing displaces the profile's own credentials.
                 env: BTreeMap::new(),
                 mcp_servers: BTreeMap::new(),

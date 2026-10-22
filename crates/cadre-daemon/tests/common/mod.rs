@@ -225,6 +225,8 @@ pub struct HarnessOptions {
     /// Every `set_permission_mode` fails with this message — a `claude` too old to know the control
     /// request, which the daemon has to report rather than leave a picker lying.
     pub permission_mode_error: Option<String>,
+    /// Every `set_approvals_bypassed(false)` fails with this — a vendor that cannot leave its bypass.
+    pub approvals_bypassed_error: Option<String>,
     /// Where `session.rename` and `session.setDone` are persisted. `None` keeps both in memory only,
     /// which is the default because most suites here never touch them.
     pub session_meta_store: Option<Arc<dyn cadre_daemon_support::session_meta::SessionMetaStore>>,
@@ -263,6 +265,7 @@ impl Default for HarnessOptions {
             can_set_model: false,
             can_refresh_mcp: false,
             permission_mode_error: None,
+            approvals_bypassed_error: None,
             session_meta_store: None,
             mirror_title_store: None,
             session_meta_cap: None,
@@ -293,6 +296,7 @@ impl Harness {
             can_set_model: options.can_set_model,
             can_refresh_mcp: options.can_refresh_mcp,
             permission_mode_error: options.permission_mode_error.clone(),
+            approvals_bypassed_error: options.approvals_bypassed_error.clone(),
             ..FakeAdapterOptions::default()
         });
         let mut registry = AdapterRegistry::new();

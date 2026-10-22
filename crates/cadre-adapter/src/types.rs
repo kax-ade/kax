@@ -104,11 +104,17 @@ pub struct SpawnOptions {
     /// which leaves the CLI in its own default and CADRE's gate the only thing answering
     /// permissions.
     ///
-    /// **`ask` and `bypass` never arrive here.** They are the daemon's own gate policy, applied to
-    /// a request before any adapter sees it; passing `bypassPermissions` to the CLI instead would
-    /// make it answer permissions itself, which is the state
-    /// `crate::claude_host::session`'s `gate_disabled_report` exists to shout about.
+    /// **`ask` and `bypass` never arrive here.** They are the daemon's own gate policy; `bypass`
+    /// reaches an adapter as [`Self::bypass_approvals`] instead, which a driver may act on.
     pub permission_mode: Option<String>,
+    /// The session is in CADRE's no-approval mode: the daemon's gate will answer every permission
+    /// request with allow (#1417).
+    ///
+    /// A driver whose vendor can skip asking **may** launch it that way, so no request is raised at
+    /// all — Claude starts in `bypassPermissions`. One that cannot ignores this, and the daemon's
+    /// gate answers each request as it always did. Questions (`AskUserQuestion`) are not
+    /// permissions and still reach a person either way.
+    pub bypass_approvals: bool,
     /// Terminal size for a `pty` binding (design §7.3). Ignored by every other mode. Typed for the
     /// same reason `model` is: the daemon reasons about it, since a size change is a rebind.
     pub cols: Option<u16>,
@@ -502,12 +508,10 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// Put the *vendor* in a permission mode, without restarting the process.
     ///
     /// **Only ever called for a mode CADRE's own gate cannot produce**, which today means `plan`
-    /// alone. `ask` and `bypass` are answered by the daemon before a request ever reaches an
-    /// adapter (`crates/cadre-daemon`'s gate), so they never arrive here — and they must not,
-    /// because handing the CLI a permissive mode is what makes it answer tool permissions itself
-    /// and leaves CADRE's gate silent. That state has an error event of its own (raised by
-    /// `crate::claude_host::session`'s `gate_disabled_report`) precisely so it is never entered
-    /// quietly.
+    /// and the `default` that leaves it. `ask` and `bypass` arrive through
+    /// [`AgentSession::set_approvals_bypassed`] instead, so the driver — not the daemon — decides
+    /// whether its vendor can skip asking. A permissive mode the CLI resolved *without* CADRE asking
+    /// has an error event of its own (`crate::claude_host::session`'s `gate_disabled_report`).
     ///
     /// `Err` when this session cannot, for [`AgentSession::set_model`]'s reason and with a sharper
     /// edge: a picker left sitting on `plan` over a session that is not planning is a lie about
@@ -517,6 +521,18 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         Err(AdapterError::Other(
             "this session cannot change the vendor's permission mode in place".into(),
         ))
+    }
+
+    /// CADRE's no-approval mode was switched on or off for this live session (#1417).
+    ///
+    /// The live twin of [`SpawnOptions::bypass_approvals`]. **The default does nothing and
+    /// succeeds**, because the daemon's gate answers every request in no-approval mode whether or
+    /// not the vendor still asks. A driver that put its vendor in a bypass of its own must take it
+    /// out again on `false` and fail if it cannot: a session left bypassing after a person turned
+    /// approvals back on is the one outcome this must never produce. On `true` a driver may fall
+    /// back to asking (CADRE answers), so an `Err` there is not fatal to the switch.
+    async fn set_approvals_bypassed(&self, _bypassed: bool) -> Result<(), AdapterError> {
+        Ok(())
     }
 
     /// Set the reasoning effort for the next turn and the ones after it, without restarting.

@@ -774,6 +774,14 @@ export const ApprovalResolvedData = z.object({
   scope: z.enum(["once", "session"]),
   /** See {@link AttributionOrigin}. */
   origin: AttributionOrigin.optional(),
+  /**
+   * `true` when nobody was asked: the session is in no-approval mode and CADRE's gate allowed the
+   * request on the name of whoever switched approvals off (#1417). A renderer files the pair — this
+   * and its `permission_request` — below the default log level, because one tool call in that mode
+   * otherwise puts two rows in the chat. The record itself is unchanged and still names the person.
+   * Absent for every decision a person or a stored rule made.
+   */
+  automatic: z.boolean().optional(),
 });
 export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
 
