@@ -1323,6 +1323,7 @@ mod tests {
             machine_id: "m-1".to_string(),
             mode: None,
             model: None,
+            pending_model: None,
             modified_at: None,
             name: "s".to_string(),
             occupant: None,

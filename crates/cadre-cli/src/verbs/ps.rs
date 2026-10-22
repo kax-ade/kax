@@ -354,6 +354,7 @@ mod tests {
             machine_id: machine_id.into(),
             mode: None,
             model: None,
+            pending_model: None,
             modified_at: None,
             name: String::new(),
             occupant: None,
