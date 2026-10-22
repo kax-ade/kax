@@ -2123,13 +2123,14 @@ impl State {
         // question. From here it is indistinguishable from a click: the same ledger entry, the same
         // `approval_resolved` naming a real person, the same delivery to the agent.
         if let Some((request_id, by, local)) = auto_allow {
-            self.resolve_decision(
+            self.resolve_decision_as(
                 session_id,
                 &request_id,
                 Decision::Allow,
                 crate::adapter::ApprovalScope::Once,
                 by,
                 local,
+                true,
             );
         }
     }
@@ -2726,6 +2727,25 @@ impl State {
         by: Viewer,
         local: bool,
     ) -> bool {
+        self.resolve_decision_as(session_id, request_id, decision, scope, by, local, false)
+    }
+
+    /// [`Self::resolve_decision`], saying on the record whether anybody was asked.
+    ///
+    /// `automatic` is the gate answering in no-approval mode: `approval_resolved` carries
+    /// `automatic: true`, which a renderer files below the default log level with its request
+    /// (#1417). The ledger, the delivery and the name are exactly a click's.
+    #[allow(clippy::too_many_arguments)] // `resolve_decision`'s six, plus the one fact it records.
+    fn resolve_decision_as(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        decision: Decision,
+        scope: crate::adapter::ApprovalScope,
+        by: Viewer,
+        local: bool,
+        automatic: bool,
+    ) -> bool {
         let Some(session) = self.sessions.get(session_id) else {
             return false;
         };
@@ -2773,6 +2793,7 @@ impl State {
                 crate::adapter::ApprovalScope::Once => ApprovalResolvedDataScope::Once,
                 crate::adapter::ApprovalScope::Session => ApprovalResolvedDataScope::Session,
             },
+            automatic: automatic.then_some(true),
         });
         self.emit_session_event(session_id, EventKind::ApprovalResolved, data);
         self.cancel_escalation(session_id, request_id);
