@@ -338,6 +338,34 @@ The chat shows the message as the agent received it. Prompts work with every age
 
 Plugin authors: see [Plugin tools, skills and prompts for agents](./plugin-agent-tools.md).
 
+### Generating images in 2D Asset Studio
+
+2D Asset Studio's **Image provider** sends your request to an image service such as OpenAI, which
+bills your own account for every image; CADRE does not charge for it. To set it up:
+
+1. Create a key with the service (for OpenAI: platform.openai.com → API keys) and add billing credit
+   there. OpenAI can ask you to verify your organization before its GPT Image models appear.
+2. Paste the key into **Plugin Store → 2D Asset Studio → Settings → API key** and save. It is kept
+   only on this machine and is never shown again. Leave **API base URL** empty for OpenAI.
+3. In the studio's *AI & versions* panel, press **Check key**. It asks the service which image
+   models the key can call. A key that is mistyped, revoked, out of credit or pointed at the wrong
+   address is reported with the reason and what to do about it.
+
+**OpenRouter** — a service that resells many companies' AI models under one key — does not offer
+the image API 2D Asset Studio speaks, so an OpenRouter key does not work here yet.
+
+Once the key works, **Image model** lists only the GPT Image models that key can call, best first, each with
+its version, what it is for, and its price per image. The price comes from a table CADRE keeps (the
+services do not report prices), dated in the panel; a model missing from it shows "price unknown".
+
+Every paid generation shows its **estimated cost** first and asks before it starts. To skip the
+question for cheap generations, set **Ask before generations costing more than (USD)** in the same
+Settings: a generation estimated at or below that amount starts at once. Empty or 0 asks every time,
+and a model with no known price always asks. The estimate covers the image itself, at the larger
+size the service may choose for an edit or animation; the prompt, and for an edit the image sent with
+it, add an input charge on top. The agent's own `generate_image` and `edit_image` tools
+ask in the chat instead, without an estimate.
+
 ### Turning an agent off
 
 Claude, Codex and Gemini are plugins: open the **Plugin Store** and choose the **Agent** filter to
