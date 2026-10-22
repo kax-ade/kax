@@ -1020,7 +1020,8 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   store.setState({ remoteFeaturesExperiment: !options.localOnly });
   store.getState().setQuickSetup({ version: 1, state: options.freshQuickSetup ? "pending" : "legacy" });
   activeScenarioStore = store;
-  const mock = new MockSessionTransport();
+  // Reports whatever the scenario seeded, as a real transport reports what it runs over.
+  const mock = new MockSessionTransport(() => store.getState().transportMode);
   scenarioFolderVerdicts.clear();
   const engine = createEngine();
   void engine.connectWith(mock);
