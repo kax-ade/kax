@@ -852,6 +852,34 @@ impl SessionHost for DaemonHost {
                 });
                 return;
             }
+            // The environment check and its fixes (#1380). The local socket is the person at the
+            // keyboard, so the owner's permit is unconditional here; the relay binding applies the
+            // share role. Off the read loop: a check connects to every address it finds and may run
+            // `codex doctor`, and a fix writes a file.
+            ClientCommand::MachineEnvironmentCheckCmd(_)
+            | ClientCommand::MachineEnvironmentFixCmd(_)
+            | ClientCommand::MachineEnvironmentUndoCmd(_) => {
+                let executables = self
+                    .provider_executables
+                    .as_ref()
+                    .map(|read| read())
+                    .unwrap_or_default();
+                let env = crate::environment::EnvironmentContext::host(
+                    self.models.as_ref().map(|store| store.state_dir()),
+                    &(self.advertised_models)().models,
+                    &executables,
+                );
+                let ctx = Arc::clone(ctx);
+                let now = Arc::clone(&self.now);
+                tokio::spawn(async move {
+                    if let Some(event) =
+                        crate::environment::answer(env, true, &*now, &command).await
+                    {
+                        ctx.reply(&event);
+                    }
+                });
+                return;
+            }
             // Codex's supervisor can take seconds; keep this connection's read loop responsive.
             ClientCommand::MachineCodexDaemonRestartCmd(cmd) => {
                 let cmd = cmd.clone();

@@ -3056,7 +3056,8 @@ pub struct EnvironmentIssue {
     pub subject: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub target: Option<String>,
-    pub vendor: Vendor,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vendor: Option<Vendor>,
 }
 
 /// `#/$defs/EnvironmentIssueKind`

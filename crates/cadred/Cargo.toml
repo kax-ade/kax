@@ -98,6 +98,9 @@ tokio = { workspace = true }
 # only one of them attributes an endpoint to a provider that does not own it. The pin is
 # `display`-less on purpose; see `[workspace.dependencies]`.
 toml = { workspace = true }
+# Format-preserving edits to `~/.codex/config.toml` for the environment check's fixes (#1380): one key
+# changes and every comment, blank line and key order around it stays. `toml` above cannot write that.
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 uuid = { workspace = true }
 
 # TLS for `src/http.rs`, and **only** the two crates that drive a connector over a `TcpStream` this

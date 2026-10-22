@@ -1262,6 +1262,31 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                 });
                 return;
             }
+            // The environment check and its fixes (#1380), **owner only**: the check reads the
+            // owner's vendor files and probes the owner's network, and a fix writes to those files.
+            // `answer` refuses without the permit, out loud, so a non-owner is never left waiting.
+            if crate::environment::handles(&command) {
+                let executables = self
+                    .provider_executables
+                    .as_ref()
+                    .map(|read| read())
+                    .unwrap_or_default();
+                let env = crate::environment::EnvironmentContext::host(
+                    Some(self.store.state_dir()),
+                    &(self.advertised)().models,
+                    &executables,
+                );
+                let caller = caller.clone();
+                let now = Arc::clone(&self.now);
+                tokio::spawn(async move {
+                    if let Some(event) =
+                        crate::environment::answer(env, may_write, &*now, &command).await
+                    {
+                        caller.reply(event);
+                    }
+                });
+                return;
+            }
             if let ClientCommand::MachineCodexDaemonRestartCmd(cmd) = &command {
                 let cmd = cmd.clone();
                 let caller = caller.clone();
