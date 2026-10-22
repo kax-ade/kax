@@ -7005,6 +7005,8 @@ function homeScenario(
     /** `missing`: no Node runs on this machine, so the Node step is the one offered. Located by default. */
     node?: "located" | "missing";
     tutorial?: QuickSetupTarget;
+    /** UI Studio enabled with no Godot path set, and what the daemon's Godot search found (#1384). */
+    godotDetected?: string[];
   },
 ): ReactElement {
   store.getState().setConnection(setup.daemonState === "running" ? "connected" : "error");
@@ -7069,6 +7071,15 @@ function homeScenario(
     async readMachineNode() {
       return runtime;
     },
+    ...(setup.godotDetected === undefined ? {} : {
+      async readMachinePlugins() {
+        const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "cadre.ui-studio" }));
+        return { plugins, broken: [], unreadable: [], installing: [] };
+      },
+      async readPluginConfig() {
+        return { values: {}, secretsSet: [], detected: { godotPath: setup.godotDetected! } };
+      },
+    }),
     async writeMachineNode(machineId, path) {
       const valid = path === located.path;
       runtime = { ...runtime, version: `scenario-${++nodeWrites}`, resolution: {
@@ -13497,6 +13508,38 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "plugin-store-godot-detected",
+    title: "Plugin Store — UI Studio finds several Godot installs",
+    description:
+      "#1384: UI Studio's Godot path is empty and the daemon found three installs -- WinGet's, Scoop's "
+      + "and Steam's. The first fills the box, unsaved, and all three are listed to choose from.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "cadre.ui-studio" }));
+      seedPluginRoster(store, "machine-studio", plugins);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
+          readPluginConfig: async () => ({
+            values: {},
+            secretsSet: [],
+            detected: {
+              godotPath: [
+                "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe\\Godot_v4.7-stable_win64.exe",
+                "C:\\Users\\dev\\scoop\\apps\\godot\\current\\godot.exe",
+                "D:\\SteamLibrary\\steamapps\\common\\Godot Engine\\godot.windows.opt.tools.64.exe",
+              ],
+            },
+          }),
+        },
+        <ScenarioPluginStoreDetails plugin="UI Studio" />,
+      );
+    },
+  },
+  {
     id: "plugin-store-installed",
     title: "Plugin Store — Asset Studio installed",
     description: "The local catalog after Asset Studio is installed, with Open available for the current chat.",
@@ -18840,6 +18883,23 @@ export const SCENARIOS: Scenario[] = [
           } as MachineProvider,
         ],
         projects: 2,
+      });
+    },
+  },
+  {
+    id: "local-home-godot-missing",
+    title: "Local Home - UI Studio is on and no Godot was found",
+    description:
+      "#1384: UI Studio is enabled, its Godot path is empty, and the daemon's search (WinGet, Scoop, "
+      + "Steam, PATH, ...) found nothing. The check warns, naming the plugin, and opens the Plugin Store.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude"],
+        providers: [scenarioProvider("claude", true)],
+        projects: 2,
+        godotDetected: [],
       });
     },
   },

@@ -317,6 +317,8 @@ export interface MachinePluginsSnapshot {
 export interface PluginConfigSnapshot {
   values: Readonly<Record<string, string>>;
   secretsSet: readonly string[];
+  /** What the daemon found on its machine for a setting, in the order it would use them (#1384). */
+  detected?: Readonly<Record<string, readonly string[]>>;
 }
 
 /**
@@ -3936,7 +3938,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       ));
       return;
     }
-    entry.resolve({ values: event.values, secretsSet: event.secretsSet });
+    entry.resolve({
+      values: event.values,
+      secretsSet: event.secretsSet,
+      ...(event.detected === undefined ? {} : { detected: event.detected }),
+    });
   }
 
   /**
