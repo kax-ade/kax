@@ -127,6 +127,7 @@ import {
   setMachinePlugins as mirrorMachinePlugins,
 } from "../workbench/pluginRegistry.js";
 import type { RelayUser, SendFailure, SessionState } from "./store.js";
+import { HISTORY_TOTAL_MAX_BYTES, historySliceBytes } from "./historyBudget.js";
 import {
   selectActiveServer,
   selectLocalMachineId,
@@ -5916,7 +5917,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const state = store.getState();
     if (state.sessions.get(sessionId)?.machineId === undefined) return false;
     const held = state.history.get(sessionId);
-    return held === undefined || (held.hasMore && held.capped !== true && held.evicted !== true);
+    if (held !== undefined && (!held.hasMore || held.capped === true || held.evicted === true)) return false;
+    return historyRoomLeft(state);
+  }
+
+  /**
+   * Whether the history budget can take another page without growing past its total.
+   *
+   * The store evicts *closed* sessions to make room, but never an open one (`historyBudget.ts`), so
+   * once open sessions alone fill {@link HISTORY_TOTAL_MAX_BYTES} a further page has nowhere to go.
+   * Asking here, before the request, is what keeps the overshoot to the one page already in flight
+   * rather than one page per open chat.
+   */
+  function historyRoomLeft(state: SessionState): boolean {
+    let total = 0;
+    let evictable = 0;
+    for (const [contextId, ctx] of state.contexts) {
+      for (const [id, slice] of ctx.history) {
+        const bytes = historySliceBytes(slice);
+        total += bytes;
+        if (contextId !== state.active.contextId || !state.historyOpen.has(id)) evictable += bytes;
+      }
+    }
+    return total - evictable < HISTORY_TOTAL_MAX_BYTES;
   }
 
   function queueHistory(sessionId: string): void {

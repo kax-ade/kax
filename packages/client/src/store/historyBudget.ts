@@ -26,9 +26,10 @@
  *   **An open session is never evicted for another open session.** Doing so would empty a panel the
  *   reader is looking at, and scrolling it back would evict the next one: open chats taking turns
  *   to lose their history. When only open sessions remain to drop, the session being read is
- *   `capped` instead. Each open session can therefore add **one page** (the daemon's 1 MiB default
- *   window) after the total is reached before it is capped, so the overshoot is at most one page
- *   per open chat — a handful of MiB for the panels a person actually has on screen.
+ *   `capped` instead. The background reader also asks before each request whether there is room
+ *   (`Controller`'s `historyRoomLeft`) and sends nothing once open sessions alone fill the total, so
+ *   the overshoot is the one page already in flight (the daemon's 1 MiB default window), not one
+ *   page per open chat.
  *
  * # What "bytes" means here
  *
