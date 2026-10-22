@@ -809,6 +809,38 @@ describe("eventsToMessages - event kinds", () => {
     expect(logOf(byId[0]!).lines[0].values).toMatchObject({ who: "u-9" });
   });
 
+  /*
+    #1417: in no-approval mode every tool call put "<tool> requested approval" and "<who> approved"
+    in the chat. The gate's own answers say `automatic: true`; the pair drops below the default
+    level, together, while a reader who asks for `debug` still sees both - with the name.
+  */
+  it("keeps a request the gate allowed by itself, and its answer, out of the default view", () => {
+    const events = [
+      evt(0, "permission_request", { requestId: "toolu_1", tool: "Read", input: { file_path: "README.md" } }),
+      evt(1, "approval_resolved", {
+        requestId: "toolu_1", userId: "u-1", name: "joker", decision: "allow", scope: "once", automatic: true,
+      }),
+      // A request somebody answered stays exactly where it was.
+      evt(2, "permission_request", { requestId: "toolu_2", tool: "Bash", input: { command: "dir" } }),
+      evt(3, "approval_resolved", { requestId: "toolu_2", userId: "u-1", name: "joker", decision: "allow", scope: "once" }),
+    ];
+    const byDefault = eventsToMessages(events, SESSION).map((m) => logOf(m));
+    expect(byDefault.map((row) => [row.kind, row.level])).toEqual([
+      ["permission_request", "info"],
+      ["approval_resolved", "info"],
+    ]);
+    expect(JSON.stringify(byDefault)).not.toContain("toolu_1");
+
+    const debug = eventsToMessages(events, SESSION, "debug").map((m) => logOf(m));
+    expect(debug.map((row) => [row.kind, row.level])).toEqual([
+      ["permission_request", "debug"],
+      ["approval_resolved", "debug"],
+      ["permission_request", "info"],
+      ["approval_resolved", "info"],
+    ]);
+    expect(debug[1]!.lines[0]!.values).toMatchObject({ who: "joker" });
+  });
+
   it("maps permission_request to an inert part with no interactive approval affordance", () => {
     const [message] = eventsToMessages(
       [evt(0, "permission_request", { requestId: "r-1", tool: "Bash", input: { command: "ls" } })],
