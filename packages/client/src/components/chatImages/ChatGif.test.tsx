@@ -200,6 +200,13 @@ describe("a GIF the player does not take stays a plain image", () => {
     expect(container.querySelector("[data-chat-gif]")).toBeNull();
   });
 
+  it("a canvas past the player's size cap: the <img>, rather than three huge buffers", async () => {
+    const huge = encodeGif(4000, 4000, [1, 2].map((c) => ({ width: 1, height: 1, pixels: [c] })));
+    const { container } = mount("![walk](out/walk.gif)", huge);
+    await waitFor(() => expect(container.querySelector("[data-chat-image-img]")).not.toBeNull());
+    expect(container.querySelector("[data-chat-gif]")).toBeNull();
+  });
+
   it("a webview that gives no 2D canvas: the animated <img>, not a blank tile", async () => {
     getContext.mockImplementation(() => null);
     const { container } = mount("![walk](out/walk.gif)", animated());
