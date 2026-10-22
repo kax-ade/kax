@@ -255,5 +255,9 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // 33 with `FsNativeAction` (#1378): `fs.openNative`'s verb. A newer client's third verb must
     // reach an older daemon as a word it refuses with `EINVAL`, not as a command it cannot parse and
     // drops, which would leave the client waiting out its deadline.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 33);
+    //
+    // 35 with `FolderCaution` and `FolderRefusal` (#1382): a folder's verdict rides one entry of
+    // `project.vetFolders.result`, and a reason a newer daemon adds must reach an older import page
+    // as "not ticked" / "not offered" rather than fail the result and leave every folder unvetted.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 35);
 }

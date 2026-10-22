@@ -1,4 +1,10 @@
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, FolderVerdictMsg } from "@cadre/protocol";
+
+/**
+ * What the scenario machine says about a folder when the import page asks (`project.vetFolders`,
+ * #1382), by path. A path not in the map is an ordinary folder. Cleared for every scenario.
+ */
+export const scenarioFolderVerdicts = new Map<string, Omit<FolderVerdictMsg, "path">>();
 import type { SessionTransport } from "@cadre/transport/client";
 
 export interface ScenarioHandle {
@@ -36,6 +42,10 @@ export class MockSessionTransport implements SessionTransport {
             }
           : {}),
       }));
+    }
+    if (command.type === "project.vetFolders") {
+      queueMicrotask(() => this.emit({ type: "project.vetFolders.result", machineId: command.machineId,
+        requestId: command.requestId, folders: command.paths.map((path) => ({ path, ...scenarioFolderVerdicts.get(path) })) }));
     }
     if (command.type === "session.rounds") {
       queueMicrotask(() => this.emit({ type: "session.rounds.result", machineId: command.machineId,

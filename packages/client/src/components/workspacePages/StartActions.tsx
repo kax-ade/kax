@@ -10,6 +10,7 @@ import { buildChatListModel, type DiscoveredFolder } from "../session-list.js";
 import { useAutomatedFilter } from "../use-automated-filter.js";
 import { Button } from "../ui/button.js";
 import { cn } from "../../lib/utils.js";
+import { useFolderVerdicts, type Verdict } from "../folderVetting.js";
 
 /**
  * The two project actions a start page offers when nothing is open (#944): **Create project**, in
@@ -80,6 +81,8 @@ export interface LocalImport {
   folders: DiscoveredFolder[];
   busy: boolean;
   result: ImportLocalResult | undefined;
+  /** The machine's verdict on each folder (#1382): what the page leaves out, and what it leaves unticked. */
+  verdict(folder: DiscoveredFolder): Verdict;
   run(selected?: readonly DiscoveredFolder[]): Promise<void>;
 }
 
@@ -96,6 +99,7 @@ export function useLocalImport(): LocalImport {
   const controller = useController();
   const store = useStoreApi();
   const folders = useDiscoveredLocalFolders();
+  const verdict = useFolderVerdicts(folders);
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const org = useSessionState((s) => s.org);
   const [busy, setBusy] = useState(false);
@@ -124,7 +128,7 @@ export function useLocalImport(): LocalImport {
       setBusy(false);
     }
   }
-  return { folders, busy, result, run };
+  return { folders, busy, result, verdict, run };
 }
 
 /**

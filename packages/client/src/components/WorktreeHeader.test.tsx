@@ -80,6 +80,7 @@ function noopController(): Controller {
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     readMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     readMachineName: vi.fn(async () => ({ name: null, hostname: "stub", version: "v0" })),
+    vetFolders: vi.fn(async () => []),
     writeMachineName: vi.fn(async () => ({ name: null, hostname: "stub", version: "v0" })),
     readMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),
     writeMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),

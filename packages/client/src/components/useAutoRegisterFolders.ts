@@ -1,35 +1,50 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { StoreApi } from "zustand";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import type { SessionState } from "../store/store.js";
 import { importLocalFolders } from "./localFolders.js";
-import { normalizePath } from "./machine-overview.js";
+import { folderKey, isCautioned, isRefused, useFolderVerdicts, type Verdict } from "./folderVetting.js";
 import type { DiscoveredFolder } from "./session-list.js";
 import { useDiscoveredLocalFolders } from "./workspacePages/StartActions.js";
 import { getWorkspaceRoute, useWorkspacePage, type WorkspacePageId } from "./workspacePages/route.js";
 
 /**
- * The key {@link SessionState.autoRegisteredFolders} records a detected folder under.
- *
- * Normalized the way discovery groups folders, because `DiscoveredFolder.path` is whichever session
- * of the group happened to come first: `C:\Work\Notes` one launch, `c:/work/notes` the next. A raw
- * key would read those as two folders, and a project removed by hand would come back.
+ * The key {@link SessionState.autoRegisteredFolders} records a detected folder under: the folder,
+ * not its spelling ({@link folderKey}), so a project removed by hand does not come back because
+ * discovery happened to name its folder `c:/work/notes` this launch and `C:\Work\Notes` the last.
  */
-export function autoRegisterKey(folder: Pick<DiscoveredFolder, "machineId" | "path">): string {
-  return JSON.stringify([folder.machineId, normalizePath(folder.path) || folder.path]);
-}
+export const autoRegisterKey = folderKey;
+
+const NO_FOLDERS: DiscoveredFolder[] = [];
 
 /**
  * The detected folders auto-register should act on now: none while the switch is off, and otherwise
  * every one it has not acted on before. Pure, so the rule is testable without a store.
+ *
+ * **Only folders the machine has vetted as ordinary** (#1382), when `verdict` is given: a folder still
+ * being asked about waits, and one `project.add` would refuse (the home directory) or that is
+ * temporary, CADRE's own, the system's, a scratch folder or gone is skipped -- and not recorded as
+ * handled, so it stays a choice on the Import projects page.
+ *
+ * **A `null` verdict waits too.** It means no answer came -- a deadline, a refusal, a daemon that
+ * cannot vet -- and acting without one is how a slow network drive in the same batch as the home
+ * directory would let both through. The import page still offers such a folder as it always did; only
+ * the unattended path holds back, and since the folder is not recorded as handled, the next answer
+ * (`folderVetting`'s recheck) lets it through. The local daemon ships with this client, so in practice
+ * a `null` here is a transient failure, not a missing feature.
  */
 export function foldersToAutoRegister(
   folders: readonly DiscoveredFolder[],
-  { enabled, handled }: { enabled: boolean; handled: readonly string[] },
+  { enabled, handled, verdict }: { enabled: boolean; handled: readonly string[]; verdict?: (folder: DiscoveredFolder) => Verdict },
 ): DiscoveredFolder[] {
   if (!enabled) return [];
   const seen = new Set(handled);
-  return folders.filter((folder) => !seen.has(autoRegisterKey(folder)));
+  return folders.filter((folder) => {
+    if (seen.has(autoRegisterKey(folder))) return false;
+    if (verdict === undefined) return true;
+    const judged = verdict(folder);
+    return judged !== undefined && judged !== null && !isRefused(judged) && !isCautioned(judged);
+  });
 }
 
 /**
@@ -78,6 +93,14 @@ export function useAutoRegisterFolders(): void {
   // The open page, so leaving Import projects lets a pass run.
   const page = useWorkspacePage();
   const may = useSessionState((s) => mayAutoRegister(s, page));
+  // Asked only while a pass could act on the answer: an install with the switch off never sends it.
+  // Only the folders it could still act on: a handled one is never registered again, so re-asking the
+  // machine about it every five minutes would only wake its disks.
+  const pending = useMemo(
+    () => (enabled && may ? foldersToAutoRegister(folders, { enabled, handled }) : NO_FOLDERS),
+    [enabled, may, folders, handled],
+  );
+  const verdict = useFolderVerdicts(pending, { freshOnly: true });
   const running = useRef(false);
   // Bumped when a pass ends, so a folder detected *during* it gets its own pass rather than waiting
   // for something unrelated to re-render.
@@ -85,12 +108,12 @@ export function useAutoRegisterFolders(): void {
 
   useEffect(() => {
     if (!may || running.current) return;
-    const due = foldersToAutoRegister(folders, { enabled, handled });
+    const due = foldersToAutoRegister(folders, { enabled, handled, verdict });
     if (due.length === 0) return;
     running.current = true;
     void registerEach(due, store, controller)
       .finally(() => { running.current = false; setPasses((n) => n + 1); });
-  }, [controller, enabled, folders, handled, may, store, passes]);
+  }, [controller, enabled, folders, handled, may, store, passes, verdict]);
 }
 
 async function registerEach(

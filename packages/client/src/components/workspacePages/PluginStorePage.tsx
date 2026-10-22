@@ -59,6 +59,7 @@ import {
   DialogTitle,
 } from "../ui/dialog.js";
 import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
+import { prefillDetected } from "./pluginSettingDetected.js";
 import { PAGE_TITLE, SECTION_LABEL, EYEBROW } from "../ui/typography.js";
 import { PERMISSION_KEYS, PluginInstallDialog, type PluginInstallDetails } from "./PluginInstallDialog.js";
 import { PluginCatalogList, type CatalogState } from "./PluginCatalogList.js";
@@ -214,7 +215,12 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
   const [secretsSet, setSecretsSet] = useState<readonly string[]>([]);
   const [phase, setPhase] = useState<"loading" | "ready" | "saving" | "saved" | "readFailed" | "saveFailed">("loading");
   const [message, setMessage] = useState<string>();
+  // What the daemon found on its machine per setting, and which boxes it filled in unsaved (#1384).
+  const [detected, setDetected] = useState<Readonly<Record<string, readonly string[]>>>({});
+  const [filled, setFilled] = useState<ReadonlySet<string>>(() => new Set());
   const generation = useRef(0);
+  const fieldsRef = useRef(fields);
+  fieldsRef.current = fields;
 
   useEffect(() => {
     const mine = ++generation.current;
@@ -222,7 +228,10 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
     controller.readPluginConfig(machineId, pluginId).then(
       (snapshot) => {
         if (generation.current !== mine) return;
-        setValues({ ...snapshot.values });
+        const prefilled = prefillDetected(fieldsRef.current, snapshot.values, snapshot.detected);
+        setValues(prefilled.values);
+        setFilled(prefilled.filled);
+        setDetected(snapshot.detected ?? {});
         setSecretsSet(snapshot.secretsSet);
         setSecretDrafts({});
         setSecretClears(new Set());
@@ -263,6 +272,8 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
       );
       if (generation.current !== mine) return;
       setValues({ ...snapshot.values });
+      setFilled(new Set());
+      if (snapshot.detected !== undefined) setDetected(snapshot.detected);
       setSecretsSet(snapshot.secretsSet);
       setSecretDrafts({});
       setSecretClears(new Set());
@@ -375,19 +386,55 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
         </div>
       );
     }
+    /*
+      What the daemon found for this setting (#1384): one install already fills an empty box, so the
+      choices are listed only when there is something to choose -- several, or one that is not what
+      the box says.
+    */
+    const found = detected[field.key] ?? [];
+    const current = values[field.key] ?? "";
+    const choices = found.length > 1 || (found.length === 1 && found[0] !== current) ? found : [];
+    const choose = (value: string) => {
+      setValues((existing) => ({ ...existing, [field.key]: value }));
+      setFilled((existing) => { const next = new Set(existing); next.delete(field.key); return next; });
+    };
     return (
-      <label key={field.key} className="grid gap-1 text-xs" htmlFor={id}>
-        <span className="font-medium">{label}</span>
+      <div key={field.key} className="grid gap-1 text-xs">
+        <label className="font-medium" htmlFor={id}>{label}</label>
         <Input
           id={id}
           className="h-8 text-xs md:text-xs"
-          value={values[field.key] ?? ""}
+          value={current}
           placeholder={field.placeholder}
           disabled={disabled}
-          onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
+          onChange={(event) => choose(event.target.value)}
         />
+        {filled.has(field.key) ? (
+          <span className="text-muted-foreground" data-testid={`plugin-setting-detected-filled-${field.key}`}>
+            {t("workspace.pluginStore.detectedFilled")}
+          </span>
+        ) : null}
+        {choices.length > 0 ? (
+          <div className="grid gap-1" role="group" aria-label={t("workspace.pluginStore.detectedChoose")} data-testid={`plugin-setting-detected-${field.key}`}>
+            <span className="text-muted-foreground">{t("workspace.pluginStore.detectedChoose")}</span>
+            {choices.map((path) => (
+              <Button
+                key={path}
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-pressed={path === current}
+                disabled={disabled}
+                className={cn("h-auto min-h-7 justify-start whitespace-normal py-1 text-left font-mono text-xs [overflow-wrap:anywhere]", path === current && "border-primary")}
+                onClick={() => choose(path)}
+              >
+                {path}
+              </Button>
+            ))}
+          </div>
+        ) : null}
         {description ? <span className="text-muted-foreground">{description}</span> : null}
-      </label>
+      </div>
     );
   };
 

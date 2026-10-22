@@ -7,6 +7,7 @@ export const notifications = {
   approvalTitle: "需要批准：{{session}}",
   approvalBody: "智能体想要使用 {{tool}}。",
   aTool: "一个工具",
+  aTask: "一个任务",
   questionTitle: "提问：{{session}}",
   questionBody: "智能体有问题要问你。",
   mentionTitle: "{{name}} 在 {{session}} 中提到了你",
@@ -14,5 +15,10 @@ export const notifications = {
   someone: "有人",
   stalledTitle: "没有进展：{{session}}",
   stalledBody: "已经 {{minutes}} 分钟没有任何进展。打开会话即可中断并继续。",
+  taskDoneTitle: "后台任务完成：{{session}}",
+  taskFailedTitle: "后台任务失败：{{session}}",
+  taskStuckTitle: "后台任务卡住：{{session}}",
+  taskStuckBody: "已经 {{minutes}} 分钟没有 {{task}} 的任何消息。",
+  taskUnresponsiveBody: "{{task}} 已停止响应。",
   untitled: "一个会话",
 };
