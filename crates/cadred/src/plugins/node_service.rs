@@ -47,6 +47,9 @@ pub struct ServiceSpec {
     pub contribution_ids: Vec<String>,
     /// The endpoint allowlist. The endpoint *is* the `plugin.call` method.
     pub methods: Vec<MethodSpec>,
+    /// The manifest declares a `godotPath` text setting, so a call with none configured is handed
+    /// the Godot this machine has installed (#1384). See [`with_detected_godot`].
+    pub detects_godot: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,11 +114,16 @@ impl ServiceSpec {
                 secrets: method.secrets.unwrap_or(false),
             })
             .collect();
+        let detects_godot = manifest.settings.iter().flatten().any(|field| {
+            field.key == super::GODOT_PATH_SETTING
+                && field.kind == cadre_protocol::generated::PluginSettingFieldKind::Text
+        });
         Some(Self {
             plugin_id: manifest.id.clone(),
             name: manifest.name.clone(),
             contribution_ids,
             methods,
+            detects_godot,
         })
     }
 
@@ -154,6 +162,31 @@ struct Inner {
     supervisor: Arc<Supervisor>,
     state_dir: PathBuf,
     sweeper: std::sync::OnceLock<()>,
+    /// The installed-Godot search; a parameter so a test can name what is installed.
+    godot: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+}
+
+/// A `godotPath` left empty is filled with the first Godot installed on this machine, so a plugin
+/// whose own search does not know WinGet, Scoop or Steam still finds the one the daemon does
+/// (#1384). Only the config the call carries changes -- the stored setting stays empty, so a later
+/// install or uninstall is picked up -- and a configured path is never replaced. The plugin still
+/// checks the version it needs; this only says where to look first.
+pub fn with_detected_godot(
+    config: &mut serde_json::Map<String, serde_json::Value>,
+    detects_godot: bool,
+    detect: impl FnOnce() -> Vec<String>,
+) {
+    let key = super::GODOT_PATH_SETTING;
+    let configured = config
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|path| !path.trim().is_empty());
+    if !detects_godot || configured {
+        return;
+    }
+    if let Some(found) = detect().into_iter().next() {
+        config.insert(key.to_owned(), serde_json::Value::String(found));
+    }
 }
 
 impl std::fmt::Debug for Router {
@@ -203,8 +236,25 @@ impl Router {
                 supervisor,
                 state_dir: state_dir.into(),
                 sweeper: std::sync::OnceLock::new(),
+                godot: Box::new(crate::godot_discovery::detect_cached),
             }),
         }
+    }
+
+    /// Replace the installed-Godot search -- for a test, before the router is shared.
+    ///
+    /// # Panics
+    ///
+    /// When the router has already been cloned.
+    #[must_use]
+    pub fn with_godot_search(
+        mut self,
+        search: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("set the Godot search before sharing the router")
+            .godot = Box::new(search);
+        self
     }
 
     #[must_use]
@@ -332,10 +382,9 @@ impl Router {
             ));
         };
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
-        let config = serde_json::Value::Object(crate::paths::read_plugin_config(
-            &self.inner.state_dir,
-            &spec.plugin_id,
-        ));
+        let mut config = crate::paths::read_plugin_config(&self.inner.state_dir, &spec.plugin_id);
+        with_detected_godot(&mut config, spec.detects_godot, &self.inner.godot);
+        let config = serde_json::Value::Object(config);
         // `canCapture`: whether the caller is the machine owner -- the one capability beyond the
         // write bit a service is told. UI Studio's runtime capture runs the game's own scripts, so
         // it refuses to start or cancel one without this, even for a collaborator who may write.
@@ -471,6 +520,7 @@ mod tests {
                 secrets,
             })
             .collect(),
+            detects_godot: true,
         }
     }
 
@@ -494,6 +544,7 @@ mod tests {
         ));
         let authorizer = StudioAuthorizer::new(Arc::new(OneSession(workspace)), fs);
         Router::with_supervisor(spec(), authorizer, dir, echo_supervisor())
+            .with_godot_search(Vec::new)
     }
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
@@ -504,6 +555,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    /// #1384: an empty `godotPath` reaches the service as the Godot this machine has installed.
+    #[tokio::test]
+    async fn an_unset_godot_path_is_handed_the_installed_godot_and_a_set_one_is_kept() {
+        let dir = temp_dir("godot");
+        let installed = r"C:\Users\wang\AppData\Local\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_x\Godot_v4.7-stable_win64.exe";
+        let router = |dir: &std::path::Path| {
+            router(dir, Some(Role::Owner))
+                .with_godot_search(move || vec![installed.to_owned(), "/usr/bin/godot".to_owned()])
+        };
+        let wire = Arc::new(Wire::default());
+        router(&dir)
+            .handle(call("status", serde_json::json!({})), wire.clone())
+            .await;
+        assert_eq!(
+            result_of(&wire)["value"]["body"]["config"]["godotPath"],
+            installed
+        );
+        // Nothing is written: the stored setting stays empty.
+        assert!(!dir.join("cadre.ui-studio.json").exists());
+
+        std::fs::write(
+            dir.join("cadre.ui-studio.json"),
+            r#"{"godotPath":"/opt/godot"}"#,
+        )
+        .unwrap();
+        let wire = Arc::new(Wire::default());
+        router(&dir)
+            .handle(call("status", serde_json::json!({})), wire.clone())
+            .await;
+        assert_eq!(
+            result_of(&wire)["value"]["body"]["config"]["godotPath"],
+            "/opt/godot"
+        );
+    }
+
+    #[test]
+    fn only_a_plugin_declaring_godot_path_is_handed_one() {
+        let mut config = serde_json::Map::new();
+        with_detected_godot(&mut config, false, || vec!["/usr/bin/godot".into()]);
+        assert!(config.is_empty());
+        config.insert("godotPath".into(), "  ".into());
+        with_detected_godot(&mut config, true, Vec::new);
+        assert_eq!(config["godotPath"], "  ");
+        with_detected_godot(&mut config, true, || vec!["/usr/bin/godot".into()]);
+        assert_eq!(config["godotPath"], "/usr/bin/godot");
     }
 
     #[tokio::test]

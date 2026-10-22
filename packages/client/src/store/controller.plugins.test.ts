@@ -80,6 +80,23 @@ describe("controller machine.plugins.config", () => {
     await expect(pending).resolves.toEqual({ values: { provider: "openai-compatible", model: "gpt-image-1" }, secretsSet: ["apiKey"] });
   });
 
+  it("carries the values the daemon detected for a setting (#1384)", async () => {
+    const { engine, controller, sent, store } = harness();
+    seedConnected(store, LOCAL_MACHINE.machineId);
+    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "cadre.ui-studio");
+    const godot = "C:\\Users\\wang\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GodotEngine.GodotEngine_x\\Godot_v4.7-stable_win64.exe";
+    engine.emit({
+      type: "machine.plugins.config.result",
+      machineId: LOCAL_MACHINE.machineId,
+      pluginId: "cadre.ui-studio",
+      requestId: sent().requestId,
+      values: {},
+      secretsSet: [],
+      detected: { godotPath: [godot] },
+    });
+    await expect(pending).resolves.toEqual({ values: {}, secretsSet: [], detected: { godotPath: [godot] } });
+  });
+
   it("writes values and secrets as one command, and rejects on the daemon's refusal", async () => {
     const { engine, controller, sent, store } = harness();
     seedConnected(store, LOCAL_MACHINE.machineId);

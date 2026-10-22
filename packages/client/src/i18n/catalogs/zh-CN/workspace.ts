@@ -146,6 +146,8 @@ export const workspace = {
         cliOutdated: "{{vendor}} {{version}} 早于 CADRE 测试所用的 {{recommended}}。",
         idleWorktrees: "这台机器上有 {{count}} 个闲置工作树。它们的对话已结束，且没有未提交或未推送的内容，可以移除。",
         idleWorktreesSized: "这台机器上有 {{count}} 个闲置工作树，约 {{size}}。它们的对话已结束，且没有未提交或未推送的内容，可以移除。",
+        godotMissing: "{{plugins}} 需要 Godot，但在这台机器上没有找到。请安装 Godot 4，或在插件设置中填写它的路径。",
+        godotSeveral: "找到 {{count}} 个 Godot；{{plugins}} 将使用 {{path}}。如需使用其他版本，请在插件设置中选择。",
       },
       fix: {
         redetect: "重新检查",
@@ -155,6 +157,7 @@ export const workspace = {
         openInstall: "安装说明",
         copyCommand: "复制 {{command}}",
         reviewIdleWorktrees: "查看闲置工作树…",
+        openPluginStore: "打开插件商店",
       },
     },
 
@@ -362,6 +365,8 @@ export const workspace = {
     secretSet: "已设置。留空则保持不变。",
     secretUnset: "尚未设置。",
     secretClear: "清除已保存的值",
+    detectedFilled: "已在这台机器上找到。保存即可保留。",
+    detectedChoose: "在这台机器上找到，选择一个：",
     packageAddFromFile: "从文件添加…",
     packageAddFromFileAria: "从这台机器上的文件添加插件包",
     packageAddFromUrl: "从网址添加…",

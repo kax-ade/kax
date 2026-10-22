@@ -54,7 +54,9 @@ export type CheckFix =
   /** Copy the vendor's own sign-in command, to run in a terminal. */
   | { kind: "copyCommand"; vendor: Vendor; command: string }
   /** Open the idle-worktree cleanup (#1385). It lists and confirms; nothing is removed from here. */
-  | { kind: "reviewIdleWorktrees" };
+  | { kind: "reviewIdleWorktrees" }
+  /** Open the Plugin Store, where a plugin's settings (its Godot path) are chosen. */
+  | { kind: "openPluginStore" };
 
 /**
  * The finding's sentence, as a key under `workspace.home.checks.*` and its parameters. A key rather
@@ -77,7 +79,9 @@ export type FindingMessage =
   | "probeFailedAt"
   | "cliOutdated"
   | "idleWorktrees"
-  | "idleWorktreesSized";
+  | "idleWorktreesSized"
+  | "godotMissing"
+  | "godotSeveral";
 
 export interface EnvironmentFinding {
   /** Stable across runs, so a list can be keyed and a test can name one: `<check>:<subject>`. */
@@ -111,6 +115,17 @@ export interface EnvironmentCheckInput {
   providersError?: string;
   /** This machine's idle worktrees (#1385): how many, and their size when every one was measured. */
   idleWorktrees?: { count: number; size?: string };
+  /** The Godot the enabled Godot plugins would run (#1384). See {@link godotCheck}. */
+  godot?: GodotCheckInput;
+}
+
+export interface GodotCheckInput {
+  /** The names of the enabled plugins that declare a `godotPath` setting and have none set. */
+  plugins: readonly string[];
+  /** Whether every one of them has a path set, so none is left to the search. */
+  configured: boolean;
+  /** The daemon's search: every Godot installed on the machine, in the order it would use them. */
+  detected: readonly string[];
 }
 
 export interface EnvironmentCheck {
@@ -399,6 +414,34 @@ const idleWorktreesCheck: EnvironmentCheck = {
 };
 
 /**
+ * **Godot, for the plugins that run it** (#1384). Silent while no enabled plugin needs it, or one has
+ * a path set. Otherwise the daemon's own search decides: nothing found is a `warning` (those plugins
+ * will fail), several found is a note naming the one in use, so a person who meant another knows to
+ * choose it. Exactly one found needs nothing said: it is used without being asked for.
+ */
+const godotCheck: EnvironmentCheck = {
+  id: "godot",
+  run({ godot }) {
+    if (godot === undefined || godot.plugins.length === 0 || godot.configured) return [];
+    const plugins = godot.plugins.join(", ");
+    if (godot.detected.length === 0) {
+      return [{ id: "godot:missing", severity: "warning", message: "godotMissing", params: { plugins }, fix: { kind: "openPluginStore" } }];
+    }
+    if (godot.detected.length > 1) {
+      return [{
+        id: "godot:several",
+        severity: "info",
+        message: "godotSeveral",
+        params: { plugins, count: String(godot.detected.length), path: godot.detected[0]! },
+        detail: godot.detected.join("\n"),
+        fix: { kind: "openPluginStore" },
+      }];
+    }
+    return [];
+  },
+};
+
+/**
  * The checks Home runs, in the order their findings are listed within one severity. **Append a
  * check here** to extend the environment check; see the header.
  */
@@ -410,6 +453,7 @@ export const ENVIRONMENT_CHECKS: readonly EnvironmentCheck[] = [
   probeCheck,
   cliVersionCheck,
   idleWorktreesCheck,
+  godotCheck,
 ];
 
 const RANK: Record<CheckSeverity, number> = { error: 0, warning: 1, info: 2 };
