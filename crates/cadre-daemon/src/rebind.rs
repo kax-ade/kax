@@ -248,7 +248,7 @@ impl SessionManager {
                 continue;
             };
             let to = RebindTarget {
-                model: Some(pending.model),
+                model: Some(pending.model.clone()),
                 vendor: None,
                 mode: None,
                 permission_mode: None,
@@ -262,17 +262,17 @@ impl SessionManager {
                 .await;
             self.inner.with_state(|state| {
                 /*
-                  **The pick is spent whatever the rebind did**, unless it was parked again because a
-                  new turn had already started. A refusal on the way (a T1 the T0 ceiling refused,
-                  a role check) has replied to the picker but may have returned before the clear in
-                  `do_rebind`, and an entry left behind would hold the hint up forever - and hold the
-                  queue, which `flush_queue` keeps back while a pick is waiting.
+                  **The pick is spent whatever the rebind did** - applied, or refused with a reply
+                  to the picker (a T1 the T0 ceiling refused, a role check). An entry left behind
+                  would hold the hint up and hold the queue, which `flush_queue` keeps back while a
+                  pick waits.
+
+                  **Only this pick, by its stamp.** It stayed in the map through the rebind as the
+                  queue's barrier, so `set_model` completes before any drain can deliver. If it was
+                  re-parked because a new turn had begun, or a newer pick replaced it, the stamp
+                  differs and that entry is left for its own turn end.
                 */
-                let idle = state
-                    .sessions
-                    .get(session_id)
-                    .is_none_or(|s| *s.lifecycle.state() == SessionActivityState::Idle);
-                if idle && state.clear_pending_model(session_id) {
+                if state.spend_pending_model(session_id, pending.generation) {
                     state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
                 }
                 // The queue was held back for this switch; release it now that the switch is done.
@@ -640,7 +640,13 @@ impl SessionManager {
               accepted one back with it. A permission-mode or endpoint change leaves the pick alone -
               it is about something else, and the pick still says which model runs next.
             */
-            if (to.model.is_some() || to.vendor.is_some()) && state.clear_pending_model(session_id) {
+            //
+            // Not the turn-end apply's own pick, which stays as the queue's barrier until the switch
+            // has completed: `apply_due_models` spends it then.
+            if !at_turn_end
+                && (to.model.is_some() || to.vendor.is_some())
+                && state.clear_pending_model(session_id)
+            {
                 state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
             }
 

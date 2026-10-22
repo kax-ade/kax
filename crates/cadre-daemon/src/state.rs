@@ -594,6 +594,9 @@ pub(crate) struct State {
     /// the pump to apply, and drained **before** [`Self::flush_due`] by `run_due_flushes`, so a
     /// queued follow-up is the first turn under the new model rather than the last under the old.
     pub model_due: Vec<String>,
+    /// Stamps each [`PendingModel`], so the turn-end apply can tell the pick it started with from
+    /// one that replaced it (or re-parked it) while it waited on the rebind gate.
+    pub pending_model_generation: u64,
 
     pub session_bindings: HashMap<String, String>,
     /// What a resting conversation has been *asked* to come back as, until something wakes it.
@@ -869,6 +872,7 @@ impl State {
             flush_due: Vec::new(),
             pending_models: HashMap::new(),
             model_due: Vec::new(),
+            pending_model_generation: 0,
             session_bindings: HashMap::new(),
             pending_rebind: HashMap::new(),
             origins: HashMap::new(),
@@ -2278,11 +2282,13 @@ impl State {
         if let Some(summary) = self.summaries.get_mut(session_id) {
             summary.pending_model = Some(model.clone());
         }
+        self.pending_model_generation += 1;
         self.pending_models.insert(
             session_id.to_string(),
             PendingModel {
                 model,
                 ctx: ctx.clone(),
+                generation: self.pending_model_generation,
             },
         );
         self.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
@@ -2295,6 +2301,19 @@ impl State {
             summary.pending_model = None;
         }
         self.pending_models.remove(session_id).is_some()
+    }
+
+    /// Drop the pick for this session only if it is still the one stamped `generation`. `true` when
+    /// it was, in which case the caller owes the roster a refresh.
+    pub fn spend_pending_model(&mut self, session_id: &str, generation: u64) -> bool {
+        if self
+            .pending_models
+            .get(session_id)
+            .is_some_and(|p| p.generation == generation)
+        {
+            return self.clear_pending_model(session_id);
+        }
+        false
     }
 
     /// Take the sessions armed since the last call. The pump's half of [`Self::flush_due`].
@@ -3381,6 +3400,8 @@ pub(crate) fn state_key(state: SessionState, occupant: Option<&SessionOccupant>)
 pub struct PendingModel {
     pub model: String,
     pub ctx: ReplyContext,
+    /// See [`State::pending_model_generation`].
+    pub generation: u64,
 }
 
 pub(crate) fn apply_binding(
