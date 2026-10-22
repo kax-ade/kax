@@ -381,7 +381,7 @@ export function ComposerModelPicker({
         <span
           data-testid="composer-model-next-turn"
           title={t("session.transcript.modelNextTurnWhy", { model: option?.label ?? pendingModel })}
-          className="shrink-0 whitespace-nowrap rounded-full bg-amber-500/15 px-1.5 py-0.5 text-2xs text-amber-700 dark:text-amber-300"
+          className="shrink-0 whitespace-nowrap rounded-full bg-warn/15 px-1.5 py-0.5 text-2xs text-warn"
         >
           {t("session.transcript.modelNextTurn")}
         </span>
