@@ -232,6 +232,30 @@ describe("the start frame, through the host and the real SDK, to the process it 
     expect(split || joined, `argv: ${JSON.stringify(launch.argv)}`).toBe(true);
   });
 
+  /*
+    **No-approval mode reaches `claude` as its own bypass (#1417).** The reporter's transcript said
+    `permissionMode: default` on every line, because CADRE's gate answered each request itself and
+    every tool call left two rows in the chat. Read off the argv, so the SDK's own translation of the
+    option is part of what is checked.
+  */
+  it("launches claude in bypassPermissions, and makes bypass available only then", { timeout: 60_000 }, async () => {
+    const { reply, launch } = await startAgainstFake({ permissionMode: "bypassPermissions" });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    const argv = launch.argv.join(" ");
+    expect(argv).toMatch(/--permission-mode[ =]bypassPermissions/);
+    expect(launch.argv).toContain("--allow-dangerously-skip-permissions");
+    // The Rust side reads this to know the vendor, not CADRE's gate, is answering.
+    expect(reply.result.permissionMode).toBe("bypassPermissions");
+  });
+
+  it("never makes bypass available to a session that asks", { timeout: 60_000 }, async () => {
+    const { reply, launch } = await startAgainstFake({});
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    expect(launch.argv).not.toContain("--allow-dangerously-skip-permissions");
+    expect(launch.argv.join(" ")).not.toContain("bypassPermissions");
+    expect(reply.result.permissionMode).toBeNull();
+  });
+
   it("adds no flag when extraArgs is null, which is what the Rust side sends for none", { timeout: 60_000 }, async () => {
     const { reply, launch } = await startAgainstFake({ extraArgs: null });
     expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
