@@ -36,7 +36,8 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
       if (method === 'importPath') { staged.delete(p.path); return ok({ operations: [{ kind: 'import', resultVersionId: '2d-source' }] }); }
       const paid = window.__cadre2dPaid;
       if (paid?.readinessFails && method === 'readiness') return { ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'The service did not answer.', recoverable: true } };
-      if (paid && method === 'readiness') return ok({ ready: true, provider: 'openai-compatible', model: 'gpt-image-2', baseUrl: 'https://api.openai.com/v1', confirmAboveUsd: paid.threshold });
+      if (paid?.placeholder && method === 'readiness') return ok({ ready: true, provider: 'deterministic', model: 'local-fixture-v1', providers: providerRows(true) });
+      if (paid && method === 'readiness') return ok({ ready: true, provider: 'openai-compatible', model: 'gpt-image-2', baseUrl: 'https://api.openai.com/v1', confirmAboveUsd: paid.threshold, providers: providerRows(false) });
       if (paid && method === 'providerModels') return ok(paid.keyValid
         ? { valid: true, configuredModel: 'gpt-image-2', configuredAvailable: true, prices: PAID_PRICES, models: PAID_MODELS }
         : { valid: false, reason: 'invalid-key', message: 'The key was refused (401).', guidance: ['Create a new key with your provider, then paste it over the old one.'], configuredModel: 'gpt-image-2', models: [], prices: PAID_PRICES });
@@ -53,8 +54,15 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
 }
 // A paid image provider, for the cost and key-check flows: set `window.__cadre2dPaid` before the studio opens.
 const PAID_PRICES = { checked: '2026-10-22', basis: 'one 1024×1024 image, output only, standard rate', source: 'fixture', currency: 'USD' };
+// The service's provider list (`providerList` in plugins/asset-studio/service.mjs), with a saved key.
+const JIMENG_GUIDANCE = ['A website login is not an API sign-in: CADRE never reads browser cookies or website sessions.', "即梦's official API is Volcengine (火山引擎): create an API key in 火山方舟 (Ark) → API Key 管理."];
+const providerRows = (placeholder: boolean) => [
+  { id: 'openai-compatible', name: 'OpenAI image API', signIn: 'api-key', supported: true, selected: !placeholder, configured: true },
+  { id: 'deterministic', name: 'Built-in placeholder', signIn: 'none', supported: true, selected: placeholder, configured: true },
+  { id: 'jimeng', name: '即梦 (Jimeng) / Volcengine', signIn: 'api-key', supported: false, selected: false, configured: false, message: 'Not supported yet. Your 即梦 website login cannot be used.', guidance: JIMENG_GUIDANCE },
+];
 const PAID_MODELS = [
   { id: 'gpt-image-2.5-sunburst', name: 'GPT Image 2.5 Sunburst', version: '2.5', positioning: 'Newest, highest quality.', usd: { low: 0.0059, medium: 0.0132, high: 0.0527 } },
   { id: 'gpt-image-2', name: 'GPT Image 2', version: '2', positioning: 'Previous generation.', usd: { low: 0.006, medium: 0.053, high: 0.211 } },
 ];
-declare global { interface Window { __cadre2dPaid?: { threshold: number; keyValid: boolean; readinessFails?: boolean }; __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, any[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; scanError: string; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
+declare global { interface Window { __cadre2dPaid?: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }; __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, any[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; scanError: string; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
