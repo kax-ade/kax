@@ -175,7 +175,7 @@ export function GifPlayer({
         className={cn(
           // Opaque, like the tile's other buttons: it sits on the picture. Kept visible while
           // paused, so a GIF that is not moving says why and offers Play without a hover.
-          "absolute bottom-1 left-1 flex items-center gap-1 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100",
+          "@container absolute bottom-1 left-1 flex items-center gap-1 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100",
           compact ? "" : "right-1 rounded-md border border-border bg-background/95 p-0.5 shadow-md",
           playing ? "opacity-0" : "opacity-100",
         )}
@@ -206,7 +206,7 @@ export function GifPlayer({
               data-chat-gif-seek=""
               className="h-7 min-w-0 flex-1 cursor-pointer accent-primary"
             />
-            <span aria-hidden className="shrink-0 px-0.5 text-2xs tabular-nums text-muted-foreground">
+            <span aria-hidden className="hidden shrink-0 px-0.5 text-2xs tabular-nums text-muted-foreground @[13rem]:inline">
               {seconds(starts[frame]!)}/{seconds(duration)}
             </span>
             <Button
