@@ -232,6 +232,26 @@ describe("background history reader", () => {
     controller.dispose?.();
   });
 
+  it("resumes a chat refused for room once the chat holding the budget closes", async () => {
+    const { engine, store, controller, historyCommands, answer } = harness();
+    engine.emit(roster("s-1"));
+    engine.emit(roster("s-2"));
+    controller.attach("s-2");
+    await tick();
+    answer(historyCommands()[0], { seqs: [900], cursor: "c", hasMore: true });
+    store.getState().patchContext(store.getState().active.contextId, (ctx) => {
+      ctx.history.set("s-2", { ...ctx.history.get("s-2")!, bytes: HISTORY_TOTAL_MAX_BYTES });
+    });
+    controller.attach("s-1");
+    await tick();
+    expect(historyCommands().map((cmd) => cmd.sessionId)).toEqual(["s-2"]);
+    // Closing s-2 makes its history evictable, so s-1 has room again.
+    controller.detach("s-2");
+    await tick();
+    expect(historyCommands().map((cmd) => cmd.sessionId)).toEqual(["s-2", "s-1"]);
+    controller.dispose?.();
+  });
+
   it("still reads when the history filling the budget belongs to a closed chat", async () => {
     const { engine, store, controller, historyCommands } = harness();
     engine.emit(roster("s-1"));
