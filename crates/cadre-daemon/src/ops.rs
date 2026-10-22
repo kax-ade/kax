@@ -2951,6 +2951,9 @@ impl SessionManager {
                 return None;
             }
             session.interrupting = true;
+            // A new interrupt starts afresh: until it is confirmed, its turn's `result` is still what
+            // settles that turn. See `InterruptedTurn`.
+            session.interrupted_turn = crate::session::InterruptedTurn::None;
             Some(session.activity.subscribe())
         });
         let Some(mut activity) = activity else {
@@ -3018,6 +3021,9 @@ impl SessionManager {
                 return false;
             }
             state.note_operation(session_id, LifecycleOperation::Interrupt);
+            if let Some(session) = state.sessions.get_mut(session_id) {
+                session.interrupted_turn = crate::session::InterruptedTurn::Stopped;
+            }
             // The turn did stop, so this is not a failed interrupt — but a subagent that may still
             // be running is news for the person who pressed Stop, and only for them.
             if let Some(err) = &swept {

@@ -450,8 +450,12 @@ export class Session {
    * nobody drains — the SDK's iterator is finished — and the caller gets `{accepted: true}` for a
    * message no model will ever see. That is the worst shape a failure can take here: the composer
    * clears and the reader waits for a reply that is not coming. (Raised by an independent review.)
+   *
+   * **`uuid` is the Rust side's, passed through.** The CLI echoes it on the `result` of the turn this
+   * message starts (`user_message_uuid`), and that is how the driver tells an interrupted turn's late
+   * `result` from the next turn's (#1372). Omitted when absent, which is what the CLI saw before.
    */
-  input(text) {
+  input(text, uuid) {
     if (this.#closed) {
       return { accepted: false, reason: "the session has ended" };
     }
@@ -459,6 +463,7 @@ export class Session {
       type: "user",
       message: { role: "user", content: text },
       parent_tool_use_id: null,
+      ...(typeof uuid === "string" && uuid !== "" ? { uuid } : {}),
     });
     return { accepted: true };
   }

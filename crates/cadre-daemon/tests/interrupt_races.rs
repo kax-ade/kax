@@ -28,9 +28,7 @@ use common::{quiet_ctx, Harness, HarnessOptions};
 use serde_json::{json, Value};
 
 const SESSION: &str = "s-1";
-/// `cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY`, spelled out so these cases also run against
-/// a tree that predates it.
-const MARK: &str = "interruptedTurn";
+use cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY as MARK;
 
 fn input(text: &str, queue_when_busy: bool, effort: Option<&str>) -> ClientCommand {
     ClientCommand::SessionInput(SessionInput {
@@ -306,6 +304,15 @@ async fn a_plain_stop_is_still_settled_by_the_late_result() {
     queue.push(late_result(true));
     h.settle().await;
     assert_eq!(activity(&h).as_deref(), Some("idle"));
+    // The mark is between the adapter and the daemon; no client ever sees it.
+    let results: Vec<Value> = h
+        .out
+        .session_events(EventKind::Status)
+        .into_iter()
+        .filter_map(|e| e.event.data)
+        .filter(|d| d["phase"] == "result")
+        .collect();
+    assert_eq!(results, [json!({ "phase": "result", "interrupted": true })]);
     h.manager.stop_all().await;
 }
 
@@ -321,6 +328,42 @@ async fn a_refused_interrupt_leaves_the_result_to_settle_the_turn() {
         .fail_interrupt("interrupt refused");
     h.manager.handle(stop(), &ctx).await;
     h.settle().await;
+    queue.push(late_result(false));
+    h.settle().await;
+    assert_eq!(activity(&h).as_deref(), Some("idle"));
+    h.manager.stop_all().await;
+}
+
+/// **Guard: what an earlier "send now" left behind does not outlive the next interrupt.** The new
+/// turn is then stopped, the interrupt is refused, and that turn's own (marked) `result` is the only
+/// thing that can end it.
+#[tokio::test]
+async fn a_refused_interrupt_after_send_now_still_lets_the_result_settle() {
+    let (h, queue) = busy().await;
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.manager
+        .handle(input("do this instead", true, None), &ctx)
+        .await;
+    h.settle().await;
+    h.manager.handle(flush(), &ctx).await;
+    h.settle().await;
+    assert_eq!(
+        h.adapter.last_session().unwrap().sent(),
+        ["do this instead"]
+    );
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "on it" }),
+    ));
+    h.settle().await;
+
+    h.adapter
+        .last_session()
+        .unwrap()
+        .fail_interrupt("interrupt refused");
+    h.manager.handle(stop(), &ctx).await;
+    h.settle().await;
+    assert_eq!(activity(&h).as_deref(), Some("running"));
     queue.push(late_result(false));
     h.settle().await;
     assert_eq!(activity(&h).as_deref(), Some("idle"));
