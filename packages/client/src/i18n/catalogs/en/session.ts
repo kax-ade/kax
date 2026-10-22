@@ -1301,6 +1301,12 @@ export const session = {
      * `{{vendor}}` is the vendor as a person writes it (`Claude`, `Codex`), never the wire enum.
      */
     modelBusyWhy: "Wait for the current turn to finish before changing the model.",
+    /**
+     * Beside the model picker while a model chosen mid-turn waits for the running turn to end
+     * (#1418). The daemon's word (`SessionSummary.pendingModel`), not the click's.
+     */
+    modelNextTurn: "Takes effect next turn",
+    modelNextTurnWhy: "{{model}} is used from the next turn. The reply in progress keeps its current model.",
     modelVendorWhy: "{{vendor}} cannot change model without restarting the agent.",
     modelUnavailableWhy: "This session cannot be written to from here.",
     /**
