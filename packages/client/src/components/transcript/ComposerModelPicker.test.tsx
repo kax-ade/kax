@@ -456,14 +456,71 @@ describe("composer model picker", () => {
   });
 
   /**
-   * §4.2 makes a rebind require an idle conversation, so a switch attempted mid-turn is refused with
-   * "rebind requires an idle conversation". Refusing it here is the difference between a control that
-   * does nothing and a refusal in the tab the reader has just left.
+   * #1418: a turn in flight no longer kills the picker. The daemon holds a pick made now for the end
+   * of the turn, so the menu opens and the pick goes out as the ordinary `session.setModel`.
    */
-  it("will not switch while a turn is in flight", () => {
+  it("switches while a turn is in flight, for the next turn", async () => {
+    const user = userEvent.setup();
+    const { controller } = setup({ machine: MACHINE, working: true, summary: { modelSwitchDefers: true } });
+    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
+
+    await user.click(screen.getByLabelText(PICKER));
+    await user.click(await screen.findByRole("option", { name: "Sonnet 5" }));
+
+    expect(controller.setModel).toHaveBeenCalledWith("s-1", "claude-sonnet-5");
+    // Nothing is claimed until the daemon says it is holding the pick.
+    expect(screen.queryByTestId("composer-model-next-turn")).toBeNull();
+  });
+
+  /**
+   * The hint is the daemon's word: `pendingModel` on the summary. The trigger shows the waiting pick
+   * - it is what the next message runs under - and the hint says it is not the one answering now.
+   */
+  it("says a model held for the next turn takes effect next turn", () => {
+    setup({ machine: MACHINE, working: true, summary: { pendingModel: "claude-sonnet-5", modelSwitchDefers: true } });
+    expect(screen.getByLabelText(PICKER).textContent).toContain("Sonnet 5");
+    const hint = screen.getByTestId("composer-model-next-turn");
+    expect(hint.textContent).toBe("Takes effect next turn");
+    expect(hint.getAttribute("title")).toContain("Sonnet 5");
+  });
+
+  /**
+   * Re-picking the running model is "never mind", and it has to be expressible: the trigger shows the
+   * waiting pick, so the running model is a *change* Radix raises and the daemon answers by
+   * withdrawing the waiting one.
+   */
+  it("can take a waiting pick back by choosing the running model", async () => {
+    const user = userEvent.setup();
+    const { controller, store } = setup({ machine: MACHINE, working: true, summary: { pendingModel: "claude-sonnet-5", modelSwitchDefers: true } });
+
+    await user.click(screen.getByLabelText(PICKER));
+    await user.click(await screen.findByRole("option", { name: "Opus 5" }));
+    expect(controller.setModel).toHaveBeenCalledWith("s-1", "claude-opus-5");
+
+    act(() => {
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: { ...store.getState().sessions.get("s-1")!, pendingModel: undefined },
+      });
+    });
+    expect(screen.queryByTestId("composer-model-next-turn")).toBeNull();
+    expect(screen.getByLabelText(PICKER).textContent).toContain("Opus 5");
+  });
+
+  /**
+   * An older daemon applies a mid-turn `session.setModel` at once, into the reply in flight. Against
+   * one (no `modelSwitchDefers` on its summaries) the picker still waits for the turn.
+   */
+  it("still waits for the turn against a daemon that would switch the running reply", () => {
     setup({ machine: MACHINE, working: true });
     expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", true);
     expect(screen.getByText("Wait for the current turn to finish before changing the model.")).toBeDefined();
+  });
+
+  /** The engine stays idle-only (#1418 keeps it so): forking to another vendor mid-turn is refused. */
+  it("keeps the engine picker closed while a turn is in flight", () => {
+    setup({ machine: MACHINE, working: true });
+    expect(screen.getByTestId("composer-provider")).toHaveProperty("disabled", true);
   });
 
   /**
