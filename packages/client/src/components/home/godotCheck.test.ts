@@ -8,7 +8,7 @@ const node: NodeRuntimeResolutionMsg = {
   node: located, configured: null, system: located, systemError: null, managed: null,
   managedVersion: "22.12.0", minimumMajor: 22,
 };
-const winget = "C:\\Users\\you\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GodotEngine.GodotEngine_8wekyb3d8bbwe\\Godot_v4.7-stable_win64.exe";
+const winget = "C:\\Users\\ann\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GodotEngine.GodotEngine_8wekyb3d8bbwe\\Godot_v4.7-stable_win64.exe";
 const steam = "D:\\SteamLibrary\\steamapps\\common\\Godot Engine\\godot.windows.editor.x86_64.exe";
 
 function findings(godot: EnvironmentCheckInput["godot"]) {

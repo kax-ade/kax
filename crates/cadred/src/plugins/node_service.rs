@@ -561,7 +561,7 @@ mod tests {
     #[tokio::test]
     async fn an_unset_godot_path_is_handed_the_installed_godot_and_a_set_one_is_kept() {
         let dir = temp_dir("godot");
-        let installed = r"C:\Users\you\AppData\Local\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_x\Godot_v4.7-stable_win64.exe";
+        let installed = r"C:\Users\ann\AppData\Local\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_x\Godot_v4.7-stable_win64.exe";
         let router = |dir: &std::path::Path| {
             router(dir, Some(Role::Owner))
                 .with_godot_search(move || vec![installed.to_owned(), "/usr/bin/godot".to_owned()])
