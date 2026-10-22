@@ -4,7 +4,7 @@
  * The unit tests prove which `src` becomes a video tile and what is read from where. What only a
  * browser can prove is that the bytes actually **play**: the `<video>` decodes a frame from its
  * `blob:` URL, its time advances once played, and looping is a real attribute of the element; and
- * that the GIF decodes as an image (an `<img>` animates a GIF by itself). Under the shipped CSP the
+ * that an animated GIF plays, pauses, seeks and loops on its canvas with a video's controls. Under the shipped CSP the
  * same scenario is checked by `csp.spec.ts`, where `media-src 'none'` used to refuse the video.
  */
 import { expect, test } from "./_fixtures.js";
@@ -55,13 +55,67 @@ test("an agent's video plays in place, with a loop toggle", async ({ page }) => 
   expect((await tile.boundingBox())?.height).toBe(240);
 });
 
-test("an agent's GIF decodes from a blob:, and the two failures say why", async ({ page }) => {
+test("an agent's GIF plays on a canvas with pause, seek and loop, and the two failures say why", async ({ page }) => {
   await gotoScenario(page, "chat-media");
 
-  const gif = page.locator("[data-chat-image=ready] img[alt='walk cycle']");
-  await expect(gif).toHaveCount(1);
-  expect(await gif.getAttribute("src")).toMatch(/^blob:/);
-  await expect.poll(() => gif.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(192);
+  // The bytes still arrive as a blob: (the lightbox and the fallback draw that), but the tile draws
+  // the animation itself, on a canvas the size of the GIF, with a video's controls.
+  const tile = page.locator("[data-chat-image=ready]").filter({ has: page.locator("[data-chat-gif]") });
+  await expect(tile).toHaveCount(1);
+  const player = tile.locator("[data-chat-gif]");
+  const canvas = tile.getByRole("img", { name: "walk cycle" });
+  await expect(canvas).toHaveAttribute("width", "192");
+  await expect(canvas).toHaveAttribute("height", "108");
+
+  // Playing on arrival, as a GIF always has: the frame moves on the GIF's own 250 ms clock.
+  await expect(player).toHaveAttribute("data-chat-gif", "playing");
+  const seen = new Set<string>();
+  await expect
+    .poll(async () => {
+      seen.add((await player.getAttribute("data-chat-gif-frame")) ?? "");
+      return seen.size;
+    }, { timeout: 5_000 })
+    .toBeGreaterThanOrEqual(3);
+
+  // Pause holds the frame.
+  await tile.hover();
+  await tile.getByRole("button", { name: "Pause" }).click();
+  await expect(player).toHaveAttribute("data-chat-gif", "paused");
+  const held = await player.getAttribute("data-chat-gif-frame");
+  await page.waitForTimeout(600);
+  await expect(player).toHaveAttribute("data-chat-gif-frame", held!);
+
+  // Seek by keyboard: the slider steps a frame per arrow, and the canvas repaints to that frame.
+  const seek = tile.getByRole("slider", { name: "Seek" });
+  await seek.focus();
+  await page.keyboard.press("Home");
+  await expect(player).toHaveAttribute("data-chat-gif-frame", "0");
+  const first = await canvas.evaluate((c: HTMLCanvasElement) => c.toDataURL());
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(player).toHaveAttribute("data-chat-gif-frame", "2");
+  await expect(seek).toHaveAttribute("aria-valuetext", "Frame 3 of 4");
+  expect(await canvas.evaluate((c: HTMLCanvasElement) => c.toDataURL())).not.toBe(first);
+
+  // Loop follows the file (this one loops); off, a pass stops on its last frame.
+  const loop = tile.getByRole("button", { name: "Loop" });
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  await tile.getByRole("button", { name: "Play" }).click();
+  await expect(player).toHaveAttribute("data-chat-gif", "paused", { timeout: 5_000 });
+  await expect(player).toHaveAttribute("data-chat-gif-frame", "3");
+
+  // Open larger: the lightbox, as for any image, drawing the same blob.
+  await tile.getByRole("button", { name: "Open walk cycle larger" }).last().click();
+  const lightbox = page.locator("[data-lightbox-image]");
+  await expect(lightbox).toBeVisible();
+  expect(await lightbox.getAttribute("src")).toMatch(/^blob:/);
+  await page.keyboard.press("Escape");
+  await expect(lightbox).toHaveCount(0);
+
+  // Same reserved box as any inline image.
+  expect((await tile.boundingBox())?.height).toBe(240);
 
   // #1376: over the ceiling is said as such, and a stuck engine is named rather than "could not load".
   const errors = page.locator("[data-chat-image=error], [data-chat-video=error]");
@@ -70,4 +124,20 @@ test("an agent's GIF decodes from a blob:, and the two failures say why", async 
   const stalled = page.locator("[data-chat-image=error]");
   await expect(stalled).toContainText("did not answer in time");
   await expect(stalled.getByRole("button", { name: "Retry" })).toBeVisible();
+});
+
+test("a GIF starts paused under reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await gotoScenario(page, "chat-media");
+  const player = page.locator("[data-chat-gif]");
+  await expect(player).toHaveAttribute("data-chat-gif", "paused");
+  await page.waitForTimeout(600);
+  await expect(player).toHaveAttribute("data-chat-gif-frame", "0");
+  // The controls stay on screen while it is paused, so Play is there without a hover.
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeVisible();
+  await expect(page.locator("[data-chat-gif-controls]")).toHaveCSS("opacity", "1");
+  await play.click();
+  await expect(player).toHaveAttribute("data-chat-gif", "playing");
+  await expect(player).not.toHaveAttribute("data-chat-gif-frame", "0", { timeout: 2_000 });
 });

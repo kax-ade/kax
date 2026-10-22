@@ -174,6 +174,12 @@ for (const id of SCENARIO_IDS) {
       await page.screenshot({ path: `screenshots/${id}-loop.png`, fullPage: false });
       await page.locator("[data-chat-video=error]").scrollIntoViewIfNeeded();
       await page.screenshot({ path: `screenshots/${id}-failures.png`, fullPage: false });
+      // The GIF's own controls, paused on a frame with Loop on.
+      const gif = page.locator("[data-chat-image=ready]").filter({ has: page.locator("[data-chat-gif]") });
+      await gif.scrollIntoViewIfNeeded();
+      await gif.hover();
+      await gif.getByRole("button", { name: "Pause" }).click();
+      await page.screenshot({ path: `screenshots/${id}-gif.png`, fullPage: false });
     }
     if (id === "session-file-actions" || id === "session-file-actions-remote") {
       // The toolbar on a path (#1378), then on an image tile (#1379, #1386), then the "Run it?" ask.

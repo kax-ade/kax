@@ -8844,7 +8844,7 @@ function chatImagesScenario(themeMode: "light" | "dark"): ReactElement {
 }
 
 /**
- * `chat-media`: a GIF and a video played in place (#1377), and the two failures the reporter met
+ * `chat-media`: a GIF and a video played in place (#1377) - the GIF with its own controls - and the two failures the reporter met
  * (#1376) as the tiles now word them - one file stat'ed past the chat's ceiling, one whose read
  * times out the way the fs client reports a stuck engine (`ETIMEDOUT`, carried on `.code`).
  */
@@ -11801,8 +11801,9 @@ export const SCENARIOS: Scenario[] = [
     title: "Chat video and GIF",
     description:
       "Media played in the chat (#1377): an animated GIF and a video an agent referenced in its "
-      + "answer, read from the session's machine and played in place with the webview's own controls "
-      + "plus a loop toggle; a file over the 64 MiB ceiling, and a read that timed out because the "
+      + "answer, read from the session's machine and played in place - the video with the webview's "
+      + "own controls plus a loop toggle, the GIF on a canvas with play/pause, a seek bar, loop and "
+      + "open-larger; a file over the 64 MiB ceiling, and a read that timed out because the "
       + "engine did not answer (#1376), each worded as such.",
     render() {
       return chatMediaScenario();
