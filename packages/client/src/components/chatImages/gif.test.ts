@@ -12,9 +12,11 @@ import {
   GifFormatError,
   decodeFrameIndices,
   frameDelayMs,
+  MAX_PLAYER_FRAMES,
   isGif,
   nextFrame,
   parseGif,
+  playable,
   timeline,
 } from "./gif.js";
 import { encodeGif, type FrameSpec } from "../../test-support/gifEncoder.js";
@@ -79,6 +81,89 @@ describe("parseGif", () => {
     for (const frame of gif.frames) {
       expect(decodeFrameIndices(bytes, frame).count).toBe(frame.width * frame.height);
     }
+  });
+});
+
+describe("decodeFrameIndices", () => {
+  /** A deterministic pseudo-random stream of palette indices. */
+  function noise(n: number, colours: number, seed = 7): number[] {
+    let x = seed;
+    return Array.from({ length: n }, () => {
+      x = (x * 1103515245 + 12345) & 0x7fffffff;
+      return (x >> 16) % colours;
+    });
+  }
+
+  it("round-trips real LZW: table growth to 12 bits, a full-table clear, and the KwKwK case", () => {
+    // 64x64 of 4-colour noise fills the 4096-entry table more than once; a run of one colour makes
+    // the encoder emit the code it is defining in the same step (code === next in the decoder).
+    const pixels = [...noise(64 * 60, 4), ...Array(64 * 4).fill(2)];
+    const bytes = encodeGif(64, 64, [{ width: 64, height: 64, pixels, compress: true }]);
+    const gif = parseGif(bytes);
+    const { indices, count, corrupt } = decodeFrameIndices(bytes, gif.frames[0]!);
+    expect([count, corrupt]).toEqual([64 * 64, false]);
+    expect(Array.from(indices)).toEqual(pixels);
+  });
+
+  it("round-trips a 256-colour frame with its own local palette", () => {
+    const palette = Array.from({ length: 256 }, (_, i) => [i, 255 - i, (i * 7) & 0xff]).flat();
+    const pixels = noise(40 * 30, 256, 3);
+    const bytes = encodeGif(40, 30, [{ width: 40, height: 30, pixels, palette, compress: true }]);
+    const gif = parseGif(bytes);
+    expect(Array.from(decodeFrameIndices(bytes, gif.frames[0]!).indices)).toEqual(pixels);
+    const out = new GifCompositor(bytes, gif).frame(0);
+    const at = 5 * 40 + 9;
+    const c = pixels[at]!;
+    expect(px(out, 40, 9, 5)).toEqual([c, 255 - c, (c * 7) & 0xff, 255]);
+  });
+
+  it("invents no pixels when the data stops early", () => {
+    const frame = { left: 0, top: 0, width: 2, height: 2, delayMs: 100, disposal: 0, transparentIndex: undefined, interlaced: false, palette: undefined, dataStart: 0 };
+    // The minimum code size, then the terminator: nothing at all.
+    expect(decodeFrameIndices(new Uint8Array([2, 0]), frame).count).toBe(0);
+    // One byte holding a clear (4) and a literal 1 in 3-bit codes - and then the data ends.
+    expect(decodeFrameIndices(new Uint8Array([2, 1, 0b00001100, 0]), frame).count).toBe(1);
+  });
+
+  it("calls data that is wrong from its first code corrupt, and the compositor refuses it", () => {
+    const frame = { left: 0, top: 0, width: 2, height: 2, delayMs: 100, disposal: 0, transparentIndex: undefined, interlaced: false, palette: undefined, dataStart: 0 };
+    expect(decodeFrameIndices(new Uint8Array([12, 1, 0, 0]), frame)).toMatchObject({ count: 0, corrupt: true });
+    // A first code past the literals: 7 (3 bits) before anything was defined.
+    expect(decodeFrameIndices(new Uint8Array([2, 1, 0b00000111, 0]), frame)).toMatchObject({ count: 0, corrupt: true });
+
+    const good = encodeGif(2, 1, [
+      { width: 2, height: 1, pixels: [1, 1] },
+      { width: 2, height: 1, pixels: [2, 2] },
+    ]);
+    const gif = parseGif(good);
+    const broken = good.slice();
+    broken[gif.frames[1]!.dataStart] = 12; // an impossible minimum code size
+    expect(() => new GifCompositor(broken, parseGif(broken)).frame(1)).toThrow(GifFormatError);
+  });
+});
+
+describe("playable", () => {
+  const two = (w: number, h: number) => [1, 2].map((c) => ({ width: w, height: h, pixels: Array(w * h).fill(c) }));
+
+  it("takes an ordinary animation, and leaves a single frame to the <img>", () => {
+    expect(playable(parseGif(encodeGif(4, 4, two(4, 4))))).toBe(true);
+    expect(playable(parseGif(encodeGif(4, 4, two(4, 4).slice(0, 1))))).toBe(false);
+  });
+
+  it("refuses a frame far larger than its canvas, before a byte of it is decoded", () => {
+    // 1x1 canvas, a 4000x4000 frame: the indices would be decoded at the frame's own size.
+    const bytes = encodeGif(1, 1, [
+      { width: 1, height: 1, pixels: [1] },
+      { width: 4000, height: 4000, pixels: [1] },
+    ]);
+    expect(playable(parseGif(bytes))).toBe(false);
+  });
+
+  it("stops indexing past the frame cap, and leaves such a file to the <img>", () => {
+    const frames = Array.from({ length: MAX_PLAYER_FRAMES + 5 }, () => ({ width: 1, height: 1, pixels: [1] }));
+    const gif = parseGif(encodeGif(1, 1, frames));
+    expect(gif.frames.length).toBe(MAX_PLAYER_FRAMES + 1);
+    expect(playable(gif)).toBe(false);
   });
 });
 
@@ -160,6 +245,25 @@ describe("GifCompositor", () => {
     const before = c.decoded;
     expect(px(c.frame(57), 4, 0, 0)).toEqual(px(new GifCompositor(bytes, parseGif(bytes)).frame(57), 4, 0, 0));
     expect(c.decoded - before).toBe(7);
+  });
+
+  it("counts a disposal-3 checkpoint's saved rectangle against the budget too", () => {
+    const frames: FrameSpec[] = Array.from({ length: 20 }, (_, i) => ({ width: 4, height: 4, pixels: Array(16).fill(i % 4), disposal: 3 }));
+    const bytes = encodeGif(4, 4, frames);
+    const frameBytes = 4 * 4 * 4;
+    const c = new GifCompositor(bytes, parseGif(bytes), frameBytes * 10);
+    // Two buffers a checkpoint: five fit, so one every four frames.
+    expect(c.interval).toBe(4);
+    c.frame(19);
+    expect(c.checkpointCount).toBe(5);
+  });
+
+  it("holds at most a fixed number of checkpoints, however small the canvas", () => {
+    const frames: FrameSpec[] = Array.from({ length: 1000 }, (_, i) => ({ width: 1, height: 1, pixels: [i % 4] }));
+    const bytes = encodeGif(1, 1, frames);
+    const c = new GifCompositor(bytes, parseGif(bytes));
+    c.frame(999);
+    expect(c.checkpointCount).toBeLessThanOrEqual(256);
   });
 
   it("lets go of its checkpoints on trim, and still draws every frame right", () => {
