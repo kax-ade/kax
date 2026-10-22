@@ -142,6 +142,7 @@ you simply have not installed is not reported while another one is installed.
 | No agent installed at all | **Install instructions** for Claude Code and Codex |
 | An agent older than the version CADRE was tested with | **Open Agents settings** (a note, not a problem) |
 | Idle worktrees on this machine, with their size once they have been measured (a note) | **Review idle worktrees…**, which opens the [cleanup](#cleaning-up-idle-worktrees) |
+| A Godot plugin is on (UI Studio, Godot Play, Gear Zero), no Godot path is set, and no Godot was found — or several were found, naming the one in use (a note) | **Open the Plugin Store** |
 
 **Check again** reads the machine again. **Test again** sends that agent one real test message —
 the same test as the Agents settings page, which costs a small turn and records its verdict in
@@ -152,6 +153,26 @@ again until it knows.
 
 It does not yet look inside Codex's model catalogue, MCP server definitions, other configuration
 keys, or proxy variables in the environment; those problems still surface when a chat fails.
+
+### Finding Godot
+
+Plugins that run Godot (UI Studio, Godot Play, Gear Zero's web export) find it on their own, so
+their **Godot executable** setting can stay empty. The engine searches, in order: `GODOT_BIN`, then
+`godot` / `godot4` on `PATH`, then
+
+- **Windows**: WinGet (`%LOCALAPPDATA%\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_…`, the
+  machine-wide `Program Files\WinGet\Packages`, and WinGet's `Links`), Scoop
+  (`~\scoop\apps\godot*\current`, and the global Scoop), Steam (under `Program Files`, or at
+  `Steam` / `SteamLibrary` on drives C: to F:, plus every library its `libraryfolders.vdf` lists),
+  Chocolatey, and `Program Files\Godot`;
+- **macOS**: every `Godot*.app` in `/Applications` and `~/Applications`, Homebrew's `bin`,
+  `~/.local/bin`, and Steam;
+- **Linux**: `~/.local/bin`, `/usr/local/bin`, `/usr/bin`, Flatpak, Snap, and Steam.
+
+In the Plugin Store, a plugin's Godot setting shows what was found: a single install is filled into
+an empty box (press **Save settings** to keep it), and several are listed for you to pick one. A path
+you typed is never replaced. Godot Play still needs the official Godot 4.7 editor, so if the first
+one found is another version, choose or type one that is.
 
 ### Appearance
 
@@ -249,7 +270,13 @@ The plugins that come with CADRE offer:
 
 - **GitHub** and **GitLab**: the pull or merge requests for the chat's branch.
 - **Godot Play**: whether Godot is installed, the Godot projects in the chat's folder, and their
-  scenes.
+  scenes. It also brings a skill, `cadre:godot-play-gameplay-brief`, to chats started after you turn
+  Godot Play on (it is off until you do): before the agent builds a new
+  game, mechanic or other change to how a game plays, it shows you a short design brief -- the core
+  loop, controls, how you win and lose, what the first build will include, and a sketch of the
+  screen in text or a diagram, or a tiny playable prototype -- and waits for you to confirm or
+  change it. Say "just build it" (or "直接做") to skip the brief; it is also skipped for bug fixes
+  and changes that do not alter how the game plays.
 - **2D Asset Studio**: its projects and their images, creating a project, and generating or editing
   an image (these ask first).
 - **Perforce**: the chat's client workspace and stream, its pending changelists and shelves, and
@@ -355,6 +382,10 @@ To start one inside a project instead, press the **+** on that project's heading
 | **Ask me** (default) | Every tool call waits for a person to allow it. |
 | **No approvals** | Every tool call runs immediately. Nobody is asked, including you. |
 | **Plan only** | The agent writes a plan instead of acting on it. |
+
+**Plan only** uses Claude's own plan mode; Codex and Gemini have none, so for them the row is
+greyed out and says why. It is the strict way to have the agent propose before it builds, and the
+same pill in a running chat's composer switches the chat into it or out of it.
 
 The provider has to be installed on the machine you are starting the session **on**. If it is not,
 the picker says **Not usable on this machine**. **Configure providers…** takes you to where CADRE

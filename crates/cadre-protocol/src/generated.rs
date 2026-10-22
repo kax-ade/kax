@@ -4708,6 +4708,8 @@ impl MachinePluginsConfigReadCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachinePluginsConfigResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub detected: Option<std::collections::BTreeMap<String, Vec<String>>>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     #[serde(rename = "pluginId")]

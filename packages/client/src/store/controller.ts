@@ -127,6 +127,7 @@ import {
   setMachinePlugins as mirrorMachinePlugins,
 } from "../workbench/pluginRegistry.js";
 import type { RelayUser, SendFailure, SessionState } from "./store.js";
+import { HISTORY_TOTAL_MAX_BYTES, historySliceBytes } from "./historyBudget.js";
 import {
   selectActiveServer,
   selectLocalMachineId,
@@ -317,6 +318,8 @@ export interface MachinePluginsSnapshot {
 export interface PluginConfigSnapshot {
   values: Readonly<Record<string, string>>;
   secretsSet: readonly string[];
+  /** What the daemon found on its machine for a setting, in the order it would use them (#1384). */
+  detected?: Readonly<Record<string, readonly string[]>>;
 }
 
 /**
@@ -1184,7 +1187,7 @@ export interface Controller {
    * a daemon that predates `session.history` drops what it cannot parse and answers nothing at all,
    * so the deadline is the only thing that can say "this machine cannot page history".
    */
-  loadOlderHistory(sessionId: string): Promise<{ fetched: number; hasMore: boolean }>;
+  loadOlderHistory(sessionId: string, options?: { background?: boolean }): Promise<{ fetched: number; hasMore: boolean }>;
   /** Embedded replay-only controllers can omit indexed history. */
   readSessionRounds?(sessionId: string, roundId?: string, cursor?: string): Promise<SessionRoundsResultMsg>;
   /**
@@ -3936,7 +3939,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       ));
       return;
     }
-    entry.resolve({ values: event.values, secretsSet: event.secretsSet });
+    entry.resolve({
+      values: event.values,
+      secretsSet: event.secretsSet,
+      ...(event.detected === undefined ? {} : { detected: event.detected }),
+    });
   }
 
   /**
@@ -5916,7 +5923,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const state = store.getState();
     if (state.sessions.get(sessionId)?.machineId === undefined) return false;
     const held = state.history.get(sessionId);
-    return held === undefined || (held.hasMore && held.capped !== true && held.evicted !== true);
+    if (held !== undefined && (!held.hasMore || held.capped === true || held.evicted === true)) return false;
+    return historyRoomLeft(state);
+  }
+
+  /**
+   * Whether the history budget can take another page without growing past its total.
+   *
+   * The store evicts *closed* sessions to make room, but never an open one (`historyBudget.ts`), so
+   * once open sessions alone fill {@link HISTORY_TOTAL_MAX_BYTES} a further page has nowhere to go.
+   * Asking here, before the request, is what keeps the overshoot to the one page already in flight
+   * rather than one page per open chat.
+   */
+  function historyRoomLeft(state: SessionState): boolean {
+    let total = 0;
+    let evictable = 0;
+    for (const [contextId, ctx] of state.contexts) {
+      for (const [id, slice] of ctx.history) {
+        const bytes = historySliceBytes(slice);
+        total += bytes;
+        if (contextId !== state.active.contextId || !state.historyOpen.has(id)) evictable += bytes;
+      }
+    }
+    return total - evictable < HISTORY_TOTAL_MAX_BYTES;
   }
 
   function queueHistory(sessionId: string): void {
@@ -5960,7 +5989,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setHistoryReading(sessionId, true);
     let failed = false;
     try {
-      await controller.loadOlderHistory(sessionId);
+      await controller.loadOlderHistory(sessionId, { background: true });
     } catch {
       // Background work: the scroll-to-top reader owns the visible failure card. See the queue.
       failed = true;
@@ -6151,6 +6180,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       dropHistory(sessionId);
       store.getState().setHistoryOpen(sessionId, false);
       engine.send({ type: "session.detach", sessionId });
+      // A closed chat's history is now evictable, which may be the room a chat still open was
+      // refused for (`historyRoomLeft`): offer the open ones their turn again. `queueHistory` skips
+      // any with nothing left to read, so this is a no-op for the usual case.
+      for (const open of attachCounts.keys()) queueHistory(open);
     },
     sendInput,
     removeQueued,
@@ -6894,7 +6927,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }
       });
     },
-    loadOlderHistory(sessionId) {
+    loadOlderHistory(sessionId, options) {
       /*
         **One page per session in flight, shared by everybody who asks.** The background reader and a
         reader scrolling to the top both page through the same cursor, and two requests sent from the
@@ -6920,9 +6953,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         if (held !== undefined && !held.hasMore) {
           return Promise.resolve({ fetched: 0, hasMore: false });
         }
-        // The per-session memory budget was reached: this client holds no more of this session's
-        // history, however it is asked. See `historyBudget.ts`.
-        if (held?.capped === true) {
+        // The per-session memory budget was reached: the *background* reader holds no more of this
+        // session's history. A reader scrolling up is still answered — the budget bounds what is
+        // read without anybody asking, not how far a person may scroll. See `historyBudget.ts`.
+        if (held?.capped === true && options?.background === true) {
           return Promise.resolve({ fetched: 0, hasMore: true });
         }
         const machineId = state.sessions.get(sessionId)?.machineId;
