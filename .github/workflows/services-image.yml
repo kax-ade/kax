@@ -91,6 +91,13 @@ concurrency:
 permissions:
   contents: read
 
+# `build-push-action` uploads a `.dockerbuild` build record as an artifact on every build, by
+# default with 90-day retention: four images per push had left 3,453 of them (107 MiB) counting
+# against the plan's artifact storage quota, which filled on 2026-10-21. Nothing reads them; the
+# job summary still shows the build.
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+
 # Actions are pinned to commit SHAs, not tags, exactly as `ci.yml` and `installer.yml` are: a tag
 # is a movable pointer, so `@v3` silently re-points at whatever the action author pushes next. The
 # trailing comment is the tag that SHA carried when it was pinned - update both together.

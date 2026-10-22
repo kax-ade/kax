@@ -110,12 +110,24 @@ jobs:
         run: cargo build -p cadre-cli --locked
         working-directory: crates
 
+      # **Stripped before upload.** The debug binary's symbols are about two thirds of its 25 MiB, the
+      # two jobs below only execute it, and artifact storage is a quota on this plan: one upload per
+      # run filled it on 2026-10-21 ("Artifact storage quota has been hit"), which failed this job
+      # and skipped node and e2e for every commit until old artifacts were deleted. A panic still
+      # prints a backtrace from a stripped binary; it just names fewer frames.
+      - name: Strip a copy for upload
+        run: |
+          mkdir -p "$RUNNER_TEMP/cadre-upload"
+          cp crates/target/debug/cadre "$RUNNER_TEMP/cadre-upload/cadre"
+          strip "$RUNNER_TEMP/cadre-upload/cadre"
+          ls -l crates/target/debug/cadre "$RUNNER_TEMP/cadre-upload/cadre"
+
       # `retention-days: 1`: this is scaffolding for the two jobs below in this same run and has no
       # value afterwards — the installer workflow builds its own release binary.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cadre-binary-linux
-          path: crates/target/debug/cadre
+          path: ${{ runner.temp }}/cadre-upload/cadre
           if-no-files-found: error
           retention-days: 1
 
@@ -1592,7 +1604,9 @@ jobs:
             packages/client/test-results
             packages/web/playwright-report
             packages/web/test-results
-          retention-days: 7
+          # Three days, not seven: a report is ~13 MiB and is read within hours of the failure, and
+          # artifact storage is a quota on this plan (see `cadre-binary-linux` above).
+          retention-days: 3
 
       # Playwright reaps its own web server on a normal exit; this is for the exits that are not
       # normal, which are the ones that leak. `if: always()` because the run that most needs it is
