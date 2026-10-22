@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionStore } from "./store.js";
 import { emptyContext } from "./context.js";
 import { createController, HISTORY_PREFETCH_DELAY_MS } from "./controller.js";
-import { HISTORY_TOTAL_MAX_BYTES } from "./historyBudget.js";
+import { HISTORY_SESSION_MAX_BYTES, HISTORY_TOTAL_MAX_BYTES } from "./historyBudget.js";
 
 /**
  * The background history reader: an attached session's history is paged to its start without the
@@ -157,6 +157,23 @@ describe("background history reader", () => {
     expect(historyCommands()[0].before).toBe("c");
     answer(historyCommands()[0], { seqs: [5], hasMore: false });
     await expect(scrolled).resolves.toEqual({ fetched: 1, hasMore: false });
+    controller.dispose?.();
+  });
+
+  it("keeps the background reader stopped after a scrolled-in page lands on a capped chat", async () => {
+    const { engine, store, controller, historyCommands, answer } = harness();
+    engine.emit(roster("s-1"));
+    store.getState().patchContext(store.getState().active.contextId, (ctx) => {
+      ctx.history.set("s-1", { events: [], cursor: "c", hasMore: true, capped: true, bytes: HISTORY_SESSION_MAX_BYTES });
+    });
+    controller.attach("s-1");
+    const scrolled = controller.loadOlderHistory("s-1");
+    answer(historyCommands()[0], { seqs: [5], cursor: "c2", hasMore: true });
+    await scrolled;
+    expect(store.getState().history.get("s-1")?.capped).toBe(true);
+    await tick();
+    await tick();
+    expect(historyCommands()).toHaveLength(1);
     controller.dispose?.();
   });
 
