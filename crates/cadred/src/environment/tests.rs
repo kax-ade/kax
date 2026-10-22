@@ -63,6 +63,7 @@ impl Home {
         );
         EnvironmentContext {
             home: self.dir.path().to_path_buf(),
+            state_dir: self.dir.path().join(".cadre"),
             env,
             codex_executable: Some("codex".to_string()),
             codex_cli_models: Vec::new(),
@@ -653,4 +654,200 @@ async fn over_a_relay_a_collaborator_an_observer_and_a_stranger_are_refused() {
             );
         }
     }
+}
+
+fn disable_unity(ctx: &EnvironmentContext) -> EnvironmentUndo {
+    fix(
+        ctx,
+        &req(
+            ConfigEditAction::DisableMcp,
+            ConfigEditTarget::CodexConfig,
+            &["mcp_servers", "unityMCP"],
+        ),
+        None,
+    )
+    .unwrap()
+    .3
+}
+
+#[test]
+fn undo_is_refused_for_a_token_or_backup_cadre_did_not_issue() {
+    let home = Home::new();
+    let ctx = home.ctx();
+    let token = disable_unity(&ctx);
+    let after = home.read();
+    // The same backup, but a key the fix never touched.
+    let mut other_key = token.clone();
+    other_key.path = vec!["model".into()];
+    assert!(undo(&ctx, &other_key).unwrap_err().contains("no record"));
+    // The backup altered since it was written.
+    let backup = home.codex().with_file_name(&token.backup);
+    std::fs::write(&backup, "model = \"evil\"\n").unwrap();
+    assert!(undo(&ctx, &token)
+        .unwrap_err()
+        .contains("has changed since CADRE wrote it"));
+    assert_eq!(home.read(), after, "a refused undo wrote");
+}
+
+#[test]
+fn undo_is_one_shot_and_an_undone_backup_cannot_be_replayed() {
+    let home = Home::new();
+    let ctx = home.ctx();
+    let token = disable_unity(&ctx);
+    undo(&ctx, &token).unwrap();
+    assert!(undo(&ctx, &token).is_err());
+}
+
+#[test]
+fn a_partial_undo_leaves_a_key_that_was_changed_after_the_fix() {
+    let (home, path, project) = claude_home();
+    let ctx = home.ctx();
+    let token = fix(
+        &ctx,
+        &req(
+            ConfigEditAction::DisableMcp,
+            ConfigEditTarget::ClaudeJson,
+            &["projects", &project, "mcpServers", "local"],
+        ),
+        None,
+    )
+    .unwrap()
+    .3;
+    // Claude then disables another server in the same list.
+    let changed = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("[\"local\"]", "[\"local\", \"other\"]");
+    std::fs::write(&path, &changed).unwrap();
+    let refused = undo(&ctx, &token).unwrap_err();
+    assert!(refused.contains("has been changed since"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
+}
+
+#[test]
+fn a_list_changed_since_the_check_is_not_replaced() {
+    let (home, path, project) = claude_home();
+    let ctx = home.ctx();
+    // The check showed no `disabledMcpServers`; Claude has written one since.
+    let changed = std::fs::read_to_string(&path).unwrap().replace(
+        "\"allowedTools\": [],",
+        "\"allowedTools\": [],\n      \"disabledMcpServers\": [\"other\"],",
+    );
+    std::fs::write(&path, &changed).unwrap();
+    let refused = fix(
+        &ctx,
+        &req(
+            ConfigEditAction::DisableMcp,
+            ConfigEditTarget::ClaudeJson,
+            &["projects", &project, "mcpServers", "local"],
+        ),
+        None,
+    );
+    assert!(refused.unwrap_err().contains("changed since"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
+}
+
+#[test]
+fn removing_the_only_key_of_a_table_keeps_the_comment_above_it_and_others_stay_put() {
+    let src = "[features]\n# why this flag\nrmcp_client = true\n\n[other]\n# about a\na = 1\n# about b\nb = 2 # inline\n";
+    let out = toml_apply(
+        src,
+        &["features".into(), "rmcp_client".into()],
+        &TomlOp::Remove,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "[features]\n# why this flag\n\n[other]\n# about a\na = 1\n# about b\nb = 2 # inline\n"
+    );
+    let out = toml_apply(src, &["other".into(), "a".into()], &TomlOp::Remove).unwrap();
+    assert_eq!(out, "[features]\n# why this flag\nrmcp_client = true\n\n[other]\n# about a\n# about b\nb = 2 # inline\n");
+    // A dotted key at the top level is one line too.
+    let dotted = "# top\nfeatures.rmcp_client = true\nmodel = \"x\"\n";
+    let out = toml_apply(
+        dotted,
+        &["features".into(), "rmcp_client".into()],
+        &TomlOp::Remove,
+    )
+    .unwrap();
+    assert_eq!(out, "# top\nmodel = \"x\"\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn backups_are_no_more_readable_than_the_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = Home::new();
+    std::fs::set_permissions(home.codex(), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let ctx = home.ctx();
+    let (written, ..) = fix(
+        &ctx,
+        &req(
+            ConfigEditAction::DisableMcp,
+            ConfigEditTarget::CodexConfig,
+            &["mcp_servers", "unityMCP"],
+        ),
+        None,
+    )
+    .unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&written.backup), 0o600);
+    assert_eq!(mode(&home.codex()), 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_config_stays_a_link_and_undo_refuses_once_it_points_elsewhere() {
+    let home = Home::new();
+    let ctx = home.ctx();
+    let real_a = home.dir.path().join("profile-a.toml");
+    let real_b = home.dir.path().join("profile-b.toml");
+    std::fs::rename(home.codex(), &real_a).unwrap();
+    std::fs::copy(&real_a, &real_b).unwrap();
+    std::os::unix::fs::symlink(&real_a, home.codex()).unwrap();
+    let token = disable_unity(&ctx);
+    assert!(std::fs::symlink_metadata(home.codex())
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(std::fs::read_to_string(&real_a)
+        .unwrap()
+        .contains("enabled = false"));
+    std::fs::remove_file(home.codex()).unwrap();
+    std::os::unix::fs::symlink(&real_b, home.codex()).unwrap();
+    let before_b = std::fs::read_to_string(&real_b).unwrap();
+    assert!(undo(&ctx, &token)
+        .unwrap_err()
+        .contains("rather than the file CADRE changed"));
+    assert_eq!(std::fs::read_to_string(&real_b).unwrap(), before_b);
+}
+
+#[tokio::test]
+async fn a_server_that_answers_now_is_not_disabled() {
+    let home = Home::new();
+    let event = answer(
+        home.ctx(),
+        true,
+        &now,
+        &ClientCommand::MachineEnvironmentFixCmd(MachineEnvironmentFixCmd {
+            r#type: MachineEnvironmentFixCmd::TYPE.into(),
+            machine_id: "m".into(),
+            request_id: "r".into(),
+            edit: req(
+                ConfigEditAction::DisableMcp,
+                ConfigEditTarget::CodexConfig,
+                &["mcp_servers", "live"],
+            ),
+            expected_before: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let DaemonEvent::SessionEvent(refusal) = event else {
+        panic!("a working server was disabled: {event:?}");
+    };
+    assert!(refusal.event.data.unwrap()["message"]
+        .as_str()
+        .unwrap()
+        .contains("answers at"));
+    assert!(!home.read().contains("enabled = false"));
 }

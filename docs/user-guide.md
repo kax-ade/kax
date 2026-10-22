@@ -182,10 +182,20 @@ engine:
   `/mcp disable` does); and one of your own Claude servers, which Claude has no switch for, by
   removing its entry from `mcpServers`.
 
+A server that answers again by the time you press **Change it** is left on. The backup is readable
+only by you (on macOS and Linux it gets the file's own permissions, created private).
+
 The panel then shows what changed and where the backup is, with **Undo**. Undo puts the backup back
 whole when nothing has written the file since; when the agent has (Claude rewrites `~/.claude.json`
-while it runs), it restores only that one setting and keeps the rest. Backups are never deleted by
-CADRE. Over a shared machine, only the owner can run the check or make or undo a change.
+while it runs), it restores only that one setting and keeps the rest — unless that setting itself was
+changed after CADRE's change, in which case it is left alone and the panel names the backup. Undo
+works once, only for a change this engine made and recorded, and is refused if the backup was edited
+or the file is now a link to a different file. Backups are never deleted by CADRE. Over a shared
+machine, only the owner can run the check or make or undo a change.
+
+CADRE and the agent do not share a file lock, so an agent writing the same file in the instant
+between CADRE's last read and its write can lose that write; CADRE re-reads the file just before
+replacing it and starts again if it changed, which leaves only that instant.
 
 **Hide in CADRE** hides those models from CADRE's model menus on this machine, the same as **Hide**
 on Machine settings › Agents › Models, where **Hidden** lists them for restoring. It does not edit
