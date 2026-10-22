@@ -258,6 +258,10 @@ fn ungated_consequence(mode: &str) -> &'static str {
 #[derive(Debug, Default)]
 struct Turns(Mutex<TurnState>);
 
+/// How many interrupted turns [`Turns`] remembers. The CLI runs one turn at a time, so more than two
+/// awaiting a `result` at once is already unusual.
+const MAX_INTERRUPTED_TURNS: usize = 8;
+
 #[derive(Debug, Default)]
 struct TurnState {
     /// The uuid of the newest message sent whose turn has not reported its `result`.
@@ -302,6 +306,11 @@ impl Turns {
                     state.interrupted.push(open);
                 }
             }
+            // Bounded for a CLI that never echoes a uuid, whose entries no `result` retires. Only
+            // the newest few can still be waiting on a `result`.
+            if state.interrupted.len() > MAX_INTERRUPTED_TURNS {
+                state.interrupted.remove(0);
+            }
             state.abort_pending = true;
         });
     }
@@ -323,9 +332,9 @@ impl Turns {
         self.with(|state| {
             let aborted = std::mem::take(&mut state.abort_pending);
             if uuids.is_empty() {
-                // Nothing to correlate on: an older CLI, or a turn the CLI started by itself.
-                state.open = None;
-                state.interrupted.clear();
+                // Nothing to correlate on: an older CLI, or a turn the CLI started by itself. The
+                // uuids recorded are left alone — this `result` answers none of them, and the turns
+                // they name may still report.
                 return aborted && crate::claude::normalize::is_interrupted_result(message);
             }
             let answers = |uuid: &String| uuids.contains(&uuid.as_str());
@@ -1473,6 +1482,25 @@ mod tests {
         folded["user_message_uuids"] = json!([sent_uuid(&transport, 0), sent_uuid(&transport, 1)]);
         let out = relayed(&transport, &mut events, folded).await;
         assert_eq!(unmarked_settles(&out).len(), 1, "{out:?}");
+    }
+
+    /// **A `result` with no uuid answers none of the recorded turns**, so it must not make the session
+    /// forget one. A turn the CLI starts by itself (a stopped subagent wakes the parent) reports no
+    /// uuid, and can end between an interrupted turn and that turn's own `result`.
+    #[tokio::test]
+    async fn a_result_with_no_uuid_does_not_forget_an_interrupted_turn() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        accepted_send(&session, &transport).await;
+        acknowledged_interrupt(&session, &transport).await;
+        relayed(
+            &transport,
+            &mut events,
+            json!({ "type": "result", "subtype": "success", "result": "woken" }),
+        )
+        .await;
+        accepted_send(&session, &transport).await;
+        let out = relayed(&transport, &mut events, result_of(&transport, 0, false)).await;
+        assert!(unmarked_settles(&out).is_empty(), "{out:?}");
     }
 
     /// **A refused send opened no turn**, so the turn an interrupt then stops is the one before it.
