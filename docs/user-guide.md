@@ -354,6 +354,25 @@ bills your own account for every image; CADRE does not charge for it. To set it 
 **OpenRouter** — a service that resells many companies' AI models under one key — does not offer
 the image API 2D Asset Studio speaks, so an OpenRouter key does not work here yet.
 
+**Sign-in status.** The *AI & versions* panel lists every image provider with its real state: a
+saved key that the service accepted, a saved key it refused (with the reason), no key saved, or no
+sign-in needed (the built-in placeholder). A saved key is only reported as working once **Check
+key** has asked the service; the panel checks automatically when it opens.
+
+**Your 即梦 (Jimeng) website login cannot be used**, and neither can any other account you are
+logged in to in a browser. CADRE signs in to a provider only with that provider's official API key
+or official sign-in. It never reads browser cookies or website sessions. None of the supported image
+providers offers an official app sign-in for its image API, so each one uses an API key.
+
+即梦's official API is Volcengine (火山引擎). To get a key: sign up at volcengine.com and complete
+real-name verification (实名认证). Then, in the console, open 火山方舟 (Ark) → API Key 管理, create a
+key, and enable a Seedream image model under 开通管理. New accounts get a small free trial quota.
+API use is billed to the Volcengine account, separately from 即梦 website points or membership.
+2D Asset Studio cannot use a Volcengine key yet. Volcengine's image API generates images much like
+OpenAI's, but it has no image-edit endpoint and takes different options, and CADRE has not added or
+tested support for it. A key or API base URL pointed at Volcengine or 即梦 is reported as not supported, and the key
+is not sent.
+
 Once the key works, **Image model** lists only the GPT Image models that key can call, best first, each with
 its version, what it is for, and its price per image. The price comes from a table CADRE keeps (the
 services do not report prices), dated in the panel; a model missing from it shows "price unknown".

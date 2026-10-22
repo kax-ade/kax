@@ -2,9 +2,9 @@
 // the key can call, and the cost estimate asked about before a generation starts (#1388, #1389, #1392).
 import { test, expect } from './_fixtures.js';
 import { gotoScenario } from './_ready.js';
-import type { Page } from '@playwright/test';
+import type { FrameLocator, Page } from '@playwright/test';
 
-async function studio(page: Page, paid: { threshold: number; keyValid: boolean; readinessFails?: boolean }) {
+async function studio(page: Page, paid: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }) {
   await page.addInitScript((value) => { window.__cadre2dPaid = value; }, paid);
   await gotoScenario(page, 'buddy-plugin-pane-open');
   const view = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
@@ -77,4 +77,35 @@ test('when the provider cannot be read, a generation still asks before it starts
   await expect(view.getByTestId('cadre-frame-dialog')).toContainText('Generate with GPT Image 2?');
   await view.getByTestId('cadre-frame-dialog').getByRole('button', { name: 'Cancel' }).click();
   expect(await generations(page)).toEqual([]);
+});
+
+// #1390: the real sign-in state of every provider, and a plain "no" to reusing a 即梦 website login.
+const signIn = (view: FrameLocator, id: string) => view.getByRole('list', { name: 'Sign-in status' }).locator(`li[data-provider="${id}"]`);
+
+test('each provider shows its real sign-in state, and the 即梦 website login is explained as unusable', async ({ page }) => {
+  const view = await studio(page, { threshold: 0, keyValid: true });
+  await expect(signIn(view, 'openai-compatible')).toHaveText('OpenAI image API (selected)Signed in with API key · key works');
+  await expect(signIn(view, 'openai-compatible')).toHaveAttribute('data-state', 'ok');
+  await expect(signIn(view, 'deterministic')).toHaveText('Built-in placeholderNo sign-in needed, free');
+  await expect(signIn(view, 'jimeng')).toContainText('Your 即梦 website login cannot be used.');
+  const setup = view.getByRole('region', { name: 'Image provider setup' });
+  await setup.getByText('Can I use my 即梦 (Jimeng) website login?').click();
+  await expect(setup).toContainText('No. Why, and the official route instead:');
+  await expect(setup).toContainText('CADRE never reads browser cookies or website sessions');
+  await expect(setup).toContainText('火山方舟 (Ark) → API Key 管理');
+});
+
+test('a saved key the provider refuses is shown as not working, not as signed in', async ({ page }) => {
+  const view = await studio(page, { threshold: 0, keyValid: false });
+  await expect(signIn(view, 'openai-compatible')).toHaveText('OpenAI image API (selected)API key saved · not working: The key was refused (401).');
+  await expect(signIn(view, 'openai-compatible')).toHaveAttribute('data-state', 'problem');
+});
+
+test('with the placeholder selected the panel says so, and a saved key is reported but not claimed to work', async ({ page }) => {
+  const view = await studio(page, { threshold: 0, keyValid: true, placeholder: true });
+  const setup = view.getByRole('region', { name: 'Image provider setup' });
+  await expect(setup.getByRole('status')).toHaveText('Built-in placeholder · free, no key needed');
+  await expect(setup.getByRole('button', { name: 'Check key' })).toHaveCount(0);
+  await expect(signIn(view, 'deterministic')).toHaveText('Built-in placeholder (selected)In use · no sign-in needed, free');
+  await expect(signIn(view, 'openai-compatible')).toHaveText('OpenAI image APIAPI key saved · not in use, so not checked');
 });
