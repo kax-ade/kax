@@ -144,6 +144,8 @@ export function parseGif(bytes: Uint8Array): GifIndex {
       });
       gce = undefined;
       p = skipSubBlocks(bytes, p + 1);
+      // Enough to know the player will not take it: indexing millions of tiny frames is the cost.
+      if (frames.length > MAX_PLAYER_FRAMES) break;
       continue;
     }
     // Anything else is garbage after the last good block: stop where a browser would.
@@ -179,12 +181,15 @@ function skipSubBlocks(bytes: Uint8Array, p: number): number {
  * One frame's palette indices, in **decode order** (row by row, or in the four interlace passes).
  * `count` is how many were decoded: fewer than `width * height` for data cut short or corrupt.
  */
-export function decodeFrameIndices(bytes: Uint8Array, frame: GifFrame): { indices: Uint8Array; count: number } {
+export function decodeFrameIndices(
+  bytes: Uint8Array,
+  frame: GifFrame,
+): { indices: Uint8Array; count: number; corrupt: boolean } {
   const total = frame.width * frame.height;
   const indices = new Uint8Array(total);
   let p = frame.dataStart;
   const minCodeSize = bytes[p++] ?? 0;
-  if (minCodeSize < 1 || minCodeSize > 11) return { indices, count: 0 };
+  if (minCodeSize < 1 || minCodeSize > 11) return { indices, count: 0, corrupt: true };
 
   // A bit reader across the sub-blocks.
   let blockEnd = p;
@@ -219,10 +224,13 @@ export function decodeFrameIndices(bytes: Uint8Array, frame: GifFrame): { indice
   let prev = -1;
   let first = 0;
   let count = 0;
+  let corrupt = false;
 
   while (count < total) {
     while (nbits < codeSize && !ended) {
-      bits |= readByte() << nbits;
+      const byte = readByte();
+      if (ended) break; // the data ran out: no bits were read, so none are added
+      bits |= byte << nbits;
       nbits += 8;
     }
     if (nbits < codeSize) break;
@@ -238,7 +246,10 @@ export function decodeFrameIndices(bytes: Uint8Array, frame: GifFrame): { indice
     }
     if (code === eoi) break;
     if (prev === -1) {
-      if (code >= clear) break; // a reference before anything was defined: corrupt
+      if (code >= clear) {
+        corrupt = true; // a reference before anything was defined
+        break;
+      }
       indices[count++] = code;
       prev = code;
       first = code;
@@ -250,7 +261,8 @@ export function decodeFrameIndices(bytes: Uint8Array, frame: GifFrame): { indice
       stack[sp++] = first;
       code = prev;
     } else if (code > next) {
-      break; // corrupt
+      corrupt = true;
+      break;
     }
     while (code >= clear) {
       stack[sp++] = suffix[code]!;
@@ -267,7 +279,7 @@ export function decodeFrameIndices(bytes: Uint8Array, frame: GifFrame): { indice
     }
     prev = incoming;
   }
-  return { indices, count };
+  return { indices, count, corrupt };
 }
 
 /** The row each decoded row lands on: identity, or the four interlace passes (0, 4, 2, 1). */
@@ -286,6 +298,9 @@ function rowOrder(height: number, interlaced: boolean): Uint32Array {
 
 /** What the checkpoints of one GIF may hold together, at most. */
 export const CHECKPOINT_BUDGET_BYTES = 24 * 1024 * 1024;
+
+/** And how many there may be, so a tiny canvas does not buy one per frame of a huge file. */
+export const MAX_CHECKPOINTS = 256;
 
 interface Checkpoint {
   readonly pixels: Uint8ClampedArray;
@@ -321,7 +336,9 @@ export class GifCompositor {
     this.height = index.height;
     const frameBytes = index.width * index.height * 4;
     this.pixels = new Uint8ClampedArray(frameBytes);
-    const affordable = Math.floor(budget / frameBytes);
+    // A checkpoint on a disposal-3 frame also keeps what lay under it, up to another frame's worth.
+    const perCheckpoint = index.frames.some((f) => f.disposal === 3) ? frameBytes * 2 : frameBytes;
+    const affordable = Math.min(MAX_CHECKPOINTS, Math.floor(budget / perCheckpoint));
     this.interval = affordable < 1 ? Number.POSITIVE_INFINITY : Math.max(1, Math.ceil(index.frames.length / affordable));
   }
 
@@ -435,7 +452,10 @@ export class GifCompositor {
   private draw(frame: GifFrame): void {
     const palette = frame.palette;
     if (palette === undefined || frame.width === 0 || frame.height === 0) return;
-    const { indices, count } = decodeFrameIndices(this.bytes, frame);
+    const { indices, count, corrupt } = decodeFrameIndices(this.bytes, frame);
+    // Data cut short draws what arrived, as a browser does; data that is wrong from its first code
+    // is not an animation this player can show, and the caller falls back to the `<img>`.
+    if (corrupt && count === 0) throw new GifFormatError("a frame's image data does not decode");
     const rows = rowOrder(frame.height, frame.interlaced);
     const transparent = frame.transparentIndex;
     for (let i = 0; i < count; i += 1) {
@@ -476,8 +496,33 @@ export function nextFrame(n: number, count: number, loop: boolean): number | und
 }
 
 /**
- * The largest canvas the player will build; anything bigger stays a plain `<img>`. 2560x1600 is
- * 16 MiB per RGBA buffer, and the player holds two (the compositor's and the canvas's ImageData)
- * besides the canvas itself.
+ * The largest canvas, or single frame, the player will take; anything bigger stays a plain
+ * `<img>`. 2560x1600 is 16 MiB per RGBA buffer, and the player holds two (the compositor's and the
+ * canvas's ImageData) besides the canvas itself. A frame is checked too, since its indices are
+ * decoded at its own size before they are clipped to the canvas.
  */
 export const MAX_PLAYER_PIXELS = 2560 * 1600;
+
+/** The most frames the player indexes. Past it, the file is the `<img>`'s. */
+export const MAX_PLAYER_FRAMES = 20_000;
+
+/**
+ * The most pixels, summed over every frame, the player will decode for one pass. Decoding runs on
+ * the UI thread, and the first seek to the end of a GIF decodes every frame before it, so this is
+ * what bounds that pause (a few hundred milliseconds at worst). The reporter's 13.8 MB recording
+ * sits well under it.
+ */
+export const MAX_PLAYER_WORK_PIXELS = 400_000_000;
+
+/** Whether the player should take this GIF, or leave it to a plain `<img>`. */
+export function playable(gif: GifIndex): boolean {
+  if (gif.frames.length < 2 || gif.frames.length > MAX_PLAYER_FRAMES) return false;
+  if (gif.width * gif.height > MAX_PLAYER_PIXELS) return false;
+  let work = 0;
+  for (const f of gif.frames) {
+    const area = f.width * f.height;
+    if (area > MAX_PLAYER_PIXELS) return false;
+    work += area;
+  }
+  return work <= MAX_PLAYER_WORK_PIXELS;
+}

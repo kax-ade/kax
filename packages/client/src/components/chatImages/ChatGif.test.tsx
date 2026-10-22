@@ -207,6 +207,16 @@ describe("a GIF the player does not take stays a plain image", () => {
     expect(container.querySelector("[data-chat-gif]")).toBeNull();
   });
 
+  it("a GIF whose frame data does not decode: the <img>, not a blank canvas", async () => {
+    const bytes = animated();
+    // The second frame's minimum code size, made impossible.
+    const { parseGif } = await import("./gif.js");
+    bytes[parseGif(bytes).frames[1]!.dataStart] = 12;
+    const { container } = mount("![walk](out/walk.gif)", bytes);
+    await waitFor(() => expect(container.querySelector("[data-chat-image-img]")).not.toBeNull(), { timeout: 2_000 });
+    expect(container.querySelector("[data-chat-gif]")).toBeNull();
+  });
+
   it("a webview that gives no 2D canvas: the animated <img>, not a blank tile", async () => {
     getContext.mockImplementation(() => null);
     const { container } = mount("![walk](out/walk.gif)", animated());

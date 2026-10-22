@@ -13,8 +13,9 @@
  *
  * {@link useAnimatedGif} decides. Anything the player cannot do falls back to the plain animated
  * `<img>` the chat drew before: bytes it cannot index, a single-frame (static) GIF - which is just
- * an image and gets no controls - a canvas too large to be sensible, a `url` source whose bytes the
- * app does not hold, or a webview that refuses a 2D context.
+ * an image and gets no controls - a GIF past the player's size, frame-count or decoding-work caps
+ * (`playable` in `gif.ts`), a `url` source whose bytes the app does not hold, a webview that
+ * refuses a 2D context, or a frame whose data does not decode at all.
  *
  * # Motion
  *
@@ -30,7 +31,7 @@ import { cn } from "../../lib/utils.js";
 import { Button } from "../ui/button.js";
 import { FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import type { TileSize } from "./ChatImages.js";
-import { GifCompositor, MAX_PLAYER_PIXELS, isGif, nextFrame, parseGif, timeline, type GifIndex } from "./gif.js";
+import { GifCompositor, isGif, nextFrame, parseGif, playable, timeline, type GifIndex } from "./gif.js";
 import type { LoadedImage } from "./source.js";
 
 /**
@@ -43,9 +44,7 @@ export function useAnimatedGif(image: LoadedImage | undefined): GifIndex | undef
     if (bytes === undefined || !isGif(bytes)) return undefined;
     try {
       const gif = parseGif(bytes);
-      if (gif.frames.length < 2) return undefined;
-      if (gif.width * gif.height > MAX_PLAYER_PIXELS) return undefined;
-      return gif;
+      return playable(gif) ? gif : undefined;
     } catch {
       return undefined;
     }

@@ -1,6 +1,8 @@
 /**
- * A deliberately simple GIF encoder for tests: it never lets the LZW table grow, so every code is a
- * literal, which keeps it short enough to trust. Four colours: 0 black, 1 red, 2 green, 3 blue.
+ * A small GIF encoder for tests. By default it never lets the LZW table grow, so every code is a
+ * literal, which keeps it short enough to trust; `compress: true` runs a real LZW encoder instead -
+ * dictionary growth, code widths up to 12 bits, a clear when the table is full - so a decoder is
+ * checked on the paths a real file takes. Four colours by default: 0 black, 1 red, 2 green, 3 blue.
  */
 
 export interface FrameSpec {
@@ -14,9 +16,66 @@ export interface FrameSpec {
   disposal?: number;
   transparent?: number;
   interlaced?: boolean;
+  /** A local colour table: RGB triples, a power of two of them (2..256). */
+  palette?: number[];
+  /** Use real LZW compression rather than literals. */
+  compress?: boolean;
 }
 
 const PALETTE = [0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255];
+
+/** Codes of varying width, packed least-significant bit first. */
+function pack(codes: [code: number, width: number][]): number[] {
+  const out: number[] = [];
+  let acc = 0;
+  let n = 0;
+  for (const [code, width] of codes) {
+    acc |= code << n;
+    n += width;
+    while (n >= 8) {
+      out.push(acc & 0xff);
+      acc >>>= 8;
+      n -= 8;
+    }
+  }
+  if (n > 0) out.push(acc & 0xff);
+  return out;
+}
+
+/** Textbook GIF LZW: the table grows, widths step up to 12 bits, and a full table is cleared. */
+function lzwCompress(pixels: number[], minCodeSize: number): number[] {
+  const clear = 1 << minCodeSize;
+  const eoi = clear + 1;
+  let size = minCodeSize + 1;
+  let next = eoi + 1;
+  let dict = new Map<number, number>();
+  const codes: [number, number][] = [[clear, size]];
+  let prefix = pixels[0]!;
+  for (let i = 1; i < pixels.length; i += 1) {
+    const k = pixels[i]!;
+    const key = prefix * 256 + k;
+    const found = dict.get(key);
+    if (found !== undefined) {
+      prefix = found;
+      continue;
+    }
+    codes.push([prefix, size]);
+    if (next === 4096) {
+      codes.push([clear, size]);
+      dict = new Map();
+      size = minCodeSize + 1;
+      next = eoi + 1;
+    } else {
+      dict.set(key, next);
+      if (next === 1 << size && size < 12) size += 1;
+      next += 1;
+    }
+    prefix = k;
+  }
+  codes.push([prefix, size]);
+  codes.push([eoi, size]);
+  return pack(codes);
+}
 
 function lzwLiterals(pixels: number[], minCodeSize: number): number[] {
   const clear = 1 << minCodeSize;
@@ -29,20 +88,7 @@ function lzwLiterals(pixels: number[], minCodeSize: number): number[] {
     codes.push(pixels[i]!);
   }
   codes.push(clear + 1);
-  const out: number[] = [];
-  let acc = 0;
-  let n = 0;
-  for (const code of codes) {
-    acc |= code << n;
-    n += width;
-    while (n >= 8) {
-      out.push(acc & 0xff);
-      acc >>= 8;
-      n -= 8;
-    }
-  }
-  if (n > 0) out.push(acc & 0xff);
-  return out;
+  return pack(codes.map((code): [number, number] => [code, width]));
 }
 
 export function encodeGif(width: number, height: number, frames: FrameSpec[], { loop = true } = {}): Uint8Array {
@@ -64,10 +110,13 @@ export function encodeGif(width: number, height: number, frames: FrameSpec[], { 
     u16(f.top ?? 0);
     u16(f.width);
     u16(f.height);
-    b.push(f.interlaced ? 0x40 : 0);
-    const minCodeSize = 2;
+    const local = f.palette;
+    const localBits = local === undefined ? 0 : Math.log2(local.length / 3);
+    b.push((f.interlaced ? 0x40 : 0) | (local === undefined ? 0 : 0x80 | (localBits - 1)));
+    if (local !== undefined) b.push(...local);
+    const minCodeSize = Math.max(2, localBits);
     b.push(minCodeSize);
-    const data = lzwLiterals(f.pixels, minCodeSize);
+    const data = f.compress ? lzwCompress(f.pixels, minCodeSize) : lzwLiterals(f.pixels, minCodeSize);
     for (let i = 0; i < data.length; i += 255) {
       const chunk = data.slice(i, i + 255);
       b.push(chunk.length, ...chunk);
