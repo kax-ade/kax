@@ -261,26 +261,36 @@ fn ungated_consequence(mode: &str) -> &'static str {
 #[derive(Debug, Default)]
 struct Turns(Mutex<TurnState>);
 
-/// How many uuids [`Turns`] remembers per list. The CLI runs one turn at a time, so more than two
-/// waiting on a `result` at once is already unusual; the bound is for a CLI that never echoes one,
-/// whose entries no `result` retires.
-const MAX_TRACKED_TURNS: usize = 8;
+/// How many uuids [`Turns`] remembers per list: a memory bound, not a working size. Entries are
+/// retired by the `result` that names them, so only a CLI that never echoes a uuid fills a list. An
+/// entry evicted while its turn still runs would lose that turn's mark, which takes this many
+/// messages sent into one running turn — the daemon queues while a turn runs, so it does not.
+const MAX_TRACKED_TURNS: usize = 256;
 
 #[derive(Debug, Default)]
 struct TurnState {
     /// The uuids of messages sent whose `result` has not arrived, oldest first.
     open: Vec<String>,
-    /// The uuids of messages that were open when an interrupt was requested, whose `result` has not
-    /// arrived.
-    interrupted: Vec<String>,
+    /// Messages that were open when an interrupt was requested, whose `result` has not arrived.
+    interrupted: Vec<Interrupted>,
     /// For a `result` with no uuid: an interrupt was requested and no `result` has arrived since…
     abort_pending: bool,
-    /// …and a message has been accepted since that interrupt.
+    /// …and a message has been sent since that interrupt.
     sent_since_interrupt: bool,
 }
 
+#[derive(Debug)]
+struct Interrupted {
+    uuid: String,
+    /// The first message sent after this one was interrupted. Recorded at the send rather than read
+    /// off `open` when the `result` comes, because a later interrupt makes that message an
+    /// interrupted one too, and the fact that it superseded this one must survive that (the
+    /// independent review's second pass).
+    superseded_by: Option<String>,
+}
+
 /// Keep the newest [`MAX_TRACKED_TURNS`] of `list`.
-fn bounded(list: &mut Vec<String>) {
+fn bounded<T>(list: &mut Vec<T>) {
     if list.len() > MAX_TRACKED_TURNS {
         list.drain(..list.len() - MAX_TRACKED_TURNS);
     }
@@ -294,32 +304,45 @@ impl Turns {
             .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
-    /// A message is going to the CLI under `uuid`. Recorded before the request, because a `result`
-    /// can arrive before the host's reply does. Returns what [`Self::unsent`] needs to undo it.
+    /// A message is going to the CLI under `uuid`: it supersedes every interrupted turn not yet
+    /// superseded. Recorded before the request, because a `result` can arrive before the host's reply
+    /// does. Returns what [`Self::unsent`] needs to undo it.
     fn sending(&self, uuid: &str) -> bool {
         self.with(|state| {
             state.open.push(uuid.to_string());
             bounded(&mut state.open);
+            for turn in &mut state.interrupted {
+                turn.superseded_by.get_or_insert_with(|| uuid.to_string());
+            }
             std::mem::replace(&mut state.sent_since_interrupt, true)
         })
     }
 
-    /// The send of `uuid` was refused, so it opened no turn.
+    /// The send of `uuid` was refused, so it opened no turn and superseded nothing.
     fn unsent(&self, uuid: &str, sent_since_interrupt: bool) {
         self.with(|state| {
             state.open.retain(|open| open != uuid);
+            for turn in &mut state.interrupted {
+                if turn.superseded_by.as_deref() == Some(uuid) {
+                    turn.superseded_by = None;
+                }
+            }
             state.sent_since_interrupt = sent_since_interrupt;
         });
     }
 
-    /// An interrupt is being requested. Recorded before the request, because the `result` can beat
-    /// the acknowledgement. If the interrupt is refused, the daemon has confirmed nothing, so it still
-    /// lets a `stopped` `result` settle the turn.
+    /// An interrupt is being requested; every message still waiting on its `result` is interrupted.
+    /// Recorded before the request, because the `result` can beat the acknowledgement. If the
+    /// interrupt is refused, the daemon has confirmed nothing, so it still lets a `stopped` `result`
+    /// settle the turn.
     fn interrupting(&self) {
         self.with(|state| {
             for open in &state.open {
-                if !state.interrupted.contains(open) {
-                    state.interrupted.push(open.clone());
+                if !state.interrupted.iter().any(|turn| &turn.uuid == open) {
+                    state.interrupted.push(Interrupted {
+                        uuid: open.clone(),
+                        superseded_by: None,
+                    });
                 }
             }
             bounded(&mut state.interrupted);
@@ -358,17 +381,20 @@ impl Turns {
                 return (aborted && crate::claude::normalize::is_interrupted_result(message))
                     .then(|| level(state.sent_since_interrupt));
             }
-            let answers = |uuid: &String| uuids.contains(&uuid.as_str());
-            let interrupted = |uuid: &String| state.interrupted.contains(uuid);
+            let answers = |uuid: &str| uuids.contains(&uuid);
+            let interrupted = |uuid: &str| state.interrupted.iter().any(|turn| turn.uuid == uuid);
             // A `result` that consumed a message nobody interrupted ends that message's turn — even
             // if the CLI folded an interrupted one into it.
             let live = state.open.iter().any(|o| answers(o) && !interrupted(o));
-            let mark = (!live && state.interrupted.iter().any(answers)).then(|| {
-                // A message sent after the interrupt, still waiting on its own `result`.
-                level(state.open.iter().any(|o| !interrupted(o) && !answers(o)))
-            });
+            let answered: Vec<&Interrupted> = state
+                .interrupted
+                .iter()
+                .filter(|turn| answers(&turn.uuid))
+                .collect();
+            let mark = (!live && !answered.is_empty())
+                .then(|| level(answered.iter().any(|turn| turn.superseded_by.is_some())));
             state.open.retain(|uuid| !answers(uuid));
-            state.interrupted.retain(|uuid| !answers(uuid));
+            state.interrupted.retain(|turn| !answers(&turn.uuid));
             mark
         })
     }
@@ -1589,6 +1615,31 @@ mod tests {
             out[0].data[INTERRUPTED_TURN_KEY],
             INTERRUPTED_TURN_SUPERSEDED
         );
+    }
+
+    /// **Superseded stays superseded through the next interrupt** (the independent review's second
+    /// pass). Send now replaces A with B; B is then stopped and the interrupt refused; A's late
+    /// `result` must still say it was superseded, and B's own must not.
+    #[tokio::test]
+    async fn a_later_interrupt_does_not_unsupersede_an_earlier_turn() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        accepted_send(&session, &transport).await;
+        acknowledged_interrupt(&session, &transport).await;
+        accepted_send(&session, &transport).await;
+        let answer = answer_next(
+            &transport,
+            json!({ "ok": false, "unsupported": true, "reason": "no" }),
+            None,
+        );
+        session.interrupt().await.expect_err("a refused interrupt");
+        answer.await.expect("the feeder task");
+        let out = relayed(&transport, &mut events, result_of(&transport, 0, true)).await;
+        assert_eq!(
+            out[0].data[INTERRUPTED_TURN_KEY], INTERRUPTED_TURN_SUPERSEDED,
+            "{out:?}"
+        );
+        let out = relayed(&transport, &mut events, result_of(&transport, 1, false)).await;
+        assert_eq!(out[0].data[INTERRUPTED_TURN_KEY], INTERRUPTED_TURN_STOPPED);
     }
 
     /// **Every message still waiting on its `result` is interrupted, not only the newest** (the
