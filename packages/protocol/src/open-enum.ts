@@ -114,6 +114,12 @@ export const OPEN_ENUM_EXPORTS = [
   "AgentQuestionKind",
   "AutomationOrigin",
   "AutomationSource",
+  // What a vendor-file edit does and where (#1380). Open so a newer daemon's edit reaches an older
+  // Home as an issue it cannot fix from here, rather than a result that fails to parse.
+  "ConfigEditAction",
+  "ConfigEditTarget",
+  // What the environment check found (#1380); an unknown kind reads as "a problem".
+  "EnvironmentIssueKind",
   // Why a folder is not offered, or not ticked, on the import page (#1382). Open so a newer
   // daemon's reason reaches an older page as "refused" / "not ticked" rather than as a result
   // that fails to parse and leaves the list unvetted.

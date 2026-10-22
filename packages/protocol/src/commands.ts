@@ -28,6 +28,7 @@ import {
   PluginCall,
 } from "./plugins.js";
 import { MachineNodeInstallCmd, MachineNodeReadCmd, MachineNodeWriteCmd } from "./node-runtime.js";
+import { MachineEnvironmentCheckCmd, MachineEnvironmentFixCmd, MachineEnvironmentUndoCmd } from "./environment.js";
 import { MachineCodexDaemonRestartCmd } from "./codex-daemon.js";
 import { MachineProviderCliPlanCmd, MachineProviderCliUpdateCmd } from "./provider-cli.js";
 import {
@@ -1358,6 +1359,11 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachineNodeReadCmd,
   MachineNodeWriteCmd,
   MachineNodeInstallCmd,
+  // Additive (#1380): a daemon that predates them answers nothing, and Home's deadline reads that
+  // as "this machine does not run the check" -- the panel it drew before they existed.
+  MachineEnvironmentCheckCmd,
+  MachineEnvironmentFixCmd,
+  MachineEnvironmentUndoCmd,
   MachineCodexDaemonRestartCmd,
   // Additive: a daemon that predates CLI updates drops these and the client's request times out.
   MachineProviderCliPlanCmd,

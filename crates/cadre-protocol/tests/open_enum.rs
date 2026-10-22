@@ -259,5 +259,9 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // 35 with `FolderCaution` and `FolderRefusal` (#1382): a folder's verdict rides one entry of
     // `project.vetFolders.result`, and a reason a newer daemon adds must reach an older import page
     // as "not ticked" / "not offered" rather than fail the result and leave every folder unvetted.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 35);
+    //
+    // 38 with `ConfigEditAction`, `ConfigEditTarget` and `EnvironmentIssueKind` (#1380): a newer
+    // daemon's issue or edit must reach an older Home as "a problem it cannot fix from here" rather
+    // than as a result that fails to parse and leaves the environment check empty.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 38);
 }
