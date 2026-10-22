@@ -9,9 +9,10 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
   const files = new Map([['art/hero.png', { bytes: png('#4d8b76'), mime: 'image/png', mtime: 1 }], ['art/item.png', { bytes: png('#ac6877'), mime: 'image/png', mtime: 1 }], ['courier.aseprite', { bytes: new Uint8Array(serializeAseprite(createMoonlitCourierDemo())), mime: 'application/octet-stream', mtime: 1 }]]);
   const staged = new Map<string, Uint8Array>(), tokens = new Map<string, Uint8Array>(), revisions = new Map<string, any[]>(), revisionBytes = new Map<string, Uint8Array>();
   const unlisted = new Set<string>();
+  const generations: { method: string; model?: string }[] = [];
   let id = 2000, writes = 0, resourceCalls = 0; const ok = (value: unknown) => ({ ok: true, value });
   const token = (bytes: Uint8Array, mime: string, filename: string) => { const key = (++id).toString(16).padStart(32, '0'); tokens.set(key, bytes); return { token: key, filename, mime, byteLength: bytes.length, expiresAt: new Date(Date.now() + 300000).toISOString() }; };
-  window.__cadre2dFixture = { files, revisions, unlisted, scanError: '', get resourceCalls() { return resourceCalls; }, get writes() { return writes; }, change: path => { const file = files.get(path)!; file.bytes = png('#ff7100'); file.mtime++; } };
+  window.__cadre2dFixture = { files, revisions, unlisted, generations, scanError: '', get resourceCalls() { return resourceCalls; }, get writes() { return writes; }, change: path => { const file = files.get(path)!; file.bytes = png('#ff7100'); file.mtime++; } };
   return { ...runtime,
     stage: async (_identity, bytes) => { const path = `/workspace/.cadre/asset-studio/.import-tmp/${++id}`; staged.set(path, new Uint8Array(bytes)); return path; },
     download: async (identity, t) => tokens.has(t.token) ? { filename: t.filename, mime: t.mime, bytes: new Uint8Array(tokens.get(t.token)!) } : runtime.download(identity, t),
@@ -33,11 +34,26 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
       if (method === 'document.save') { const revision = { id: `revision-${++id}`, label: p.label, createdAt: new Date().toISOString() }; revisions.set(p.path, [revision, ...revisions.get(p.path) ?? []]); revisionBytes.set(revision.id, staged.get(p.stagedPath)!); staged.delete(p.stagedPath); return ok(revision); }
       if (method === 'resource.save') { if ((file ? fingerprint(file.bytes) : null) !== p.expectedFingerprint) return { ok: false, error: { code: 'CONFLICT', message: 'Source changed. Draft preserved.', recoverable: true } }; const bytes = staged.get(p.stagedPath)!; files.set(p.path, { bytes, mime: /aseprite$/.test(p.path) ? 'application/octet-stream' : 'image/png', mtime: (file?.mtime ?? 0) + 1 }); staged.delete(p.stagedPath); writes++; return ok({ path: p.path, fingerprint: fingerprint(bytes), saved: true }); }
       if (method === 'importPath') { staged.delete(p.path); return ok({ operations: [{ kind: 'import', resultVersionId: '2d-source' }] }); }
-      if (['editAsset', 'createAsset', 'startOperation'].includes(method)) return ok({ id: '2d-operation', status: 'queued' });
+      const paid = window.__cadre2dPaid;
+      if (paid && method === 'readiness') return ok({ ready: true, provider: 'openai-compatible', model: 'gpt-image-2', baseUrl: 'https://api.openai.com/v1', confirmAboveUsd: paid.threshold });
+      if (paid && method === 'providerModels') return ok(paid.keyValid
+        ? { valid: true, configuredModel: 'gpt-image-2', configuredAvailable: true, prices: PAID_PRICES, models: PAID_MODELS }
+        : { valid: false, reason: 'invalid-key', message: 'The key was refused (401).', guidance: ['Create a new key with your provider, then paste it over the old one.'], configuredModel: 'gpt-image-2', models: [], prices: PAID_PRICES });
+      if (paid && method === 'estimate') {
+        const model = PAID_MODELS.find(item => item.id === (p.model ?? 'gpt-image-2'))!, usd = model.usd.high;
+        return ok({ paid: true, model: model.id, name: model.name, quality: 'high', usd, known: true, confirm: usd > paid.threshold, confirmAboveUsd: paid.threshold, note: 'Prompt and reference images add a small input charge.', prices: PAID_PRICES });
+      }
+      if (['editAsset', 'createAsset', 'startOperation'].includes(method)) { generations.push({ method, model: p.model }); return ok({ id: '2d-operation', status: 'queued' }); }
       if (method === 'getOperation' && p.operationId === '2d-operation') return ok({ id: p.operationId, status: 'completed', resultVersionId: '2d-candidate' });
       if (method === 'downloadToken' && p.versionId === '2d-candidate') return ok(token(png('#5798bb'), 'image/png', 'candidate.png'));
       return runtime.call(identity, method, raw);
     },
   };
 }
-declare global { interface Window { __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, any[]>; unlisted: Set<string>; scanError: string; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
+// A paid image provider, for the cost and key-check flows: set `window.__cadre2dPaid` before the studio opens.
+const PAID_PRICES = { checked: '2026-10-22', basis: 'one 1024×1024 image, output only, standard rate', source: 'fixture', currency: 'USD' };
+const PAID_MODELS = [
+  { id: 'gpt-image-2.5-sunburst', name: 'GPT Image 2.5 Sunburst', version: '2.5', positioning: 'Newest, highest quality.', usd: { low: 0.0059, medium: 0.0132, high: 0.0527 } },
+  { id: 'gpt-image-2', name: 'GPT Image 2', version: '2', positioning: 'Previous generation.', usd: { low: 0.006, medium: 0.053, high: 0.211 } },
+];
+declare global { interface Window { __cadre2dPaid?: { threshold: number; keyValid: boolean }; __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, any[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; scanError: string; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
