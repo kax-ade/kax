@@ -368,8 +368,9 @@ providers offers an official app sign-in for its image API, so each one uses an 
 real-name verification (实名认证). Then, in the console, open 火山方舟 (Ark) → API Key 管理, create a
 key, and enable a Seedream image model under 开通管理. New accounts get a small free trial quota.
 API use is billed to the Volcengine account, separately from 即梦 website points or membership.
-2D Asset Studio cannot use a Volcengine key yet, because its image API is not the one the studio
-speaks. A key or API base URL pointed at Volcengine or 即梦 is reported as not supported, and the key
+2D Asset Studio cannot use a Volcengine key yet. Volcengine's image API generates images much like
+OpenAI's, but it has no image-edit endpoint and takes different options, and CADRE has not added or
+tested support for it. A key or API base URL pointed at Volcengine or 即梦 is reported as not supported, and the key
 is not sent.
 
 Once the key works, **Image model** lists only the GPT Image models that key can call, best first, each with
