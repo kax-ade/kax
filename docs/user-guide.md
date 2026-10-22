@@ -872,6 +872,17 @@ left off. Gemini is the exception: see [known limitations](./known-limitations.m
 You can choose a model in an exited Claude or Codex session before sending. The choice is saved
 without starting the agent, and the next message resumes the conversation with that model.
 
+### Changing the model while the agent is replying
+
+In a Claude chat you can open the model menu while a reply is still running. The reply in progress
+keeps the model it started with. The model you pick is used from the next turn, and **Takes effect
+next turn** appears beside the menu until then. Messages you queue during the reply also go out on
+the new model. Every window open on the chat shows the same hint. To cancel, pick the running model
+again before the reply ends.
+
+The provider menu (Claude or Codex) still works only when the chat is idle. A running Codex chat
+cannot change model at all, because Codex would have to restart the agent to do it.
+
 ### Which models a menu offers
 
 The model menus list what each agent's own CLI reports, read when CADRE starts and whenever you
