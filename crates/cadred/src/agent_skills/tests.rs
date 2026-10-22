@@ -616,3 +616,58 @@ fn the_sweep_removes_only_what_no_session_has_used_for_a_month() {
     );
     assert!(!dir.exists());
 }
+
+/// Every skill the official plugins in this checkout's `plugins/` declare passes the daemon's rules
+/// and is copied for a session, under the name the agent sees. A skill the daemon would refuse is
+/// otherwise only a line in a session's stderr ("was left out of this session"), and the plugin
+/// ships without the know-how it was bumped to carry.
+#[test]
+fn every_skill_the_official_plugins_ship_reaches_an_agent() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut packages = Vec::new();
+    // Named from the manifests rather than by the catalog under test: `cadre.` dropped, `.` made `-`.
+    let mut expected = BTreeSet::new();
+    for entry in std::fs::read_dir(&source)
+        .expect("the checkout's plugins/ directory")
+        .flatten()
+    {
+        let manifest_path = entry.path().join("manifest.json");
+        if !manifest_path.is_file() {
+            continue;
+        }
+        let manifest = crate::plugins::packages::read_manifest(&manifest_path)
+            .unwrap_or_else(|err| panic!("{}: {err}", manifest_path.display()));
+        for skill in manifest.skills.iter().flatten() {
+            let plugin = manifest.id.strip_prefix("cadre.").unwrap_or(&manifest.id);
+            expected.insert(format!("{}-{}", plugin.replace('.', "-"), skill.name));
+            if let Err(refusal) = read_skill(&entry.path(), &skill.name) {
+                panic!("{}'s skill {}: {}", manifest.id, skill.name, refusal.reason);
+            }
+        }
+        packages.push(LoadedPackage::for_tests(manifest, entry.path()));
+    }
+    let roster = roster(packages);
+    let catalog: BTreeSet<String> = skill_catalog(&roster, &all_enabled(&roster), &BTreeMap::new())
+        .into_iter()
+        .map(|skill| skill.qualified)
+        .collect();
+    assert_eq!(catalog, expected);
+    // The gameplay brief (#1391): Godot Play has the agent agree a design before building a game.
+    assert!(
+        expected.contains("godot-play-gameplay-brief"),
+        "{expected:?}"
+    );
+    let state = tempfile::tempdir().unwrap();
+    let dir = materialized(state.path(), &roster).expect("a directory");
+    let copied: BTreeSet<String> = std::fs::read_dir(dir.join("skills"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(copied, expected);
+    let brief =
+        std::fs::read_to_string(dir.join("skills/godot-play-gameplay-brief/SKILL.md")).unwrap();
+    assert!(
+        brief.starts_with("---\nname: godot-play-gameplay-brief\n"),
+        "{brief}"
+    );
+}
