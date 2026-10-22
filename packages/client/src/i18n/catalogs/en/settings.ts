@@ -190,6 +190,9 @@ export const settings = {
     stallHint: "When a running chat has shown no progress for this long, CADRE says so under the chat, offers Interrupt and continue, and sends a notification.",
     stallOff: "Never",
     stallAfter: "After {{minutes}} min",
+    /** The background-tasks switch (#1387). */
+    backgroundTasks: "Notify about background tasks",
+    backgroundTasksHint: "Tell me when a background task such as an image generation finishes, fails or gets stuck. A task is stuck when nothing has been heard of it for the time above, or its plugin says it stopped responding.",
   },
   /**
    * Things that are built and that the alpha is testing, each off until somebody switches it on.

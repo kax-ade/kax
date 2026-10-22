@@ -484,6 +484,32 @@ message: "Waiting for N background agents to finish". Open it to see each one �
 it has run, and its token use — stop one, or open its own tab. Anyone who can read the chat can read
 its subagents.
 
+#### Background tasks
+
+Work the agent started that goes on without it is listed under the last message, so you can see
+whether "the image is done yet" without asking: **Background tasks: 1 running · 1 done**, with one
+line per task underneath (click the summary to fold it). Two kinds of task are listed:
+
+- a **command** Claude runs in the background, such as a dev server, from when it starts until it
+  exits;
+- a **plugin job** started through a plugin's tools: an Asset Studio image generation or edit, an
+  Unreal build, cook, test run or audit.
+
+Each line says where the task stands: **queued**, **running**, **stuck**, **failed** (with the
+plugin's reason) or **done**, and how long it has taken. A plugin job's status is what the plugin
+last told the agent, so it is only as current as the agent's last check. A job is **stuck** when its
+plugin says it stopped responding, or when nothing has been heard of it for the threshold set in
+**Settings › Notifications › Warn when a step makes no progress**; a long build the agent keeps
+checking on is running, not stuck. A background command is never called stuck. Finished tasks stay
+listed until you send your next message; tasks still going stay after it, except one that was
+already stuck when you wrote, which is dropped then (it reappears if the agent checks on it again). Background agents are
+listed in their own row, described above.
+
+With notifications on, a plugin job that finishes, fails or gets stuck also sends a desktop
+notification (see [Being told when a session needs you](#being-told-when-a-session-needs-you)). A
+background command does not notify on its own: when it ends, the agent takes a turn over it, and
+that turn's end notifies as usual.
+
 ### Images in the chat
 
 Images are drawn in the chat itself: a picture you attach, an image the agent puts in its answer,
@@ -1116,6 +1142,9 @@ CADRE can put a notification on your desktop when a session needs you:
 - somebody **@-mentioned** you.
 - a running step has made **no progress** for longer than the threshold (see
   [When a step gets stuck](#when-a-step-gets-stuck)).
+- a **background task**, such as an image generation, finished, failed or got stuck (see
+  [Background tasks](#background-tasks)). Turn these off alone with **Settings › Notifications ›
+  Notify about background tasks**.
 
 Clicking the notification brings CADRE to the front and opens that session, switching workspace if
 it is in another one. Sessions started by scripts (see
