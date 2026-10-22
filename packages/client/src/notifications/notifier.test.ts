@@ -368,3 +368,157 @@ describe("notifier: a stalled step (#1396)", () => {
     expect(h.posted.filter((p) => p.request.kind === "stalled")).toHaveLength(1);
   });
 });
+
+/**
+ * #1387: a plugin job (Asset Studio's image generation) is posted when the agent's check says it is
+ * done, failed, or still running past the stalled-step threshold.
+ */
+describe("notifier: background tasks", () => {
+  // The switch is a persisted setting, and a fresh store reads what the last case saved.
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+  const TOOL = "mcp__cadre__asset_studio__generate_image";
+  const POLL = "mcp__cadre__asset_studio__operation_status";
+  /** Claude's shape: the MCP content blocks, JSON-encoded, in `output`. */
+  const answer = (operation: Record<string, unknown>) =>
+    JSON.stringify([{ type: "text", text: JSON.stringify(operation, null, 2) }]);
+  const op = (status: string, extra: Record<string, unknown> = {}) => ({
+    id: "op-1", kind: "create", status, projectId: "p1", prompt: "a knight, idle pose",
+    createdAt: new Date(T0).toISOString(), ...extra,
+  });
+  function call(h: ReturnType<typeof harness>, seq: number, id: string, name: string, operation: Record<string, unknown>, at = T0) {
+    h.fire(ev(seq, "tool_call", { toolCallId: id, name, input: {} }, at));
+    h.fire(ev(seq + 1, "tool_result", { toolCallId: id, output: answer(operation), isError: false }, at));
+  }
+
+  it("posts the image when the agent's check says it is done, with the prompt as the body", () => {
+    const h = harness();
+    call(h, 5, "c1", TOOL, op("queued"));
+    expect(h.posted).toHaveLength(0);
+    call(h, 7, "c2", POLL, op("completed", { finishedAt: new Date(T0).toISOString() }));
+    expect(h.posted.map((p) => p.request)).toEqual([
+      expect.objectContaining({ kind: "done", title: "Background task done: Fix the build", body: "a knight, idle pose" }),
+    ]);
+    // Asked again: already said.
+    call(h, 9, "c3", POLL, op("completed", { finishedAt: new Date(T0).toISOString() }));
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it("posts a failure with the plugin's reason, and nothing for a cancel", () => {
+    const h = harness();
+    call(h, 5, "c1", TOOL, op("running", { id: "op-a" }));
+    call(h, 7, "c2", POLL, op("failed", { id: "op-a", error: { message: "provider said no" } }));
+    call(h, 9, "c3", TOOL, op("running", { id: "op-b" }));
+    call(h, 11, "c4", POLL, op("cancelled", { id: "op-b" }));
+    expect(h.posted.map((p) => p.request)).toEqual([
+      expect.objectContaining({ kind: "error", title: "Background task failed: Fix the build", body: "a knight, idle pose: provider said no" }),
+    ]);
+  });
+
+  it("posts once when nothing more is heard of a running job for the threshold", () => {
+    const h = harness();
+    call(h, 5, "c1", TOOL, op("running"));
+    h.advance(6 * 60_000);
+    // A fresh answer re-arms the watch: six minutes after it is not ten minutes of silence.
+    call(h, 7, "c2", POLL, op("running"), T0 + 6 * 60_000);
+    h.advance(6 * 60_000);
+    expect(h.posted).toHaveLength(0);
+    h.advance(4 * 60_000);
+    expect(h.posted.map((p) => p.request)).toEqual([
+      expect.objectContaining({ kind: "stalled", title: "Background task stuck: Fix the build", body: "Nothing has been heard of a knight, idle pose for 10 min." }),
+    ]);
+    h.advance(60 * 60_000);
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it("does not call a job stuck once an answer says it settled, and posts the plugin's own unresponsive", () => {
+    const h = harness();
+    call(h, 5, "c1", TOOL, op("running", { id: "a" }));
+    call(h, 7, "c2", POLL, op("cancelled", { id: "a" }));
+    h.advance(30 * 60_000);
+    expect(h.posted).toHaveLength(0);
+    call(h, 9, "c3", "mcp__cadre__unreal_build__build", { id: "run-1", state: "running", label: "Build MyGameEditor" }, T0 + 30 * 60_000);
+    call(h, 11, "c4", "mcp__cadre__unreal_build__build_status", { run: { id: "run-1", state: "unresponsive", label: "Build MyGameEditor" } }, T0 + 30 * 60_000);
+    expect(h.posted.map((p) => p.request)).toEqual([
+      expect.objectContaining({ kind: "stalled", body: "Build MyGameEditor has stopped responding." }),
+    ]);
+  });
+
+  it("is quiet about an old job the agent reads, a tool that is not a plugin's, and when switched off", () => {
+    const h = harness();
+    // Finished an hour ago and never seen running: history, not news.
+    call(h, 5, "c1", POLL, op("completed", { id: "old", finishedAt: new Date(T0 - 3_600_000).toISOString() }));
+    // Same answer from a tool that is not a plugin tool.
+    call(h, 7, "c2", "Bash", op("running", { id: "x" }));
+    call(h, 9, "c3", "Bash", op("completed", { id: "x" }));
+    expect(h.posted).toHaveLength(0);
+    h.store.getState().setNotifyBackgroundTasks(false);
+    call(h, 11, "c4", TOOL, op("running", { id: "y" }));
+    call(h, 13, "c5", POLL, op("completed", { id: "y" }));
+    expect(h.posted).toHaveLength(0);
+  });
+
+  it("does not announce an old job again when the agent re-reads it after a replay that settled it", () => {
+    const h = harness();
+    // History the roster already covers (seq <= 4): the job ran and finished long ago.
+    const old = T0 - 3_600_000;
+    call(h, 1, "c1", TOOL, op("running"), old);
+    call(h, 3, "c2", POLL, op("completed", { finishedAt: new Date(old).toISOString() }), old);
+    // Now the agent asks about it again.
+    call(h, 5, "c3", POLL, op("completed", { finishedAt: new Date(old).toISOString() }));
+    expect(h.posted).toHaveLength(0);
+  });
+
+  it("keeps two plugins' jobs with the same id apart", () => {
+    const h = harness();
+    call(h, 5, "c1", TOOL, op("running", { id: "1" }));
+    call(h, 7, "c2", "mcp__cadre__unreal_build__build", { id: "1", state: "running", label: "Build" });
+    call(h, 9, "c3", POLL, op("completed", { id: "1" }));
+    call(h, 11, "c4", "mcp__cadre__unreal_build__build_status", { run: { id: "1", state: "succeeded", label: "Build" } });
+    expect(h.posted.map((p) => p.request.body)).toEqual(["a knight, idle pose", "Build"]);
+  });
+
+  it("does not time a job's silence while disconnected, even when the threshold changes", () => {
+    const h = harness();
+    call(h, 5, "c1", TOOL, op("running"));
+    h.setStatus("disconnected");
+    h.store.getState().setStallMinutes(2);
+    h.advance(30 * 60_000);
+    expect(h.posted).toHaveLength(0);
+    h.setStatus("connected");
+    h.advance(STALL_SETTLE_MS);
+    expect(h.posted.map((p) => p.request.kind)).toEqual(["stalled"]);
+  });
+
+  it("does not call a job stuck when the agent checked on it during a disconnect", () => {
+    const h = harness();
+    call(h, 5, "c1", TOOL, op("running"));
+    h.setStatus("disconnected");
+    h.advance(9 * 60_000);
+    // Delivered on reconnect, already older than FRESH_MS: not news, but still word of the job.
+    call(h, 7, "c2", POLL, op("running"), T0 + 6 * 60_000);
+    h.setStatus("connected");
+    h.advance(STALL_SETTLE_MS);
+    expect(h.posted).toHaveLength(0);
+    // Ten minutes from the check at minute six, not from the start.
+    h.advance(6 * 60_000);
+    expect(h.posted).toHaveLength(0);
+    h.advance(60_000);
+    expect(h.posted.map((p) => p.request.kind)).toEqual(["stalled"]);
+  });
+
+  it("does not post an unresponsive run it never saw going", () => {
+    const h = harness();
+    call(h, 5, "c1", "mcp__cadre__unreal_build__build_status", { run: { id: "old", state: "unresponsive", label: "Build" } });
+    expect(h.posted).toHaveLength(0);
+  });
+
+  it("reads Codex's shape, the MCP result object, too", () => {
+    const h = harness();
+    h.fire(ev(5, "tool_call", { toolCallId: "c1", name: TOOL, input: {} }));
+    h.fire(ev(6, "tool_result", { toolCallId: "c1", output: { content: [], structuredContent: op("running") }, isError: false }));
+    h.fire(ev(7, "tool_call", { toolCallId: "c2", name: POLL, input: {} }));
+    h.fire(ev(8, "tool_result", { toolCallId: "c2", output: { content: [], structuredContent: op("completed") }, isError: false }));
+    expect(h.posted.map((p) => p.request.kind)).toEqual(["done"]);
+  });
+});

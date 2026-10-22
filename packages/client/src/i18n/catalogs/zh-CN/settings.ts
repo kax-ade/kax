@@ -140,6 +140,8 @@ export const settings = {
     stallHint: "运行中的对话超过这个时间没有任何进展时，CADRE 会在对话下方提示，提供「中断并继续」，并发送通知。",
     stallOff: "从不",
     stallAfter: "{{minutes}} 分钟后",
+    backgroundTasks: "后台任务通知",
+    backgroundTasksHint: "后台任务（例如生成图片）完成、失败或卡住时通知我。超过上面的时间没有任何消息、或插件报告已停止响应的任务算作卡住。",
   },
   experiments: {
     lead: "实验功能已经可以试用，但还不是 CADRE 的默认工作方式。每一项在你打开之前都是关闭的，并且只作用于这台设备。",

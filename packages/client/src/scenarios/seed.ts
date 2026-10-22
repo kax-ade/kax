@@ -619,6 +619,40 @@ export function agentStalledTranscript(minutesIn = 12): SeedTranscriptEvent[] {
 }
 
 /**
+ * A turn that left work going in the background (#1387): an image Asset Studio finished, one it is
+ * still drawing, one the provider refused, an Unreal build nothing has been heard of for twelve
+ * minutes, and a dev server in a background shell. The agent ended its turn; the background-tasks
+ * row is what answers "is the image done yet?".
+ */
+export function backgroundTasksTranscript(): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  const answer = (value: unknown) => JSON.stringify([{ type: "text", text: JSON.stringify(value, null, 2) }]);
+  const op = (id: string, status: string, prompt: string, extra: Record<string, unknown> = {}) =>
+    ({ id, kind: "create", status, projectId: "proj-knights", prompt, createdAt: ago(900), ...extra });
+  const tool = (id: string, name: string, output: unknown, seconds: number): SeedTranscriptEvent[] => [
+    { kind: "tool_call", data: { toolCallId: id, name, input: {} }, ts: ago(seconds) },
+    { kind: "tool_result", data: { toolCallId: id, output: answer(output), isError: false }, ts: ago(seconds) },
+  ];
+  const GEN = "mcp__cadre__asset_studio__generate_image";
+  const POLL = "mcp__cadre__asset_studio__operation_status";
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Draw the knight set, and build the editor while you are at it." }, ts: ago(905) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(904) },
+    ...tool("gen-idle", GEN, op("op-idle", "queued", "Knight, idle pose, side view, 64px pixel art"), 890),
+    ...tool("gen-walk", GEN, op("op-walk", "queued", "Knight, walk cycle, 8 frames, 64px pixel art"), 885),
+    ...tool("gen-dragon", GEN, op("op-dragon", "queued", "Dragon boss, breathing fire"), 880),
+    ...tool("build", "mcp__cadre__unreal_build__build", { id: "run-lq3k2x9a-1f2e3d4c", kind: "build", label: "Build KnightsEditor Development", state: "running", createdAt: ago(760), startedAt: ago(755) }, 750),
+    { kind: "tool_call", data: { toolCallId: "dev", name: "Bash", input: { command: "pnpm dev", description: "Start the game's web preview", run_in_background: true } }, ts: ago(740) },
+    { kind: "tool_result", data: { toolCallId: "dev", output: "Command running in background with ID: b7x2k", backgroundTaskId: "b7x2k" }, ts: ago(740) },
+    ...tool("poll-idle", POLL, op("op-idle", "completed", "Knight, idle pose, side view, 64px pixel art", { startedAt: ago(889), finishedAt: ago(700), resultVersionId: "v-idle" }), 690),
+    ...tool("poll-dragon", POLL, op("op-dragon", "failed", "Dragon boss, breathing fire", { startedAt: ago(879), finishedAt: ago(695), error: { code: "PROVIDER", message: "The image provider refused the prompt." } }), 690),
+    ...tool("poll-walk", POLL, op("op-walk", "running", "Knight, walk cycle, 8 frames, 64px pixel art", { startedAt: ago(700) }), 60),
+    { kind: "assistant_text", data: { text: "The idle pose is done (version v-idle). The dragon was refused by the provider; the walk cycle is still drawing." }, ts: ago(58) },
+    { kind: "state_update", data: { state: "idle", stopReason: "end_turn" }, ts: ago(57) },
+  ];
+}
+
+/**
  * A short human turn, a long agent one, and a tool call between them.
  *
  * The lengths are the point: a chat layout is only legible if a one-line question and a paragraph
