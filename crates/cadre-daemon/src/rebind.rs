@@ -40,8 +40,8 @@ use cadre_protocol::binding::{
 };
 use cadre_protocol::generated::{
     BindingChangedData, BindingSpec, EventKind, McpServerConfig, PermissionMode,
-    PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, Role, SessionLifecycleChange,
-    SessionMode, SessionState, SessionSummary, Vendor, Viewer,
+    PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, Role, SessionActivityState,
+    SessionLifecycleChange, SessionMode, SessionState, SessionSummary, Vendor, Viewer,
 };
 use serde_json::Value;
 
@@ -204,6 +204,20 @@ impl SessionManager {
             });
             return;
         }
+        self.gated_rebind(session_id, to, accept_tier, interrupt, false, ctx)
+            .await;
+    }
+
+    /// Run one rebind through the per-session gate (invariant I1).
+    async fn gated_rebind(
+        &self,
+        session_id: &str,
+        to: RebindTarget,
+        accept_tier: RebindTier,
+        interrupt: bool,
+        at_turn_end: bool,
+        ctx: &ReplyContext,
+    ) {
         let mut ticket = RebindTicket::take(&self.inner, session_id);
         // `lock_owned` rather than `lock`: an `OwnedMutexGuard` borrows nothing, so the guard can be
         // dropped before the ticket without the borrow checker forcing the two lifetimes together.
@@ -211,10 +225,42 @@ impl SessionManager {
         // Marked *after* the gate is held and cleared when the ticket drops, so the window in which
         // `stop` skips the settle is exactly the window in which settling would deadlock.
         ticket.mark_active();
-        self.do_rebind(session_id, to, accept_tier, interrupt, ctx)
+        self.do_rebind(session_id, to, accept_tier, interrupt, at_turn_end, ctx)
             .await;
         drop(guard);
         drop(ticket);
+    }
+
+    /// Apply the models that were picked mid-turn and whose turn has now settled (#1418).
+    ///
+    /// Called by `run_due_flushes` **before** it delivers any queue, so a follow-up typed during
+    /// the same turn is the first turn under the new model. The pick goes through the ordinary
+    /// `session.setModel` path with the picker's own context — so `binding_changed` names them and
+    /// a refusal reaches them — except that the advisory turn lease is not a reason to refuse it:
+    /// the switch was asked for while the turn ran, and holding the keyboard is not a turn.
+    pub(crate) async fn apply_due_models(&self) {
+        let due = self.inner.with_state(crate::state::State::take_model_due);
+        for session_id in &due {
+            let Some(pending) = self
+                .inner
+                .with_state(|state| state.pending_models.get(session_id).cloned())
+            else {
+                continue;
+            };
+            let to = RebindTarget {
+                model: Some(pending.model),
+                vendor: None,
+                mode: None,
+                permission_mode: None,
+                endpoint: None,
+                mcp_servers: None,
+                cols: None,
+                rows: None,
+                restart: None,
+            };
+            self.gated_rebind(session_id, to, RebindTier::T0, false, true, &pending.ctx)
+                .await;
+        }
     }
 
     /// Wait for any *queued* rebind of this session to settle. Never fails.
@@ -274,6 +320,7 @@ impl SessionManager {
         to: RebindTarget,
         accept_tier: RebindTier,
         interrupt: bool,
+        at_turn_end: bool,
         ctx: &ReplyContext,
     ) {
         let registry = Arc::clone(&self.inner.deps.registry);
@@ -341,6 +388,7 @@ impl SessionManager {
                     if state.refuse_observer(ctx, session_id, &who.user_id, None) {
                         return Plan::Done;
                     }
+                    state.clear_pending_model(session_id);
                     if let Some(summary) = state.summaries.get_mut(session_id) {
                         summary.model = to.model.clone();
                     }
@@ -432,6 +480,13 @@ impl SessionManager {
             else {
                 // Nothing changed. A no-op is not an error — a UI that re-sends its own state must
                 // not be answered with a refusal, and must not restart anything either.
+                //
+                // **Except that it withdraws a pick waiting for the turn to end** (#1418): choosing
+                // the running model again mid-turn is "never mind", and the waiting switch must not
+                // land on the next turn after the person took it back.
+                if model_only(&to) && state.clear_pending_model(session_id) {
+                    state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+                }
                 return Plan::Done;
             };
             if tier == RebindTier::T2 || tier == RebindTier::T3 {
@@ -513,10 +568,38 @@ impl SessionManager {
                 );
                 return Plan::Done;
             }
+            /*
+              **A model picked mid-turn waits for the turn (#1418)** rather than being refused or
+              applied. Only a model-only T0 that did not ask to interrupt: a T1 would restart the
+              process under the turn, and `interrupt` is the person saying they do want it stopped.
+
+              The witness is the activity lifecycle, not the lease below — the lease is advisory and
+              an ordinary GUI send never claims one, so a turn usually runs with no lease at all and
+              this path used to call `set_model` straight into it. Applied where the lifecycle next
+              reaches `idle`: `State::arm_pending_model`, then `apply_due_models`.
+            */
+            let turn_running = state
+                .sessions
+                .get(session_id)
+                .is_some_and(|s| *s.lifecycle.state() != SessionActivityState::Idle);
+            if turn_running && tier == RebindTier::T0 && !interrupt && model_only(&to) {
+                let model = to.model.clone().expect("model_only");
+                state.park_pending_model(session_id, model, ctx);
+                return Plan::Done;
+            }
+            // Anything that reaches past here supersedes a pick still waiting for the turn.
+            if model_only(&to) && state.clear_pending_model(session_id) {
+                state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+            }
             // §4.2: rebind requires idle. The daemon's only witness to "a turn is under way" is the
             // turn lease, which `session.input` arms — so a held lease is treated as busy.
-            // `interrupt` is the explicit confirmation the rule calls for.
-            let holder = state.turns.get(session_id).map(|t| t.holder.name.clone());
+            // `interrupt` is the explicit confirmation the rule calls for. A switch held for the
+            // end of a turn is past that rule already: the turn it waited for has settled.
+            let holder = if at_turn_end {
+                None
+            } else {
+                state.turns.get(session_id).map(|t| t.holder.name.clone())
+            };
             // Kept so a refused interrupt can put it back: see `T0Plan::interrupted_lease`.
             let mut interrupted_lease: Option<(Viewer, String)> = None;
             if let Some(holder) = &holder {
