@@ -151,16 +151,46 @@ you simply have not installed is not reported while another one is installed.
 | An agent older than the version CADRE was tested with | **Open Agents settings** (a note, not a problem) |
 | Idle worktrees on this machine, with their size once they have been measured (a note) | **Review idle worktrees…**, which opens the [cleanup](#cleaning-up-idle-worktrees) |
 | A Godot plugin is on (UI Studio, Godot Play, Gear Zero), no Godot path is set, and no Godot was found — or several were found, naming the one in use (a note) | **Open the Plugin Store** |
+| An MCP server in `~/.claude.json` (yours or a project's) or `~/.codex/config.toml` whose address nothing answers on, or whose command is not installed | **Disable this server…** |
+| A key in `~/.codex/config.toml` that the installed Codex ignores (for example `features.rmcp_client`) | **Remove this setting…** |
+| Codex's `notify` set to a program that is not on this machine | **Remove this setting…** |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (either case), `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` pointing at an address nothing answers on — in the engine's environment, which every chat inherits, or in `~/.claude/settings.json` | **Check again**, or **Open Agents settings** for the settings file |
+| Models in Codex's own list that the endpoint it is set up with does not serve (its `/v1/models`) | **Hide in CADRE** |
 
 **Check again** reads the machine again. **Test again** sends that agent one real test message —
 the same test as the Agents settings page, which costs a small turn and records its verdict in
-CADRE's own state folder. Neither installs, removes or edits any software or configuration of
-yours: fixing a problem is always done on the settings page the button opens, or in a terminal.
-While the engine is still running an agent's `--version` the page says it is checking, and reads
-again until it knows.
+CADRE's own state folder. While the engine is still running an agent's `--version` the page says it
+is checking, and reads again until it knows.
 
-It does not yet look inside Codex's model catalogue, MCP server definitions, other configuration
-keys, or proxy variables in the environment; those problems still surface when a chat fails.
+The engine checks an address with a short connection attempt (two seconds, nothing sent), before any
+test message spends a request on it. A base URL that a proxy variable routes is not dialled directly;
+the proxy is checked instead. Which Codex keys are unknown is the installed Codex's own answer
+(`codex doctor`, or `codex features list` on a Codex without it), so it follows your Codex version.
+
+**Changing an agent's own config file.** **Disable this server…** and **Remove this setting…** are
+the only buttons that change a file that is not CADRE's. Each opens a confirmation showing the file,
+the setting, and its value now and after; nothing changes until you press **Change it**. Then the
+engine:
+
+- writes a copy of the file beside it first, named `<file>.cadre-backup-<time>` (for example
+  `config.toml.cadre-backup-20261022T093000123Z`);
+- changes only that setting — comments, blank lines and the order of everything else stay as they
+  were — and refuses if the file has changed since the check so that the value is no longer the one
+  you were shown;
+- disables a Codex server with `enabled = false` in its `[mcp_servers.<name>]` table; a project's
+  Claude server by adding it to that project's `disabledMcpServers` (what Claude's own
+  `/mcp disable` does); and one of your own Claude servers, which Claude has no switch for, by
+  removing its entry from `mcpServers`.
+
+The panel then shows what changed and where the backup is, with **Undo**. Undo puts the backup back
+whole when nothing has written the file since; when the agent has (Claude rewrites `~/.claude.json`
+while it runs), it restores only that one setting and keeps the rest. Backups are never deleted by
+CADRE. Over a shared machine, only the owner can run the check or make or undo a change.
+
+**Hide in CADRE** hides those models from CADRE's model menus on this machine, the same as **Hide**
+on Machine settings › Agents › Models, where **Hidden** lists them for restoring. It does not edit
+Codex's files, so Codex itself is unchanged; **Undo** in the panel restores the hide list as it was.
+Proxy and base-URL variables are only reported: change them where you set them.
 
 ### Finding Godot
 
