@@ -420,6 +420,29 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
   mode: SessionMode.optional(),
   model: z.string().min(1).optional(),
   /**
+   * A model somebody chose **while a turn was running**, waiting for that turn to settle (#1418).
+   *
+   * Not `model`, because `model` is the daemon's word for what the running conversation *is*
+   * executing, and the turn in flight keeps the model it started under: the switch is applied
+   * when the lifecycle next reaches `idle`, before any queued message is delivered, so the next
+   * turn is the first one under it. Then this clears and `model` moves, with the ordinary
+   * `binding_changed`.
+   *
+   * On the summary rather than in the client that picked it, for `permissionMode`'s reason: every
+   * window has to be able to say "takes effect next turn", including the one that did not choose.
+   * Absent means nothing is waiting, which is also what a daemon older than the field reports.
+   */
+  pendingModel: z.string().min(1).optional(),
+  /**
+   * This daemon holds a `session.setModel` sent mid-turn for the next turn rather than applying it
+   * to the running one (#1418). A property of the daemon, stamped on every summary it writes so a
+   * client can ask it per session without a machine-level handshake.
+   *
+   * **Absent means an older daemon**, which applies a mid-turn switch at once - into the turn in
+   * flight. A client therefore offers the model picker during a turn only when this is `true`.
+   */
+  modelSwitchDefers: z.boolean().optional(),
+  /**
    * How much of CADRE's approval gate is off — flattened onto the summary for a reason stronger
    * than the round trip the fields above save.
    *
