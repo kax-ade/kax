@@ -259,6 +259,9 @@ function pluginJobs(events: readonly SessionEventMsg[], stallMs: number): JobRow
   let rows = new Map<string, JobRow>();
   // Not cleared at a message: a call made just before one can be answered just after it.
   const toolNames = new Map<string, string>();
+  // Everything heard of each job, kept across messages too: a job dropped at a boundary and asked
+  // about again keeps the label and start time its first answer gave.
+  const known = new Map<string, { job: PluginJob; firstSeen: string }>();
   for (const event of events) {
     if (isSubagentEvent(event)) continue;
     const kind = event.event.kind;
@@ -281,13 +284,15 @@ function pluginJobs(events: readonly SessionEventMsg[], stallMs: number): JobRow
     if (!answer) continue;
     const key = `${pluginOfTool(name)}:${answer.id}`;
     const held = rows.get(key);
-    const job = mergeJob(answer, held?.job);
+    const before = known.get(key);
+    const job = mergeJob(answer, before?.job);
+    known.set(key, { job, firstSeen: before?.firstSeen ?? event.ts });
     const settled = !unsettled(job.status);
     rows.set(key, {
       key,
       job,
       label: job.label ?? job.jobKind ?? held?.label ?? toolShortName(name),
-      firstSeen: held?.firstSeen ?? event.ts,
+      firstSeen: before?.firstSeen ?? event.ts,
       heardAt: event.ts,
       ...(settled ? { settledAt: job.finishedAt ?? held?.settledAt ?? event.ts } : {}),
     });

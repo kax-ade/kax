@@ -437,7 +437,8 @@ describe("notifier: background tasks", () => {
     call(h, 7, "c2", POLL, op("cancelled", { id: "a" }));
     h.advance(30 * 60_000);
     expect(h.posted).toHaveLength(0);
-    call(h, 9, "c3", "mcp__cadre__unreal_build__build_status", { run: { id: "run-1", state: "unresponsive", label: "Build MyGameEditor" } }, T0 + 30 * 60_000);
+    call(h, 9, "c3", "mcp__cadre__unreal_build__build", { id: "run-1", state: "running", label: "Build MyGameEditor" }, T0 + 30 * 60_000);
+    call(h, 11, "c4", "mcp__cadre__unreal_build__build_status", { run: { id: "run-1", state: "unresponsive", label: "Build MyGameEditor" } }, T0 + 30 * 60_000);
     expect(h.posted.map((p) => p.request)).toEqual([
       expect.objectContaining({ kind: "stalled", body: "Build MyGameEditor has stopped responding." }),
     ]);
@@ -487,6 +488,29 @@ describe("notifier: background tasks", () => {
     h.setStatus("connected");
     h.advance(STALL_SETTLE_MS);
     expect(h.posted.map((p) => p.request.kind)).toEqual(["stalled"]);
+  });
+
+  it("does not call a job stuck when the agent checked on it during a disconnect", () => {
+    const h = harness();
+    call(h, 5, "c1", TOOL, op("running"));
+    h.setStatus("disconnected");
+    h.advance(9 * 60_000);
+    // Delivered on reconnect, already older than FRESH_MS: not news, but still word of the job.
+    call(h, 7, "c2", POLL, op("running"), T0 + 6 * 60_000);
+    h.setStatus("connected");
+    h.advance(STALL_SETTLE_MS);
+    expect(h.posted).toHaveLength(0);
+    // Ten minutes from the check at minute six, not from the start.
+    h.advance(6 * 60_000);
+    expect(h.posted).toHaveLength(0);
+    h.advance(60_000);
+    expect(h.posted.map((p) => p.request.kind)).toEqual(["stalled"]);
+  });
+
+  it("does not post an unresponsive run it never saw going", () => {
+    const h = harness();
+    call(h, 5, "c1", "mcp__cadre__unreal_build__build_status", { run: { id: "old", state: "unresponsive", label: "Build" } });
+    expect(h.posted).toHaveLength(0);
   });
 
   it("reads Codex's shape, the MCP result object, too", () => {

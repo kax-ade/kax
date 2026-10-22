@@ -301,6 +301,15 @@ export function createNotifier(options: NotifierOptions): () => void {
     const jobWasRunning = job !== undefined && jobsSeenRunning.has(jobKey);
     if (job !== undefined && unsettled(job.status)) {
       remember(jobsSeenRunning, jobKey, job, MAX_KEYS);
+      // Heard of, even in a replay: a check the agent made while this client was disconnected is
+      // news about the job, and a watch timed from before it would call a healthy job stuck.
+      const watched = jobWatch.get(jobKey);
+      const at = Date.parse(event.ts);
+      if (watched !== undefined && !Number.isNaN(at) && at > watched.heardAt) {
+        watched.heardAt = at;
+        watched.job = job;
+        armJob(jobKey);
+      }
     } else if (job !== undefined) {
       // Settled, even in a replay: a later answer about it is history, not a job finishing now.
       jobsSeenRunning.delete(jobKey);
@@ -387,6 +396,8 @@ export function createNotifier(options: NotifierOptions): () => void {
   function postJob(key: string, target: NotificationTarget, session: string, job: PluginJob, wasRunning: boolean): void {
     const label = jobLabel(job);
     if (job.status === "stuck") {
+      // Only about a job this notifier saw going: an agent reading yesterday's run is not news.
+      if (!wasRunning) return;
       if (!rememberKey(`taskStuck:${key}`)) return;
       post("stalled", target, t("notifications.taskStuckTitle", { session }), t("notifications.taskUnresponsiveBody", { task: label }));
       return;
