@@ -1187,7 +1187,7 @@ export interface Controller {
    * a daemon that predates `session.history` drops what it cannot parse and answers nothing at all,
    * so the deadline is the only thing that can say "this machine cannot page history".
    */
-  loadOlderHistory(sessionId: string): Promise<{ fetched: number; hasMore: boolean }>;
+  loadOlderHistory(sessionId: string, options?: { background?: boolean }): Promise<{ fetched: number; hasMore: boolean }>;
   /** Embedded replay-only controllers can omit indexed history. */
   readSessionRounds?(sessionId: string, roundId?: string, cursor?: string): Promise<SessionRoundsResultMsg>;
   /**
@@ -5989,7 +5989,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setHistoryReading(sessionId, true);
     let failed = false;
     try {
-      await controller.loadOlderHistory(sessionId);
+      await controller.loadOlderHistory(sessionId, { background: true });
     } catch {
       // Background work: the scroll-to-top reader owns the visible failure card. See the queue.
       failed = true;
@@ -6927,7 +6927,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }
       });
     },
-    loadOlderHistory(sessionId) {
+    loadOlderHistory(sessionId, options) {
       /*
         **One page per session in flight, shared by everybody who asks.** The background reader and a
         reader scrolling to the top both page through the same cursor, and two requests sent from the
@@ -6953,9 +6953,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         if (held !== undefined && !held.hasMore) {
           return Promise.resolve({ fetched: 0, hasMore: false });
         }
-        // The per-session memory budget was reached: this client holds no more of this session's
-        // history, however it is asked. See `historyBudget.ts`.
-        if (held?.capped === true) {
+        // The per-session memory budget was reached: the *background* reader holds no more of this
+        // session's history. A reader scrolling up is still answered — the budget bounds what is
+        // read without anybody asking, not how far a person may scroll. See `historyBudget.ts`.
+        if (held?.capped === true && options?.background === true) {
           return Promise.resolve({ fetched: 0, hasMore: true });
         }
         const machineId = state.sessions.get(sessionId)?.machineId;
