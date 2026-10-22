@@ -35,6 +35,7 @@ function fakeQuery({ messages = [], controlFailure = undefined } = {}) {
   };
   const query = (params) => {
     state.options = params.options;
+    state.prompt = params.prompt;
     return {
       async *[Symbol.asyncIterator]() {
         for (const message of messages) yield message;
@@ -336,6 +337,23 @@ describe("input", () => {
     expect(session.input("hello")).toEqual({ accepted: true });
     await session.close();
     expect(session.input("anyone there?")).toMatchObject({ accepted: false });
+  });
+
+  it("sends the turn under the uuid it was given, which the CLI echoes on that turn's result", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(collector().emit, query);
+    await session.start({ executable: "/usr/bin/claude" });
+    session.input("first", "0a3c1629-a918-423e-844f-a0b16fe48203");
+    session.input("second");
+    const turns = state.prompt[Symbol.asyncIterator]();
+    expect((await turns.next()).value).toMatchObject({
+      type: "user",
+      message: { content: "first" },
+      uuid: "0a3c1629-a918-423e-844f-a0b16fe48203",
+    });
+    // No uuid given, none sent: the frame the CLI saw before.
+    expect((await turns.next()).value).not.toHaveProperty("uuid");
+    await session.close();
   });
 });
 

@@ -1913,6 +1913,22 @@ impl State {
         if session.epoch != epoch {
             return;
         }
+        // An interrupted turn's late `result`: dropped once a round has replaced that turn, and
+        // otherwise applied without the mark, which is not part of the wire. See `InterruptedTurn`.
+        let mut event = event;
+        let mark = event
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY));
+        if let Some(mark) = mark {
+            // A later message reached the agent, so its round is open. Anything else — `stopped`, or a
+            // value this build does not know — is decided from this daemon's own rounds.
+            let superseded =
+                mark.as_str() == Some(cadre_protocol::lifecycle::INTERRUPTED_TURN_SUPERSEDED);
+            if superseded || session.interrupted_turn == crate::session::InterruptedTurn::Replaced {
+                return;
+            }
+        }
         // `now` stays the *observation* time, and the two readings are deliberately not merged.
         // `from_agent` ages the pending-author ledger, which is a fact about this daemon's own
         // clock — feeding it a stamp from a week-old transcript line would expire (or refuse to
@@ -1965,6 +1981,18 @@ impl State {
     ) -> Option<i64> {
         let now = self.now();
         let session = self.sessions.get_mut(session_id)?;
+        // A `user_message` this daemon writes opens a round, unless it is addressed to a colleague
+        // and reaches no agent. Once one opens after a confirmed interrupt, that turn's late
+        // `result` has nothing left to settle. See `InterruptedTurn`.
+        if kind == EventKind::UserMessage
+            && session.interrupted_turn == crate::session::InterruptedTurn::Stopped
+            && data
+                .get("mentions")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        {
+            session.interrupted_turn = crate::session::InterruptedTurn::Replaced;
+        }
         let emitted = session.emit_event(kind, data, &now);
         let seq = emitted.seq;
         self.on_emitted(session_id, emitted);

@@ -416,6 +416,29 @@ const EXITED_PHASE: &str = "exited";
 /// answered.
 pub const SUBAGENT_ID_KEY: &str = "subagentId";
 
+/// The `data` key an adapter puts on every event made from the `result` of a turn it was asked to
+/// interrupt (#1372). Its value is [`INTERRUPTED_TURN_SUPERSEDED`] or [`INTERRUPTED_TURN_STOPPED`].
+///
+/// The CLI writes that `result` after it acknowledges the interrupt, sometimes seconds later, and by
+/// then the daemon may have opened the next round. The adapter says which turn a `result` belongs
+/// to, and as much as it knows about what came after; the daemon decides the rest, because it logs
+/// the next `user_message` before it hands the text to the adapter, and may change the reasoning
+/// effort in between.
+///
+/// It never reaches the wire: the daemon removes it before the event is numbered.
+pub const INTERRUPTED_TURN_KEY: &str = "interruptedTurn";
+
+/// A later message has reached the agent since the interrupt. The daemon logs a message before it
+/// sends one, so it has opened that message's round, and the event is dropped.
+pub const INTERRUPTED_TURN_SUPERSEDED: &str = "superseded";
+
+/// No later message has reached the agent. The daemon drops the event only if it has opened a round
+/// since it confirmed the interrupt (a delivery between its `user_message` and its `send`). It keeps
+/// it otherwise: after a plain Stop, a killed tool's late `tool_result` can have put the session
+/// back to `running`, and this `result` is what settles it again; after a refused interrupt, it is
+/// what ends the turn.
+pub const INTERRUPTED_TURN_STOPPED: &str = "stopped";
+
 /// The most characters of a subagent's brief a `subagent` event carries — `SUBAGENT_PROMPT_LIMIT`
 /// in `packages/protocol/src/events.ts`, which is the source; the full brief is the spawning
 /// `tool_call`'s `input.prompt`.
