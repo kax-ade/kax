@@ -433,6 +433,15 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    */
   pendingModel: z.string().min(1).optional(),
   /**
+   * This daemon holds a `session.setModel` sent mid-turn for the next turn rather than applying it
+   * to the running one (#1418). A property of the daemon, stamped on every summary it writes so a
+   * client can ask it per session without a machine-level handshake.
+   *
+   * **Absent means an older daemon**, which applies a mid-turn switch at once - into the turn in
+   * flight. A client therefore offers the model picker during a turn only when this is `true`.
+   */
+  modelSwitchDefers: z.boolean().optional(),
+  /**
    * How much of CADRE's approval gate is off — flattened onto the summary for a reason stronger
    * than the round trip the fields above save.
    *

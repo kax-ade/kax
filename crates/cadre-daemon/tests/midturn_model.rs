@@ -8,7 +8,8 @@ mod common;
 
 use cadre_daemon::NormalizedEvent;
 use cadre_protocol::generated::{
-    BindingChangedData, ClientCommand, EventKind, SessionInput, SessionSetModel, SessionSummary,
+    BindingChangedData, ClientCommand, EventKind, PermissionMode, SessionInput, SessionQueueFlush,
+    SessionSetModel, SessionSetPermissionMode, SessionSummary,
 };
 use common::{ctx, Harness, HarnessOptions};
 use serde_json::json;
@@ -222,5 +223,75 @@ async fn a_cancelled_turn_also_releases_the_waiting_pick() {
 
     assert_eq!(models(&h), vec!["claude-sonnet-5-5".to_string()]);
     assert_eq!(summary(&h).pending_model, None);
+    h.manager.stop_all().await;
+}
+
+/// Stop-and-send settles the turn and delivers the queue in one command; the pick still lands first.
+#[tokio::test]
+async fn stop_and_send_switches_before_the_queue_goes_out() {
+    let (h, _queue) = busy(true).await;
+    let ann = ctx("c-1", Some(("u-1", "Ann")), &h.out);
+    h.manager.handle(set_model("claude-sonnet-5-5"), &ann).await;
+    h.manager.handle(queued("do this instead"), &ann).await;
+
+    h.manager
+        .handle(
+            ClientCommand::SessionQueueFlush(SessionQueueFlush {
+                r#type: SessionQueueFlush::TYPE.to_string(),
+                session_id: SESSION.to_string(),
+                user_id: "u-1".to_string(),
+            }),
+            &ann,
+        )
+        .await;
+    h.settle().await;
+
+    assert_eq!(models(&h), vec!["claude-sonnet-5-5".to_string()]);
+    let sent = h.adapter.last_session().expect("one session").sent();
+    assert_eq!(sent, vec!["do this instead".to_string()]);
+    let switched = h.out.session_events(EventKind::BindingChanged)[0].seq;
+    let delivered = h
+        .out
+        .session_events(EventKind::UserMessage)
+        .last()
+        .expect("the queued message is logged")
+        .seq;
+    assert!(switched < delivered, "{switched} < {delivered}");
+    assert_eq!(summary(&h).pending_model, None);
+    h.manager.stop_all().await;
+}
+
+/// A mid-turn approval-mode change is about something else, and leaves the waiting pick alone.
+#[tokio::test]
+async fn a_permission_mode_change_does_not_take_the_waiting_pick_back() {
+    let (h, queue) = busy(true).await;
+    let ann = ctx("c-1", Some(("u-1", "Ann")), &h.out);
+    h.manager.handle(set_model("claude-sonnet-5-5"), &ann).await;
+    h.manager
+        .handle(
+            ClientCommand::SessionSetPermissionMode(SessionSetPermissionMode {
+                r#type: SessionSetPermissionMode::TYPE.to_string(),
+                session_id: SESSION.to_string(),
+                user_id: "u-1".to_string(),
+                mode: PermissionMode::Plan,
+            }),
+            &ann,
+        )
+        .await;
+    assert_eq!(
+        summary(&h).pending_model.as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+
+    end_turn(&h, &queue).await;
+    assert_eq!(models(&h), vec!["claude-sonnet-5-5".to_string()]);
+    h.manager.stop_all().await;
+}
+
+/// Every summary this daemon writes says it holds a mid-turn pick, which is what the client gates on.
+#[tokio::test]
+async fn the_summary_says_this_daemon_defers_a_mid_turn_switch() {
+    let (h, _queue) = busy(true).await;
+    assert_eq!(summary(&h).model_switch_defers, Some(true));
     h.manager.stop_all().await;
 }

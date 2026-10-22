@@ -1071,6 +1071,7 @@ mod tests {
                 mode: None,
                 model: None,
                 pending_model: None,
+                model_switch_defers: None,
                 modified_at: Some("T".to_string()),
                 name: "n".to_string(),
                 occupant: None,
