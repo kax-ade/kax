@@ -52,6 +52,8 @@ pub const METHODS: &[&str] = &[
     "document.download",
     "document.save",
     "readiness",
+    "providerModels",
+    "estimate",
     "listProjects",
     "createProject",
     "getProject",
@@ -72,6 +74,8 @@ pub const METHODS: &[&str] = &[
 ];
 const WRITE_METHODS: &[&str] = &[
     "transfer.assemble",
+    // Spends nothing, but sends the owner's key to the provider: not for a read-only viewer.
+    "providerModels",
     "resource.save",
     "document.save",
     "createProject",
@@ -87,8 +91,21 @@ const WRITE_METHODS: &[&str] = &[
     "export",
     "exportPack",
 ];
-/// The three verbs that call a paid provider, and so the only ones handed a credential.
-const CREDENTIAL_METHODS: &[&str] = &["createAsset", "editAsset", "startOperation"];
+/// The verbs handed a credential: the three that call a paid provider, and the key check
+/// (`providerModels`), which asks the provider which models that key can call. Every one is a
+/// write, so a read-only caller never makes the daemon use the key.
+const CREDENTIAL_METHODS: &[&str] = &[
+    "createAsset",
+    "editAsset",
+    "startOperation",
+    "providerModels",
+];
+
+/// Whether `op` is handed the provider credential. Everything else sees only its presence.
+#[must_use]
+fn hands_credential(op: &str) -> bool {
+    CREDENTIAL_METHODS.contains(&op)
+}
 
 #[must_use]
 pub fn access_of(method: &str) -> FsAccess {
@@ -110,6 +127,10 @@ pub struct StudioConfig {
     pub credential_profile: String,
     pub max_bytes: u64,
     pub max_concurrent: u32,
+    /// The plugin's "ask above" setting, in USD, as the settings form stored it: a string, which
+    /// the service parses (and reads as 0, always ask, when it is not a number). Typed as a string
+    /// so a malformed value cannot fail this whole file's parse and reset every other setting.
+    pub confirm_above_usd: Option<String>,
 }
 
 impl Default for StudioConfig {
@@ -121,6 +142,7 @@ impl Default for StudioConfig {
             credential_profile: "OPENAI_API_KEY".into(),
             max_bytes: 20 * 1024 * 1024,
             max_concurrent: 2,
+            confirm_above_usd: None,
         }
     }
 }
@@ -381,8 +403,7 @@ impl Router {
         blob: Vec<u8>,
     ) -> StudioResult<ServiceReply> {
         let config = StudioConfig::read(&self.inner.state_dir);
-        let secret = CREDENTIAL_METHODS
-            .contains(&op)
+        let secret = hands_credential(op)
             .then(|| self.inner.credentials.resolve(&config.credential_profile))
             .flatten();
         let present = secret.is_some()
@@ -701,13 +722,41 @@ mod tests {
             .iter()
             .filter(|m| access_of(m) == FsAccess::Write)
             .count();
-        assert_eq!(writes, 15);
+        assert_eq!(writes, 16);
         assert_eq!(access_of("resource.list"), FsAccess::Read);
         assert_eq!(access_of("resource.save"), FsAccess::Write);
         assert_eq!(access_of("document.save"), FsAccess::Write);
         assert_eq!(access_of("download"), FsAccess::Read);
         assert_eq!(access_of("export"), FsAccess::Write);
         assert!(CREDENTIAL_METHODS.iter().all(|m| WRITE_METHODS.contains(m)));
+    }
+
+    #[test]
+    fn the_key_check_is_handed_the_key_as_a_write_and_the_estimate_is_not() {
+        assert!(METHODS.contains(&"providerModels"));
+        assert!(hands_credential("providerModels"));
+        assert_eq!(access_of("providerModels"), FsAccess::Write);
+        assert!(METHODS.contains(&"estimate"));
+        assert!(!hands_credential("estimate"));
+        assert_eq!(access_of("estimate"), FsAccess::Read);
+        assert!(!hands_credential("readiness"));
+    }
+
+    #[test]
+    fn the_ask_above_setting_reaches_the_service_and_a_bad_one_does_not_reset_the_rest() {
+        let dir =
+            std::env::temp_dir().join(format!("cadre-studio-threshold-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("cadre.asset-studio.json"),
+            r#"{"model":"gpt-image-2","confirmAboveUsd":"lots"}"#,
+        )
+        .unwrap();
+        let config = StudioConfig::read(&dir);
+        assert_eq!(config.model.as_deref(), Some("gpt-image-2"));
+        let wire = config.for_service(false);
+        assert_eq!(wire["confirmAboveUsd"], "lots");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
