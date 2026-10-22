@@ -1283,7 +1283,9 @@ mod tests {
     #[tokio::test]
     async fn a_bypass_cadre_asked_for_is_not_reported() {
         let (session, transport, mut events) = relaying_session(&[]);
-        session.vendor_bypass().launched_in(Some("bypassPermissions"));
+        session
+            .vendor_bypass()
+            .launched_in(Some("bypassPermissions"));
         let out = relayed(&transport, &mut events, init("bypassPermissions")).await;
         assert!(
             out.iter().all(|e| e.kind != EventKind::Error),
@@ -1301,7 +1303,9 @@ mod tests {
     #[tokio::test]
     async fn leaving_no_approval_mode_tells_the_cli_default() {
         let (session, transport, _events) = relaying_session(&[]);
-        session.vendor_bypass().launched_in(Some("bypassPermissions"));
+        session
+            .vendor_bypass()
+            .launched_in(Some("bypassPermissions"));
         let answer = answer_next(&transport, json!({ "ok": true }), None);
         session
             .set_approvals_bypassed(false)
@@ -1309,7 +1313,11 @@ mod tests {
             .expect("leave the bypass");
         answer.await.expect("the feeder task");
         let sent = transport.sent();
-        assert_eq!(sent.last().unwrap()["params"]["value"], "default", "{sent:?}");
+        assert_eq!(
+            sent.last().unwrap()["params"]["value"],
+            "default",
+            "{sent:?}"
+        );
         assert!(!session.vendor_bypass().active());
 
         // Back on: the session was launched in the bypass, so the CLI may re-enter it.
@@ -1319,21 +1327,30 @@ mod tests {
             .await
             .expect("re-enter the bypass");
         answer.await.expect("the feeder task");
-        assert_eq!(transport.sent().last().unwrap()["params"]["value"], "bypassPermissions");
+        assert_eq!(
+            transport.sent().last().unwrap()["params"]["value"],
+            "bypassPermissions"
+        );
         assert!(session.vendor_bypass().active());
 
         // The host refuses with a JSON-RPC error, which is what a throwing `setPermissionMode` is.
         let feeder = Arc::clone(&transport);
         let written = transport.sent().len();
         let answer = tokio::spawn(async move {
-            assert!(feeder.wrote(written + 1).await, "the control was never written");
+            assert!(
+                feeder.wrote(written + 1).await,
+                "the control was never written"
+            );
             let id = feeder.sent()[written]["id"].clone();
             feeder.feed(json!({ "jsonrpc": "2.0", "id": id,
                 "error": { "code": -32000, "message": "permission mode is locked" } }));
         });
         let refused = session.set_approvals_bypassed(false).await;
         answer.await.expect("the feeder task");
-        assert!(refused.is_err(), "a refused exit from the bypass must refuse the switch");
+        assert!(
+            refused.is_err(),
+            "a refused exit from the bypass must refuse the switch"
+        );
         assert!(session.vendor_bypass().active());
     }
 
@@ -1449,6 +1466,8 @@ mod tests {
     /// inventing a warning from an absent field would make every such session shout.
     #[test]
     fn a_frame_with_no_mode_is_not_reported() {
-        assert!(gate_disabled_report(&json!({ "type": "system", "subtype": "init" }), false).is_none());
+        assert!(
+            gate_disabled_report(&json!({ "type": "system", "subtype": "init" }), false).is_none()
+        );
     }
 }

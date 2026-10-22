@@ -34,9 +34,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cadre_protocol::binding::{
-    endpoint_env, mcp_names, mode_refusal, rebind_tier, reserved_cli_flag,
-    reserved_cli_flag_refusal, reserved_spawn_arg, reserved_spawn_arg_refusal, tier_exceeds,
-    vendor_permission_mode_change, vendor_spawn_permission_mode, ModeRefusal,
+    endpoint_env, mcp_names, mode_refusal, permission_mode_grants_all, rebind_tier,
+    reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg, reserved_spawn_arg_refusal,
+    tier_exceeds, vendor_permission_mode_change, vendor_spawn_permission_mode, ModeRefusal,
 };
 use cadre_protocol::generated::{
     BindingChangedData, BindingSpec, EventKind, McpServerConfig, PermissionMode,
@@ -695,13 +695,35 @@ impl SessionManager {
             }
         }
         if plan.next.permission_mode != plan.from.permission_mode {
-            // `ask` and `bypass` are CADRE's gate and tell the vendor nothing; `plan` is the
-            // vendor's, in both directions. See `vendor_permission_mode_change`.
+            // `plan` is the vendor's, in both directions (`vendor_permission_mode_change`).
+            // No-approval mode is CADRE's gate, which a driver may hand to its vendor's own bypass
+            // (#1417): told before the mode change when leaving it, after when entering it, so a
+            // move between `bypass` and `plan` never leaves the vendor bypassing a plan.
             let to = plan
                 .next
                 .permission_mode
                 .clone()
                 .unwrap_or(PermissionMode::Ask);
+            let was_bypass = permission_mode_grants_all(plan.from.permission_mode.as_ref());
+            let is_bypass = permission_mode_grants_all(Some(&to));
+            if was_bypass && !is_bypass {
+                /*
+                  **Refused when the vendor cannot leave its bypass**, and nothing is applied: a
+                  session the CLI goes on approving by itself, under a picker that says a person is
+                  asked, is the one outcome a person turning approvals back on must not get.
+                */
+                if let Err(err) = plan.agent.set_approvals_bypassed(false).await {
+                    self.inner.with_state(|state| {
+                        state.reply_error(
+                            ctx,
+                            session_id,
+                            &format!("could not put this session in {to} mode: {err}"),
+                            None,
+                        );
+                    });
+                    return;
+                }
+            }
             if let Some(vendor_mode) =
                 vendor_permission_mode_change(plan.from.permission_mode.as_ref(), &to)
             {
@@ -730,6 +752,16 @@ impl SessionManager {
                         );
                     });
                     return;
+                }
+            }
+            if is_bypass && !was_bypass {
+                // Not fatal: a vendor that stays asking is answered by CADRE's gate, which is what
+                // no-approval mode meant before #1417. Said on stderr rather than to the session.
+                if let Err(err) = plan.agent.set_approvals_bypassed(true).await {
+                    eprintln!(
+                        "[cadre] {session_id}: the agent stays asking in no-approval mode, so \
+                         CADRE answers each request: {err}"
+                    );
                 }
             }
         }
@@ -861,6 +893,7 @@ impl SessionManager {
                     .as_ref()
                     .and_then(vendor_spawn_permission_mode)
                     .map(str::to_owned),
+                bypass_approvals: permission_mode_grants_all(plan.next.permission_mode.as_ref()),
                 env: plan.env.clone(),
                 mcp_servers: plan.mcp_servers.clone().unwrap_or_default(),
                 cols: plan.next.cols,

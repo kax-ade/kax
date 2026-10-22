@@ -1008,6 +1008,11 @@ impl SessionManager {
                     .as_ref()
                     .and_then(vendor_spawn_permission_mode)
                     .map(str::to_owned),
+                // No-approval mode, for a driver whose vendor can skip asking (#1417). The gate
+                // below answers either way, so a driver that cannot loses nothing.
+                bypass_approvals: permission_mode_grants_all(
+                    split.binding.permission_mode.as_ref(),
+                ),
                 env: split.env.clone(),
                 mcp_servers: split.mcp_servers.clone().unwrap_or_default(),
                 cols: split.binding.cols,
