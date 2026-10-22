@@ -8,7 +8,7 @@ import type { DiscoveredFolder } from "../session-list.js";
 const API: DiscoveredFolder = { machineId: "local", path: "/work/api", name: "api", sessionCount: 2, lastActiveAt: "2026-10-19" };
 vi.mock("./StartActions.js", async (actual) => ({
   ...(await actual<typeof import("./StartActions.js")>()),
-  useLocalImport: () => ({ folders: [API], busy: false, result: undefined, run: vi.fn() }),
+  useLocalImport: () => ({ folders: [API], busy: false, result: undefined, verdict: () => null, run: vi.fn() }),
 }));
 const { ImportProjectsPage } = await import("./ImportProjectsPage.js");
 

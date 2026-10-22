@@ -24,31 +24,65 @@
 
 use std::path::{Path, PathBuf};
 
+/// Which way a folder is too broad to be a project. [`Self::describe`] is the phrase
+/// [`over_broad_root`] has always returned; the variant is what a caller that has to say it in
+/// another language, or decide by it (`project.vetFolders`, #1382), matches on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverBroad {
+    /// `/`, a drive root, or a mounted volume's own root.
+    FilesystemRoot,
+    /// The home directory itself.
+    Home,
+    /// A folder the home directory is inside.
+    ContainsHome,
+    /// One of the top-level system directories, exactly.
+    System,
+}
+
+impl OverBroad {
+    /// The phrase `project.add`'s refusal completes "`<path>` is ..." with.
+    #[must_use]
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::FilesystemRoot => "the root of a file system",
+            Self::Home => "your home directory",
+            Self::ContainsHome => "a folder that contains your home directory",
+            Self::System => "a system directory",
+        }
+    }
+}
+
 /// Why `root` is too broad to be a project, or `None` when it is an ordinary folder.
 ///
 /// `home` is injected — the daemon passes the real one, tests a temporary directory — and an empty
 /// `home` (no `HOME` in the environment) disables only the home checks.
 #[must_use]
 pub fn over_broad_root(root: &Path, home: &Path) -> Option<&'static str> {
+    over_broad_kind(root, home).map(OverBroad::describe)
+}
+
+/// [`over_broad_root`], as the variant rather than the phrase.
+#[must_use]
+pub fn over_broad_kind(root: &Path, home: &Path) -> Option<OverBroad> {
     let root = resolve(root);
     if root.parent().is_none() {
-        return Some("the root of a file system");
+        return Some(OverBroad::FilesystemRoot);
     }
     // A mounted volume's own root is a drive root in all but name.
     if cfg!(target_os = "macos") && root.parent() == Some(Path::new("/Volumes")) {
-        return Some("the root of a file system");
+        return Some(OverBroad::FilesystemRoot);
     }
     if !home.as_os_str().is_empty() {
         let home = resolve(home);
         if root == home {
-            return Some("your home directory");
+            return Some(OverBroad::Home);
         }
         if home.starts_with(&root) {
-            return Some("a folder that contains your home directory");
+            return Some(OverBroad::ContainsHome);
         }
     }
     if system_directories().iter().any(|dir| resolve(dir) == root) {
-        return Some("a system directory");
+        return Some(OverBroad::System);
     }
     None
 }
@@ -60,7 +94,7 @@ pub fn over_broad_root(root: &Path, home: &Path) -> Option<&'static str> {
 /// The lexical step is not redundant with `canonicalize`: that fails on a path that does not exist,
 /// and `/nonexistent/..` would then be compared as spelled while the file-system authorizer, which
 /// resolves grants lexically, would treat it as `/`.
-fn resolve(path: &Path) -> PathBuf {
+pub fn resolve(path: &Path) -> PathBuf {
     let lexical = lexical(path);
     std::fs::canonicalize(&lexical).unwrap_or(lexical)
 }
