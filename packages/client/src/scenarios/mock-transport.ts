@@ -47,6 +47,12 @@ export class MockSessionTransport implements SessionTransport {
       queueMicrotask(() => this.emit({ type: "project.vetFolders.result", machineId: command.machineId,
         requestId: command.requestId, folders: command.paths.map((path) => ({ path, ...scenarioFolderVerdicts.get(path) })) }));
     }
+    // The environment check (#1380): a scenario machine has nothing wrong with it unless the scenario
+    // says otherwise through its controller, and must not leave Home "checking" for the check's deadline.
+    if (command.type === "machine.environment.check") {
+      queueMicrotask(() => this.emit({ type: "machine.environment.result", machineId: command.machineId,
+        requestId: command.requestId, issues: [] }));
+    }
     if (command.type === "session.rounds") {
       queueMicrotask(() => this.emit({ type: "session.rounds.result", machineId: command.machineId,
         requestId: command.requestId, sessionId: command.sessionId, count: 0, rounds: [], events: [], hasMore: false }));

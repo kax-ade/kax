@@ -2035,6 +2035,15 @@
           "$ref": "#/$defs/MachineNodeInstallCmd"
         },
         {
+          "$ref": "#/$defs/MachineEnvironmentCheckCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineEnvironmentFixCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineEnvironmentUndoCmd"
+        },
+        {
           "$ref": "#/$defs/MachineCodexDaemonRestartCmd"
         },
         {
@@ -2155,6 +2164,78 @@
         "commands"
       ],
       "additionalProperties": false
+    },
+    "ConfigEdit": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ConfigEditAction"
+        },
+        "target": {
+          "$ref": "#/$defs/ConfigEditTarget"
+        },
+        "path": {
+          "$ref": "#/$defs/Shared_path"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "before": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "target",
+        "path",
+        "file",
+        "key"
+      ],
+      "additionalProperties": false
+    },
+    "ConfigEditAction": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "disable-mcp",
+        "remove-key"
+      ]
+    },
+    "ConfigEditRequest": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ConfigEditAction"
+        },
+        "target": {
+          "$ref": "#/$defs/ConfigEditTarget"
+        },
+        "path": {
+          "$ref": "#/$defs/Shared_path"
+        }
+      },
+      "required": [
+        "action",
+        "target",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "ConfigEditTarget": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "claude-json",
+        "codex-config"
+      ]
     },
     "ConversationId": {
       "type": "string",
@@ -2409,6 +2490,12 @@
         },
         {
           "$ref": "#/$defs/MachineNodeResult"
+        },
+        {
+          "$ref": "#/$defs/MachineEnvironmentResult"
+        },
+        {
+          "$ref": "#/$defs/MachineEnvironmentFixResult"
         },
         {
           "$ref": "#/$defs/MachineCodexDaemonResult"
@@ -3026,6 +3113,88 @@
         "code",
         "publicKey",
         "displayName"
+      ],
+      "additionalProperties": false
+    },
+    "EnvironmentIssue": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/EnvironmentIssueKind"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256
+        },
+        "edit": {
+          "$ref": "#/$defs/ConfigEdit"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "subject"
+      ],
+      "additionalProperties": false
+    },
+    "EnvironmentIssueKind": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "mcp-unreachable",
+        "mcp-command-missing",
+        "config-unknown-key",
+        "notify-missing",
+        "endpoint-unreachable",
+        "model-not-served"
+      ]
+    },
+    "EnvironmentUndo": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/ConfigEditTarget"
+        },
+        "path": {
+          "$ref": "#/$defs/Shared_path"
+        },
+        "backup": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "written": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "target",
+        "path",
+        "backup",
+        "written"
       ],
       "additionalProperties": false
     },
@@ -4406,6 +4575,159 @@
         "type",
         "machineId",
         "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineEnvironmentCheckCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.environment.check"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineEnvironmentFixCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.environment.fix"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "edit": {
+          "$ref": "#/$defs/ConfigEditRequest"
+        },
+        "expectedBefore": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "edit",
+        "expectedBefore"
+      ],
+      "additionalProperties": false
+    },
+    "MachineEnvironmentFixResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.environment.fix.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backup": {
+          "type": "string",
+          "minLength": 1
+        },
+        "undo": {
+          "$ref": "#/$defs/EnvironmentUndo"
+        },
+        "restored": {
+          "type": "string",
+          "enum": [
+            "file",
+            "key"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "file",
+        "key",
+        "backup"
+      ],
+      "additionalProperties": false
+    },
+    "MachineEnvironmentResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.environment.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EnvironmentIssue"
+          },
+          "maxItems": 512
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "issues"
+      ],
+      "additionalProperties": false
+    },
+    "MachineEnvironmentUndoCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.environment.undo"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "undo": {
+          "$ref": "#/$defs/EnvironmentUndo"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "undo"
       ],
       "additionalProperties": false
     },
@@ -12821,6 +13143,16 @@
     "Shared_nonce": {
       "type": "string",
       "minLength": 1
+    },
+    "Shared_path": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      },
+      "minItems": 1,
+      "maxItems": 8
     },
     "Shared_rows": {
       "type": "integer",

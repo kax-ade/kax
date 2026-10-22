@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachineProvider, NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { ConfigEditMsg, EnvironmentIssueMsg, MachineProvider, NodeRuntimeResolutionMsg } from "@cadre/protocol";
 import {
   ENVIRONMENT_CHECKS,
   hasProblems,
@@ -228,5 +228,56 @@ describe("idle worktrees (#1385)", () => {
     });
     expect(hasProblems([finding!])).toBe(false);
     expect(runEnvironmentChecks(healthy({ idleWorktrees: { count: 2 } }))[0]?.message).toBe("idleWorktrees");
+  });
+});
+
+describe("the machine's own environment check (#1380)", () => {
+  const edit: ConfigEditMsg = {
+    action: "disable-mcp", target: "codex-config", path: ["mcp_servers", "unityMCP"],
+    file: "/home/me/.codex/config.toml", key: "mcp_servers.unityMCP.enabled", after: "false",
+  };
+  const unity: EnvironmentIssueMsg = {
+    id: "mcp-unreachable:codex:unityMCP", kind: "mcp-unreachable", vendor: "codex", subject: "unityMCP",
+    target: "http://127.0.0.1:8080/mcp", file: "/home/me/.codex/config.toml",
+    detail: "127.0.0.1:8080 refused the connection; nothing is listening there", edit,
+  };
+
+  it("reports a daemon issue with the daemon's sentence and its proposed edit as the fix", () => {
+    const findings = runEnvironmentChecks(healthy({ environment: [unity] }));
+    const finding = findings.find((f) => f.id === "environment:mcp-unreachable:codex:unityMCP")!;
+    expect(finding.severity).toBe("warning");
+    expect(finding.message).toBe("mcpUnreachable");
+    expect(finding.params).toMatchObject({ vendor: "Codex", subject: "unityMCP", target: "http://127.0.0.1:8080/mcp" });
+    expect(finding.detail).toContain("refused");
+    expect(finding.fix).toEqual({ kind: "editConfig", edit });
+  });
+
+  it("calls a dead proxy an error, and routes a settings-file one to its settings", () => {
+    const findings = runEnvironmentChecks(healthy({ environment: [
+      { id: "endpoint-unreachable:machine:HTTPS_PROXY", kind: "endpoint-unreachable", subject: "HTTPS_PROXY", target: "http://127.0.0.1:7890" },
+      { id: "endpoint-unreachable:claude:f:ANTHROPIC_BASE_URL", kind: "endpoint-unreachable", vendor: "claude", subject: "ANTHROPIC_BASE_URL", target: "http://10.0.0.9:8080", file: "/home/me/.claude/settings.json" },
+    ] }));
+    const proxy = findings.find((f) => f.params?.subject === "HTTPS_PROXY")!;
+    expect(proxy.severity).toBe("error");
+    expect(proxy.fix).toEqual({ kind: "redetect" });
+    const base = findings.find((f) => f.params?.subject === "ANTHROPIC_BASE_URL")!;
+    expect(base.message).toBe("endpointUnreachableIn");
+    expect(base.fix).toEqual({ kind: "openProviders", vendor: "claude" });
+  });
+
+  it("offers to hide only the unserved models not already hidden, and is silent once all are", () => {
+    const issue: EnvironmentIssueMsg = { id: "model-not-served:codex:http://p", kind: "model-not-served", vendor: "codex", subject: "http://p", models: ["o3", "gpt-5-codex"] };
+    const some = runEnvironmentChecks(healthy({ environment: [issue], hiddenModels: { codex: ["o3"] } }));
+    const finding = some.find((f) => f.message === "modelsNotServed")!;
+    expect(finding.fix).toEqual({ kind: "hideModels", vendor: "codex", models: ["gpt-5-codex"] });
+    expect(finding.params?.count).toBe("1");
+    const none = runEnvironmentChecks(healthy({ environment: [issue], hiddenModels: { codex: ["o3", "gpt-5-codex"] } }));
+    expect(none.some((f) => f.message === "modelsNotServed")).toBe(false);
+  });
+
+  it("says when the check failed, and reads an unknown kind as a problem", () => {
+    expect(ids(healthy({ environmentError: "refused" }))).toContain("environment:read");
+    const other = runEnvironmentChecks(healthy({ environment: [{ id: "x", kind: "future-kind", subject: "thing" }] }));
+    expect(other.find((f) => f.id === "environment:x")?.message).toBe("environmentOther");
   });
 });

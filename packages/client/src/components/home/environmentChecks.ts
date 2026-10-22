@@ -17,15 +17,22 @@
  * resolution. A check never composes a diagnosis the daemon did not make: where the daemon has a
  * sentence, {@link EnvironmentFinding.detail} carries it verbatim.
  *
- * # Fixes are routes, never installs
+ * # Fixes are routes, never installs — with one confirmed exception
  *
  * A {@link CheckFix} is only ever something safe and deterministic: read again, run the provider's
  * test turn again, open the settings page that owns the setting, open the vendor's install page, or
- * copy the vendor's own sign-in command. Nothing here installs, deletes or rewrites anything on the
- * machine — those need a person to decide, and the page that owns the setting is where they decide.
+ * copy the vendor's own sign-in command. Nothing here installs or deletes anything on the machine.
+ *
+ * The exception is `editConfig` (#1380, owner decision 2026-10-22): one key in a vendor's own
+ * config file (`~/.claude.json`, `~/.codex/config.toml`), changed by the daemon only after the
+ * person has been shown the file, the key and the value before and after and confirmed it, with a
+ * backup written beside the file first and an Undo. The daemon proposes the edit
+ * (`machine.environment.check`) and re-derives it from the file when asked to make it; this module
+ * only carries it to the button. `hideModels` writes nothing on the machine at all: it is the
+ * per-machine model hide the Providers page already has (#1373).
  */
 
-import { PROVIDERS, type MachineProvider, type NodeRuntimeResolutionMsg, type Vendor, type VendorUnavailable } from "@cadre/protocol";
+import { PROVIDERS, type ConfigEditMsg, type EnvironmentIssueMsg, type MachineProvider, type NodeRuntimeResolutionMsg, type Vendor, type VendorUnavailable } from "@cadre/protocol";
 import { agentStatus, SETUP_VENDORS } from "./setupSteps.js";
 import { PROVIDER_INSTALL_URLS, RECOMMENDED_CLI_VERSIONS, recommendsCliUpdate } from "../machine/providerRecommendations.js";
 import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
@@ -56,7 +63,11 @@ export type CheckFix =
   /** Open the idle-worktree cleanup (#1385). It lists and confirms; nothing is removed from here. */
   | { kind: "reviewIdleWorktrees" }
   /** Open the Plugin Store, where a plugin's settings (its Godot path) are chosen. */
-  | { kind: "openPluginStore" };
+  | { kind: "openPluginStore" }
+  /** Change one key in a vendor config file, after a confirmation that shows the edit (#1380). */
+  | { kind: "editConfig"; edit: ConfigEditMsg }
+  /** Hide these models from CADRE's pickers on this machine: the Providers page's hide (#1373). */
+  | { kind: "hideModels"; vendor: Vendor; models: readonly string[] };
 
 /**
  * The finding's sentence, as a key under `workspace.home.checks.*` and its parameters. A key rather
@@ -81,7 +92,16 @@ export type FindingMessage =
   | "idleWorktrees"
   | "idleWorktreesSized"
   | "godotMissing"
-  | "godotSeveral";
+  | "godotSeveral"
+  | "environmentReadFailed"
+  | "mcpUnreachable"
+  | "mcpCommandMissing"
+  | "configUnknownKey"
+  | "notifyMissing"
+  | "endpointUnreachable"
+  | "endpointUnreachableIn"
+  | "modelsNotServed"
+  | "environmentOther";
 
 export interface EnvironmentFinding {
   /** Stable across runs, so a list can be keyed and a test can name one: `<check>:<subject>`. */
@@ -117,6 +137,14 @@ export interface EnvironmentCheckInput {
   idleWorktrees?: { count: number; size?: string };
   /** The Godot the enabled Godot plugins would run (#1384). See {@link godotCheck}. */
   godot?: GodotCheckInput;
+  /** What the machine's own environment check found (`machine.environment.check`, #1380). */
+  environment?: readonly EnvironmentIssueMsg[];
+  /** Why that check failed, when it did. Absent on a daemon that predates it: nothing is said then. */
+  environmentError?: string;
+  /** The model identities already hidden for each vendor on this machine (`hiddenModels`, #1373). */
+  hiddenModels?: Partial<Record<Vendor, readonly string[]>>;
+  /** A model id as the hide list files it. Injected so this module stays free of the identity rules. */
+  modelIdentity?: (vendor: Vendor, id: string) => string;
 }
 
 export interface GodotCheckInput {
@@ -441,6 +469,85 @@ const godotCheck: EnvironmentCheck = {
   },
 };
 
+const ISSUE_MESSAGES: Record<string, FindingMessage> = {
+  "mcp-unreachable": "mcpUnreachable",
+  "mcp-command-missing": "mcpCommandMissing",
+  "config-unknown-key": "configUnknownKey",
+  "notify-missing": "notifyMissing",
+  "endpoint-unreachable": "endpointUnreachable",
+  "model-not-served": "modelsNotServed",
+};
+
+const ISSUE_SEVERITY: Record<string, CheckSeverity> = {
+  // A proxy or base URL nothing answers on fails every request routed through it.
+  "endpoint-unreachable": "error",
+};
+
+/**
+ * **What the machine found about itself** (#1380 items 2–5): MCP servers nothing answers on, keys
+ * Codex ignores, a `notify` that is gone, proxy and base-URL variables naming dead addresses, and
+ * Codex catalogue models the endpoint does not serve.
+ *
+ * The daemon's sentence is the detail, as everywhere else here. The fix is the daemon's proposed
+ * edit where it made one; the models finding hides them from CADRE's own pickers instead (see
+ * `hideModels`), and is silent once every one of them is hidden. A variable in the daemon's own
+ * environment has no file to edit, so its fix is to check again once the proxy is up.
+ */
+const machineEnvironmentCheck: EnvironmentCheck = {
+  id: "environment",
+  run({ environment, environmentError, hiddenModels, modelIdentity }) {
+    if (environmentError !== undefined) {
+      return [{ id: "environment:read", severity: "warning", message: "environmentReadFailed", detail: environmentError, fix: { kind: "redetect" } }];
+    }
+    if (environment === undefined) return [];
+    const out: EnvironmentFinding[] = [];
+    for (const issue of environment) {
+      const vendor = issue.vendor === undefined ? undefined : label(issue.vendor);
+      const params: Record<string, string> = {
+        subject: issue.subject,
+        ...(vendor === undefined ? {} : { vendor }),
+        ...(issue.target === undefined ? {} : { target: issue.target }),
+        ...(issue.file === undefined ? {} : { file: issue.file }),
+      };
+      let message = ISSUE_MESSAGES[issue.kind] ?? "environmentOther";
+      let fix: CheckFix | undefined = issue.edit === undefined ? undefined : { kind: "editConfig", edit: issue.edit };
+      if (issue.kind === "model-not-served") {
+        const ownVendor = issue.vendor ?? "codex";
+        const identity = modelIdentity ?? ((_: Vendor, id: string) => id);
+        const hidden = new Set(hiddenModels?.[ownVendor] ?? []);
+        const shown = (issue.models ?? []).filter((id) => !hidden.has(identity(ownVendor, id)));
+        if (shown.length === 0) continue;
+        params.count = String(shown.length);
+        fix = { kind: "hideModels", vendor: ownVendor, models: shown };
+        out.push({
+          id: `environment:${issue.id}`,
+          severity: "warning",
+          message,
+          params,
+          detail: shown.join(", "),
+          fix,
+        });
+        continue;
+      }
+      if (issue.kind === "endpoint-unreachable") {
+        if (issue.file !== undefined) message = "endpointUnreachableIn";
+        fix = issue.file !== undefined && issue.vendor !== undefined
+          ? { kind: "openProviders", vendor: issue.vendor }
+          : { kind: "redetect" };
+      }
+      out.push({
+        id: `environment:${issue.id}`,
+        severity: ISSUE_SEVERITY[issue.kind] ?? "warning",
+        message,
+        params,
+        ...(issue.detail === undefined ? {} : { detail: issue.detail }),
+        ...(fix === undefined ? {} : { fix }),
+      });
+    }
+    return out;
+  },
+};
+
 /**
  * The checks Home runs, in the order their findings are listed within one severity. **Append a
  * check here** to extend the environment check; see the header.
@@ -454,6 +561,7 @@ export const ENVIRONMENT_CHECKS: readonly EnvironmentCheck[] = [
   cliVersionCheck,
   idleWorktreesCheck,
   godotCheck,
+  machineEnvironmentCheck,
 ];
 
 const RANK: Record<CheckSeverity, number> = { error: 0, warning: 1, info: 2 };

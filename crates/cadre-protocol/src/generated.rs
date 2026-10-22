@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FolderCaution", "FolderRefusal", "FsDenialReason", "FsNativeAction", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "ModelOrigin", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderDriverKind", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "ConfigEditAction", "ConfigEditTarget", "EnvironmentIssueKind", "FolderCaution", "FolderRefusal", "FsDenialReason", "FsNativeAction", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "ModelOrigin", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderDriverKind", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -1583,6 +1583,12 @@ pub enum ClientCommand {
     MachineNodeWriteCmd(MachineNodeWriteCmd),
     /// `type`: `machine.node.install`
     MachineNodeInstallCmd(MachineNodeInstallCmd),
+    /// `type`: `machine.environment.check`
+    MachineEnvironmentCheckCmd(MachineEnvironmentCheckCmd),
+    /// `type`: `machine.environment.fix`
+    MachineEnvironmentFixCmd(MachineEnvironmentFixCmd),
+    /// `type`: `machine.environment.undo`
+    MachineEnvironmentUndoCmd(MachineEnvironmentUndoCmd),
     /// `type`: `machine.codexDaemon.restart`
     MachineCodexDaemonRestartCmd(MachineCodexDaemonRestartCmd),
     /// `type`: `machine.providerCli.plan`
@@ -1903,6 +1909,15 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("machine.node.install") => serde_json::from_value(value)
                 .map(Self::MachineNodeInstallCmd)
                 .map_err(D::Error::custom),
+            Some("machine.environment.check") => serde_json::from_value(value)
+                .map(Self::MachineEnvironmentCheckCmd)
+                .map_err(D::Error::custom),
+            Some("machine.environment.fix") => serde_json::from_value(value)
+                .map(Self::MachineEnvironmentFixCmd)
+                .map_err(D::Error::custom),
+            Some("machine.environment.undo") => serde_json::from_value(value)
+                .map(Self::MachineEnvironmentUndoCmd)
+                .map_err(D::Error::custom),
             Some("machine.codexDaemon.restart") => serde_json::from_value(value)
                 .map(Self::MachineCodexDaemonRestartCmd)
                 .map_err(D::Error::custom),
@@ -1994,6 +2009,200 @@ impl CommandsListResult {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "commands.list.result";
 }
+
+/// `#/$defs/ConfigEdit`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ConfigEdit {
+    pub action: ConfigEditAction,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub before: Option<String>,
+    pub file: String,
+    pub key: String,
+    pub path: SharedPath,
+    pub target: ConfigEditTarget,
+}
+
+/// `#/$defs/ConfigEditAction`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConfigEditAction {
+    /// `disable-mcp`
+    DisableMcp,
+    /// `remove-key`
+    RemoveKey,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl ConfigEditAction {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["disable-mcp", "remove-key"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::DisableMcp => "disable-mcp",
+            Self::RemoveKey => "remove-key",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for ConfigEditAction {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "disable-mcp" => Self::DisableMcp,
+            "remove-key" => Self::RemoveKey,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for ConfigEditAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for ConfigEditAction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ConfigEditAction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/ConfigEditRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ConfigEditRequest {
+    pub action: ConfigEditAction,
+    pub path: SharedPath,
+    pub target: ConfigEditTarget,
+}
+
+/// `#/$defs/ConfigEditTarget`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConfigEditTarget {
+    /// `claude-json`
+    ClaudeJson,
+    /// `codex-config`
+    CodexConfig,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl ConfigEditTarget {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["claude-json", "codex-config"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::ClaudeJson => "claude-json",
+            Self::CodexConfig => "codex-config",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for ConfigEditTarget {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "claude-json" => Self::ClaudeJson,
+            "codex-config" => Self::CodexConfig,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for ConfigEditTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for ConfigEditTarget {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ConfigEditTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
 
 /// `#/$defs/ConversationId`
 pub type ConversationId = String;
@@ -2164,6 +2373,10 @@ pub enum DaemonEvent {
     PluginError(PluginError),
     /// `type`: `machine.node.result`
     MachineNodeResult(MachineNodeResult),
+    /// `type`: `machine.environment.result`
+    MachineEnvironmentResult(MachineEnvironmentResult),
+    /// `type`: `machine.environment.fix.result`
+    MachineEnvironmentFixResult(MachineEnvironmentFixResult),
     /// `type`: `machine.codexDaemon.result`
     MachineCodexDaemonResult(MachineCodexDaemonResult),
     /// `type`: `machine.providerCli.planned`
@@ -2367,6 +2580,12 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.node.result") => serde_json::from_value(value)
                 .map(Self::MachineNodeResult)
+                .map_err(D::Error::custom),
+            Some("machine.environment.result") => serde_json::from_value(value)
+                .map(Self::MachineEnvironmentResult)
+                .map_err(D::Error::custom),
+            Some("machine.environment.fix.result") => serde_json::from_value(value)
+                .map(Self::MachineEnvironmentFixResult)
                 .map_err(D::Error::custom),
             Some("machine.codexDaemon.result") => serde_json::from_value(value)
                 .map(Self::MachineCodexDaemonResult)
@@ -2817,6 +3036,139 @@ pub struct EnrollUserRequest {
     pub display_name: String,
     #[serde(rename = "publicKey")]
     pub public_key: String,
+}
+
+/// `#/$defs/EnvironmentIssue`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EnvironmentIssue {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub edit: Option<ConfigEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub file: Option<String>,
+    pub id: String,
+    pub kind: EnvironmentIssueKind,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub models: Option<Vec<String>>,
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vendor: Option<Vendor>,
+}
+
+/// `#/$defs/EnvironmentIssueKind`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EnvironmentIssueKind {
+    /// `mcp-unreachable`
+    McpUnreachable,
+    /// `mcp-command-missing`
+    McpCommandMissing,
+    /// `config-unknown-key`
+    ConfigUnknownKey,
+    /// `notify-missing`
+    NotifyMissing,
+    /// `endpoint-unreachable`
+    EndpointUnreachable,
+    /// `model-not-served`
+    ModelNotServed,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl EnvironmentIssueKind {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["mcp-unreachable", "mcp-command-missing", "config-unknown-key", "notify-missing", "endpoint-unreachable", "model-not-served"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::McpUnreachable => "mcp-unreachable",
+            Self::McpCommandMissing => "mcp-command-missing",
+            Self::ConfigUnknownKey => "config-unknown-key",
+            Self::NotifyMissing => "notify-missing",
+            Self::EndpointUnreachable => "endpoint-unreachable",
+            Self::ModelNotServed => "model-not-served",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for EnvironmentIssueKind {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "mcp-unreachable" => Self::McpUnreachable,
+            "mcp-command-missing" => Self::McpCommandMissing,
+            "config-unknown-key" => Self::ConfigUnknownKey,
+            "notify-missing" => Self::NotifyMissing,
+            "endpoint-unreachable" => Self::EndpointUnreachable,
+            "model-not-served" => Self::ModelNotServed,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for EnvironmentIssueKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for EnvironmentIssueKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for EnvironmentIssueKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/EnvironmentUndo`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EnvironmentUndo {
+    pub backup: String,
+    pub path: SharedPath,
+    pub target: ConfigEditTarget,
+    pub written: String,
 }
 
 /// `#/$defs/EventKind`
@@ -4427,6 +4779,112 @@ pub struct MachineCodexDaemonResult {
 impl MachineCodexDaemonResult {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.codexDaemon.result";
+}
+
+/// `#/$defs/MachineEnvironmentCheckCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineEnvironmentCheckCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachineEnvironmentCheckCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.environment.check";
+}
+
+/// `#/$defs/MachineEnvironmentFixCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineEnvironmentFixCmd {
+    pub edit: ConfigEditRequest,
+    #[serde(rename = "expectedBefore", deserialize_with = "crate::serde_support::required_nullable")]
+    pub expected_before: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachineEnvironmentFixCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.environment.fix";
+}
+
+/// `#/$defs/MachineEnvironmentFixResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineEnvironmentFixResult {
+    pub backup: String,
+    pub file: String,
+    pub key: String,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub restored: Option<MachineEnvironmentFixResultRestored>,
+    pub r#type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub undo: Option<EnvironmentUndo>,
+}
+
+impl MachineEnvironmentFixResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.environment.fix.result";
+}
+
+/// `MachineEnvironmentFixResult.restored`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum MachineEnvironmentFixResultRestored {
+    #[serde(rename = "file")]
+    File,
+    #[serde(rename = "key")]
+    Key,
+}
+
+/// `#/$defs/MachineEnvironmentResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineEnvironmentResult {
+    pub issues: Vec<EnvironmentIssue>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachineEnvironmentResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.environment.result";
+}
+
+/// `#/$defs/MachineEnvironmentUndoCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineEnvironmentUndoCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub undo: EnvironmentUndo,
+}
+
+impl MachineEnvironmentUndoCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.environment.undo";
 }
 
 /// `#/$defs/MachineFencedEvent`
@@ -11672,6 +12130,9 @@ pub type SharedFenceEpoch = i64;
 
 /// `#/$defs/Shared_nonce`
 pub type SharedNonce = String;
+
+/// `#/$defs/Shared_path`
+pub type SharedPath = Vec<String>;
 
 /// `#/$defs/Shared_rows`
 pub type SharedRows = i64;

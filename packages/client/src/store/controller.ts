@@ -5,6 +5,10 @@ import type {
   CheckoutCreateRequest,
   ClientCommandMsg,
   FolderVerdictMsg,
+  ConfigEditRequestMsg,
+  EnvironmentIssueMsg,
+  EnvironmentUndoMsg,
+  MachineEnvironmentFixResultMsg,
   CustomModelInput,
   PermissionMode,
   MachineInfo,
@@ -846,6 +850,22 @@ export interface Controller {
    * the import page reads that as "no verdicts".
    */
   vetFolders(machineId: string, paths: readonly string[]): Promise<FolderVerdictMsg[]>;
+  /**
+   * Ask one machine what is wrong with its agents' setup that only it can see (#1380): MCP servers
+   * nothing answers on, keys Codex ignores, a `notify` program that is gone, proxy and base-URL
+   * variables naming dead addresses, catalogue models the endpoint does not serve. Read-only, and
+   * owner-only over a relay. Rejects on a daemon that predates the command; Home reads that as
+   * "no issues from the machine".
+   */
+  checkMachineEnvironment(machineId: string): Promise<EnvironmentIssueMsg[]>;
+  /**
+   * Make one vendor-file edit the check proposed, after the person confirmed it. The daemon backs
+   * the file up first and answers with the backup and an undo token. Rejects with the daemon's
+   * sentence when it refuses (the file changed since, or the caller is not the owner).
+   */
+  fixMachineEnvironment(machineId: string, edit: ConfigEditRequestMsg, expectedBefore: string | null): Promise<MachineEnvironmentFixResultMsg>;
+  /** Put a fix's backup back. See `machine.environment.undo`. */
+  undoMachineEnvironment(machineId: string, undo: EnvironmentUndoMsg): Promise<MachineEnvironmentFixResultMsg>;
   /**
    * Set or clear one machine's default name, and return the state after the write.
    *
@@ -3696,6 +3716,45 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return true;
   }
 
+  /**
+   * The `machine.environment.*` commands in flight (#1380), by `requestId`. One map for the three:
+   * each settles on its own result type, and a refusal is claimed by id whichever it was.
+   */
+  const pendingEnvironment = new Map<string, Pending<any>>();
+
+  function settleEnvironment(requestId: string, value: unknown): void {
+    const entry = pendingEnvironment.get(requestId);
+    if (!entry) return;
+    pendingEnvironment.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(value);
+  }
+
+  function failEnvironment(requestId: string, reason: string): boolean {
+    const entry = pendingEnvironment.get(requestId);
+    if (!entry) return false;
+    pendingEnvironment.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
+  function askEnvironment<T>(machineId: string, label: string, timeoutMs: number, build: (requestId: string) => ClientCommandMsg): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingEnvironment.delete(requestId);
+        reject(new Error(`${label} timeout`));
+      }, timeoutMs);
+      pendingEnvironment.set(requestId, { resolve, reject, timer, machineId });
+      if (!engine.send(build(requestId))) {
+        pendingEnvironment.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${label} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
   /** The `machine.node` reads, writes and installs in flight, by `requestId`. Its own map, as {@link pendingName}. */
   const pendingNode = new Map<string, Pending<MachineNodeSnapshot>>();
   const pendingCodexDaemon = new Map<string, Pending<void>>();
@@ -4414,6 +4473,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingModels,
         pendingName,
         pendingVet,
+        pendingEnvironment,
         pendingNode,
         pendingCodexDaemon,
         pendingCliPlan,
@@ -4687,6 +4747,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "project.vetFolders.result") {
       settleVet(event.requestId, event.folders);
     }
+    if (event.type === "machine.environment.result") {
+      settleEnvironment(event.requestId, event.issues);
+    }
+    if (event.type === "machine.environment.fix.result") {
+      settleEnvironment(event.requestId, event);
+    }
     if (event.type === "machine.name.result") {
       settleName(event.requestId, {
         name: event.name,
@@ -4853,6 +4919,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // The import page's folder check (#1382), refused through `models::refusal` on the
           // same sentinel when a relay caller is not the owner.
           || failVet(event.requestId, reason)
+          // The environment check and its fixes (#1380), refused through `models::refusal` too.
+          || failEnvironment(event.requestId, reason)
           || failCodexDaemon(event.requestId, reason)
           // The CLI update pair refuses through `models::refusal` too (`crates/cadred/src/provider_cli.rs`).
           || failCli(event.requestId, reason)
@@ -6617,6 +6685,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           reject(new Error(`project.vetFolders ${machineId} was not sent: no connection to this machine`));
         }
       });
+    },
+    checkMachineEnvironment(machineId) {
+      // A check connects to every address it finds and may run `codex doctor`, so it gets longer
+      // than a file read.
+      return askEnvironment<EnvironmentIssueMsg[]>(machineId, `machine.environment.check ${machineId}`, Math.max(fsTimeoutMs, 120_000),
+        (requestId) => ({ type: "machine.environment.check", machineId, requestId }));
+    },
+    fixMachineEnvironment(machineId, edit, expectedBefore) {
+      // Longer than the daemon can take: a fix may re-ask codex which keys it ignores (`codex doctor`,
+      // then `codex features list`, 45s each), and a deadline that expired before a write that then
+      // succeeded would lose its Undo.
+      return askEnvironment<MachineEnvironmentFixResultMsg>(machineId, `machine.environment.fix ${machineId}`, Math.max(fsTimeoutMs, 120_000),
+        (requestId) => ({ type: "machine.environment.fix", machineId, requestId, edit, expectedBefore }));
+    },
+    undoMachineEnvironment(machineId, undo) {
+      return askEnvironment<MachineEnvironmentFixResultMsg>(machineId, `machine.environment.undo ${machineId}`, Math.max(fsTimeoutMs, 120_000),
+        (requestId) => ({ type: "machine.environment.undo", machineId, requestId, undo }));
     },
     readMachineName(machineId) {
       return askName(machineId, `machine.name.read ${machineId}`, (requestId) => ({ type: "machine.name.read", machineId, requestId }));
