@@ -244,6 +244,8 @@ export const workspace = {
         cliOutdated: "{{vendor}} {{version}} is older than {{recommended}}, the version CADRE was tested with.",
         idleWorktrees: "Idle worktrees on this machine: {{count}}. Their chats have ended and nothing in them is uncommitted or unpushed, so they can be removed.",
         idleWorktreesSized: "Idle worktrees on this machine: {{count}}, about {{size}}. Their chats have ended and nothing in them is uncommitted or unpushed, so they can be removed.",
+        godotMissing: "Godot is needed by {{plugins}}, and none was found on this machine. Install Godot 4, or set its path in the plugin's settings.",
+        godotSeveral: "{{count}} Godot installs were found; {{plugins}} will use {{path}}. Choose another in the plugin's settings if you prefer.",
       },
       fix: {
         redetect: "Check again",
@@ -253,6 +255,7 @@ export const workspace = {
         openInstall: "Install instructions",
         copyCommand: "Copy {{command}}",
         reviewIdleWorktrees: "Review idle worktrees…",
+        openPluginStore: "Open the Plugin Store",
       },
     },
 
@@ -558,6 +561,9 @@ export const workspace = {
     secretSet: "Set. Leave blank to keep it.",
     secretUnset: "Not set.",
     secretClear: "Clear the saved value",
+    /** #1384: a value the daemon found on its machine (an installed Godot). */
+    detectedFilled: "Found on this machine. Save to keep it.",
+    detectedChoose: "Found on this machine — choose one:",
     /*
       The **package** layer: files on one machine. Named apart from `install*`/`uninstall*` above,
       which this Store spends on the *app-wide* record of whether a plugin is offered anywhere -- two

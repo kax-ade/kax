@@ -299,7 +299,10 @@ impl PluginsStore {
         let fields = self.settings_of(plugin_id)?;
         let stored = crate::paths::read_plugin_config(&self.roots.state_dir, plugin_id);
         let secrets = crate::paths::read_plugin_secrets(&self.roots.state_dir, plugin_id);
-        let mut view = PluginConfigView::default();
+        let mut view = PluginConfigView {
+            detected: detected_values(&fields, crate::godot_discovery::detect),
+            ..PluginConfigView::default()
+        };
         for field in fields {
             if field.kind == PluginSettingFieldKind::Secret {
                 if secrets
@@ -374,6 +377,34 @@ impl PluginsStore {
 pub struct PluginConfigView {
     pub values: BTreeMap<String, String>,
     pub secrets_set: Vec<String>,
+    /// What this machine has for a setting the daemon knows how to look for. See
+    /// [`detected_values`].
+    pub detected: BTreeMap<String, Vec<String>>,
+}
+
+/// The setting key whose value the daemon can find on its own machine: a Godot program (#1384).
+/// Every Godot-using plugin names its setting this, so the convention is the declaration.
+pub const GODOT_PATH_SETTING: &str = "godotPath";
+
+/// The values found on this machine for each declared text setting the daemon knows how to look
+/// for -- only `godotPath` today, searched by [`crate::godot_discovery`]. `godot` runs only when
+/// such a setting is declared, so a plugin with none costs no filesystem walk. A setting with
+/// nothing found is left out rather than sent as an empty list.
+pub fn detected_values(
+    fields: &[PluginSettingField],
+    godot: impl FnOnce() -> Vec<String>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut detected = BTreeMap::new();
+    if fields
+        .iter()
+        .any(|field| field.key == GODOT_PATH_SETTING && field.kind == PluginSettingFieldKind::Text)
+    {
+        let found = godot();
+        if !found.is_empty() {
+            detected.insert(GODOT_PATH_SETTING.to_owned(), found);
+        }
+    }
+    detected
 }
 
 /// What [`PluginsStore::list`] answers: the packages that loaded, and the directories that did not.
@@ -623,6 +654,7 @@ fn config_result(
             request_id,
             values: view.values,
             secrets_set: view.secrets_set,
+            detected: (!view.detected.is_empty()).then_some(view.detected),
         }),
         Err(err) => error(&err.to_string(), request_id, now),
     }
@@ -2759,6 +2791,31 @@ mod tests {
     /// calls the daemon routes to a supervised Node child (the generic `node_service::Router`,
     /// specced from this manifest). Its two settings
     /// are what the Plugin Store renders and what the service is handed as `config`.
+    /// #1384: a declared `godotPath` text setting is offered what this machine has installed, and
+    /// the search runs for nothing else -- a plugin without the setting never walks the disk.
+    #[test]
+    fn detected_values_offer_installed_godot_for_a_godot_path_setting_only() {
+        let field = |key: &str, kind: &str| -> PluginSettingField {
+            serde_json::from_value(serde_json::json!({"key": key, "kind": kind, "label": key}))
+                .unwrap()
+        };
+        let found = || {
+            vec![
+                r"C:\Godot\Godot_v4.7-stable_win64.exe".to_owned(),
+                "/usr/bin/godot".to_owned(),
+            ]
+        };
+        let detected =
+            detected_values(&[field("godotPath", "text"), field("other", "text")], found);
+        assert_eq!(detected.len(), 1);
+        assert_eq!(detected["godotPath"], found());
+        assert!(detected_values(&[field("godotPath", "text")], Vec::new).is_empty());
+        let never =
+            || -> Vec<String> { panic!("searched for a plugin that declares no godotPath") };
+        assert!(detected_values(&[field("other", "text")], never).is_empty());
+        assert!(detected_values(&[field("godotPath", "secret")], never).is_empty());
+    }
+
     #[test]
     fn ui_studio_is_bundled_disabled_with_an_editor_a_service_and_two_settings() {
         let store = store_for("ui-studio-bundled");
