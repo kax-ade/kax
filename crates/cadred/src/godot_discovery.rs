@@ -537,13 +537,13 @@ mod tests {
         }
     }
 
-    const WINGET: &str = r"C:\Users\wang\AppData\Local\Microsoft\WinGet\Packages";
+    const WINGET: &str = r"C:\Users\ann\AppData\Local\Microsoft\WinGet\Packages";
     const WINGET_PACKAGE: &str = r"GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe";
 
     fn windows_user() -> Fake {
         Fake::default()
-            .var("LOCALAPPDATA", r"C:\Users\wang\AppData\Local")
-            .var("USERPROFILE", r"C:\Users\wang")
+            .var("LOCALAPPDATA", r"C:\Users\ann\AppData\Local")
+            .var("USERPROFILE", r"C:\Users\ann")
             .var("ProgramFiles", r"C:\Program Files")
             .var("ProgramFiles(x86)", r"C:\Program Files (x86)")
             .var("ProgramData", r"C:\ProgramData")
@@ -608,8 +608,8 @@ mod tests {
     fn searches_windows_path_with_semicolons_and_exe_names_then_scoop_steam_and_chocolatey() {
         let host = windows_user()
             .var("PATH", r#"C:\Windows;"C:\Tools\Godot";"#)
-            .dir(r"C:\Users\wang\scoop\apps", &["godot", "git"])
-            .dir(r"C:\Users\wang\scoop\apps\godot\current", &["godot.exe", "godot_console.exe"])
+            .dir(r"C:\Users\ann\scoop\apps", &["godot", "git"])
+            .dir(r"C:\Users\ann\scoop\apps\godot\current", &["godot.exe", "godot_console.exe"])
             .file(
                 r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf",
                 "\"libraryfolders\"\n{\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\SteamLibrary\"\n\t}\n}\n",
@@ -623,8 +623,8 @@ mod tests {
             r"C:\Windows\godot.exe",
             r"C:\Tools\Godot\godot.exe",
             r"C:\Tools\Godot\godot4.exe",
-            r"C:\Users\wang\AppData\Local\Microsoft\WinGet\Links\godot.exe",
-            r"C:\Users\wang\scoop\apps\godot\current\godot.exe",
+            r"C:\Users\ann\AppData\Local\Microsoft\WinGet\Links\godot.exe",
+            r"C:\Users\ann\scoop\apps\godot\current\godot.exe",
             r"D:\SteamLibrary\steamapps\common\Godot Engine\godot.windows.editor.x86_64.exe",
             r"C:\ProgramData\chocolatey\bin\godot.exe",
         ] {
@@ -687,15 +687,15 @@ mod tests {
     #[test]
     fn finds_every_godot_app_bundle_homebrew_and_steam_on_macos() {
         let host = Fake::default()
-            .var("HOME", "/Users/liu")
+            .var("HOME", "/Users/dev")
             .var("PATH", "/usr/bin:/opt/homebrew/bin")
             .dir(
                 "/Applications",
                 &["Godot.app", "Godot_mono.app", "Safari.app", "Godot 4.6.app"],
             )
-            .dir("/Users/liu/Applications", &["Godot.app"])
+            .dir("/Users/dev/Applications", &["Godot.app"])
             .dir(
-                "/Users/liu/Library/Application Support/Steam/steamapps/common/Godot Engine",
+                "/Users/dev/Library/Application Support/Steam/steamapps/common/Godot Engine",
                 &["Godot.app"],
             );
         let paths = search_paths(Os::MacOs, &host);
@@ -704,10 +704,10 @@ mod tests {
             "/Applications/Godot.app/Contents/MacOS/Godot",
             "/Applications/Godot_mono.app/Contents/MacOS/Godot",
             "/Applications/Godot 4.6.app/Contents/MacOS/Godot",
-            "/Users/liu/Applications/Godot.app/Contents/MacOS/Godot",
+            "/Users/dev/Applications/Godot.app/Contents/MacOS/Godot",
             "/opt/homebrew/bin/godot",
             "/usr/local/bin/godot",
-            "/Users/liu/Library/Application Support/Steam/steamapps/common/Godot Engine/Godot.app/Contents/MacOS/Godot",
+            "/Users/dev/Library/Application Support/Steam/steamapps/common/Godot Engine/Godot.app/Contents/MacOS/Godot",
         ] {
             assert!(paths.iter().any(|p| p == expected), "{expected} missing from {paths:#?}");
         }
@@ -723,8 +723,8 @@ mod tests {
 
     #[test]
     fn finds_flatpak_snap_and_steam_on_linux() {
-        let host = Fake::default().var("HOME", "/home/liu").dir(
-            "/home/liu/.local/share/Steam/steamapps/common/Godot Engine",
+        let host = Fake::default().var("HOME", "/home/dev").dir(
+            "/home/dev/.local/share/Steam/steamapps/common/Godot Engine",
             &[
                 "godot.linuxbsd.editor.x86_64",
                 "godot.linuxbsd.editor.x86_64.pck",
@@ -733,12 +733,12 @@ mod tests {
         );
         let paths = search_paths(Os::Linux, &host);
         for expected in [
-            "/home/liu/.local/bin/godot",
+            "/home/dev/.local/bin/godot",
             "/usr/bin/godot4",
             "/var/lib/flatpak/exports/bin/org.godotengine.Godot",
-            "/home/liu/.local/share/flatpak/exports/bin/org.godotengine.Godot",
+            "/home/dev/.local/share/flatpak/exports/bin/org.godotengine.Godot",
             "/snap/bin/godot-4",
-            "/home/liu/.local/share/Steam/steamapps/common/Godot Engine/godot.linuxbsd.editor.x86_64",
+            "/home/dev/.local/share/Steam/steamapps/common/Godot Engine/godot.linuxbsd.editor.x86_64",
         ] {
             assert!(paths.iter().any(|p| p == expected), "{expected} missing from {paths:#?}");
         }
@@ -750,12 +750,9 @@ mod tests {
     #[test]
     fn installed_keeps_existing_paths_once_per_real_program() {
         let package = format!(r"{WINGET}\{WINGET_PACKAGE}\Godot_v4.7-stable_win64.exe");
-        let link = r"C:\Users\wang\AppData\Local\Microsoft\WinGet\Links\godot.exe";
+        let link = r"C:\Users\ann\AppData\Local\Microsoft\WinGet\Links\godot.exe";
         let host = windows_user()
-            .var(
-                "PATH",
-                r"C:\Users\wang\AppData\Local\Microsoft\WinGet\Links",
-            )
+            .var("PATH", r"C:\Users\ann\AppData\Local\Microsoft\WinGet\Links")
             .dir(WINGET, &[WINGET_PACKAGE])
             .dir(
                 &format!(r"{WINGET}\{WINGET_PACKAGE}"),

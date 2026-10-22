@@ -219,7 +219,7 @@ function unescapeMarkdown(raw: string): string {
  * in front of a character markdown cannot escape (`games\rust`) is the evidence: there it can only
  * be a separator, so the author is writing a path and every backslash in the run is one.
  *
- * **Except when the author escaped them.** An agent that writes `C:\\Users\\a.png` meant one
+ * **Except when the author escaped them.** An agent that writes `C:\\Users\\you\\a.png` meant one
  * backslash each, and CommonMark already reads it that way, so a doubled backslash anywhere past a
  * UNC prefix's own pair means the run is markdown, not a raw path.
  */

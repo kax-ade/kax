@@ -84,7 +84,7 @@ describe("controller machine.plugins.config", () => {
     const { engine, controller, sent, store } = harness();
     seedConnected(store, LOCAL_MACHINE.machineId);
     const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "cadre.ui-studio");
-    const godot = "C:\\Users\\wang\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GodotEngine.GodotEngine_x\\Godot_v4.7-stable_win64.exe";
+    const godot = "C:\\Users\\ann\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GodotEngine.GodotEngine_x\\Godot_v4.7-stable_win64.exe";
     engine.emit({
       type: "machine.plugins.config.result",
       machineId: LOCAL_MACHINE.machineId,
