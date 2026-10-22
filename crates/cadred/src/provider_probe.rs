@@ -650,6 +650,7 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
             // No vendor flag: CADRE's own gate answers approvals, and this probe answers them by
             // refusing. See the module header's fence 2.
             permission_mode: None,
+            bypass_approvals: false,
             // Empty, so nothing displaces the profile's own credentials
             // (`adapters::displaces_profile`).
             env: BTreeMap::new(),

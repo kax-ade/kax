@@ -100,7 +100,12 @@ async function main() {
             // Plugin skills, a directory the daemon wrote; see `Session#start`.
             skillsDir: params.skillsDir,
           });
-          reply(id, { ok: true, init });
+          /*
+            `permissionMode` is the mode the session was **launched** in, which is not always the
+            one asked for: a bypass the CLI would refuse as root starts as `default`. The Rust side
+            reads it to know whether the vendor or CADRE's own gate is answering (#1417).
+          */
+          reply(id, { ok: true, init, permissionMode: session.permissionMode ?? null });
         } catch (err) {
           /*
             A refusal, reported — never a silent nothing. The common case is a `claude` that will

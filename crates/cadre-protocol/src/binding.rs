@@ -302,8 +302,10 @@ pub fn vendor_spawn_permission_mode(mode: &PermissionMode) -> Option<&'static st
 /// - *out of* `plan` — the vendor has to be told **`default`**, or the agent goes on planning
 ///   while CADRE's picker says it is not. A mapping that only knew how to enter a mode would leave
 ///   sessions stuck in it.
-/// - anything else (`ask` ↔ `bypass`) — nothing. Those two are CADRE's own gate answering, and a
-///   round trip here would ask the CLI to change something that is not its business.
+/// - anything else (`ask` ↔ `bypass`) — nothing here. Those two are CADRE's own gate; a driver
+///   whose vendor has a bypass of its own is told separately, through
+///   `AgentSession::set_approvals_bypassed`, so the driver and not this table decides what bypass
+///   means for its vendor (#1417).
 #[must_use]
 pub fn vendor_permission_mode_change(
     from: Option<&PermissionMode>,

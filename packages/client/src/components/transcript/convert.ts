@@ -1225,6 +1225,33 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundCl
   return ends;
 }
 
+/**
+ * The level of a request nobody was asked about, and of its answer (#1417).
+ *
+ * In no-approval mode CADRE's gate allows each request itself, and drawing the pair at `info` put
+ * two rows in the chat for every tool call — 670 rows over one session's 335 calls, burying the
+ * tool rows they were about. `debug` keeps them a level away rather than gone: the record still
+ * names whoever switched approvals off, and a reader who raises the level sees every one.
+ */
+const AUTOMATIC_LEVEL: LogLevel = "debug";
+
+/**
+ * The request ids the gate answered by itself, read off `approval_resolved`'s `automatic` flag.
+ *
+ * A pass of its own because the request comes *before* its answer, so the request's row cannot
+ * know it was automatic from what precedes it. Only `automatic: true` counts: a click, a stored
+ * rule, or an answer from a daemon that predates the flag all stay at `info`.
+ */
+function automaticallyApproved(events: readonly SessionEventMsg[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const event of events) {
+    if (event.event.kind !== "approval_resolved") continue;
+    const d = dataOf(event);
+    if (d.automatic === true && typeof d.requestId === "string") ids.add(d.requestId);
+  }
+  return ids;
+}
+
 /** What {@link roundEndStamps} knows about a round, keyed on the prompt's event index. */
 type RoundClose = { endedAt: string; outcome: CadreRoundOutcome | undefined };
 
@@ -1237,6 +1264,7 @@ export function eventsToMessages(
   // pass, so tool pairing and orphan detection see the same set the rows are built from.
   const events = allEvents.filter((event) => !isSubagentEvent(event));
   const nativeCommands = linkCodexCommands(events);
+  const automatic = automaticallyApproved(events);
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
   const usedToolCallIds = new Set<string>();
@@ -1689,8 +1717,11 @@ export function eventsToMessages(
         // Inert and informational. Approvals do not route through the runtime at all (§8.2): the
         // pinned `PermissionPrompt` bar owns them, so no `approval`/`interrupt` part is emitted -
         // that would create a second, inline approval channel we explicitly do not want.
+        //
+        // A request the gate answered by itself is filed at `debug` with its answer: see
+        // `automaticallyApproved`.
         emitLog(
-          logRow(levelOf(kind, d), kind, [
+          logRow(automatic.has(str(d.requestId)) ? AUTOMATIC_LEVEL : levelOf(kind, d), kind, [
             line("session.transcript.log.permissionRequest", { tool: str(d.tool, "tool") }),
           ], { body: bodyText(d.input) }),
         );
@@ -1703,7 +1734,7 @@ export function eventsToMessages(
         // attached is a real state (an auto-allow from a stored rule) and must not read as a bug.
         const who = str(d.name) || str(d.userId) || "?";
         emitLog(
-          logRow(levelOf(kind, d), kind, [
+          logRow(d.automatic === true ? AUTOMATIC_LEVEL : levelOf(kind, d), kind, [
             line(
               d.decision === "allow"
                 ? "session.transcript.log.approvalAllowed"

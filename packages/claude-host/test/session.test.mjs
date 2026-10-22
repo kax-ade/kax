@@ -11,7 +11,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { notification } from "../src/frames.mjs";
-import { Session } from "../src/session.mjs";
+import { bypassRefusedAsRoot, Session } from "../src/session.mjs";
 
 /**
  * A stand-in for the SDK's `Query`: an object with the methods `Session` calls, plus a handle on
@@ -453,5 +453,46 @@ describe("the message stream", () => {
       method: "closed",
       params: { reason: expect.stringContaining("claude exited") },
     });
+  });
+});
+
+describe("no-approval mode (#1417)", () => {
+  it("hands the SDK bypassPermissions with the flag the SDK requires for it", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(collector().emit, query, { getuid: () => 501 });
+    await session.start({ executable: "/usr/bin/claude", permissionMode: "bypassPermissions" });
+    expect(state.options.permissionMode).toBe("bypassPermissions");
+    expect(state.options.allowDangerouslySkipPermissions).toBe(true);
+    expect(session.permissionMode).toBe("bypassPermissions");
+    // The settings boundary is unchanged by it: bypass is CADRE's decision, never an ambient file's.
+    expect(state.options.settingSources).toEqual([]);
+  });
+
+  it("does not make bypass available to any other mode", async () => {
+    for (const permissionMode of [undefined, "default", "plan"]) {
+      const { query, state } = fakeQuery();
+      const session = new Session(collector().emit, query, { getuid: () => 501 });
+      await session.start({ executable: "/usr/bin/claude", permissionMode });
+      expect(state.options.allowDangerouslySkipPermissions, String(permissionMode)).toBeUndefined();
+      expect(state.options.permissionMode).toBe(permissionMode);
+    }
+  });
+
+  it("starts as default rather than not at all where claude refuses bypass as root", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(collector().emit, query, { getuid: () => 0 });
+    await session.start({ executable: "/usr/bin/claude", permissionMode: "bypassPermissions", env: { IS_SANDBOX: "", CLAUDE_CODE_BUBBLEWRAP: "" } });
+    expect(state.options.permissionMode).toBe("default");
+    expect(state.options.allowDangerouslySkipPermissions).toBeUndefined();
+    expect(session.permissionMode).toBe("default");
+  });
+
+  it("reads the root refusal the way claude does", () => {
+    expect(bypassRefusedAsRoot({}, () => 0)).toBe(true);
+    expect(bypassRefusedAsRoot({ IS_SANDBOX: "1" }, () => 0)).toBe(false);
+    expect(bypassRefusedAsRoot({ CLAUDE_CODE_BUBBLEWRAP: "1" }, () => 0)).toBe(false);
+    expect(bypassRefusedAsRoot({}, () => 1000)).toBe(false);
+    // Windows: no getuid, and no refusal.
+    expect(bypassRefusedAsRoot({}, () => undefined)).toBe(false);
   });
 });

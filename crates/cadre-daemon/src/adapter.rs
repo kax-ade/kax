@@ -178,6 +178,8 @@ pub struct SpawnOptions {
     /// `cadre_adapter::SpawnOptions::permission_mode`; `None` means pass no flag, which is what
     /// every mode CADRE answers itself resolves to.
     pub permission_mode: Option<String>,
+    /// CADRE's no-approval mode. See `cadre_adapter::SpawnOptions::bypass_approvals` (#1417).
+    pub bypass_approvals: bool,
     pub env: BTreeMap<String, String>,
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub cols: Option<i64>,
@@ -328,6 +330,13 @@ pub trait AgentSession: Send + Sync {
         Err(AgentError::new(
             "agent cannot change its permission mode in place",
         ))
+    }
+
+    /// No-approval mode switched on or off for this live session. The default succeeds and does
+    /// nothing, because the gate in `state.rs` answers for every agent. See
+    /// `cadre_adapter::AgentSession::set_approvals_bypassed`, which this seam mirrors (#1417).
+    async fn set_approvals_bypassed(&self, _bypassed: bool) -> Result<(), AgentError> {
+        Ok(())
     }
 
     /// Set the reasoning effort for the next turn and those after it. See

@@ -419,6 +419,14 @@ To start one inside a project instead, press the **+** on that project's heading
 | **No approvals** | Every tool call runs immediately. Nobody is asked, including you. |
 | **Plan only** | The agent writes a plan instead of acting on it. |
 
+A Claude chat started in **No approvals** runs in Claude's own no-approval mode, so no approval
+request is made and the chat shows only the tool calls and their results. Questions the agent asks you still appear. A
+chat switched to **No approvals** after it started, a Codex chat, or a Claude chat whose machine
+runs the engine as root (where Claude refuses its own no-approval mode) still asks behind the
+scenes and CADRE approves each request in the name of whoever turned approvals off. Those
+automatic approvals are kept out of the chat at the default detail level; set **Settings >
+Appearance > Transcript detail** to **Debug** to see each one.
+
 **Plan only** uses Claude's own plan mode; Codex and Gemini have none, so for them the row is
 greyed out and says why. It is the strict way to have the agent propose before it builds, and the
 same pill in a running chat's composer switches the chat into it or out of it.

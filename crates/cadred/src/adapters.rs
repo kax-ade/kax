@@ -202,6 +202,7 @@ fn to_adapter_options(opts: dm::SpawnOptions) -> ad::SpawnOptions {
         args: opts.args.into_iter().collect(),
         model: opts.model,
         permission_mode: opts.permission_mode,
+        bypass_approvals: opts.bypass_approvals,
         env: opts.env,
         mcp_servers: opts.mcp_servers,
         cols: clamp_terminal_size(opts.cols),
@@ -647,6 +648,13 @@ impl dm::AgentSession for BridgedSession {
     async fn set_permission_mode(&self, mode: &str) -> Result<(), dm::AgentError> {
         self.inner
             .set_permission_mode(mode)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
+    async fn set_approvals_bypassed(&self, bypassed: bool) -> Result<(), dm::AgentError> {
+        self.inner
+            .set_approvals_bypassed(bypassed)
             .await
             .map_err(|e| agent_error(&e))
     }
