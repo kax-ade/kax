@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionImport } from "./SessionImport.js";
 import type { LocalImport } from "../workspacePages/StartActions.js";
+import type { Verdict } from "../folderVetting.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
@@ -20,7 +21,7 @@ function withStore(node: React.ReactNode) {
 beforeEach(() => store.getState().setAutoRegisterFolders(false));
 
 function importer(overrides: Partial<LocalImport> = {}): LocalImport {
-  return { folders, busy: false, result: undefined, run: vi.fn(async () => {}), ...overrides };
+  return { folders, busy: false, result: undefined, verdict: (folder) => ({ path: folder.path }), run: vi.fn(async () => {}), ...overrides };
 }
 
 it("imports only selected folders and supports deselecting all", () => {
@@ -126,4 +127,84 @@ it("keeps a tick when discovery spells the folder differently", () => {
   fireEvent.click(screen.getByRole("checkbox", { name: "C:\\Work\\Api" }));
   view.rerender(withStore(<SessionImport importer={{ ...source, folders: [{ ...folders[0]!, path: "c:/work/api" }] }} standalone />));
   expect((screen.getByRole("checkbox", { name: "c:/work/api" }) as HTMLInputElement).checked).toBe(true);
+});
+
+/** #1382: the machine's verdicts decide what is offered, and what starts ticked. */
+describe("with the machine's verdicts", () => {
+  const home = { machineId: "local", path: "/Users/me", name: "me", sessionCount: 9, lastActiveAt: "2026-10-09" };
+  const temp = { machineId: "local", path: "/tmp/scratch", name: "scratch", sessionCount: 1, lastActiveAt: "2026-10-09" };
+  const verdicts: Record<string, Verdict> = {
+    "/work/api": { path: "/work/api" },
+    "/work/notes": { path: "/work/notes" },
+    "/Users/me": { path: "/Users/me", refusal: "home" },
+    "/tmp/scratch": { path: "/tmp/scratch", caution: "temp" },
+  };
+  const vetted = (overrides: Partial<LocalImport> = {}) =>
+    importer({ folders: [...folders, home, temp], verdict: (folder) => verdicts[folder.path], ...overrides });
+
+  it("leaves a refused folder out of the list and says why", () => {
+    render(withStore(<SessionImport importer={vetted()} />));
+    expect(screen.queryByRole("checkbox", { name: "/Users/me" })).toBeNull();
+    const refused = screen.getByTestId("setup-import-refused");
+    expect(refused.textContent).toContain("/Users/me");
+    expect(refused.textContent).toContain("Your home directory can't be a project");
+  });
+
+  it("ticks the ordinary folders and leaves a cautioned one unticked, labelled", () => {
+    const source = vetted();
+    render(withStore(<SessionImport importer={source} />));
+    expect((screen.getByRole("checkbox", { name: "/work/api" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "/tmp/scratch" }) as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByTestId("setup-import-caution").textContent).toBe("Temporary folder");
+    fireEvent.click(screen.getByRole("button", { name: "Import selected folders (2)" }));
+    expect(source.run).toHaveBeenCalledWith(folders);
+  });
+
+  it("can still tick a cautioned folder by hand, and Select all means all", () => {
+    const source = vetted();
+    render(withStore(<SessionImport importer={source} />));
+    fireEvent.click(screen.getByRole("checkbox", { name: "/tmp/scratch" }));
+    expect((screen.getByRole("checkbox", { name: "/tmp/scratch" }) as HTMLInputElement).checked).toBe(true);
+    // Everything is ticked now, so the first press clears, and the second ticks every folder.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all folders" }));
+    expect(screen.getByRole("button", { name: "Import selected folders (0)" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all folders" }));
+    fireEvent.click(screen.getByRole("button", { name: "Import selected folders (3)" }));
+    expect(source.run).toHaveBeenCalledWith([...folders, temp]);
+  });
+
+  it("ticks nothing it has not heard about yet, and says it is checking", () => {
+    render(withStore(<SessionImport importer={vetted({ verdict: () => undefined })} />));
+    expect(screen.getByTestId("setup-import-vetting")).toBeTruthy();
+    for (const path of ["/work/api", "/tmp/scratch"]) {
+      expect((screen.getByRole("checkbox", { name: path }) as HTMLInputElement).checked).toBe(false);
+    }
+  });
+
+  it("with Auto register on, lists a cautioned folder as one it will skip, and a refused one not at all", () => {
+    store.getState().setAutoRegisterFolders(true);
+    render(withStore(<SessionImport importer={vetted()} />));
+    const list = screen.getByTestId("setup-auto-register-list").textContent ?? "";
+    expect(list).not.toContain("/Users/me");
+    expect(screen.getByTestId("setup-import-caution").textContent).toBe("Temporary folder · not registered automatically");
+  });
+  /** A tick made while the machine was still being asked survives its answer. */
+  it("keeps a tick made before the verdict arrived", () => {
+    const pending = vetted({ verdict: () => undefined });
+    const view = render(withStore(<SessionImport importer={pending} />));
+    fireEvent.click(screen.getByRole("checkbox", { name: "/work/notes" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "/work/api" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "/work/api" }));
+    view.rerender(withStore(<SessionImport importer={{ ...pending, verdict: (folder) => verdicts[folder.path] }} />));
+    expect((screen.getByRole("checkbox", { name: "/work/notes" }) as HTMLInputElement).checked).toBe(true);
+    // Unticked by hand stays unticked, though the machine now suggests it.
+    expect((screen.getByRole("checkbox", { name: "/work/api" }) as HTMLInputElement).checked).toBe(false);
+  });
+  /** No answer came (a deadline, a refusal): that might be the home directory, so nothing is pre-ticked. */
+  it("ticks nothing the machine did not answer about", () => {
+    render(withStore(<SessionImport importer={vetted({ verdict: () => null })} />));
+    for (const path of ["/work/api", "/Users/me"]) {
+      expect((screen.getByRole("checkbox", { name: path }) as HTMLInputElement).checked).toBe(false);
+    }
+  });
 });

@@ -1921,6 +1921,9 @@
           "$ref": "#/$defs/ProjectAddCmd"
         },
         {
+          "$ref": "#/$defs/ProjectVetFoldersCmd"
+        },
+        {
           "$ref": "#/$defs/ProjectRemoveCmd"
         },
         {
@@ -2241,6 +2244,9 @@
         },
         {
           "$ref": "#/$defs/MachineNameResult"
+        },
+        {
+          "$ref": "#/$defs/ProjectVetFoldersResult"
         },
         {
           "$ref": "#/$defs/MachineProvidersResult"
@@ -3073,6 +3079,45 @@
       "required": [
         "path",
         "status"
+      ],
+      "additionalProperties": true
+    },
+    "FolderCaution": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "missing",
+        "temp",
+        "install",
+        "system",
+        "scratch"
+      ]
+    },
+    "FolderRefusal": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "filesystem-root",
+        "home",
+        "contains-home",
+        "system"
+      ]
+    },
+    "FolderVerdict": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "refusal": {
+          "$ref": "#/$defs/FolderRefusal"
+        },
+        "caution": {
+          "$ref": "#/$defs/FolderCaution"
+        }
+      },
+      "required": [
+        "path"
       ],
       "additionalProperties": true
     },
@@ -9020,6 +9065,64 @@
       "required": [
         "type",
         "projectId"
+      ],
+      "additionalProperties": true
+    },
+    "ProjectVetFoldersCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "project.vetFolders"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 500
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "paths",
+        "requestId"
+      ],
+      "additionalProperties": true
+    },
+    "ProjectVetFoldersResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "project.vetFolders.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "folders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FolderVerdict"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "machineId",
+        "folders"
       ],
       "additionalProperties": true
     },

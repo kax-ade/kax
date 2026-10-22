@@ -192,6 +192,7 @@ pub mod codex_daemon;
 pub mod daemon;
 pub mod discovery;
 pub mod executables;
+pub mod folder_vet;
 pub mod forges;
 pub mod fs;
 mod gear_zero_api;

@@ -670,6 +670,27 @@ export const ProjectAddCmd = z.object({
    */
   parentProjectId: ProjectId.optional(),
 });
+/**
+ * Ask a machine which of these folders are worth offering as a project, **before** importing them
+ * (#1382). Read-only: nothing is registered, and the answer is `project.vetFolders.result`.
+ *
+ * The import page lists the folders local sessions ran in, and those include the home directory,
+ * temporary folders, CADRE's own install folder, Codex's dated scratch folders and folders deleted
+ * since. Only the machine can tell which is which — the client knows neither the home directory nor
+ * the temp directory, and cannot see whether a path still exists — so the page asks before it ticks.
+ *
+ * Additive: a daemon that predates it answers nothing, and the client's deadline reads that as "no
+ * verdicts", which leaves the list as it was before this command existed.
+ */
+export const ProjectVetFoldersCmd = z.object({
+  type: z.literal("project.vetFolders"),
+  /** Which machine to ask. The paths are that machine's. */
+  machineId: MachineId,
+  /** At most 500: a list page, not a crawl. */
+  paths: z.array(z.string().min(1)).max(500),
+  requestId: RequestId,
+});
+export type ProjectVetFoldersCmdMsg = z.infer<typeof ProjectVetFoldersCmd>;
 export const ProjectRemoveCmd = z.object({ type: z.literal("project.remove"), projectId: ProjectId });
 export const ProjectReconnectCmd = z.object({ type: z.literal("project.reconnect"), projectId: ProjectId });
 /**
@@ -1273,6 +1294,9 @@ export const ClientCommand = z.discriminatedUnion("type", [
   ShellClose,
   ProjectListCmd,
   ProjectAddCmd,
+  // Additive (#1382): a daemon that predates it answers nothing, and the import page's deadline
+  // reads that as "no verdicts" — the list it drew before this command existed.
+  ProjectVetFoldersCmd,
   ProjectRemoveCmd,
   ProjectReconnectCmd,
   WorktreeListCmd,

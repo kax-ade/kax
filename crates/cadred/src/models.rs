@@ -1239,6 +1239,29 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                     _ => {}
                 }
             }
+            // The import page's folder check (#1382), **owner only**: "does this path exist" is a
+            // question about the machine's disk that a share should not answer for any path a
+            // participant cares to name. Refused out loud, never dropped.
+            if let ClientCommand::ProjectVetFoldersCmd(cmd) = &command {
+                if !may_write {
+                    caller.reply(refusal(
+                        "only the machine's owner can check its folders",
+                        Some(cmd.request_id.clone()),
+                        &*self.now,
+                    ));
+                    return;
+                }
+                let cmd = cmd.clone();
+                let caller = caller.clone();
+                tokio::spawn(async move {
+                    if let Ok(event) =
+                        tokio::task::spawn_blocking(move || crate::folder_vet::answer(&cmd)).await
+                    {
+                        caller.reply(event);
+                    }
+                });
+                return;
+            }
             if let ClientCommand::MachineCodexDaemonRestartCmd(cmd) = &command {
                 let cmd = cmd.clone();
                 let caller = caller.clone();

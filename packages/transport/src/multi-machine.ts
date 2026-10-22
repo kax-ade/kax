@@ -342,6 +342,9 @@ export class MultiMachineTransport implements SessionTransport {
       // be a fleet nobody can address.
       case "machine.name.read":
       case "machine.name.write":
+      // The import page's folder check (#1382): the paths are one machine's, and a broadcast would
+      // ask every machine in the pool about folders on another's disk.
+      case "project.vetFolders":
       // And discovery, where broadcasting would be worse than either: it would make **every**
       // machine in the pool spend its own credential on an outbound request nobody asked it for.
       // Addressed, for that reason before the attribution one.

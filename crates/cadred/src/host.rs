@@ -837,6 +837,21 @@ impl SessionHost for DaemonHost {
                     return;
                 }
             }
+            // The import page's question about its folders (#1382). Read-only, and the local socket
+            // is the person at the keyboard. Off the read loop, because it touches the disk once per
+            // path and a path on a sleeping network drive can take seconds to answer.
+            ClientCommand::ProjectVetFoldersCmd(cmd) => {
+                let cmd = cmd.clone();
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    if let Ok(event) =
+                        tokio::task::spawn_blocking(move || crate::folder_vet::answer(&cmd)).await
+                    {
+                        ctx.reply(&event);
+                    }
+                });
+                return;
+            }
             // Codex's supervisor can take seconds; keep this connection's read loop responsive.
             ClientCommand::MachineCodexDaemonRestartCmd(cmd) => {
                 let cmd = cmd.clone();
