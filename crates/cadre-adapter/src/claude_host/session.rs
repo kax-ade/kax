@@ -35,7 +35,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use cadre_protocol::generated::EventKind;
-use cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY;
+use cadre_protocol::lifecycle::{
+    INTERRUPTED_TURN_KEY, INTERRUPTED_TURN_STOPPED, INTERRUPTED_TURN_SUPERSEDED,
+};
 use serde_json::{json, Value};
 
 use crate::claude::normalize::normalize_claude;
@@ -238,19 +240,20 @@ fn ungated_consequence(mode: &str) -> &'static str {
 /// - **Race B.** A turn that finished on its own just as it was interrupted writes a *success*. Only
 ///   an aborted `result` was dropped, so this one ended the new round as finished.
 ///
-/// So this decides only what the session can know — *which turn* a `result` belongs to — and marks
-/// every event made from an interrupted turn's `result` with [`INTERRUPTED_TURN_KEY`]. The daemon
-/// drops a marked event when it has opened a round since the interrupt, and lets it settle otherwise.
-/// That second case is a plain Stop: a killed tool's late `tool_result` puts the session back to
-/// `running`, and this `result` is what settles it again.
+/// So every event made from an interrupted turn's `result` carries [`INTERRUPTED_TURN_KEY`], with
+/// what this session knows for certain: [`INTERRUPTED_TURN_SUPERSEDED`] when a later message has
+/// been accepted since the interrupt (the daemon logged it first, so its round is open), else
+/// [`INTERRUPTED_TURN_STOPPED`], and the daemon decides from its own rounds. That keeps a plain Stop
+/// working: a killed tool's late `tool_result` puts the session back to `running`, and this `result`
+/// is what settles it again.
 ///
 /// # Which turn: the uuid the CLI echoes
 ///
 /// Every `send` carries a fresh uuid, and the CLI echoes it on that turn's `result` as
 /// `user_message_uuid` / `user_message_uuids` (measured on `claude 2.1.280`, an aborted and a
-/// successful turn alike). An interrupt records the uuid of the turn still open. A `result` that
-/// names one of those, and does not name the newest send that was not interrupted, is the
-/// interrupted turn's, whatever its subtype.
+/// successful turn alike). An interrupt records every message still waiting on its `result` — more
+/// than one when a message was sent into a running turn. A `result` that names one of those, and no
+/// message sent after the interrupt, is the interrupted turn's, whatever its subtype.
 ///
 /// A `result` with no uuid (an older CLI, or a turn the CLI started by itself) falls back to what
 /// #1397 did: an *aborted* `result` after an interrupt was requested is the interrupted turn's.
@@ -258,19 +261,29 @@ fn ungated_consequence(mode: &str) -> &'static str {
 #[derive(Debug, Default)]
 struct Turns(Mutex<TurnState>);
 
-/// How many interrupted turns [`Turns`] remembers. The CLI runs one turn at a time, so more than two
-/// awaiting a `result` at once is already unusual.
-const MAX_INTERRUPTED_TURNS: usize = 8;
+/// How many uuids [`Turns`] remembers per list. The CLI runs one turn at a time, so more than two
+/// waiting on a `result` at once is already unusual; the bound is for a CLI that never echoes one,
+/// whose entries no `result` retires.
+const MAX_TRACKED_TURNS: usize = 8;
 
 #[derive(Debug, Default)]
 struct TurnState {
-    /// The uuid of the newest message sent whose turn has not reported its `result`.
-    open: Option<String>,
-    /// The uuids of turns an interrupt was requested for, whose `result` has not arrived.
+    /// The uuids of messages sent whose `result` has not arrived, oldest first.
+    open: Vec<String>,
+    /// The uuids of messages that were open when an interrupt was requested, whose `result` has not
+    /// arrived.
     interrupted: Vec<String>,
-    /// An interrupt was requested and no `result` has arrived since. Only for a `result` with no
-    /// uuid to read.
+    /// For a `result` with no uuid: an interrupt was requested and no `result` has arrived since…
     abort_pending: bool,
+    /// …and a message has been accepted since that interrupt.
+    sent_since_interrupt: bool,
+}
+
+/// Keep the newest [`MAX_TRACKED_TURNS`] of `list`.
+fn bounded(list: &mut Vec<String>) {
+    if list.len() > MAX_TRACKED_TURNS {
+        list.drain(..list.len() - MAX_TRACKED_TURNS);
+    }
 }
 
 impl Turns {
@@ -281,45 +294,45 @@ impl Turns {
             .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
-    /// A message is going to the CLI under `uuid`. Returns the turn it replaces as the open one, for
-    /// [`Self::unsent`].
-    fn sending(&self, uuid: &str) -> Option<String> {
-        self.with(|state| state.open.replace(uuid.to_string()))
+    /// A message is going to the CLI under `uuid`. Recorded before the request, because a `result`
+    /// can arrive before the host's reply does. Returns what [`Self::unsent`] needs to undo it.
+    fn sending(&self, uuid: &str) -> bool {
+        self.with(|state| {
+            state.open.push(uuid.to_string());
+            bounded(&mut state.open);
+            std::mem::replace(&mut state.sent_since_interrupt, true)
+        })
     }
 
     /// The send of `uuid` was refused, so it opened no turn.
-    fn unsent(&self, uuid: &str, previous: Option<String>) {
+    fn unsent(&self, uuid: &str, sent_since_interrupt: bool) {
         self.with(|state| {
-            if state.open.as_deref() == Some(uuid) {
-                state.open = previous;
-            }
+            state.open.retain(|open| open != uuid);
+            state.sent_since_interrupt = sent_since_interrupt;
         });
     }
 
     /// An interrupt is being requested. Recorded before the request, because the `result` can beat
     /// the acknowledgement. If the interrupt is refused, the daemon has confirmed nothing, so it still
-    /// lets the marked `result` settle the turn.
+    /// lets a `stopped` `result` settle the turn.
     fn interrupting(&self) {
         self.with(|state| {
-            if let Some(open) = state.open.clone() {
-                if !state.interrupted.contains(&open) {
-                    state.interrupted.push(open);
+            for open in &state.open {
+                if !state.interrupted.contains(open) {
+                    state.interrupted.push(open.clone());
                 }
             }
-            // Bounded for a CLI that never echoes a uuid, whose entries no `result` retires. Only
-            // the newest few can still be waiting on a `result`.
-            if state.interrupted.len() > MAX_INTERRUPTED_TURNS {
-                state.interrupted.remove(0);
-            }
+            bounded(&mut state.interrupted);
             state.abort_pending = true;
+            state.sent_since_interrupt = false;
         });
     }
 
-    /// Whether `message` is the `result` of a turn an interrupt was requested for. Any `result`
-    /// retires what it answers.
-    fn is_interrupted_turns_result(&self, message: &Value) -> bool {
+    /// The mark `message` gets, if it is the `result` of a turn an interrupt was requested for. Any
+    /// `result` retires the messages it answers.
+    fn mark_for(&self, message: &Value) -> Option<&'static str> {
         if message.get("type").and_then(Value::as_str) != Some("result") {
-            return false;
+            return None;
         }
         let mut uuids: Vec<&str> = message
             .get("user_message_uuids")
@@ -329,35 +342,42 @@ impl Turns {
         if let Some(uuid) = message.get("user_message_uuid").and_then(Value::as_str) {
             uuids.push(uuid);
         }
+        let level = |superseded: bool| {
+            if superseded {
+                INTERRUPTED_TURN_SUPERSEDED
+            } else {
+                INTERRUPTED_TURN_STOPPED
+            }
+        };
         self.with(|state| {
             let aborted = std::mem::take(&mut state.abort_pending);
             if uuids.is_empty() {
                 // Nothing to correlate on: an older CLI, or a turn the CLI started by itself. The
                 // uuids recorded are left alone — this `result` answers none of them, and the turns
                 // they name may still report.
-                return aborted && crate::claude::normalize::is_interrupted_result(message);
+                return (aborted && crate::claude::normalize::is_interrupted_result(message))
+                    .then(|| level(state.sent_since_interrupt));
             }
             let answers = |uuid: &String| uuids.contains(&uuid.as_str());
-            // A `result` that consumed the newest message, which nobody interrupted, ends the live
-            // turn — even if the CLI folded an interrupted one into it.
-            let live = state
-                .open
-                .as_ref()
-                .is_some_and(|open| answers(open) && !state.interrupted.contains(open));
-            let interrupted = !live && state.interrupted.iter().any(answers);
+            let interrupted = |uuid: &String| state.interrupted.contains(uuid);
+            // A `result` that consumed a message nobody interrupted ends that message's turn — even
+            // if the CLI folded an interrupted one into it.
+            let live = state.open.iter().any(|o| answers(o) && !interrupted(o));
+            let mark = (!live && state.interrupted.iter().any(answers)).then(|| {
+                // A message sent after the interrupt, still waiting on its own `result`.
+                level(state.open.iter().any(|o| !interrupted(o) && !answers(o)))
+            });
+            state.open.retain(|uuid| !answers(uuid));
             state.interrupted.retain(|uuid| !answers(uuid));
-            if state.open.as_ref().is_some_and(answers) {
-                state.open = None;
-            }
-            interrupted
+            mark
         })
     }
 }
 
 /// Mark `event` as made from an interrupted turn's `result`. See [`Turns`].
-fn mark_interrupted_turn(mut event: NormalizedEvent) -> NormalizedEvent {
+fn mark_interrupted_turn(mut event: NormalizedEvent, mark: &str) -> NormalizedEvent {
     if let Some(data) = event.data.as_object_mut() {
-        data.insert(INTERRUPTED_TURN_KEY.into(), Value::Bool(true));
+        data.insert(INTERRUPTED_TURN_KEY.into(), Value::String(mark.into()));
     }
     event
 }
@@ -488,12 +508,11 @@ impl ClaudeHostSession {
                     if let Some(message) = params.get("message") {
                         // Every event this frame makes carries the mark, so the daemon keeps or
                         // drops the frame whole. See [`Turns`].
-                        let interrupted = on_result.is_interrupted_turns_result(message);
+                        let mark = on_result.mark_for(message);
                         let push = |event: NormalizedEvent| {
-                            event_sink.push(if interrupted {
-                                mark_interrupted_turn(event)
-                            } else {
-                                event
+                            event_sink.push(match mark {
+                                Some(mark) => mark_interrupted_turn(event, mark),
+                                None => event,
                             });
                         };
                         /*
@@ -675,15 +694,27 @@ impl AgentSession for ClaudeHostSession {
         // refuses, since then there is no new turn. See [`Turns`].
         let uuid = uuid::Uuid::new_v4().to_string();
         let previous = self.turns.sending(&uuid);
-        if let Err(err) = self
+        let refused = match self
             .client
             .request(INPUT, json!({ "text": text, "uuid": uuid }))
             .await
         {
-            self.turns.unsent(&uuid, previous);
-            return Err(AdapterError::Other(err));
-        }
-        Ok(())
+            Err(err) => err,
+            /*
+              **A host that answers but does not take the message refused it too.** The host replies
+              `{accepted: false, reason}` to input for a session that has ended, as a successful
+              JSON-RPC result, and this used to read any result as delivered — so the daemon
+              recorded a turn the CLI never received. (Raised by an independent review.)
+            */
+            Ok(reply) if reply.get("accepted").and_then(Value::as_bool) == Some(false) => reply
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("the Claude host did not accept the message")
+                .to_string(),
+            Ok(_) => return Ok(()),
+        };
+        self.turns.unsent(&uuid, previous);
+        Err(AdapterError::Other(refused))
     }
 
     async fn respond_permission(
@@ -1258,7 +1289,7 @@ mod tests {
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(out[0].kind, EventKind::Status);
         assert_eq!(out[0].data["interrupted"], json!(true));
-        assert_eq!(out[0].data[INTERRUPTED_TURN_KEY], json!(true));
+        assert_eq!(out[0].data[INTERRUPTED_TURN_KEY], INTERRUPTED_TURN_STOPPED);
     }
 
     /// The other direction: an aborted turn this session did not ask to stop still ends the turn,
@@ -1392,7 +1423,7 @@ mod tests {
     fn unmarked_settles(out: &[NormalizedEvent]) -> Vec<&NormalizedEvent> {
         out.iter()
             .filter(|e| e.kind == EventKind::Status && e.data["phase"] == "result")
-            .filter(|e| e.data.get(INTERRUPTED_TURN_KEY) != Some(&json!(true)))
+            .filter(|e| e.data.get(INTERRUPTED_TURN_KEY).is_none())
             .collect()
     }
 
@@ -1503,28 +1534,81 @@ mod tests {
         assert!(unmarked_settles(&out).is_empty(), "{out:?}");
     }
 
-    /// **A refused send opened no turn**, so the turn an interrupt then stops is the one before it.
+    /// **A refused send opened no turn**, so it did not supersede the interrupted one. The host's
+    /// refusal is a successful reply saying `accepted: false` (a session that has ended), and it is
+    /// an error to the caller (the independent review's finding: it used to read as delivered).
     #[tokio::test]
-    async fn a_refused_send_leaves_the_earlier_turn_open() {
+    async fn a_refused_send_does_not_supersede_the_interrupted_turn() {
         let (session, transport, mut events) = relaying_session(&[]);
         accepted_send(&session, &transport).await;
-        let feeder = Arc::clone(&transport);
-        let written = transport.sent().len();
-        let refuse = tokio::spawn(async move {
-            assert!(
-                feeder.wrote(written + 1).await,
-                "the send was never written"
-            );
-            let id = feeder.sent()[written]["id"].clone();
-            feeder.feed(json!({ "jsonrpc": "2.0", "id": id,
-                "error": { "code": -32000, "message": "the session has ended" } }));
-        });
+        acknowledged_interrupt(&session, &transport).await;
+        let answer = answer_next(
+            &transport,
+            json!({ "ok": true, "accepted": false, "reason": "the session has ended" }),
+            None,
+        );
+        let err = session.send("refused").await.expect_err("a refused send");
+        answer.await.expect("the feeder task");
+        assert!(err.to_string().contains("the session has ended"), "{err}");
+        let out = relayed(&transport, &mut events, result_of(&transport, 0, true)).await;
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].data[INTERRUPTED_TURN_KEY], INTERRUPTED_TURN_STOPPED);
+    }
+
+    /// The same for a `result` with no uuid, which falls back to "a message was sent since".
+    #[tokio::test]
+    async fn a_refused_send_does_not_supersede_on_the_fallback_either() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        acknowledged_interrupt(&session, &transport).await;
+        let answer = answer_next(
+            &transport,
+            json!({ "ok": true, "accepted": false, "reason": "the session has ended" }),
+            None,
+        );
         session.send("refused").await.expect_err("a refused send");
-        refuse.await.expect("the feeder task");
+        answer.await.expect("the feeder task");
+        let out = relayed(&transport, &mut events, aborted_result()).await;
+        assert_eq!(out[0].data[INTERRUPTED_TURN_KEY], INTERRUPTED_TURN_STOPPED);
+    }
+
+    /// **Which mark: has a later message been accepted?** Inside the daemon's delivery window (Race
+    /// A) it has not, so the daemon decides; once it has (Race B), the `result` is superseded.
+    #[tokio::test]
+    async fn the_mark_says_whether_a_later_message_was_accepted() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        accepted_send(&session, &transport).await;
+        acknowledged_interrupt(&session, &transport).await;
+        let out = relayed(&transport, &mut events, result_of(&transport, 0, true)).await;
+        assert_eq!(out[0].data[INTERRUPTED_TURN_KEY], INTERRUPTED_TURN_STOPPED);
+
+        accepted_send(&session, &transport).await;
         acknowledged_interrupt(&session, &transport).await;
         accepted_send(&session, &transport).await;
-        let out = relayed(&transport, &mut events, result_of(&transport, 0, false)).await;
-        assert!(unmarked_settles(&out).is_empty(), "{out:?}");
+        let out = relayed(&transport, &mut events, result_of(&transport, 1, false)).await;
+        assert_eq!(
+            out[0].data[INTERRUPTED_TURN_KEY],
+            INTERRUPTED_TURN_SUPERSEDED
+        );
+    }
+
+    /// **Every message still waiting on its `result` is interrupted, not only the newest** (the
+    /// independent review's finding). A message sent without the queue flag reaches a CLI that is
+    /// still running the turn before it; Stop interrupts that turn, whose `result` names only itself.
+    #[tokio::test]
+    async fn an_interrupt_covers_a_message_sent_into_a_running_turn() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        accepted_send(&session, &transport).await;
+        accepted_send(&session, &transport).await;
+        acknowledged_interrupt(&session, &transport).await;
+        accepted_send(&session, &transport).await;
+        let out = relayed(&transport, &mut events, result_of(&transport, 0, true)).await;
+        assert_eq!(
+            out[0].data[INTERRUPTED_TURN_KEY], INTERRUPTED_TURN_SUPERSEDED,
+            "{out:?}"
+        );
+        // And the message sent after the Stop still ends its own turn.
+        let out = relayed(&transport, &mut events, result_of(&transport, 2, false)).await;
+        assert_eq!(unmarked_settles(&out).len(), 1, "{out:?}");
     }
 
     /// **A turn that already reported its `result` is not interrupted by a later Stop**, so the next
