@@ -94,8 +94,8 @@ export const EnvironmentIssue = z.object({
   /** Stable across checks while the cause stands: `<kind>:<vendor>:<subject>`. */
   id: z.string().min(1),
   kind: EnvironmentIssueKind,
-  /** The agent whose setting this is. */
-  vendor: Vendor,
+  /** The agent whose setting this is. Absent: a machine-wide setting, such as a proxy variable in the daemon's environment. */
+  vendor: Vendor.optional(),
   /** What the issue is about: a server name, a key, a variable name. */
   subject: z.string(),
   /** The address, command or program the setting names. */

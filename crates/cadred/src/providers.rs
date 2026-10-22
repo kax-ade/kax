@@ -6,6 +6,12 @@
 //! `~/.codex/config.toml`, not `~/.codex/auth.json`. Every write here lands in `~/.cadre`, and
 //! [`tests::a_write_never_touches_a_vendor_file`] is the fence rather than this sentence.
 //!
+//! The one exception lives outside this module, in [`crate::environment`] (#1380): a fix the
+//! environment check proposes changes **one key** in `~/.claude.json` or `~/.codex/config.toml`,
+//! only after the person was shown the before and after and confirmed it, with a timestamped
+//! backup beside the file written first and an Undo that puts it back (owner decision, 2026-10-22).
+//! Nothing on the Providers page writes a vendor file, and that is what the fence above holds.
+//!
 //! Two independent reasons, both measured rather than assumed:
 //!
 //! - the reference implementation this surface is modelled on **removed** its own `settings.json`
