@@ -463,6 +463,19 @@ export const session = {
     agentFailed: "已失败",
   },
 
+  backgroundTasks: {
+    heading: "后台任务：{{summary}}",
+    count: "{{status}} {{count}}",
+    queued: "排队中",
+    running: "进行中",
+    stuck: "卡住",
+    failed: "失败",
+    done: "完成",
+    cancelled: "已取消",
+    kindShell: "命令",
+    kindJob: "作业",
+    quietFor: "{{minutes}} 分钟没有更新",
+  },
   subagents: {
     aria: "此对话的子代理",
     running_one: "{{count}} 个子代理运行中",

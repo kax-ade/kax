@@ -913,6 +913,12 @@ export interface SessionState {
    */
   stallMinutes: number;
   /**
+   * Whether a background task of a chat - a plugin job such as an image generation - finishing,
+   * failing or getting stuck posts a desktop notification (#1387). On by default; per device, like
+   * {@link notificationMode}, which still decides whether anything is posted at all.
+   */
+  notifyBackgroundTasks: boolean;
+  /**
    * The model sources switched off in a machine's Models list ("Show"), per vendor. Persisted, so
    * a source a person hid stays hidden across restarts, and honoured by the menus a chat's model is
    * picked from as well as by the list itself. Per device, like the rest of this document.
@@ -1288,6 +1294,8 @@ export interface SessionState {
   setNotificationMode(mode: NotificationMode): void;
   /** See {@link SessionState.stallMinutes}. Set from Settings › Notifications. */
   setStallMinutes(minutes: number): void;
+  /** See {@link SessionState.notifyBackgroundTasks}. Set from Settings › Notifications. */
+  setNotifyBackgroundTasks(on: boolean): void;
   /** See {@link SessionState.hiddenModelSources}. Set from a machine's Models list. */
   setHiddenModelSources(vendor: Vendor, hidden: readonly ModelSourceTag[]): void;
   /** See {@link SessionState.hiddenModels}. Set from a machine's Models list. */
@@ -1534,6 +1542,7 @@ interface PersistedSettings {
   sessionSidebarHidden: boolean;
   notificationMode: NotificationMode;
   stallMinutes: number;
+  notifyBackgroundTasks: boolean;
   hiddenModelSources: HiddenModelSources;
   hiddenModels: HiddenModels;
   effortByVendor: EffortByVendor;
@@ -1693,6 +1702,8 @@ function defaultSettings(): PersistedSettings {
     notificationMode: DEFAULT_NOTIFICATION_MODE,
     // See {@link SessionState.stallMinutes}.
     stallMinutes: DEFAULT_STALL_MINUTES,
+    // See {@link SessionState.notifyBackgroundTasks}.
+    notifyBackgroundTasks: true,
     // Every source shown. See {@link SessionState.hiddenModelSources}.
     hiddenModelSources: {},
     hiddenModels: {},
@@ -2207,6 +2218,8 @@ function parseSettings(raw: string | null | undefined): {
         : fallback.notificationMode,
       // Anything that is not one of the offered choices takes the default, as above.
       stallMinutes: isStallMinutes(persistedFields.stallMinutes) ? persistedFields.stallMinutes : fallback.stallMinutes,
+      // Only a literal `false` turns it off: a document that predates the switch keeps it on.
+      notifyBackgroundTasks: persistedFields.notifyBackgroundTasks !== false,
       // Entry by entry: an unknown vendor or tag costs that entry alone.
       hiddenModelSources: loadHiddenModelSources(persistedFields.hiddenModelSources),
       // Machine by machine and vendor by vendor, like the map above.
@@ -2709,6 +2722,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     sessionSidebarHidden: s.sessionSidebarHidden,
     notificationMode: s.notificationMode,
     stallMinutes: s.stallMinutes,
+    notifyBackgroundTasks: s.notifyBackgroundTasks,
     hiddenModelSources: s.hiddenModelSources,
     hiddenModels: s.hiddenModels,
     effortByVendor: s.effortByVendor,
@@ -3185,6 +3199,7 @@ export function createSessionStore(options: {
     sessionSidebarHidden: initial.sessionSidebarHidden,
     notificationMode: initial.notificationMode,
     stallMinutes: initial.stallMinutes,
+    notifyBackgroundTasks: initial.notifyBackgroundTasks,
     hiddenModelSources: initial.hiddenModelSources,
     hiddenModels: initial.hiddenModels,
     effortByVendor: initial.effortByVendor,
@@ -4327,6 +4342,7 @@ export function createSessionStore(options: {
       set({ stallMinutes: minutes });
       saveSettings(currentSettings(get));
     },
+    setNotifyBackgroundTasks: (on) => { set({ notifyBackgroundTasks: on }); saveSettings(currentSettings(get)); },
     setHiddenModelSources: (vendor, hidden) => {
       const next: HiddenModelSources = { ...get().hiddenModelSources };
       if (hidden.length === 0) delete next[vendor];

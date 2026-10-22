@@ -192,6 +192,7 @@ import {
   agentActivityTranscript,
   agentThinkingTranscript,
   agentStalledTranscript,
+  backgroundTasksTranscript,
   toolRowsTranscript,
   toolThinkingTranscript,
   toolSummaryTranscript,
@@ -10127,6 +10128,19 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", agentThinkingTranscript());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-background-tasks",
+    title: "Session - background tasks and where each stands (#1387)",
+    description:
+      "A turn that left work going: an image done, one still drawing, one refused, an Unreal build "
+      + "nothing has been heard of for twelve minutes (stuck), and a dev server in a background "
+      + "shell. The row under the chat lists each with its status.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", backgroundTasksTranscript());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
