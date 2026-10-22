@@ -435,6 +435,13 @@ impl AgentAdapter for ClaudeHostAdapter {
           The stamp is taken from the catalog, which keys on the executable — and it is read here
           rather than at spawn time because `start` has already resolved the executable above.
         */
+        // Who answers approvals from here on: the CLI only if the host really launched it in its
+        // bypass, which a root refusal turns into `default` (#1417). An older host that does not
+        // say is read as "not bypassing", which leaves CADRE's gate answering — the safe reading.
+        session
+            .vendor_bypass()
+            .launched_in(init.get("permissionMode").and_then(serde_json::Value::as_str));
+
         if let Some(init) = init.get("init") {
             let list = crate::models::claude_models_from_initialize(init);
             if !list.is_empty() {
@@ -469,6 +476,14 @@ impl AgentAdapter for ClaudeHostAdapter {
     }
 }
 
+/// The vendor mode to launch in: the one the daemon named (`plan`), else the CLI's own bypass for
+/// CADRE's no-approval mode (#1417), else none — the CLI's default, with CADRE's gate asking.
+fn launch_permission_mode(opts: &SpawnOptions) -> Option<&str> {
+    opts.permission_mode
+        .as_deref()
+        .or(opts.bypass_approvals.then_some(super::session::BYPASS))
+}
+
 /// The `start` request's params: everything the host needs to open one session.
 ///
 /// Lifted out of [`ClaudeHostAdapter::start`] so the frame can be asserted without a process.
@@ -483,7 +498,7 @@ fn start_frame(
         "cwd": opts.cwd,
         "env": opts.env,
         "model": opts.model,
-        "permissionMode": opts.permission_mode,
+        "permissionMode": launch_permission_mode(opts),
         // Absent rather than empty: the SDK's `mcpServers` is optional and an empty object is
         // a different instruction from "use the defaults".
         "mcpServers": if mcp_servers.is_empty() {
@@ -803,6 +818,22 @@ mod tests {
         opts.daemon_tool_server = Some("cadre".into());
         let gated = start_frame(&opts, "claude", serde_json::Map::new(), None);
         assert_eq!(gated["daemonToolServer"], "cadre");
+    }
+
+    /// **No-approval mode launches the CLI in its own bypass (#1417)**, so it never asks. Before,
+    /// the frame carried no mode and CADRE's gate approved each request, two chat rows per tool call.
+    #[test]
+    fn no_approval_mode_reaches_the_start_frame_as_bypass_permissions() {
+        let mut opts = SpawnOptions::new(".");
+        let asking = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(asking["permissionMode"], serde_json::Value::Null);
+        opts.bypass_approvals = true;
+        let bypassing = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(bypassing["permissionMode"], "bypassPermissions");
+        // A vendor mode the daemon named still wins: it is never both.
+        opts.permission_mode = Some("plan".into());
+        let planning = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(planning["permissionMode"], "plan");
     }
 
     /// Plugin skills reach the host as a directory, and a session given none sends `null`.

@@ -161,10 +161,9 @@ pub const CONTRACT: &[FrameSpec] = &[
         // nothing here has watched a real `claude` answer it. Promote it the day a recording exists
         // — `no_inferred_claim_is_actually_recorded` will demand that anyway.
         provenance: Provenance::Inferred,
-        note: "`{subtype, mode}`. CADRE sends it for one mode only, `plan`, because plan mode is \
-               the agent's own behaviour rather than a permission our gate could imitate — see \
-               `Session::set_permission_mode`, including why a permissive mode must never be sent \
-               here. Expect the same rename hazard as the launch flag: `ClaudeOptions::\
+        note: "`{subtype, mode}`. CADRE sends `plan` and the `default` that leaves it, and \
+               `bypassPermissions` / `default` for no-approval mode on a session launched in the \
+               bypass (#1417) — the CLI refuses the bypass to any other session. Expect the same rename hazard as the launch flag: `ClaudeOptions::\
                permission_mode` records `manual` coming back as `default` on `system/init`.",
     },
     FrameSpec {
