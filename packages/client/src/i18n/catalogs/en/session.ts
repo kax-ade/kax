@@ -1801,6 +1801,13 @@ export const session = {
     videoFailed: "Could not load this video",
     video: "Video: {{name}}",
     loop: "Loop",
+    /** An animated GIF's controls, which match a video's (follow-up to #1377). */
+    play: "Play",
+    pause: "Pause",
+    seek: "Seek",
+    /** The seek bar's position, read out by a screen reader. */
+    gifPosition: "Frame {{frame}} of {{count}}",
+    openLarger: "Open larger",
     retry: "Retry",
     open: "Open {{name}} larger",
     openInPanel: "Open in right panel",

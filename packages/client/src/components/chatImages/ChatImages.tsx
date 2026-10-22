@@ -38,6 +38,7 @@ import { Button } from "../ui/button.js";
 import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import { pinned, useImage, type GalleryImage, type ImageFailure, type ImageState, type LoadedImage } from "./source.js";
 import { openImageInPanel } from "./openImageInPanel.js";
+import { GifPlayer, useAnimatedGif } from "./ChatGif.js";
 
 export type TileSize = "inline" | "thumb" | "row";
 
@@ -122,6 +123,28 @@ export function ChatImageTile({
   }, [ready]);
   const label = image.alt || image.name;
   const machine = image.machineName ?? "";
+  const gif = useAnimatedGif(ready);
+  const picture =
+    state.status === "ready" ? (
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={t("session.images.open", { name: label })}
+        title={image.name}
+        // The whole tile in a row, whose tiles are wider than their pictures: a click beside the
+        // picture is still a click on it.
+        className={cn("flex h-full max-w-full items-center justify-center", size === "row" && "w-full", FOCUS_RING_ALWAYS)}
+      >
+        <img
+          src={state.image.url}
+          alt={label}
+          draggable={false}
+          data-chat-image-img=""
+          onError={() => state.markBroken()}
+          className="block max-h-full max-w-full object-contain"
+        />
+      </button>
+    ) : null;
 
   return (
     <span
@@ -134,24 +157,20 @@ export function ChatImageTile({
     >
       {state.status === "ready" ? (
         <>
-          <button
-            type="button"
-            onClick={onOpen}
-            aria-label={t("session.images.open", { name: label })}
-            title={image.name}
-            // The whole tile in a row, whose tiles are wider than their pictures: a click beside the
-            // picture is still a click on it.
-            className={cn("flex h-full max-w-full items-center justify-center", size === "row" && "w-full", FOCUS_RING_ALWAYS)}
-          >
-            <img
-              src={state.image.url}
-              alt={label}
-              draggable={false}
-              data-chat-image-img=""
-              onError={() => state.markBroken()}
-              className="block max-h-full max-w-full object-contain"
+          {gif !== undefined && state.image.bytes !== undefined ? (
+            // An animated GIF gets a video's controls; anything the player cannot draw is `picture`.
+            <GifPlayer
+              bytes={state.image.bytes}
+              gif={gif}
+              label={label}
+              name={image.name}
+              size={size}
+              onOpen={onOpen}
+              fallback={picture}
             />
-          </button>
+          ) : (
+            picture
+          )}
           <TileFileActions source={image.source} />
           {onOpenInPanel ? (
             <Button
