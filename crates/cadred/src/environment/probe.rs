@@ -76,19 +76,26 @@ pub async fn probe(address: &Address, timeout: Duration) -> Result<(), String> {
             tokio::net::lookup_host((address.host.as_str(), address.port))
                 .await
                 .map_err(|_| format!("{} could not be resolved", address.host))?
-                .take(4)
+                .take(16)
                 .collect();
-        let mut last = format!("{address} could not be resolved");
-        for socket in resolved {
-            match tokio::net::TcpStream::connect(socket).await {
-                Ok(_) => return Ok(()),
-                Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
-                    last = format!("{address} refused the connection; nothing is listening there");
-                }
-                Err(err) => last = format!("{address} could not be reached: {err}"),
-            }
+        if resolved.is_empty() {
+            return Err(format!("{address} could not be resolved"));
         }
-        Err(last)
+        // **Every address at once**: one that drops packets must not spend the whole budget while
+        // the next would have answered at once, which would call a working server dead.
+        let attempts = resolved.into_iter().map(|socket| {
+            Box::pin(async move { tokio::net::TcpStream::connect(socket).await.map(drop) })
+        });
+        futures::future::select_ok(attempts)
+            .await
+            .map(drop)
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::ConnectionRefused {
+                    format!("{address} refused the connection; nothing is listening there")
+                } else {
+                    format!("{address} could not be reached: {err}")
+                }
+            })
     };
     match tokio::time::timeout(timeout, attempt).await {
         Ok(answer) => answer,

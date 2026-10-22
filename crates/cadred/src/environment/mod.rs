@@ -27,7 +27,7 @@
 //!
 //! - **only an edit the check itself proposes** ([`proposal`]), recomputed from the file as it is
 //!   at the moment of the fix, and refused unless its `before` is still what the person was shown;
-//! - **a timestamped backup beside the file, written before the file** ([`write_edit`]);
+//! - **a timestamped backup beside the file, written before the file** ([`fix`]);
 //! - **only that key changes**: TOML through `toml_edit`, JSON by splicing the member's bytes
 //!   ([`json_edit`]), and both re-parsed afterwards and refused unless the result equals the
 //!   original with that one change — comments, order and layout are kept by construction;
@@ -86,6 +86,8 @@ pub type IgnoredKeys = Arc<dyn Fn(&Path, &str) -> Option<Vec<String>> + Send + S
 #[derive(Clone)]
 pub struct EnvironmentContext {
     pub home: PathBuf,
+    /// The daemon's state directory, where the fixes' undo records are kept.
+    pub state_dir: PathBuf,
     /// The environment the daemon runs with, which is the one every session inherits.
     pub env: BTreeMap<String, String>,
     /// The `codex` this machine launches, when there is one.
@@ -142,8 +144,10 @@ impl EnvironmentContext {
             })
             .map(|model| model.id.clone())
             .collect();
+        let home = cadre_daemon_support::home::home_dir();
         Self {
-            home: cadre_daemon_support::home::home_dir(),
+            state_dir: state_dir.map_or_else(|| home.join(".cadre"), Path::to_path_buf),
+            home,
             env: std::env::vars().collect(),
             codex_executable,
             codex_cli_models,
@@ -452,19 +456,39 @@ fn run_codex(
         command.creation_flags(0x0800_0000);
     }
     let mut child = command.spawn().ok()?;
-    // Read the pipes on threads, so a chatty child cannot fill one and stall.
-    let mut stdout = child.stdout.take()?;
-    let mut stderr = child.stderr.take()?;
-    let out = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut buf);
-        buf
-    });
-    let err = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stderr, &mut buf);
-        buf
-    });
+    /*
+      Each pipe is drained on its own thread, so a chatty child cannot fill one and stall, and read
+      **under a cap** and **handed back through a channel waited on with the deadline**: a wrapper
+      that leaves a descendant holding the pipe open after it exits must not hold this check (and
+      the thread) until that descendant goes. A reader still blocked then is abandoned, not joined.
+    */
+    const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let (send, receive) = std::sync::mpsc::channel::<Vec<u8>>();
+        if let Some(pipe) = pipe {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = std::io::Read::read_to_end(
+                    &mut std::io::Read::take(pipe, MAX_OUTPUT),
+                    &mut buf,
+                );
+                let _ = send.send(buf);
+            });
+        }
+        receive
+    };
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+    );
     let started = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -478,10 +502,15 @@ fn run_codex(
             Err(_) => return None,
         }
     };
+    let left = || {
+        CODEX_TIMEOUT
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_millis(100))
+    };
     Some(std::process::Output {
         status,
-        stdout: out.join().ok()?,
-        stderr: err.join().ok()?,
+        stdout: out.recv_timeout(left()).ok()?,
+        stderr: err.recv_timeout(left()).unwrap_or_default(),
     })
 }
 
@@ -668,6 +697,73 @@ fn variables(ctx: &EnvironmentContext) -> Vec<Variable> {
     out
 }
 
+/// The address to connect to for an MCP server's URL, or `None` when a direct connect would not
+/// say what the agent sees: the agents reach a remote URL through the proxy when one is set, so
+/// only a loopback server is judged then.
+fn mcp_address(url: &str, proxied: bool) -> Option<probe::Address> {
+    probe::address_of(url).filter(|address| !proxied || probe::is_loopback(&address.host))
+}
+
+/// Whether any proxy variable is set where the check looks for them.
+fn proxied(ctx: &EnvironmentContext) -> bool {
+    variables(ctx)
+        .iter()
+        .any(|v| PROXY_VARS.contains(&v.name.as_str()))
+}
+
+/// **A disable is made only while the server is still broken.** The check proposed it because
+/// nothing answered or the command was missing; if the server answers now, or its command is there,
+/// the fix is refused rather than turning off a server that works.
+///
+/// # Errors
+/// When the server now answers or its command now exists.
+pub async fn still_broken(
+    ctx: &EnvironmentContext,
+    request: &ConfigEditRequest,
+) -> Result<(), String> {
+    if request.action != ConfigEditAction::DisableMcp {
+        return Ok(());
+    }
+    let file = ctx.file_of(&request.target)?;
+    let path = request.path.as_slice();
+    let server = match &request.target {
+        ConfigEditTarget::ClaudeJson => read_json(&file).and_then(|json| {
+            let name = path.last()?;
+            Some(server_from_json(
+                Scope::ClaudeUser,
+                name,
+                json_edit::value_at(&json, path)?,
+            ))
+        }),
+        _ => read_toml(&file).and_then(|config| {
+            let name = path.last()?;
+            codex_servers(&config).into_iter().find(|s| &s.name == name)
+        }),
+    };
+    let Some(server) = server else {
+        // Nothing to judge; the proposal says why it cannot be made.
+        return Ok(());
+    };
+    if let Some(url) = &server.url {
+        if let Some(address) = mcp_address(url, proxied(ctx)) {
+            if probe::probe(&address, ctx.probe_timeout).await.is_ok() {
+                return Err(format!(
+                    "`{}` answers at {} now, so it was left on; check again",
+                    server.name, address
+                ));
+            }
+        }
+    } else if let Some(command) = &server.command {
+        if command_exists(command, &ctx.env) {
+            return Err(format!(
+                "`{command}` is on this machine now, so `{}` was left on; check again",
+                server.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// **Run the check.** Never fails: what cannot be read is not reported.
 pub async fn check(ctx: &EnvironmentContext) -> Vec<EnvironmentIssue> {
     let mut issues: Vec<EnvironmentIssue> = Vec::new();
@@ -695,15 +791,18 @@ pub async fn check(ctx: &EnvironmentContext) -> Vec<EnvironmentIssue> {
                 .map(|s| (s, codex_path.clone())),
         );
     }
-    for (server, _) in &servers {
-        if let Some(address) = server.url.as_deref().and_then(probe::address_of) {
-            addresses.insert(address);
-        }
-    }
-
     // --- Variables (item 5) ------------------------------------------------------------------
     let vars = variables(ctx);
     let proxied = vars.iter().any(|v| PROXY_VARS.contains(&v.name.as_str()));
+    for (server, _) in &servers {
+        if let Some(address) = server
+            .url
+            .as_deref()
+            .and_then(|url| mcp_address(url, proxied))
+        {
+            addresses.insert(address);
+        }
+    }
     // A base URL reached through a proxy is not connected to directly, so a direct connect would
     // accuse a working setup. The proxy itself is asked instead; a loopback base URL is not proxied.
     let asked = |v: &Variable| -> Option<probe::Address> {
@@ -730,7 +829,7 @@ pub async fn check(ctx: &EnvironmentContext) -> Vec<EnvironmentIssue> {
     for (server, file) in &servers {
         let vendor = server.vendor();
         if let Some(url) = &server.url {
-            let Some(address) = probe::address_of(url) else {
+            let Some(address) = mcp_address(url, proxied) else {
                 continue;
             };
             if let Some(Err(why)) = answers.get(&address) {
@@ -917,7 +1016,6 @@ enum Op {
 /// One edit, worked out from the file as it is now.
 #[derive(Clone, Debug)]
 struct Proposal {
-    target: ConfigEditTarget,
     file: PathBuf,
     /// The key that changes, which may be below the request's path (`…unityMCP.enabled`).
     edit_path: Vec<String>,
@@ -992,10 +1090,21 @@ fn read_text(path: &Path) -> Result<String, String> {
 }
 
 /// **The one edit `request` stands for, worked out from the file now** — or why there is none.
+fn proposal(ctx: &EnvironmentContext, request: &ConfigEditRequest) -> Result<Proposal, String> {
+    let file = ctx.file_of(&request.target)?;
+    proposal_in(ctx, request, &read_text(&file)?)
+}
+
+/// **The one edit `request` stands for in `src`**, the file's contents — or why there is none.
 ///
 /// This is the whole allow-list of what CADRE writes into a vendor file. Anything not matched here
-/// is refused, whoever asks.
-fn proposal(ctx: &EnvironmentContext, request: &ConfigEditRequest) -> Result<Proposal, String> {
+/// is refused, whoever asks. It takes the contents rather than reading them so a write can work the
+/// edit out again from the very bytes it is about to replace ([`fix`]).
+fn proposal_in(
+    ctx: &EnvironmentContext,
+    request: &ConfigEditRequest,
+    src: &str,
+) -> Result<Proposal, String> {
     let file = ctx.file_of(&request.target)?;
     let path = request.path.as_slice();
     match (&request.action, &request.target) {
@@ -1006,7 +1115,7 @@ fn proposal(ctx: &EnvironmentContext, request: &ConfigEditRequest) -> Result<Pro
             if table != "mcp_servers" {
                 return Err("not an MCP server's key".to_string());
             }
-            let doc: toml_edit::DocumentMut = read_text(&file)?
+            let doc: toml_edit::DocumentMut = src
                 .parse()
                 .map_err(|err| format!("{} is not valid TOML: {err}", file.display()))?;
             let server =
@@ -1020,7 +1129,6 @@ fn proposal(ctx: &EnvironmentContext, request: &ConfigEditRequest) -> Result<Pro
             }
             let edit_path = vec![table.clone(), name.clone(), "enabled".to_string()];
             Ok(Proposal {
-                target: request.target.clone(),
                 key: display_key(&request.target, &edit_path),
                 before: enabled.map(toml_text),
                 after: Some("false".to_string()),
@@ -1030,15 +1138,13 @@ fn proposal(ctx: &EnvironmentContext, request: &ConfigEditRequest) -> Result<Pro
             })
         }
         (ConfigEditAction::DisableMcp, ConfigEditTarget::ClaudeJson) => {
-            let src = read_text(&file)?;
-            let parsed: Json = serde_json::from_str(&src)
+            let parsed: Json = serde_json::from_str(src)
                 .map_err(|err| format!("{} is not valid JSON: {err}", file.display()))?;
             match path {
                 [servers, name] if servers == "mcpServers" => {
                     let server = json_edit::value_at(&parsed, path)
                         .ok_or_else(|| format!("there is no MCP server `{name}`"))?;
                     Ok(Proposal {
-                        target: request.target.clone(),
                         key: display_key(&request.target, path),
                         before: Some(server.to_string()),
                         after: None,
@@ -1069,7 +1175,6 @@ fn proposal(ctx: &EnvironmentContext, request: &ConfigEditRequest) -> Result<Pro
                     names.push(Json::String(name.clone()));
                     let after = Json::Array(names);
                     Ok(Proposal {
-                        target: request.target.clone(),
                         key: display_key(&request.target, &edit_path),
                         before: current.map(Json::to_string),
                         after: Some(after.to_string()),
@@ -1082,13 +1187,12 @@ fn proposal(ctx: &EnvironmentContext, request: &ConfigEditRequest) -> Result<Pro
             }
         }
         (ConfigEditAction::RemoveKey, ConfigEditTarget::CodexConfig) => {
-            let src = read_text(&file)?;
             let doc: toml_edit::DocumentMut = src
                 .parse()
                 .map_err(|err| format!("{} is not valid TOML: {err}", file.display()))?;
             let dotted = display_key(&request.target, path);
             let allowed = if path == ["notify"] {
-                let parsed: toml::Table = toml::from_str(&src).map_err(|err| err.to_string())?;
+                let parsed: toml::Table = toml::from_str(src).map_err(|err| err.to_string())?;
                 missing_notify(&parsed, &ctx.env).is_some()
             } else {
                 let codex = ctx
@@ -1108,7 +1212,6 @@ fn proposal(ctx: &EnvironmentContext, request: &ConfigEditRequest) -> Result<Pro
             let item =
                 toml_item(&doc, path).ok_or_else(|| format!("`{dotted}` is not in the file"))?;
             Ok(Proposal {
-                target: request.target.clone(),
                 key: dotted,
                 before: Some(toml_text(item)),
                 after: None,
@@ -1160,6 +1263,13 @@ fn toml_value_apply(
 /// # Errors
 /// When the file does not parse, a parent is missing, or the guard fails.
 pub fn toml_apply(src: &str, path: &[String], op: &TomlOp) -> Result<String, String> {
+    // A plain `key = value` on a line of its own is removed as that line and nothing else, so every
+    // comment around it stays exactly where it was. Anything else goes through `toml_edit`.
+    if matches!(op, TomlOp::Remove) {
+        if let Some(out) = remove_line(src, path) {
+            return guarded(src, out, path, None);
+        }
+    }
     let (last, parents) = path.split_last().ok_or("an empty key path")?;
     let mut doc: toml_edit::DocumentMut = src
         .parse()
@@ -1187,9 +1297,15 @@ pub fn toml_apply(src: &str, path: &[String], op: &TomlOp) -> Result<String, Str
                 .and_then(|raw| raw.as_str())
                 .filter(|text| text.contains('#'))
                 .map(str::to_string);
+            // The key after the removed one, in the file's order, not the table's first.
+            let keys: Vec<String> = parent.iter().map(|(k, _)| k.to_string()).collect();
+            let next = keys
+                .iter()
+                .position(|k| k == last)
+                .and_then(|at| keys.get(at + 1))
+                .cloned();
             parent.remove(last);
             if let Some(comment) = comment {
-                let next = parent.iter().map(|(k, _)| k.to_string()).next();
                 if let Some(next) = next {
                     if let Some(mut key) = parent.key_mut(&next) {
                         let existing = key
@@ -1229,18 +1345,90 @@ pub fn toml_apply(src: &str, path: &[String], op: &TomlOp) -> Result<String, Str
             Some(rendered.ok_or("the new value does not render")?)
         }
     };
-    let out = doc.to_string();
+    guarded(src, doc.to_string(), path, new_value)
+}
+
+/// `out` if it parses to `src` with exactly `new_value` at `path` (`None`: removed), else refused.
+fn guarded(
+    src: &str,
+    out: String,
+    path: &[String],
+    new_value: Option<toml::Value>,
+) -> Result<String, String> {
     let mut expected =
         toml::Value::Table(toml::from_str(src).map_err(|err| format!("not valid TOML: {err}"))?);
+    let removing = new_value.is_none();
     toml_value_apply(&mut expected, path, new_value)?;
     let actual = toml::Value::Table(
         toml::from_str(&out)
             .map_err(|err| format!("the edit would leave the file unreadable: {err}"))?,
     );
+    // Removing the only key under a dotted parent (`features.rmcp_client = true`) leaves no line
+    // that names the parent, so the parent goes too: an empty table and no table read the same.
+    if actual != expected && removing {
+        prune_empty_parents(&mut expected, &path[..path.len() - 1]);
+    }
     if actual != expected {
         return Err("the edit would change more than the one key, so it was not made".to_string());
     }
     Ok(out)
+}
+
+/// Remove the tables along `parents` that are empty, deepest first.
+fn prune_empty_parents(root: &mut toml::Value, parents: &[String]) {
+    for depth in (0..parents.len()).rev() {
+        let (last, above) = parents[..=depth].split_last().expect("depth < len");
+        let Some(table) = above
+            .iter()
+            .try_fold(&mut *root, |node, key| node.get_mut(key.as_str()))
+            .and_then(toml::Value::as_table_mut)
+        else {
+            return;
+        };
+        if table
+            .get(last)
+            .and_then(toml::Value::as_table)
+            .is_some_and(toml::Table::is_empty)
+        {
+            table.remove(last);
+        } else {
+            return;
+        }
+    }
+}
+
+/// `src` without the line holding `path`'s `key = value`, when that is all the line holds (a trailing
+/// comment on it goes with it). `None` for anything else — a table, an inline table member, a value
+/// sharing its line — which the caller removes through `toml_edit` instead.
+fn remove_line(src: &str, path: &[String]) -> Option<String> {
+    let doc = toml_edit::Document::parse(src).ok()?;
+    let (last, parents) = path.split_last()?;
+    let mut table: &dyn toml_edit::TableLike = doc.as_table();
+    for key in parents {
+        table = table.get(key)?.as_table_like()?;
+    }
+    let item = table.get(last)?;
+    if !item.is_value() {
+        return None;
+    }
+    let key_span = table.key(last)?.span()?;
+    let value_span = item.span()?;
+    let line_start = src[..key_span.start].rfind('\n').map_or(0, |at| at + 1);
+    // Before the key: indentation, or the dotted parents of a dotted key (`features.rmcp_client`).
+    let lead = &src[line_start..key_span.start];
+    if !lead.chars().all(|c| {
+        c.is_whitespace() || c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | '\'')
+    }) {
+        return None;
+    }
+    let line_end = src[value_span.end..]
+        .find('\n')
+        .map_or(src.len(), |at| value_span.end + at + 1);
+    let rest = src[value_span.end..line_end].trim();
+    if !(rest.is_empty() || rest.starts_with('#')) {
+        return None;
+    }
+    Some(format!("{}{}", &src[..line_start], &src[line_end..]))
 }
 
 fn apply(src: &str, path: &[String], op: &Op) -> Result<String, String> {
@@ -1278,13 +1466,49 @@ fn file_name(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{} has no file name", path.display()))
 }
 
+/// Create `path` for writing, failing if it exists, **readable by its owner only** from the first
+/// byte: the copy holds what a vendor file held, credentials included, and a file created under the
+/// usual umask and narrowed afterwards could be opened by someone else in between.
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Write `bytes` to a new private file at `path`, then give it `permissions` (the original file's,
+/// so a backup or a replacement is never readable by more people than the file it copies). Removes
+/// what it wrote on any failure.
+fn write_private(
+    path: &Path,
+    bytes: &[u8],
+    permissions: &std::fs::Permissions,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = create_private(path)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            std::fs::set_permissions(path, permissions.clone())
+        });
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
 /// Write `bytes` as a new backup beside `display`, never over an existing file.
 fn write_backup(
     display: &Path,
     bytes: &[u8],
     permissions: &std::fs::Permissions,
 ) -> Result<PathBuf, String> {
-    use std::io::Write as _;
     let dir = display.parent().ok_or("the file has no folder")?;
     let base = format!(
         "{}{BACKUP_INFIX}{}",
@@ -1298,21 +1522,8 @@ fn write_backup(
             format!("{base}-{n}")
         };
         let path = dir.join(&name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                file.write_all(bytes)
-                    .and_then(|()| file.sync_all())
-                    .map_err(|err| {
-                        format!("the backup {} could not be written: {err}", path.display())
-                    })?;
-                // The backup holds what the file held, so it is no more readable than the file.
-                let _ = std::fs::set_permissions(&path, permissions.clone());
-                return Ok(path);
-            }
+        match write_private(&path, bytes, permissions) {
+            Ok(()) => return Ok(path),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
                 return Err(format!(
@@ -1327,13 +1538,15 @@ fn write_backup(
 
 /// Replace `real`'s contents with `bytes` by writing beside it and renaming over it, but only if
 /// it still holds `expected` — a vendor that wrote it meanwhile wins, and the caller tries again.
+///
+/// The re-read and the rename are two steps, and no file lock is shared with Claude or Codex, so a
+/// vendor write landing between them is lost; the window is the length of one `rename`.
 fn replace_if_unchanged(
     real: &Path,
     expected: &[u8],
     bytes: &[u8],
     permissions: &std::fs::Permissions,
 ) -> Result<bool, String> {
-    use std::io::Write as _;
     let dir = real.parent().ok_or("the file has no folder")?;
     let tmp = dir.join(format!(
         ".{}.cadre-tmp-{}-{}",
@@ -1341,18 +1554,7 @@ fn replace_if_unchanged(
         std::process::id(),
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     ));
-    let written = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::set_permissions(&tmp, permissions.clone())
-    })();
-    if let Err(err) = written {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(err) = write_private(&tmp, bytes, permissions) {
         return Err(format!("{} could not be written: {err}", real.display()));
     }
     if std::fs::read(real).ok().as_deref() != Some(expected) {
@@ -1366,6 +1568,111 @@ fn replace_if_unchanged(
     Ok(true)
 }
 
+/// The value at `path` in a vendor file's contents, parsed, as JSON whatever the file's format: what
+/// an Undo compares to tell "still as CADRE left it" from "changed since".
+fn parsed_value_at(
+    target: &ConfigEditTarget,
+    src: &str,
+    path: &[String],
+) -> Result<Option<Json>, String> {
+    match target {
+        ConfigEditTarget::ClaudeJson => {
+            let parsed: Json = serde_json::from_str(src).map_err(|err| err.to_string())?;
+            Ok(json_edit::value_at(&parsed, path).cloned())
+        }
+        _ => {
+            let parsed: toml::Value =
+                toml::Value::Table(toml::from_str(src).map_err(|err| err.to_string())?);
+            let found = path
+                .iter()
+                .try_fold(&parsed, |node, key| node.get(key.as_str()));
+            found
+                .map(|value| serde_json::to_value(value).map_err(|err| err.to_string()))
+                .transpose()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The undo ledger
+// ---------------------------------------------------------------------------------------------
+
+/// What a fix recorded so its Undo can be checked against it rather than trusted.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct UndoRecord {
+    target: String,
+    path: Vec<String>,
+    /// SHA-256 of the file as the fix wrote it.
+    written: String,
+    /// SHA-256 of the backup as the fix wrote it, so a backup altered since is refused.
+    backup_sha: String,
+    /// The file the fix wrote, symlinks resolved, so an Undo never lands on another one.
+    real: PathBuf,
+    /// The key's value as the fix left it, so a partial Undo can tell whether it changed since.
+    after: Option<Json>,
+}
+
+const LEDGER_FILE: &str = "environment-undo.json";
+const LEDGER_MAX: usize = 64;
+
+static LEDGER_LOCK: Mutex<()> = Mutex::new(());
+
+fn read_ledger(state_dir: &Path) -> BTreeMap<String, UndoRecord> {
+    std::fs::read(state_dir.join(LEDGER_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_ledger(state_dir: &Path, ledger: &BTreeMap<String, UndoRecord>) -> Result<(), String> {
+    std::fs::create_dir_all(state_dir).map_err(|err| err.to_string())?;
+    let bytes = serde_json::to_vec_pretty(ledger).map_err(|err| err.to_string())?;
+    let path = state_dir.join(LEDGER_FILE);
+    let tmp = state_dir.join(format!(".{LEDGER_FILE}.tmp-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut file = create_private(&tmp).map_err(|err| err.to_string())?;
+    std::io::Write::write_all(&mut file, &bytes).map_err(|err| err.to_string())?;
+    drop(file);
+    std::fs::rename(&tmp, &path).map_err(|err| err.to_string())
+}
+
+fn remember(state_dir: &Path, backup: &str, record: UndoRecord) -> Result<(), String> {
+    let _held = LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut ledger = read_ledger(state_dir);
+    ledger.insert(backup.to_string(), record);
+    // The names sort by time, so the oldest go first.
+    while ledger.len() > LEDGER_MAX {
+        let oldest = ledger.keys().next().cloned();
+        if let Some(oldest) = oldest {
+            ledger.remove(&oldest);
+        }
+    }
+    write_ledger(state_dir, &ledger)
+}
+
+fn recall(state_dir: &Path, backup: &str) -> Option<UndoRecord> {
+    let _held = LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    read_ledger(state_dir).remove(backup)
+}
+
+fn forget(state_dir: &Path, backup: &str) {
+    let _held = LEDGER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut ledger = read_ledger(state_dir);
+    if ledger.remove(backup).is_some() {
+        let _ = write_ledger(state_dir, &ledger);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fix and undo
+// ---------------------------------------------------------------------------------------------
+
 /// What a write did.
 #[derive(Debug)]
 pub struct Written {
@@ -1373,40 +1680,10 @@ pub struct Written {
     pub sha: String,
 }
 
-/// **Back the file up, then change one key in it.** The backup is on disk before the file is
-/// touched; a file that changes underneath is re-read and the edit re-made, up to three times.
-fn write_edit(display: &Path, edit_path: &[String], op: &Op) -> Result<Written, String> {
-    // Through a symlink to the file it names, so a dotfile link stays a link; the backup goes beside
-    // the name the person knows.
-    let real = std::fs::canonicalize(display)
-        .map_err(|err| format!("{} could not be read: {err}", display.display()))?;
-    let permissions = std::fs::metadata(&real)
-        .map_err(|err| format!("{} could not be read: {err}", real.display()))?
-        .permissions();
-    for _ in 0..3 {
-        let original = std::fs::read(&real)
-            .map_err(|err| format!("{} could not be read: {err}", real.display()))?;
-        let src = String::from_utf8(original.clone())
-            .map_err(|_| format!("{} is not UTF-8", real.display()))?;
-        let new = apply(&src, edit_path, op)?;
-        let backup = write_backup(display, &original, &permissions)?;
-        if replace_if_unchanged(&real, &original, new.as_bytes(), &permissions)? {
-            return Ok(Written {
-                backup,
-                sha: sha256(new.as_bytes()),
-            });
-        }
-        // Not this time: the vendor wrote the file meanwhile. That backup describes a file that no
-        // longer exists, so it goes, and the edit is made again against what is there now.
-        let _ = std::fs::remove_file(&backup);
-    }
-    Err(format!(
-        "{} kept changing while CADRE was editing it, so nothing was changed",
-        display.display()
-    ))
-}
-
-/// **Make one proposed edit.**
+/// **Make one proposed edit.** For each attempt the file is read, the edit is worked out again from
+/// those very bytes and refused unless its `before` is still `expected_before`, a backup of those
+/// bytes is written, and only then is the file replaced — and only if it still holds them. A file
+/// that changes underneath is read again, up to three times.
 ///
 /// # Errors
 /// When the edit is not one the check proposes now, the file no longer holds what the person was
@@ -1416,30 +1693,83 @@ pub fn fix(
     request: &ConfigEditRequest,
     expected_before: Option<&str>,
 ) -> Result<(Written, String, PathBuf, EnvironmentUndo), String> {
-    let proposal = proposal(ctx, request)?;
-    if proposal.before.as_deref() != expected_before {
-        return Err(format!(
-            "{} has changed since it was checked ({} is now {}); check again before changing it",
-            proposal.file.display(),
-            proposal.key,
-            proposal.before.as_deref().unwrap_or("not set")
-        ));
+    let display = ctx.file_of(&request.target)?;
+    // Through a symlink to the file it names, so a dotfile link stays a link; the backup goes beside
+    // the name the person knows.
+    let real = std::fs::canonicalize(&display)
+        .map_err(|err| format!("{} could not be read: {err}", display.display()))?;
+    let permissions = std::fs::metadata(&real)
+        .map_err(|err| format!("{} could not be read: {err}", real.display()))?
+        .permissions();
+    for _ in 0..3 {
+        let original = std::fs::read(&real)
+            .map_err(|err| format!("{} could not be read: {err}", real.display()))?;
+        let src = String::from_utf8(original.clone())
+            .map_err(|_| format!("{} is not UTF-8", real.display()))?;
+        let proposal = proposal_in(ctx, request, &src)?;
+        if proposal.before.as_deref() != expected_before {
+            return Err(format!(
+                "{} has changed since it was checked ({} is now {}); check again before changing it",
+                display.display(),
+                proposal.key,
+                proposal.before.as_deref().unwrap_or("not set")
+            ));
+        }
+        let new = apply(&src, &proposal.edit_path, &proposal.op)?;
+        let after = parsed_value_at(&request.target, &new, &proposal.edit_path)?;
+        let backup = write_backup(&display, &original, &permissions)?;
+        if replace_if_unchanged(&real, &original, new.as_bytes(), &permissions)? {
+            let written = Written {
+                backup,
+                sha: sha256(new.as_bytes()),
+            };
+            let backup_name = file_name(&written.backup)?;
+            // Without a record the Undo would be refused, so a fix that cannot keep one says so
+            // rather than offering a button that cannot work. The file is changed and backed up.
+            remember(
+                &ctx.state_dir,
+                &backup_name,
+                UndoRecord {
+                    target: request.target.as_str().to_string(),
+                    path: proposal.edit_path.clone(),
+                    written: written.sha.clone(),
+                    backup_sha: sha256(&original),
+                    real: real.clone(),
+                    after,
+                },
+            )
+            .map_err(|err| {
+                format!(
+                    "{} was changed and backed up to {}, but CADRE could not record how to undo it: {err}",
+                    display.display(),
+                    written.backup.display()
+                )
+            })?;
+            let undo = EnvironmentUndo {
+                target: request.target.clone(),
+                path: proposal.edit_path.clone(),
+                backup: backup_name,
+                written: written.sha.clone(),
+            };
+            return Ok((written, proposal.key, display, undo));
+        }
+        // Not this time: the vendor wrote the file meanwhile. That backup describes a file that no
+        // longer exists, so it goes, and the edit is worked out again against what is there now.
+        let _ = std::fs::remove_file(&backup);
     }
-    let written = write_edit(&proposal.file, &proposal.edit_path, &proposal.op)?;
-    let undo = EnvironmentUndo {
-        target: proposal.target.clone(),
-        path: proposal.edit_path.clone(),
-        backup: file_name(&written.backup)?,
-        written: written.sha.clone(),
-    };
-    Ok((written, proposal.key, proposal.file, undo))
+    Err(format!(
+        "{} kept changing while CADRE was editing it, so nothing was changed",
+        display.display()
+    ))
 }
 
-/// **Put a backup back.** The whole file when it is still exactly what the fix wrote; otherwise
-/// only the key, from the backup into the file as it is now, so what the vendor wrote since stays.
+/// **Put a backup back** — only one this daemon recorded making, for that file, unaltered since.
+/// The whole file when it is still exactly what the fix wrote; otherwise only the key, and only if
+/// the key is still as the fix left it, so what the vendor wrote since stays.
 ///
 /// # Errors
-/// When the backup is not one this module writes for that file, cannot be read, or the write fails.
+/// When the token does not match a recorded fix, the file now resolves elsewhere, the backup was
+/// altered, the key was changed since, or the write fails.
 pub fn undo(
     ctx: &EnvironmentContext,
     request: &EnvironmentUndo,
@@ -1464,19 +1794,52 @@ pub fn undo(
         .parent()
         .ok_or("the file has no folder")?
         .join(&request.backup);
-    let saved = std::fs::read(&backup)
-        .map_err(|err| format!("the backup {} could not be read: {err}", backup.display()))?;
+    let key = display_key(&request.target, &request.path);
+    let record = recall(&ctx.state_dir, &request.backup)
+        .filter(|record| {
+            record.target == request.target.as_str()
+                && record.path == request.path
+                && record.written == request.written
+        })
+        .ok_or_else(|| {
+            format!(
+                "CADRE has no record of making that change, so it will not undo it; the backup is {}",
+                backup.display()
+            )
+        })?;
     let real = std::fs::canonicalize(&display)
         .map_err(|err| format!("{} could not be read: {err}", display.display()))?;
+    if real != record.real {
+        return Err(format!(
+            "{} now leads to {} rather than the file CADRE changed, so nothing was restored; the backup is {}",
+            display.display(),
+            real.display(),
+            backup.display()
+        ));
+    }
+    // The backup itself, not something a link points at, and exactly as it was written.
+    let is_file = std::fs::symlink_metadata(&backup).is_ok_and(|meta| meta.file_type().is_file());
+    let saved = if is_file {
+        std::fs::read(&backup).ok()
+    } else {
+        None
+    }
+    .ok_or_else(|| format!("the backup {} could not be read", backup.display()))?;
+    if sha256(&saved) != record.backup_sha {
+        return Err(format!(
+            "the backup {} has changed since CADRE wrote it, so it was not restored",
+            backup.display()
+        ));
+    }
     let permissions = std::fs::metadata(&real)
         .map_err(|err| err.to_string())?
         .permissions();
-    let key = display_key(&request.target, &request.path);
     for _ in 0..3 {
         let current = std::fs::read(&real)
             .map_err(|err| format!("{} could not be read: {err}", real.display()))?;
         if sha256(&current) == request.written {
             if replace_if_unchanged(&real, &current, &saved, &permissions)? {
+                forget(&ctx.state_dir, &request.backup);
                 return Ok((
                     display,
                     backup,
@@ -1486,34 +1849,34 @@ pub fn undo(
             }
             continue;
         }
-        // Written since: only this key comes back.
+        // Written since: only this key comes back, and only if nobody changed it after the fix.
         let src = String::from_utf8(current.clone())
             .map_err(|_| format!("{} is not UTF-8", real.display()))?;
+        if parsed_value_at(&request.target, &src, &request.path)? != record.after {
+            return Err(format!(
+                "{key} in {} has been changed since CADRE changed it, so it was left as it is; the backup is {}",
+                display.display(),
+                backup.display()
+            ));
+        }
         let saved_src =
             String::from_utf8(saved.clone()).map_err(|_| "the backup is not UTF-8".to_string())?;
         let op = match request.target {
             ConfigEditTarget::ClaudeJson => {
                 let saved_json: Json =
                     serde_json::from_str(&saved_src).map_err(|err| err.to_string())?;
-                let now_json: Json = serde_json::from_str(&src).map_err(|err| err.to_string())?;
                 match json_edit::value_at(&saved_json, &request.path) {
                     Some(value) => Op::Json(JsonOp::Set(value.clone())),
-                    None if json_edit::value_at(&now_json, &request.path).is_some() => {
-                        Op::Json(JsonOp::Remove)
-                    }
+                    None if record.after.is_some() => Op::Json(JsonOp::Remove),
                     None => return Err(format!("{key} is already as the backup has it")),
                 }
             }
             _ => {
                 let saved_doc: toml_edit::DocumentMut =
                     saved_src.parse().map_err(|err| format!("{err}"))?;
-                let now_doc: toml_edit::DocumentMut =
-                    src.parse().map_err(|err| format!("{err}"))?;
                 match toml_item(&saved_doc, &request.path) {
                     Some(item) => Op::Toml(TomlOp::Set(item.clone())),
-                    None if toml_item(&now_doc, &request.path).is_some() => {
-                        Op::Toml(TomlOp::Remove)
-                    }
+                    None if record.after.is_some() => Op::Toml(TomlOp::Remove),
                     None => return Err(format!("{key} is already as the backup has it")),
                 }
             }
@@ -1522,6 +1885,7 @@ pub fn undo(
         // What is there now is someone's work too: it is backed up before the key is put back.
         let safety = write_backup(&display, &current, &permissions)?;
         if replace_if_unchanged(&real, &current, new.as_bytes(), &permissions)? {
+            forget(&ctx.state_dir, &request.backup);
             return Ok((
                 display,
                 backup,
@@ -1591,6 +1955,9 @@ pub async fn answer(
                     "only the machine's owner can change its agents' settings",
                     &cmd.request_id,
                 );
+            }
+            if let Err(why) = still_broken(&ctx, &cmd.edit).await {
+                return refuse(&why, &cmd.request_id);
             }
             let request = cmd.edit.clone();
             let expected = cmd.expected_before.clone();

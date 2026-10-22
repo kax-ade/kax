@@ -6689,15 +6689,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     checkMachineEnvironment(machineId) {
       // A check connects to every address it finds and may run `codex doctor`, so it gets longer
       // than a file read.
-      return askEnvironment<EnvironmentIssueMsg[]>(machineId, `machine.environment.check ${machineId}`, Math.max(fsTimeoutMs, 90_000),
+      return askEnvironment<EnvironmentIssueMsg[]>(machineId, `machine.environment.check ${machineId}`, Math.max(fsTimeoutMs, 120_000),
         (requestId) => ({ type: "machine.environment.check", machineId, requestId }));
     },
     fixMachineEnvironment(machineId, edit, expectedBefore) {
-      return askEnvironment<MachineEnvironmentFixResultMsg>(machineId, `machine.environment.fix ${machineId}`, Math.max(fsTimeoutMs, 30_000),
+      // Longer than the daemon can take: a fix may re-ask codex which keys it ignores (`codex doctor`,
+      // then `codex features list`, 45s each), and a deadline that expired before a write that then
+      // succeeded would lose its Undo.
+      return askEnvironment<MachineEnvironmentFixResultMsg>(machineId, `machine.environment.fix ${machineId}`, Math.max(fsTimeoutMs, 120_000),
         (requestId) => ({ type: "machine.environment.fix", machineId, requestId, edit, expectedBefore }));
     },
     undoMachineEnvironment(machineId, undo) {
-      return askEnvironment<MachineEnvironmentFixResultMsg>(machineId, `machine.environment.undo ${machineId}`, Math.max(fsTimeoutMs, 30_000),
+      return askEnvironment<MachineEnvironmentFixResultMsg>(machineId, `machine.environment.undo ${machineId}`, Math.max(fsTimeoutMs, 120_000),
         (requestId) => ({ type: "machine.environment.undo", machineId, requestId, undo }));
     },
     readMachineName(machineId) {
