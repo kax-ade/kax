@@ -4,7 +4,7 @@ import { test, expect } from './_fixtures.js';
 import { gotoScenario } from './_ready.js';
 import type { Page } from '@playwright/test';
 
-async function studio(page: Page, paid: { threshold: number; keyValid: boolean }) {
+async function studio(page: Page, paid: { threshold: number; keyValid: boolean; readinessFails?: boolean }) {
   await page.addInitScript((value) => { window.__cadre2dPaid = value; }, paid);
   await gotoScenario(page, 'buddy-plugin-pane-open');
   const view = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
@@ -68,4 +68,13 @@ test('a refused key says what is wrong and what to do, and offers no models', as
   await expect(setup.getByRole('combobox', { name: 'Image model' })).toHaveCount(0);
   await setup.getByText('What do I need?').click();
   await expect(setup).toContainText('OpenRouter, a service that resells many AI models under one key, is not supported here yet.');
+});
+
+test('when the provider cannot be read, a generation still asks before it starts', async ({ page }) => {
+  const view = await studio(page, { threshold: 0, keyValid: true, readinessFails: true });
+  await view.getByRole('textbox', { name: 'AI prompt', exact: true }).fill('Make the shirt blue');
+  await view.getByRole('button', { name: 'Create candidate', exact: true }).click();
+  await expect(view.getByTestId('cadre-frame-dialog')).toContainText('Generate with GPT Image 2?');
+  await view.getByTestId('cadre-frame-dialog').getByRole('button', { name: 'Cancel' }).click();
+  expect(await generations(page)).toEqual([]);
 });
