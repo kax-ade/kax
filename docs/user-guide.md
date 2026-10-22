@@ -695,8 +695,11 @@ Opening a program, script, installer or shortcut (`.exe`, `.bat`, `.cmd`, `.ps1`
 `.command`, `.js`, `.vbs`, `.msi`, `.lnk` and similar, or a file marked executable) with its
 default app runs it. Cadre asks first. Choose **Run it** to go ahead, or **Show in folder instead**.
 
-Animated GIFs play in the chat like any other image. A video the agent puts in its answer the same
-way, as `![playtest](out/playtest.mp4)`, plays in place: MP4, WebM, MOV, M4V and OGV files are
+An animated GIF plays in the chat with controls like a video's: play and pause, a seek bar that
+steps one frame at a time with the arrow keys, a loop button, and a button that opens it larger.
+The loop button starts on if the GIF itself loops. If your system is set to reduce motion, GIFs
+start paused on their first frame. A GIF that is a single still picture is shown as a plain image.
+A video the agent puts in its answer the same way, as `![playtest](out/playtest.mp4)`, plays in place: MP4, WebM, MOV, M4V and OGV files are
 recognised, the player has the usual play, pause, seek, volume and full-screen controls, and the
 loop button on the video repeats it. Nothing plays until you press play. Ask the agent to "show
 the video in the chat" if it only names the file. A video whose format your system cannot decode
