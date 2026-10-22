@@ -170,6 +170,15 @@ describe("backgroundTasks", () => {
     expect(backgroundTasks(events, T0 + 7 * MIN, STALL).map((task) => [task.startedAt, task.label])).toEqual([[at(5 * MIN), "a knight, idle pose"]]);
   });
 
+  it("keeps a re-listed job's label and start after a message dropped it", () => {
+    const events = [
+      ...tool("c1", GEN, claudeOutput(op("running", { startedAt: at(0) })), 0),
+      ev("user_message", { text: "is it done?" }, 30 * MIN),
+      ...tool("c2", POLL, claudeOutput({ id: "op-1", status: "running" }), 31 * MIN),
+    ];
+    expect(backgroundTasks(events, T0 + 31 * MIN, STALL).map((task) => [task.label, task.startedAt])).toEqual([["a knight, idle pose", at(0)]]);
+  });
+
   it("ignores a subagent's own plugin calls", () => {
     const events = [
       { ...ev("tool_call", { toolCallId: "c1", name: GEN, input: {}, subagentId: "sa" }) },
