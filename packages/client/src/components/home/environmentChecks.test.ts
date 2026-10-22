@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachineProvider, NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { ConfigEditMsg, EnvironmentIssueMsg, MachineProvider, NodeRuntimeResolutionMsg } from "@cadre/protocol";
 import {
   ENVIRONMENT_CHECKS,
   hasProblems,
@@ -232,15 +232,15 @@ describe("idle worktrees (#1385)", () => {
 });
 
 describe("the machine's own environment check (#1380)", () => {
-  const edit = {
+  const edit: ConfigEditMsg = {
     action: "disable-mcp", target: "codex-config", path: ["mcp_servers", "unityMCP"],
     file: "/home/me/.codex/config.toml", key: "mcp_servers.unityMCP.enabled", after: "false",
-  } as const;
-  const unity = {
+  };
+  const unity: EnvironmentIssueMsg = {
     id: "mcp-unreachable:codex:unityMCP", kind: "mcp-unreachable", vendor: "codex", subject: "unityMCP",
     target: "http://127.0.0.1:8080/mcp", file: "/home/me/.codex/config.toml",
     detail: "127.0.0.1:8080 refused the connection; nothing is listening there", edit,
-  } as const;
+  };
 
   it("reports a daemon issue with the daemon's sentence and its proposed edit as the fix", () => {
     const findings = runEnvironmentChecks(healthy({ environment: [unity] }));
@@ -266,7 +266,7 @@ describe("the machine's own environment check (#1380)", () => {
   });
 
   it("offers to hide only the unserved models not already hidden, and is silent once all are", () => {
-    const issue = { id: "model-not-served:codex:http://p", kind: "model-not-served", vendor: "codex", subject: "http://p", models: ["o3", "gpt-5-codex"] } as const;
+    const issue: EnvironmentIssueMsg = { id: "model-not-served:codex:http://p", kind: "model-not-served", vendor: "codex", subject: "http://p", models: ["o3", "gpt-5-codex"] };
     const some = runEnvironmentChecks(healthy({ environment: [issue], hiddenModels: { codex: ["o3"] } }));
     const finding = some.find((f) => f.message === "modelsNotServed")!;
     expect(finding.fix).toEqual({ kind: "hideModels", vendor: "codex", models: ["gpt-5-codex"] });

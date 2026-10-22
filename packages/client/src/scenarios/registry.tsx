@@ -17,7 +17,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@cadre/protocol";
+import type { ArchiveContentsResponse, EnvironmentIssueMsg, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { SessionRoundSummaryMsg } from "@cadre/protocol";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
@@ -7032,6 +7032,8 @@ function homeScenario(
     tutorial?: QuickSetupTarget;
     /** UI Studio enabled with no Godot path set, and what the daemon's Godot search found (#1384). */
     godotDetected?: string[];
+    /** What `machine.environment.check` finds (#1380). A fix removes its issue, as a re-check would. */
+    environment?: EnvironmentIssueMsg[];
   },
 ): ReactElement {
   store.getState().setConnection(setup.daemonState === "running" ? "connected" : "error");
@@ -7080,6 +7082,7 @@ function homeScenario(
     version: "scenario", installing: false,
   };
   let nodeWrites = 0;
+  let environment: EnvironmentIssueMsg[] = setup.environment ?? [];
   const scenarioController: Controller = {
     ...controller,
     async readMachineProviders() {
@@ -7095,6 +7098,24 @@ function homeScenario(
     },
     async readMachineNode() {
       return runtime;
+    },
+    async checkMachineEnvironment() {
+      return environment;
+    },
+    async fixMachineEnvironment(machineId, edit) {
+      const fixed = environment.find((issue) => issue.edit !== undefined && issue.edit.path.join("\u0000") === edit.path.join("\u0000"));
+      environment = environment.filter((issue) => issue !== fixed);
+      const file = fixed?.edit?.file ?? "config";
+      const backup = `${file.split(/[\\/]/).pop()}.cadre-backup-20261022T093000000Z`;
+      return {
+        type: "machine.environment.fix.result", machineId, requestId: "scenario", file, key: fixed?.edit?.key ?? "",
+        backup: file.replace(/[^\\/]*$/, backup),
+        undo: { target: edit.target, path: [...edit.path], backup, written: "0".repeat(64) },
+      };
+    },
+    async undoMachineEnvironment(machineId, undo) {
+      environment = setup.environment ?? [];
+      return { type: "machine.environment.fix.result", machineId, requestId: "scenario", file: "config", key: undo.path.join("."), backup: undo.backup, restored: "file" };
     },
     ...(setup.godotDetected === undefined ? {} : {
       async readMachinePlugins() {
@@ -12546,10 +12567,10 @@ export const SCENARIOS: Scenario[] = [
       );
       // What a daemon from before #1417 produced for every call, now marked `automatic`.
       const automatic = (requestId: string, tool: string, input: Record<string, unknown>) => [
-        { ts: minutesAgo(9), kind: "permission_request", data: { requestId, tool, input } },
+        { ts: minutesAgo(9), kind: "permission_request" as const, data: { requestId, tool, input } },
         {
           ts: minutesAgo(9),
-          kind: "approval_resolved",
+          kind: "approval_resolved" as const,
           data: { requestId, userId: "u-1", name: "joker", decision: "allow", scope: "once", origin: "local", automatic: true },
         },
       ];
@@ -18957,6 +18978,51 @@ export const SCENARIOS: Scenario[] = [
           } as MachineProvider,
         ],
         projects: 2,
+      });
+    },
+  },
+  {
+    id: "local-home-machine-environment",
+    title: "Local Home - what the machine found about its own setup",
+    description:
+      "#1380 items 2-5, as reported: unityMCP points at 127.0.0.1:8080 with nothing listening, Codex's "
+      + "config.toml carries features.rmcp_client (which Codex ignores) and a notify program that is gone, "
+      + "ANTHROPIC_BASE_URL names a dead address, and 59 Codex catalogue models are not served by the proxy. "
+      + "Each vendor-file fix opens a confirmation; the models are hidden in CADRE's own pickers.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      const config = "C:\\Users\\dev\\.codex\\config.toml";
+      const unserved = Array.from({ length: 59 }, (_, index) => `gpt-legacy-${index + 1}`);
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude", "codex"],
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+        projects: 2,
+        environment: [
+          {
+            id: "endpoint-unreachable:machine:ANTHROPIC_BASE_URL", kind: "endpoint-unreachable", subject: "ANTHROPIC_BASE_URL",
+            target: "http://192.0.2.100:18789", detail: "192.0.2.100:18789 did not answer within 2s",
+          },
+          {
+            id: "mcp-unreachable:codex:unityMCP", kind: "mcp-unreachable", vendor: "codex", subject: "unityMCP",
+            target: "http://127.0.0.1:8080/mcp", file: config, detail: "127.0.0.1:8080 refused the connection; nothing is listening there",
+            edit: { action: "disable-mcp", target: "codex-config", path: ["mcp_servers", "unityMCP"], file: config, key: "mcp_servers.unityMCP.enabled", after: "false" },
+          },
+          {
+            id: "notify-missing:codex:notify", kind: "notify-missing", vendor: "codex", subject: "notify",
+            target: "C:\\Tools\\codex-notify.exe", file: config, detail: "`C:\\Tools\\codex-notify.exe` is not on this machine",
+            edit: { action: "remove-key", target: "codex-config", path: ["notify"], file: config, key: "notify", before: "[\"C:\\\\Tools\\\\codex-notify.exe\"]" },
+          },
+          {
+            id: "config-unknown-key:codex:features.rmcp_client", kind: "config-unknown-key", vendor: "codex", subject: "features.rmcp_client",
+            file: config, detail: "the installed Codex ignores `features.rmcp_client`",
+            edit: { action: "remove-key", target: "codex-config", path: ["features", "rmcp_client"], file: config, key: "features.rmcp_client", before: "true" },
+          },
+          {
+            id: "model-not-served:codex:http://192.0.2.100:18789", kind: "model-not-served", vendor: "codex", subject: "http://192.0.2.100:18789/v1/models",
+            target: "http://192.0.2.100:18789/v1/models", models: unserved,
+          },
+        ],
       });
     },
   },

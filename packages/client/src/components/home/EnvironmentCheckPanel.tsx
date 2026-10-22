@@ -139,6 +139,13 @@ interface FixHandlers {
   onHideModels(vendor: Vendor, models: readonly string[]): void;
 }
 
+/** A finding's params as i18next options: `count` as a number, so a plural message picks its form. */
+function messageOptions(params: Record<string, string> | undefined): TOptions {
+  const options: Record<string, string | number> = { ...params };
+  if (params?.count !== undefined && /^\d+$/.test(params.count)) options.count = Number(params.count);
+  return options as TOptions;
+}
+
 function FindingRow({ finding, machine, checking, ...handlers }: {
   finding: EnvironmentFinding;
   machine: { machineId: string; name: string } | undefined;
@@ -150,7 +157,7 @@ function FindingRow({ finding, machine, checking, ...handlers }: {
     <li data-testid={`environment-finding-${finding.id}`} data-severity={finding.severity} className="flex items-start gap-2 text-sm">
       <Icon className={`mt-0.5 size-4 shrink-0 ${TONES[finding.severity]}`} aria-label={t(`workspace.home.checks.severity.${finding.severity}`)} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <p className="break-words">{t(`workspace.home.checks.message.${finding.message}` as const, (finding.params ?? {}) as TOptions)}</p>
+        <p className="break-words">{t(`workspace.home.checks.message.${finding.message}` as const, messageOptions(finding.params))}</p>
         {finding.detail === undefined ? null : <p className="break-words font-mono text-xs text-muted-foreground">{finding.detail}</p>}
         {finding.fix === undefined ? null : <FixButton fix={finding.fix} machine={machine} checking={checking} {...handlers} />}
       </div>
