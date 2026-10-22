@@ -93,6 +93,9 @@ async fn bypass_answers_the_next_request_in_the_name_of_whoever_switched_it_off(
         json!({
             "requestId": "r-1", "userId": "u-owner", "name": "Owner",
             "decision": "allow", "scope": "once",
+            // Nobody was asked, and the record says so (#1417) -- what lets a renderer keep the
+            // pair out of the chat while the ledger keeps the name.
+            "automatic": true,
         })
     );
     // And it really reached the agent, rather than being recorded and dropped.
@@ -427,7 +430,7 @@ async fn a_spawn_that_asks_for_bypass_is_answered_in_the_spawners_name() {
         resolutions(&h).pop().unwrap(),
         json!({
             "requestId": "r-1", "userId": "u-owner", "name": "Owner",
-            "decision": "allow", "scope": "once",
+            "decision": "allow", "scope": "once", "automatic": true,
         }),
         "the spawner owns the decision they asked for",
     );

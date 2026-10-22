@@ -924,6 +924,10 @@ pub(crate) fn approval_resolved_json(data: &ApprovalResolvedData) -> Value {
     if let Some(origin) = data.origin {
         out["origin"] = json!(origin);
     }
+    // Likewise only when true (#1417): a decision somebody made reads exactly as it always has.
+    if data.automatic == Some(true) {
+        out["automatic"] = json!(true);
+    }
     out
 }
 
