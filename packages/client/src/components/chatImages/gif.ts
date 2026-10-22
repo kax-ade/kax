@@ -360,17 +360,38 @@ export class GifCompositor {
    * overwritten by the next call: copy it (or paint it) before asking for another frame.
    */
   frame(n: number): Uint8ClampedArray {
+    this.seek(n);
+    return this.pixels;
+  }
+
+  /** The canvas as it stands: the last frame reached, which mid-{@link seek} is not yet the target. */
+  get picture(): Uint8ClampedArray {
+    return this.pixels;
+  }
+
+  /**
+   * Move toward frame `n`, stopping once `performance.now()` passes `deadline` - at least one frame
+   * is always drawn, so repeated calls always arrive. True once the canvas shows frame `n`.
+   *
+   * This is what keeps a long first seek (to the end of a GIF nobody has played through yet, so
+   * with no checkpoints to start from) from freezing the app: the player calls it in slices of a
+   * few milliseconds and yields between them.
+   */
+  seek(n: number, deadline = Number.POSITIVE_INFINITY): boolean {
     const last = this.index.frames.length - 1;
     const target = Math.max(0, Math.min(last, Math.floor(n)));
-    if (target === this.current) return this.pixels;
+    if (target === this.current) return true;
     // Forward from here when nothing closer is checkpointed; otherwise from the nearest checkpoint.
     const from = this.nearestCheckpoint(target);
     if (target < this.current || from > this.current) {
       if (from >= 0) this.restore(from);
       else this.reset();
     }
-    while (this.current < target) this.step();
-    return this.pixels;
+    while (this.current < target) {
+      this.step();
+      if (this.current < target && performance.now() > deadline) return false;
+    }
+    return true;
   }
 
   private nearestCheckpoint(target: number): number {

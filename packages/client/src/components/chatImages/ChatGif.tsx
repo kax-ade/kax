@@ -71,6 +71,9 @@ function useOnScreen(element: HTMLElement | null): boolean {
   return visible;
 }
 
+/** How long one slice of a seek may decode before it yields to the rest of the app. */
+const SLICE_MS = 12;
+
 function seconds(ms: number): string {
   return (ms / 1000).toFixed(1);
 }
@@ -108,22 +111,34 @@ export function GifPlayer({
   const visible = useOnScreen(canvas);
 
   // Paint the frame. Any failure - no 2D context, a decode that throws - is the plain `<img>`.
+  // A seek that needs many frames decoded runs in slices, painting as it goes and yielding between
+  // them, so a first jump to the end of a long GIF never holds the app still.
   useLayoutEffect(() => {
-    if (broken) return;
-    try {
-      if (canvas === null) return;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("no 2D context");
-      let image = imageData.current;
-      if (image === undefined || image.width !== gif.width || image.height !== gif.height) {
-        image = ctx.createImageData(gif.width, gif.height);
-        imageData.current = image;
+    if (broken || canvas === null) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+    const run = () => {
+      try {
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("no 2D context");
+        const arrived = compositor.seek(frame, performance.now() + SLICE_MS);
+        let image = imageData.current;
+        if (image === undefined || image.width !== gif.width || image.height !== gif.height) {
+          image = ctx.createImageData(gif.width, gif.height);
+          imageData.current = image;
+        }
+        image.data.set(compositor.picture);
+        ctx.putImageData(image, 0, 0);
+        if (!arrived && !cancelled) timer = setTimeout(run, 0);
+      } catch {
+        if (!cancelled) setBroken(true);
       }
-      image.data.set(compositor.frame(frame));
-      ctx.putImageData(image, 0, 0);
-    } catch {
-      setBroken(true);
-    }
+    };
+    run();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [frame, compositor, gif, broken, canvas]);
 
   // Off screen, the checkpoints go: they are only a faster seek, and are rebuilt as it plays again.

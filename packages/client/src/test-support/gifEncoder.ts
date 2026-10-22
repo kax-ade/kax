@@ -43,13 +43,18 @@ function pack(codes: [code: number, width: number][]): number[] {
 }
 
 /** Textbook GIF LZW: the table grows, widths step up to 12 bits, and a full table is cleared. */
-function lzwCompress(pixels: number[], minCodeSize: number): number[] {
+export function lzwCompress(
+  pixels: number[],
+  minCodeSize: number,
+): { data: number[]; maxWidth: number; fullClears: number } {
   const clear = 1 << minCodeSize;
   const eoi = clear + 1;
   let size = minCodeSize + 1;
   let next = eoi + 1;
   let dict = new Map<number, number>();
   const codes: [number, number][] = [[clear, size]];
+  let maxWidth = size;
+  let fullClears = 0;
   let prefix = pixels[0]!;
   for (let i = 1; i < pixels.length; i += 1) {
     const k = pixels[i]!;
@@ -60,8 +65,10 @@ function lzwCompress(pixels: number[], minCodeSize: number): number[] {
       continue;
     }
     codes.push([prefix, size]);
+    maxWidth = Math.max(maxWidth, size);
     if (next === 4096) {
       codes.push([clear, size]);
+      fullClears += 1;
       dict = new Map();
       size = minCodeSize + 1;
       next = eoi + 1;
@@ -74,7 +81,7 @@ function lzwCompress(pixels: number[], minCodeSize: number): number[] {
   }
   codes.push([prefix, size]);
   codes.push([eoi, size]);
-  return pack(codes);
+  return { data: pack(codes), maxWidth, fullClears };
 }
 
 function lzwLiterals(pixels: number[], minCodeSize: number): number[] {
@@ -116,7 +123,7 @@ export function encodeGif(width: number, height: number, frames: FrameSpec[], { 
     if (local !== undefined) b.push(...local);
     const minCodeSize = Math.max(2, localBits);
     b.push(minCodeSize);
-    const data = f.compress ? lzwCompress(f.pixels, minCodeSize) : lzwLiterals(f.pixels, minCodeSize);
+    const data = f.compress ? lzwCompress(f.pixels, minCodeSize).data : lzwLiterals(f.pixels, minCodeSize);
     for (let i = 0; i < data.length; i += 255) {
       const chunk = data.slice(i, i + 255);
       b.push(chunk.length, ...chunk);

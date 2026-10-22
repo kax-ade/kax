@@ -19,7 +19,7 @@ import {
   playable,
   timeline,
 } from "./gif.js";
-import { encodeGif, type FrameSpec } from "../../test-support/gifEncoder.js";
+import { encodeGif, lzwCompress, type FrameSpec } from "../../test-support/gifEncoder.js";
 
 /** The RGBA of one canvas pixel. */
 function px(pixels: Uint8ClampedArray, width: number, x: number, y: number): number[] {
@@ -95,14 +95,26 @@ describe("decodeFrameIndices", () => {
   }
 
   it("round-trips real LZW: table growth to 12 bits, a full-table clear, and the KwKwK case", () => {
-    // 64x64 of 4-colour noise fills the 4096-entry table more than once; a run of one colour makes
-    // the encoder emit the code it is defining in the same step (code === next in the decoder).
-    const pixels = [...noise(64 * 60, 4), ...Array(64 * 4).fill(2)];
-    const bytes = encodeGif(64, 64, [{ width: 64, height: 64, pixels, compress: true }]);
+    // 128x128 of 256-colour noise defines a new string almost every pixel, so the table reaches
+    // 12-bit codes and fills (and is cleared) several times; a closing run of one colour makes the
+    // encoder emit the code it is defining in the same step (code === next in the decoder).
+    const pixels = [...noise(128 * 120, 256), ...Array(128 * 8).fill(2)];
+    const palette = Array.from({ length: 256 }, (_, i) => [i, i, i]).flat();
+    const stats = lzwCompress(pixels, 8);
+    expect(stats.maxWidth).toBe(12);
+    expect(stats.fullClears).toBeGreaterThanOrEqual(2);
+    const bytes = encodeGif(128, 128, [{ width: 128, height: 128, pixels, palette, compress: true }]);
     const gif = parseGif(bytes);
     const { indices, count, corrupt } = decodeFrameIndices(bytes, gif.frames[0]!);
-    expect([count, corrupt]).toEqual([64 * 64, false]);
+    expect([count, corrupt]).toEqual([128 * 128, false]);
     expect(Array.from(indices)).toEqual(pixels);
+  });
+
+  it("round-trips the KwKwK case on its own: one colour, run long", () => {
+    const pixels = Array(500).fill(1);
+    const bytes = encodeGif(25, 20, [{ width: 25, height: 20, pixels, compress: true }]);
+    const gif = parseGif(bytes);
+    expect(Array.from(decodeFrameIndices(bytes, gif.frames[0]!).indices)).toEqual(pixels);
   });
 
   it("round-trips a 256-colour frame with its own local palette", () => {
@@ -264,6 +276,18 @@ describe("GifCompositor", () => {
     const c = new GifCompositor(bytes, parseGif(bytes));
     c.frame(999);
     expect(c.checkpointCount).toBeLessThanOrEqual(256);
+  });
+
+  it("seeks in slices when given a deadline, arriving at the same picture", () => {
+    const frames: FrameSpec[] = Array.from({ length: 12 }, (_, i) => ({ width: 2, height: 1, pixels: [i % 4, (i + 2) % 4] }));
+    const bytes = encodeGif(2, 1, frames);
+    const want = new GifCompositor(bytes, parseGif(bytes)).frame(11).slice();
+    const c = new GifCompositor(bytes, parseGif(bytes));
+    let calls = 0;
+    // A deadline already past: one frame per call, never zero, so it always arrives.
+    while (!c.seek(11, Number.NEGATIVE_INFINITY)) calls += 1;
+    expect(calls).toBe(11);
+    expect(c.picture).toEqual(want);
   });
 
   it("lets go of its checkpoints on trim, and still draws every frame right", () => {
