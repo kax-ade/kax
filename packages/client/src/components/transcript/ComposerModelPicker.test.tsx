@@ -461,7 +461,7 @@ describe("composer model picker", () => {
    */
   it("switches while a turn is in flight, for the next turn", async () => {
     const user = userEvent.setup();
-    const { controller } = setup({ machine: MACHINE, working: true });
+    const { controller } = setup({ machine: MACHINE, working: true, summary: { modelSwitchDefers: true } });
     expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
 
     await user.click(screen.getByLabelText(PICKER));
@@ -477,7 +477,7 @@ describe("composer model picker", () => {
    * - it is what the next message runs under - and the hint says it is not the one answering now.
    */
   it("says a model held for the next turn takes effect next turn", () => {
-    setup({ machine: MACHINE, working: true, summary: { pendingModel: "claude-sonnet-5" } });
+    setup({ machine: MACHINE, working: true, summary: { pendingModel: "claude-sonnet-5", modelSwitchDefers: true } });
     expect(screen.getByLabelText(PICKER).textContent).toContain("Sonnet 5");
     const hint = screen.getByTestId("composer-model-next-turn");
     expect(hint.textContent).toBe("Takes effect next turn");
@@ -491,7 +491,7 @@ describe("composer model picker", () => {
    */
   it("can take a waiting pick back by choosing the running model", async () => {
     const user = userEvent.setup();
-    const { controller, store } = setup({ machine: MACHINE, working: true, summary: { pendingModel: "claude-sonnet-5" } });
+    const { controller, store } = setup({ machine: MACHINE, working: true, summary: { pendingModel: "claude-sonnet-5", modelSwitchDefers: true } });
 
     await user.click(screen.getByLabelText(PICKER));
     await user.click(await screen.findByRole("option", { name: "Opus 5" }));
@@ -505,6 +505,16 @@ describe("composer model picker", () => {
     });
     expect(screen.queryByTestId("composer-model-next-turn")).toBeNull();
     expect(screen.getByLabelText(PICKER).textContent).toContain("Opus 5");
+  });
+
+  /**
+   * An older daemon applies a mid-turn `session.setModel` at once, into the reply in flight. Against
+   * one (no `modelSwitchDefers` on its summaries) the picker still waits for the turn.
+   */
+  it("still waits for the turn against a daemon that would switch the running reply", () => {
+    setup({ machine: MACHINE, working: true });
+    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", true);
+    expect(screen.getByText("Wait for the current turn to finish before changing the model.")).toBeDefined();
   });
 
   /** The engine stays idle-only (#1418 keeps it so): forking to another vendor mid-turn is refused. */
