@@ -10458,6 +10458,56 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * #1418: the model menu opens while a reply is running. A pick made now is held by the daemon
+     * for the end of the turn, so the turn in flight keeps its model.
+     */
+    id: "session-model-picker-midturn",
+    title: "Session - choosing a model while the reply is running",
+    description:
+      "The menu is live mid-turn. The engine picker beside it stays idle-only, because a vendor "
+      + "switch forks the conversation.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const events = roundsTranscriptSample();
+      events.splice(events.length - 1, 0, {
+        kind: "state_update",
+        data: { state: "running" },
+        ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 2)).toISOString(),
+      });
+      const sessionId = seedActiveTranscript(store, "session-claude", events, { model: "opus[1m]" });
+      store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
+      return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * #1418: after a mid-turn pick, the daemon reports it as `pendingModel`. The trigger shows it,
+     * because it is what the next message runs under, and the hint says it is not the model
+     * answering now.
+     */
+    id: "session-model-next-turn",
+    title: "Session - a model waiting for the next turn",
+    description:
+      "Sonnet was picked while Opus was replying. It takes effect when this turn settles, and the "
+      + "pill says so in every window, not only the one that picked it.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const events = roundsTranscriptSample();
+      events.splice(events.length - 1, 0, {
+        kind: "state_update",
+        data: { state: "running" },
+        ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 2)).toISOString(),
+      });
+      const sessionId = seedActiveTranscript(store, "session-claude", events, {
+        model: "opus[1m]",
+        pendingModel: "sonnet",
+      });
+      store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     id: "session-model-picker-exited",
     title: "Session - choosing a model after exit",
     description: "The selected model is saved for the next message without starting an agent.",
