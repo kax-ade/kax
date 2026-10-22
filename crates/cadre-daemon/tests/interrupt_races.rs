@@ -28,7 +28,9 @@ use common::{quiet_ctx, Harness, HarnessOptions};
 use serde_json::{json, Value};
 
 const SESSION: &str = "s-1";
-use cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY as MARK;
+use cadre_protocol::lifecycle::{
+    INTERRUPTED_TURN_KEY as MARK, INTERRUPTED_TURN_STOPPED, INTERRUPTED_TURN_SUPERSEDED,
+};
 
 fn input(text: &str, queue_when_busy: bool, effort: Option<&str>) -> ClientCommand {
     ClientCommand::SessionInput(SessionInput {
@@ -61,14 +63,19 @@ fn stop() -> ClientCommand {
     })
 }
 
-/// The interrupted turn's own `result`, as the Claude adapter relays it: aborted or finished, and
-/// marked as belonging to the turn that was interrupted.
+/// The interrupted turn's own `result`, as the Claude adapter relays it when no later message has
+/// reached the agent: aborted or finished, and marked as belonging to the turn that was interrupted.
 fn late_result(aborted: bool) -> NormalizedEvent {
+    marked_result(aborted, INTERRUPTED_TURN_STOPPED)
+}
+
+/// The same, with the adapter's `mark`.
+fn marked_result(aborted: bool, mark: &str) -> NormalizedEvent {
     let mut data = json!({ "phase": "result" });
     if aborted {
         data["interrupted"] = json!(true);
     }
-    data[MARK] = json!(true);
+    data[MARK] = json!(mark);
     NormalizedEvent::new(EventKind::Status, data)
 }
 
@@ -367,5 +374,85 @@ async fn a_refused_interrupt_after_send_now_still_lets_the_result_settle() {
     queue.push(late_result(false));
     h.settle().await;
     assert_eq!(activity(&h).as_deref(), Some("idle"));
+    h.manager.stop_all().await;
+}
+
+/// **A turn replaced by "send now" stays replaced through the next Stop** (the independent review's
+/// case). The first turn's `result` is still on its way when the new turn is stopped and the
+/// interrupt is refused; the adapter has seen the new message accepted since, so it marks that
+/// `result` superseded, and it must not end the new turn. The new turn's own `result` still does.
+#[tokio::test]
+async fn a_superseded_result_cannot_end_the_next_turn_after_a_refused_stop() {
+    let (h, queue) = busy().await;
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.manager
+        .handle(input("do this instead", true, None), &ctx)
+        .await;
+    h.settle().await;
+    h.manager.handle(flush(), &ctx).await;
+    h.settle().await;
+    queue.push(NormalizedEvent::new(
+        EventKind::AssistantText,
+        json!({ "text": "on it" }),
+    ));
+    h.settle().await;
+
+    h.adapter
+        .last_session()
+        .unwrap()
+        .fail_interrupt("interrupt refused");
+    h.manager.handle(stop(), &ctx).await;
+    h.settle().await;
+    queue.push(marked_result(true, INTERRUPTED_TURN_SUPERSEDED));
+    h.settle().await;
+    assert_eq!(
+        activity(&h).as_deref(),
+        Some("running"),
+        "the replaced turn's result ended the turn that replaced it"
+    );
+    queue.push(late_result(false));
+    h.settle().await;
+    assert_eq!(activity(&h).as_deref(), Some("idle"));
+    h.manager.stop_all().await;
+}
+
+/// **A Stop that lands inside a delivery, between its `user_message` and its `send`** (the
+/// independent review's case). The message was sent without the queue flag into a running turn, so
+/// its `user_message` opened no round; the Stop settles the turn, and only then does the send go
+/// out. The stopped turn's `result` arrives after it, marked superseded, and must not end the turn
+/// the message started.
+#[tokio::test]
+async fn a_stop_inside_a_delivery_does_not_let_the_old_result_end_it() {
+    let (h, queue) = busy().await;
+    let agent = h.adapter.last_session().expect("one session");
+    let gate = Arc::new(tokio::sync::Notify::new());
+    agent.hold_effort(Arc::clone(&gate));
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    let delivering = h
+        .manager
+        .handle(input("also this", false, Some("high")), &ctx);
+    let meanwhile = async {
+        for _ in 0..1_000 {
+            if !agent.efforts().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            agent.efforts(),
+            ["high"],
+            "the delivery is in its effort change"
+        );
+        h.manager.handle(stop(), &ctx).await;
+        h.settle().await;
+        gate.notify_one();
+    };
+    tokio::join!(delivering, meanwhile);
+    h.settle().await;
+    assert_eq!(agent.sent(), ["also this"]);
+    assert_eq!(activity(&h).as_deref(), Some("running"));
+    queue.push(marked_result(true, INTERRUPTED_TURN_SUPERSEDED));
+    h.settle().await;
+    assert_eq!(activity(&h).as_deref(), Some("running"));
     h.manager.stop_all().await;
 }

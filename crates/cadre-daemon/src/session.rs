@@ -77,13 +77,20 @@ struct PendingAuthor {
 ///
 /// The CLI writes an interrupted turn's `result` after it acknowledges the interrupt, sometimes
 /// seconds later. The adapter marks every event made from it with
-/// [`cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY`], and this decides what the mark means.
+/// [`cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY`]. A `superseded` mark is dropped outright: a
+/// later message reached the agent, and this daemon logged it first. A `stopped` mark is decided
+/// here.
 ///
 /// **Decided here, at the moment the event is applied, because nowhere earlier can.** A delivery logs
 /// its `user_message` — opening the new round — before it calls `send`, and may change the reasoning
 /// effort in between (Race A). The adapter only learns of the new turn at `send`, and an event it
 /// relayed before then can still be waiting in the pump. Under the state lock, the daemon knows
 /// exactly whether it has opened the round yet.
+///
+/// **Reset when the next interrupt is requested**, so a refused interrupt leaves that turn's own
+/// `stopped` `result` to end it. The cost is one narrow case: a second Stop pressed inside a send-now
+/// delivery's own window, then refused, lets the first turn's `result` settle the new round — which
+/// the delivery's `send` re-opens at once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum InterruptedTurn {
     /// No confirmed interrupt is waiting on its turn's `result`, or one is being requested. A marked

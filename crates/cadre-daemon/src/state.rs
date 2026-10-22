@@ -1916,13 +1916,18 @@ impl State {
         // An interrupted turn's late `result`: dropped once a round has replaced that turn, and
         // otherwise applied without the mark, which is not part of the wire. See `InterruptedTurn`.
         let mut event = event;
-        let marked = event
+        let mark = event
             .data
             .as_object_mut()
-            .and_then(|data| data.remove(cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY))
-            .is_some_and(|mark| mark == Value::Bool(true));
-        if marked && session.interrupted_turn == crate::session::InterruptedTurn::Replaced {
-            return;
+            .and_then(|data| data.remove(cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY));
+        if let Some(mark) = mark {
+            // A later message reached the agent, so its round is open. Anything else — `stopped`, or a
+            // value this build does not know — is decided from this daemon's own rounds.
+            let superseded =
+                mark.as_str() == Some(cadre_protocol::lifecycle::INTERRUPTED_TURN_SUPERSEDED);
+            if superseded || session.interrupted_turn == crate::session::InterruptedTurn::Replaced {
+                return;
+            }
         }
         // `now` stays the *observation* time, and the two readings are deliberately not merged.
         // `from_agent` ages the pending-author ledger, which is a fact about this daemon's own
