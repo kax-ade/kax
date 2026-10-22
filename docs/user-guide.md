@@ -72,6 +72,14 @@ later; the step lists them rather than asking you to pick. Off, nothing is regis
 tick the folders to import, or import none and your local workspace stays empty. A folder auto
 register has added once is not added again, so a project you remove stays removed. You can change
 the switch later on this machine's page, under Projects.
+Before listing the folders, CADRE asks this machine about each one. Your home directory, a folder
+above it, a drive root and a top-level system directory cannot be projects, so they are not offered:
+they appear under **Not offered** with the reason. A folder that no longer exists, a temporary
+folder, CADRE's own install folder, a system folder such as `C:\Windows\System32`, and a folder an
+agent app made for a chat with no project (Codex's `Documents/Codex/<date>/...`) are listed at the
+bottom with a label saying which, and start unticked; Auto register skips them, and you can still
+tick one by hand. Auto register also waits for that check, so a folder it cannot get an answer about
+yet is not added until it can. Every other folder starts ticked in the setup.
 Daemon, Node runtime and Agents show their information first, followed by source choices and
 other settings. Borderless Item rows keep the same height when selected, and the runtime details
 reserve the same space for errors and download feedback; the bundled runtime's Download or Update
@@ -142,6 +150,7 @@ you simply have not installed is not reported while another one is installed.
 | No agent installed at all | **Install instructions** for Claude Code and Codex |
 | An agent older than the version CADRE was tested with | **Open Agents settings** (a note, not a problem) |
 | Idle worktrees on this machine, with their size once they have been measured (a note) | **Review idle worktrees…**, which opens the [cleanup](#cleaning-up-idle-worktrees) |
+| A Godot plugin is on (UI Studio, Godot Play, Gear Zero), no Godot path is set, and no Godot was found — or several were found, naming the one in use (a note) | **Open the Plugin Store** |
 
 **Check again** reads the machine again. **Test again** sends that agent one real test message —
 the same test as the Agents settings page, which costs a small turn and records its verdict in
@@ -152,6 +161,26 @@ again until it knows.
 
 It does not yet look inside Codex's model catalogue, MCP server definitions, other configuration
 keys, or proxy variables in the environment; those problems still surface when a chat fails.
+
+### Finding Godot
+
+Plugins that run Godot (UI Studio, Godot Play, Gear Zero's web export) find it on their own, so
+their **Godot executable** setting can stay empty. The engine searches, in order: `GODOT_BIN`, then
+`godot` / `godot4` on `PATH`, then
+
+- **Windows**: WinGet (`%LOCALAPPDATA%\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_…`, the
+  machine-wide `Program Files\WinGet\Packages`, and WinGet's `Links`), Scoop
+  (`~\scoop\apps\godot*\current`, and the global Scoop), Steam (under `Program Files`, or at
+  `Steam` / `SteamLibrary` on drives C: to F:, plus every library its `libraryfolders.vdf` lists),
+  Chocolatey, and `Program Files\Godot`;
+- **macOS**: every `Godot*.app` in `/Applications` and `~/Applications`, Homebrew's `bin`,
+  `~/.local/bin`, and Steam;
+- **Linux**: `~/.local/bin`, `/usr/local/bin`, `/usr/bin`, Flatpak, Snap, and Steam.
+
+In the Plugin Store, a plugin's Godot setting shows what was found: a single install is filled into
+an empty box (press **Save settings** to keep it), and several are listed for you to pick one. A path
+you typed is never replaced. Godot Play still needs the official Godot 4.7 editor, so if the first
+one found is another version, choose or type one that is.
 
 ### Appearance
 
@@ -249,7 +278,13 @@ The plugins that come with CADRE offer:
 
 - **GitHub** and **GitLab**: the pull or merge requests for the chat's branch.
 - **Godot Play**: whether Godot is installed, the Godot projects in the chat's folder, and their
-  scenes.
+  scenes. It also brings a skill, `cadre:godot-play-gameplay-brief`, to chats started after you turn
+  Godot Play on (it is off until you do): before the agent builds a new
+  game, mechanic or other change to how a game plays, it shows you a short design brief -- the core
+  loop, controls, how you win and lose, what the first build will include, and a sketch of the
+  screen in text or a diagram, or a tiny playable prototype -- and waits for you to confirm or
+  change it. Say "just build it" (or "直接做") to skip the brief; it is also skipped for bug fixes
+  and changes that do not alter how the game plays.
 - **2D Asset Studio**: its projects and their images, creating a project, and generating or editing
   an image (these ask first).
 - **Perforce**: the chat's client workspace and stream, its pending changelists and shelves, and
@@ -384,6 +419,10 @@ To start one inside a project instead, press the **+** on that project's heading
 | **No approvals** | Every tool call runs immediately. Nobody is asked, including you. |
 | **Plan only** | The agent writes a plan instead of acting on it. |
 
+**Plan only** uses Claude's own plan mode; Codex and Gemini have none, so for them the row is
+greyed out and says why. It is the strict way to have the agent propose before it builds, and the
+same pill in a running chat's composer switches the chat into it or out of it.
+
 The provider has to be installed on the machine you are starting the session **on**. If it is not,
 the picker says **Not usable on this machine**. **Configure providers…** takes you to where CADRE
 finds each CLI, and the setup tutorial tells you whether it is installed, configured,
@@ -511,6 +550,32 @@ When the agent starts an agent **in the background** and carries on, a line appe
 message: "Waiting for N background agents to finish". Open it to see each one — its status, how long
 it has run, and its token use — stop one, or open its own tab. Anyone who can read the chat can read
 its subagents.
+
+#### Background tasks
+
+Work the agent started that goes on without it is listed under the last message, so you can see
+whether "the image is done yet" without asking: **Background tasks: 1 running · 1 done**, with one
+line per task underneath (click the summary to fold it). Two kinds of task are listed:
+
+- a **command** Claude runs in the background, such as a dev server, from when it starts until it
+  exits;
+- a **plugin job** started through a plugin's tools: an Asset Studio image generation or edit, an
+  Unreal build, cook, test run or audit.
+
+Each line says where the task stands: **queued**, **running**, **stuck**, **failed** (with the
+plugin's reason) or **done**, and how long it has taken. A plugin job's status is what the plugin
+last told the agent, so it is only as current as the agent's last check. A job is **stuck** when its
+plugin says it stopped responding, or when nothing has been heard of it for the threshold set in
+**Settings › Notifications › Warn when a step makes no progress**; a long build the agent keeps
+checking on is running, not stuck. A background command is never called stuck. Finished tasks stay
+listed until you send your next message; tasks still going stay after it, except one that was
+already stuck when you wrote, which is dropped then (it reappears if the agent checks on it again). Background agents are
+listed in their own row, described above.
+
+With notifications on, a plugin job that finishes, fails or gets stuck also sends a desktop
+notification (see [Being told when a session needs you](#being-told-when-a-session-needs-you)). A
+background command does not notify on its own: when it ends, the agent takes a turn over it, and
+that turn's end notifies as usual.
 
 ### Images in the chat
 
@@ -893,8 +958,9 @@ CADRE finds on disk (a mirrored session) does not create one: it is listed once 
 project. When nothing is open, the editor area shows this machine's page, which offers **Create
 project** and **Import projects**. Import projects opens a page of its own with the same choices as
 the setup's Import sessions step: the Auto register switch, then every folder your local sessions ran
-in that no project holds. None is ticked to start with: tick the ones you want, or **Select all**,
-then **Import selected folders**, which stays at the bottom of the page. Turning Auto register on here
+in that no project holds, labelled and filtered as in the setup. None is ticked to start with: tick
+the ones you want, or **Select all**, then **Import selected folders**, which stays at the bottom of
+the page. Turning Auto register on here
 registers nothing until you leave the page, so you can switch it on and off without losing your
 ticks. A worktree is counted under its repository. A folder that is already in a project stays where
 it is, so importing again adds nothing. Import projects is for your **local workspace** only: a
@@ -1144,6 +1210,9 @@ CADRE can put a notification on your desktop when a session needs you:
 - somebody **@-mentioned** you.
 - a running step has made **no progress** for longer than the threshold (see
   [When a step gets stuck](#when-a-step-gets-stuck)).
+- a **background task**, such as an image generation, finished, failed or got stuck (see
+  [Background tasks](#background-tasks)). Turn these off alone with **Settings › Notifications ›
+  Notify about background tasks**.
 
 Clicking the notification brings CADRE to the front and opens that session, switching workspace if
 it is in another one. Sessions started by scripts (see

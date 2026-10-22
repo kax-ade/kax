@@ -148,7 +148,7 @@ import type { Theme } from "../theme/schema.js";
 import { Button } from "../components/ui/button.js";
 import { Input } from "../components/ui/input.js";
 import { Switch } from "../components/ui/switch.js";
-import { MockSessionTransport } from "./mock-transport.js";
+import { MockSessionTransport, scenarioFolderVerdicts } from "./mock-transport.js";
 import {
   EDITOR_CWD,
   EDITOR_FILE_PATH,
@@ -192,6 +192,7 @@ import {
   agentActivityTranscript,
   agentThinkingTranscript,
   agentStalledTranscript,
+  backgroundTasksTranscript,
   toolRowsTranscript,
   toolThinkingTranscript,
   toolSummaryTranscript,
@@ -1020,6 +1021,7 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   store.getState().setQuickSetup({ version: 1, state: options.freshQuickSetup ? "pending" : "legacy" });
   activeScenarioStore = store;
   const mock = new MockSessionTransport();
+  scenarioFolderVerdicts.clear();
   const engine = createEngine();
   void engine.connectWith(mock);
   const controller = createController(store, engine);
@@ -6976,6 +6978,29 @@ function START_PAGE_SESSIONS(machineId: string): SessionSummary[] {
   ];
 }
 
+/** #1382's machine: sessions in every kind of folder an import should not take without asking. */
+function VETTED_SESSIONS(machineId: string): SessionSummary[] {
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  return [
+    claudeSession("vet-game", "C:/work/rust-town", { machineId, repoRoot: "C:/work/rust-town", state: "dead", name: "Build the town square", modifiedAt: at(20) }),
+    claudeSession("vet-home", "C:/Users/me", { machineId, state: "dead", name: "What is on this machine", modifiedAt: at(60) }),
+    claudeSession("vet-system", "C:/Windows/System32", { machineId, state: "dead", name: "Check the drivers", modifiedAt: at(120) }),
+    claudeSession("vet-install", "C:/Program Files/Gear Cadre", { machineId, state: "dead", name: "Read the logs", modifiedAt: at(180) }),
+    claudeSession("vet-temp", "C:/Users/me/AppData/Local/Temp/godot-export", { machineId, state: "dead", name: "Export a build", modifiedAt: at(240) }),
+    claudeSession("vet-scratch", "C:/Users/me/Documents/Codex/2026-10-15/sprite-sheet", { machineId, vendor: "codex", state: "dead", name: "Cut a sprite sheet", modifiedAt: at(300) }),
+    claudeSession("vet-missing", "C:/old/prototype", { machineId, state: "dead", name: "Prototype the jump", modifiedAt: at(360) }),
+  ];
+}
+
+function seedVettedFolders(): void {
+  scenarioFolderVerdicts.set("C:/Users/me", { refusal: "home" });
+  scenarioFolderVerdicts.set("C:/Windows/System32", { caution: "system" });
+  scenarioFolderVerdicts.set("C:/Program Files/Gear Cadre", { caution: "install" });
+  scenarioFolderVerdicts.set("C:/Users/me/AppData/Local/Temp/godot-export", { caution: "temp" });
+  scenarioFolderVerdicts.set("C:/Users/me/Documents/Codex/2026-10-15/sprite-sheet", { caution: "scratch" });
+  scenarioFolderVerdicts.set("C:/old/prototype", { caution: "missing" });
+}
+
 /**
  * The local home page in one stated condition (design 2026-09-06 §4).
  *
@@ -7005,6 +7030,8 @@ function homeScenario(
     /** `missing`: no Node runs on this machine, so the Node step is the one offered. Located by default. */
     node?: "located" | "missing";
     tutorial?: QuickSetupTarget;
+    /** UI Studio enabled with no Godot path set, and what the daemon's Godot search found (#1384). */
+    godotDetected?: string[];
   },
 ): ReactElement {
   store.getState().setConnection(setup.daemonState === "running" ? "connected" : "error");
@@ -7069,6 +7096,15 @@ function homeScenario(
     async readMachineNode() {
       return runtime;
     },
+    ...(setup.godotDetected === undefined ? {} : {
+      async readMachinePlugins() {
+        const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "cadre.ui-studio" }));
+        return { plugins, broken: [], unreadable: [], installing: [] };
+      },
+      async readPluginConfig() {
+        return { values: {}, secretsSet: [], detected: { godotPath: setup.godotDetected! } };
+      },
+    }),
     async writeMachineNode(machineId, path) {
       const valid = path === located.path;
       runtime = { ...runtime, version: `scenario-${++nodeWrites}`, resolution: {
@@ -10116,6 +10152,19 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", agentThinkingTranscript());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-background-tasks",
+    title: "Session - background tasks and where each stands (#1387)",
+    description:
+      "A turn that left work going: an image done, one still drawing, one refused, an Unreal build "
+      + "nothing has been heard of for twelve minutes (stuck), and a dev server in a background "
+      + "shell. The row under the chat lists each with its status.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", backgroundTasksTranscript());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
@@ -13493,6 +13542,38 @@ export const SCENARIOS: Scenario[] = [
           readMachinePlugins: async () => ({ plugins: BUNDLED_PLUGIN_ROSTER, broken: [], unreadable: [], installing: [] }),
         },
         <ScenarioPluginStoreDetails />,
+      );
+    },
+  },
+  {
+    id: "plugin-store-godot-detected",
+    title: "Plugin Store — UI Studio finds several Godot installs",
+    description:
+      "#1384: UI Studio's Godot path is empty and the daemon found three installs -- WinGet's, Scoop's "
+      + "and Steam's. The first fills the box, unsaved, and all three are listed to choose from.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "cadre.ui-studio" }));
+      seedPluginRoster(store, "machine-studio", plugins);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
+          readPluginConfig: async () => ({
+            values: {},
+            secretsSet: [],
+            detected: {
+              godotPath: [
+                "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe\\Godot_v4.7-stable_win64.exe",
+                "C:\\Users\\dev\\scoop\\apps\\godot\\current\\godot.exe",
+                "D:\\SteamLibrary\\steamapps\\common\\Godot Engine\\godot.windows.opt.tools.64.exe",
+              ],
+            },
+          }),
+        },
+        <ScenarioPluginStoreDetails plugin="UI Studio" />,
       );
     },
   },
@@ -18843,6 +18924,23 @@ export const SCENARIOS: Scenario[] = [
       });
     },
   },
+  {
+    id: "local-home-godot-missing",
+    title: "Local Home - UI Studio is on and no Godot was found",
+    description:
+      "#1384: UI Studio is enabled, its Godot path is empty, and the daemon's search (WinGet, Scoop, "
+      + "Steam, PATH, ...) found nothing. The check warns, naming the plugin, and opens the Plugin Store.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return homeScenario(store, controller, {
+        daemonState: "running",
+        capabilities: ["claude"],
+        providers: [scenarioProvider("claude", true)],
+        projects: 2,
+        godotDetected: [],
+      });
+    },
+  },
   /*
     #944: a local workspace no longer makes a project of every folder a session ran in. These two
     are the page with sessions on the machine and no project holding their folders: at the folder
@@ -18899,6 +18997,46 @@ export const SCENARIOS: Scenario[] = [
       });
       openImportProjects();
       return view;
+    },
+  },
+  /*
+    #1382: "Import all local sessions" took 31 folders with it on a real machine -- System32, CADRE's
+    install folder, temp folders, deleted ones, Codex's dated scratch folders -- and the home
+    directory, refused, came back as "A version-control action failed". The machine now judges each
+    folder first: the home directory is not offered (and says why), and the rest are labelled.
+  */
+  {
+    id: "import-projects-vetted",
+    title: "Import projects - folders the machine cautions about",
+    description:
+      "The Import projects page on a machine whose sessions also ran in the home directory, System32, "
+      + "CADRE's install folder, a temp folder, a Codex scratch folder and a deleted folder. The home "
+      + "directory is listed under Not offered with the reason; the others are labelled.",
+    render() {
+      const view = workbenchScenario({
+        themeMode: "light",
+        noSession: true,
+        noProject: true,
+        localInstall: "fresh",
+        autoRegisterFolders: false,
+        mirroredSessions: VETTED_SESSIONS("machine-studio"),
+        providers: [scenarioProvider("claude", true), scenarioProvider("codex", true)],
+      });
+      seedVettedFolders();
+      openImportProjects();
+      return view;
+    },
+  },
+  {
+    id: "quick-setup-import-vetted",
+    title: "Quick setup - import step, cautioned folders unticked",
+    description:
+      "The setup's import step on the same machine: the ordinary folders start ticked, the cautioned "
+      + "ones start unticked with their reason, and the home directory is not offered.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedVettedFolders();
+      return homeScenario(store, controller, { daemonState: "running", capabilities: [], sessions: VETTED_SESSIONS("local"), tutorial: "import" });
     },
   },
   {

@@ -66,6 +66,8 @@ import { isWorkbenchStarted } from "./host.js";
 import { isEditorLayoutEnforced, onEditorLayoutEnforcedChange } from "./layoutPolicy.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import { reportWorkbenchProblem } from "./problems.js";
+import { fileTabDescription, fileTabTitle } from "./tabDescription.js";
+import { fromUriPath } from "./fsProvider.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 
 /** Stable across releases: it is persisted inside the editor-part layout. */
@@ -549,6 +551,19 @@ export function registerMarkdownEditor(): Promise<Disposable> {
 
       get typeId(): string {
         return MarkdownPreviewInput.ID;
+      }
+
+      /** Its folder, so two previews of same-named files read apart. See `tabDescription.ts`. */
+      override getDescription(verbosity?: number): string {
+        return this.resource === undefined ? "" : fileTabDescription(fromUriPath(this.resource.path), verbosity);
+      }
+
+      /**
+       * The whole path on hover, as the source tab beside it hovers -- the machine's own spelling,
+       * `C:/work/a.md` rather than the URI's `/c:/work/a.md`.
+       */
+      override getTitle(verbosity?: number): string {
+        return this.resource === undefined ? this.getName() : fileTabTitle(this.getName(), fromUriPath(this.resource.path), verbosity);
       }
 
       override matches(other: unknown): boolean {

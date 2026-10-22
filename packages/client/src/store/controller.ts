@@ -4,6 +4,7 @@ import type {
   MachineProviderCliUpdatedMsg,
   CheckoutCreateRequest,
   ClientCommandMsg,
+  FolderVerdictMsg,
   CustomModelInput,
   PermissionMode,
   MachineInfo,
@@ -127,6 +128,7 @@ import {
   setMachinePlugins as mirrorMachinePlugins,
 } from "../workbench/pluginRegistry.js";
 import type { RelayUser, SendFailure, SessionState } from "./store.js";
+import { HISTORY_TOTAL_MAX_BYTES, historySliceBytes } from "./historyBudget.js";
 import {
   selectActiveServer,
   selectLocalMachineId,
@@ -317,6 +319,8 @@ export interface MachinePluginsSnapshot {
 export interface PluginConfigSnapshot {
   values: Readonly<Record<string, string>>;
   secretsSet: readonly string[];
+  /** What the daemon found on its machine for a setting, in the order it would use them (#1384). */
+  detected?: Readonly<Record<string, readonly string[]>>;
 }
 
 /**
@@ -834,6 +838,15 @@ export interface Controller {
    */
   readMachineName(machineId: string): Promise<MachineNameSnapshot>;
   /**
+   * Ask one machine which of these folders are worth offering as a project (#1382): which `project.add`
+   * would refuse, and which are temporary, CADRE's own, the system's, a scratch folder, or gone. One
+   * verdict per path, in the order asked. Read-only.
+   *
+   * Rejects on a daemon that predates the command, for the reason {@link readMachineModels} gives;
+   * the import page reads that as "no verdicts".
+   */
+  vetFolders(machineId: string, paths: readonly string[]): Promise<FolderVerdictMsg[]>;
+  /**
    * Set or clear one machine's default name, and return the state after the write.
    *
    * `null` clears the setting, which stops the machine steering its name rather than putting every
@@ -1184,7 +1197,7 @@ export interface Controller {
    * a daemon that predates `session.history` drops what it cannot parse and answers nothing at all,
    * so the deadline is the only thing that can say "this machine cannot page history".
    */
-  loadOlderHistory(sessionId: string): Promise<{ fetched: number; hasMore: boolean }>;
+  loadOlderHistory(sessionId: string, options?: { background?: boolean }): Promise<{ fetched: number; hasMore: boolean }>;
   /** Embedded replay-only controllers can omit indexed history. */
   readSessionRounds?(sessionId: string, roundId?: string, cursor?: string): Promise<SessionRoundsResultMsg>;
   /**
@@ -3662,6 +3675,27 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     });
   }
 
+  /** The `project.vetFolders` questions in flight, by `requestId` (#1382). Its own map, as {@link pendingName}. */
+  const pendingVet = new Map<string, Pending<FolderVerdictMsg[]>>();
+
+  function settleVet(requestId: string, folders: FolderVerdictMsg[]): void {
+    const entry = pendingVet.get(requestId);
+    if (!entry) return;
+    pendingVet.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(folders);
+  }
+
+  /** A refused `project.vetFolders` (a relay caller who is not the owner). See {@link failName}. */
+  function failVet(requestId: string, reason: string): boolean {
+    const entry = pendingVet.get(requestId);
+    if (!entry) return false;
+    pendingVet.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
   /** The `machine.node` reads, writes and installs in flight, by `requestId`. Its own map, as {@link pendingName}. */
   const pendingNode = new Map<string, Pending<MachineNodeSnapshot>>();
   const pendingCodexDaemon = new Map<string, Pending<void>>();
@@ -3936,7 +3970,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       ));
       return;
     }
-    entry.resolve({ values: event.values, secretsSet: event.secretsSet });
+    entry.resolve({
+      values: event.values,
+      secretsSet: event.secretsSet,
+      ...(event.detected === undefined ? {} : { detected: event.detected }),
+    });
   }
 
   /**
@@ -4375,6 +4413,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingAdd,
         pendingModels,
         pendingName,
+        pendingVet,
         pendingNode,
         pendingCodexDaemon,
         pendingCliPlan,
@@ -4645,6 +4684,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "vcs.status.result") {
       settleVcs(pendingVcsStatus, event);
     }
+    if (event.type === "project.vetFolders.result") {
+      settleVet(event.requestId, event.folders);
+    }
     if (event.type === "machine.name.result") {
       settleName(event.requestId, {
         name: event.name,
@@ -4808,6 +4850,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // refusal would be filed as a version-control failure and take every pending folder
           // registration down with it.
           || failName(event.requestId, reason)
+          // The import page's folder check (#1382), refused through `models::refusal` on the
+          // same sentinel when a relay caller is not the owner.
+          || failVet(event.requestId, reason)
           || failCodexDaemon(event.requestId, reason)
           // The CLI update pair refuses through `models::refusal` too (`crates/cadred/src/provider_cli.rs`).
           || failCli(event.requestId, reason)
@@ -4870,8 +4915,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
          * is also what stops it being read as *something else's* failure: see the spawn gate below,
          * which excludes this id for that reason.
          */
+        const refusedId = typeof event.requestId === "string" ? event.requestId : undefined;
+        // Titled by what was refused when the id says so (#1382): a folder refused as a project --
+        // the home directory, say -- read as "a version-control action failed", which named neither
+        // the action nor the reason, and sent the reader looking at git.
         reportProblem(
-          "A version-control action failed",
+          refusedId !== undefined && pendingAdd.has(refusedId)
+            ? "A folder could not be added as a project"
+            : "A version-control action failed",
           message === "" ? "the daemon gave no reason" : message,
         );
         // And whoever is *awaiting* a project or worktree write hears it now rather than at their
@@ -4879,7 +4930,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // without one falls back to every waiter of its kind. The two maps are settled separately
         // because a bare refusal is *known* to be about an add (`project.add` is the only project
         // write with no correlation the client uses) and merely *possible* for a worktree write.
-        const refusedId = typeof event.requestId === "string" ? event.requestId : undefined;
         failAdds(
           message === "" ? "the daemon refused the project" : message,
           refusedId,
@@ -5916,7 +5966,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const state = store.getState();
     if (state.sessions.get(sessionId)?.machineId === undefined) return false;
     const held = state.history.get(sessionId);
-    return held === undefined || (held.hasMore && held.capped !== true && held.evicted !== true);
+    if (held !== undefined && (!held.hasMore || held.capped === true || held.evicted === true)) return false;
+    return historyRoomLeft(state);
+  }
+
+  /**
+   * Whether the history budget can take another page without growing past its total.
+   *
+   * The store evicts *closed* sessions to make room, but never an open one (`historyBudget.ts`), so
+   * once open sessions alone fill {@link HISTORY_TOTAL_MAX_BYTES} a further page has nowhere to go.
+   * Asking here, before the request, is what keeps the overshoot to the one page already in flight
+   * rather than one page per open chat.
+   */
+  function historyRoomLeft(state: SessionState): boolean {
+    let total = 0;
+    let evictable = 0;
+    for (const [contextId, ctx] of state.contexts) {
+      for (const [id, slice] of ctx.history) {
+        const bytes = historySliceBytes(slice);
+        total += bytes;
+        if (contextId !== state.active.contextId || !state.historyOpen.has(id)) evictable += bytes;
+      }
+    }
+    return total - evictable < HISTORY_TOTAL_MAX_BYTES;
   }
 
   function queueHistory(sessionId: string): void {
@@ -5960,7 +6032,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setHistoryReading(sessionId, true);
     let failed = false;
     try {
-      await controller.loadOlderHistory(sessionId);
+      await controller.loadOlderHistory(sessionId, { background: true });
     } catch {
       // Background work: the scroll-to-top reader owns the visible failure card. See the queue.
       failed = true;
@@ -6151,6 +6223,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       dropHistory(sessionId);
       store.getState().setHistoryOpen(sessionId, false);
       engine.send({ type: "session.detach", sessionId });
+      // A closed chat's history is now evictable, which may be the room a chat still open was
+      // refused for (`historyRoomLeft`): offer the open ones their turn again. `queueHistory` skips
+      // any with nothing left to read, so this is a no-op for the usual case.
+      for (const open of attachCounts.keys()) queueHistory(open);
     },
     sendInput,
     removeQueued,
@@ -6527,6 +6603,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     readMachineModels(machineId) {
       return askModels(machineId, `machine.models.read ${machineId}`, (requestId) => ({ type: "machine.models.read", machineId, requestId }));
     },
+    vetFolders(machineId, paths) {
+      return new Promise<FolderVerdictMsg[]>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => {
+          pendingVet.delete(requestId);
+          reject(new Error(`project.vetFolders ${machineId} timeout`));
+        }, fsTimeoutMs);
+        pendingVet.set(requestId, { resolve, reject, timer, machineId });
+        if (!engine.send({ type: "project.vetFolders", machineId, paths: [...paths], requestId })) {
+          pendingVet.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error(`project.vetFolders ${machineId} was not sent: no connection to this machine`));
+        }
+      });
+    },
     readMachineName(machineId) {
       return askName(machineId, `machine.name.read ${machineId}`, (requestId) => ({ type: "machine.name.read", machineId, requestId }));
     },
@@ -6894,7 +6985,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }
       });
     },
-    loadOlderHistory(sessionId) {
+    loadOlderHistory(sessionId, options) {
       /*
         **One page per session in flight, shared by everybody who asks.** The background reader and a
         reader scrolling to the top both page through the same cursor, and two requests sent from the
@@ -6920,9 +7011,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         if (held !== undefined && !held.hasMore) {
           return Promise.resolve({ fetched: 0, hasMore: false });
         }
-        // The per-session memory budget was reached: this client holds no more of this session's
-        // history, however it is asked. See `historyBudget.ts`.
-        if (held?.capped === true) {
+        // The per-session memory budget was reached: the *background* reader holds no more of this
+        // session's history. A reader scrolling up is still answered — the budget bounds what is
+        // read without anybody asking, not how far a person may scroll. See `historyBudget.ts`.
+        if (held?.capped === true && options?.background === true) {
           return Promise.resolve({ fetched: 0, hasMore: true });
         }
         const machineId = state.sessions.get(sessionId)?.machineId;

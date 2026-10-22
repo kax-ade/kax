@@ -12,6 +12,7 @@ import { setupSteps, isSetUp } from "../home/setupSteps.js";
 import { runEnvironmentChecks, stillSettling } from "../home/environmentChecks.js";
 import { EnvironmentCheckPanel } from "../home/EnvironmentCheckPanel.js";
 import { useIdleWorktreeSummary } from "../project/IdleWorktreesDialog.js";
+import { useGodotCheckInput } from "../home/godotCheckInput.js";
 import { useSetupMachine } from "../setup/useSetupMachine.js";
 import { requestQuickSetup } from "../setup/intent.js";
 import { openImportProjects, openMachineSettings } from "./route.js";
@@ -41,7 +42,9 @@ export function LocalHomePage() {
   const ready = isSetUp(setupSteps({ connected: state.connected, machine: state.machine, node: state.node, providers: state.providers, projectCount: state.projectCount }));
   const controller = useController();
   const idleWorktrees = useIdleWorktreeSummary(state.machineId || undefined);
-  const findings = runEnvironmentChecks({ machine: state.machine, providers: state.providers, node: state.node, nodeError: state.nodeError, providersError: state.providersError, idleWorktrees });
+  // Re-read on every machine re-read, so "Check again" also looks for a Godot installed since.
+  const godot = useGodotCheckInput(state.connected ? state.machineId ?? undefined : undefined, state.providers);
+  const findings = runEnvironmentChecks({ machine: state.machine, providers: state.providers, node: state.node, nodeError: state.nodeError, providersError: state.providersError, idleWorktrees, godot });
   const [checking, setChecking] = useState(false);
   /*
     **Check again** re-reads and waits for the answer to be on screen before it is pressable again;
