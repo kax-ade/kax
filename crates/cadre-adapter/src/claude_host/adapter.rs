@@ -438,9 +438,10 @@ impl AgentAdapter for ClaudeHostAdapter {
         // Who answers approvals from here on: the CLI only if the host really launched it in its
         // bypass, which a root refusal turns into `default` (#1417). An older host that does not
         // say is read as "not bypassing", which leaves CADRE's gate answering — the safe reading.
-        session
-            .vendor_bypass()
-            .launched_in(init.get("permissionMode").and_then(serde_json::Value::as_str));
+        session.vendor_bypass().launched_in(
+            init.get("permissionMode")
+                .and_then(serde_json::Value::as_str),
+        );
 
         if let Some(init) = init.get("init") {
             let list = crate::models::claude_models_from_initialize(init);
