@@ -10,7 +10,7 @@ import { getWorkspaceRoute, resetWorkspacePage } from "./route.js";
 
 beforeEach(() => { localStorage.clear(); resetWorkspacePage(); });
 
-function home(ready = false) {
+function home(ready = false, environment: { checkMachineEnvironment?: unknown; fixMachineEnvironment?: unknown; undoMachineEnvironment?: unknown } = {}) {
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "local", name: "This machine", online: true, lastSeenAt: "2026-10-08", capabilities: ["claude"] }], "local");
   store.getState().setConnection("connected");
@@ -18,6 +18,8 @@ function home(ready = false) {
   const controller = {
     readMachineNode: vi.fn(async () => ({ resolution: { node: { path: "/node", version: "22.12.0", source: "system" } }, installing: false, version: "v1" })),
     readMachineProviders: vi.fn(async () => ({ providers: ready ? [{ vendor: "claude", mode: "cli", profiles: [], reference: { entries: [{ key: "account.email", value: "dev@test" }] } }] : [] })),
+    checkMachineEnvironment: vi.fn(async () => []),
+    ...environment,
   } as unknown as Controller;
   render(<AppProvider value={{ store, controller }}><LocalHomePage /></AppProvider>);
   return { store, controller };
@@ -116,6 +118,7 @@ function checkedHome(providers: unknown[], { node = { node: { path: "/node", ver
     readMachineNode: vi.fn(async () => ({ resolution: node, installing: false, version: "v1" })),
     readMachineProviders: vi.fn(async () => snapshot),
     probeMachineProviders: vi.fn(async () => snapshot),
+    checkMachineEnvironment: vi.fn(async () => []),
   } as unknown as Controller;
   render(<AppProvider value={{ store, controller }}><LocalHomePage /></AppProvider>);
   return { controller, snapshot };
@@ -194,7 +197,7 @@ it("does not call the machine clear before it has answered", async () => {
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "local", name: "This machine", online: true, lastSeenAt: "2026-10-08", capabilities: ["claude"] }], "local");
   store.getState().setConnection("connected");
-  const never = { readMachineNode: vi.fn(() => new Promise(() => {})), readMachineProviders: vi.fn(() => new Promise(() => {})) } as unknown as Controller;
+  const never = { readMachineNode: vi.fn(() => new Promise(() => {})), readMachineProviders: vi.fn(() => new Promise(() => {})), checkMachineEnvironment: vi.fn(() => new Promise(() => {})) } as unknown as Controller;
   render(<AppProvider value={{ store, controller: never }}><LocalHomePage /></AppProvider>);
   expect(await screen.findByText("Checking this machine…")).toBeDefined();
   expect(screen.queryByText("No problems found on this machine.")).toBeNull();
@@ -213,4 +216,53 @@ it("reads again while the daemon is still checking a program, and shows what it 
     const row = await screen.findByTestId("environment-finding-executable:claude");
     expect(row.textContent).toContain("exec format error");
   } finally { vi.useRealTimers(); }
+});
+
+/*
+  #1380: a vendor-file fix is shown before it is made, sent with the value the person saw, and
+  undoable from the panel after its finding has gone.
+*/
+it("confirms a vendor-file edit, makes it through the daemon, and offers Undo", async () => {
+  const edit = {
+    action: "disable-mcp", target: "codex-config", path: ["mcp_servers", "unityMCP"],
+    file: "/home/me/.codex/config.toml", key: "mcp_servers.unityMCP.enabled", after: "false",
+  };
+  const issue = { id: "mcp-unreachable:codex:unityMCP", kind: "mcp-unreachable", vendor: "codex", subject: "unityMCP", target: "http://127.0.0.1:8080/mcp", edit };
+  const undo = { target: "codex-config", path: ["mcp_servers", "unityMCP", "enabled"], backup: "config.toml.cadre-backup-20261022T000000000Z", written: "a".repeat(64) };
+  let issues: unknown[] = [issue];
+  const checkMachineEnvironment = vi.fn(async () => issues);
+  const fixMachineEnvironment = vi.fn(async () => {
+    issues = [];
+    return { type: "machine.environment.fix.result", machineId: "local", requestId: "r", file: edit.file, key: edit.key, backup: `/home/me/.codex/${undo.backup}`, undo };
+  });
+  const undoMachineEnvironment = vi.fn(async () => ({ type: "machine.environment.fix.result", machineId: "local", requestId: "u", file: edit.file, key: edit.key, backup: `/home/me/.codex/${undo.backup}`, restored: "file" }));
+  home(true, { checkMachineEnvironment, fixMachineEnvironment, undoMachineEnvironment });
+  fireEvent.click(await screen.findByTestId("environment-fix-edit"));
+  // Nothing is sent before the person has seen the edit and agreed to it.
+  expect(screen.getByTestId("config-edit-file").textContent).toBe(edit.file);
+  expect(screen.getByTestId("config-edit-key").textContent).toBe(edit.key);
+  expect(screen.getByTestId("config-edit-before").textContent).toBe("not set");
+  expect(screen.getByTestId("config-edit-after").textContent).toBe("false");
+  expect(fixMachineEnvironment).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("config-edit-confirm"));
+  await waitFor(() => expect(fixMachineEnvironment).toHaveBeenCalledWith("local", { action: edit.action, target: edit.target, path: edit.path }, null));
+  const status = await screen.findByTestId("environment-change");
+  expect(status.textContent).toContain("Changed mcp_servers.unityMCP.enabled");
+  expect(status.textContent).toContain(undo.backup);
+  // The finding goes on the re-check; the Undo stays.
+  await waitFor(() => expect(screen.queryByTestId("environment-fix-edit")).toBeNull());
+  fireEvent.click(screen.getByTestId("environment-change-undo"));
+  await waitFor(() => expect(undoMachineEnvironment).toHaveBeenCalledWith("local", undo));
+  expect((await screen.findByTestId("environment-change")).textContent).toContain("Restored");
+});
+
+it("hides the models the endpoint does not serve in CADRE's pickers, and Undo brings them back", async () => {
+  const issue = { id: "model-not-served:codex:http://proxy", kind: "model-not-served", vendor: "codex", subject: "http://proxy", models: ["o3", "gpt-5-codex"] };
+  const { store } = home(true, { checkMachineEnvironment: vi.fn(async () => [issue]) });
+  store.getState().setHiddenModels("local", "codex", ["kept"]);
+  fireEvent.click(await screen.findByTestId("environment-fix-hide-models"));
+  expect(store.getState().hiddenModels.local?.codex).toEqual(["kept", "o3", "gpt-5-codex"]);
+  await waitFor(() => expect(screen.queryByTestId("environment-fix-hide-models")).toBeNull());
+  fireEvent.click(screen.getByTestId("environment-hid-undo"));
+  expect(store.getState().hiddenModels.local?.codex).toEqual(["kept"]);
 });

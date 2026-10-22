@@ -13,6 +13,8 @@ import { runEnvironmentChecks, stillSettling } from "../home/environmentChecks.j
 import { EnvironmentCheckPanel } from "../home/EnvironmentCheckPanel.js";
 import { useIdleWorktreeSummary } from "../project/IdleWorktreesDialog.js";
 import { useGodotCheckInput } from "../home/godotCheckInput.js";
+import { useMachineEnvironment } from "../home/machineEnvironment.js";
+import { modelIdentityOf } from "../modelIdentity.js";
 import { useSetupMachine } from "../setup/useSetupMachine.js";
 import { requestQuickSetup } from "../setup/intent.js";
 import { openImportProjects, openMachineSettings } from "./route.js";
@@ -44,7 +46,20 @@ export function LocalHomePage() {
   const idleWorktrees = useIdleWorktreeSummary(state.machineId || undefined);
   // Re-read on every machine re-read, so "Check again" also looks for a Godot installed since.
   const godot = useGodotCheckInput(state.connected ? state.machineId ?? undefined : undefined, state.providers);
-  const findings = runEnvironmentChecks({ machine: state.machine, providers: state.providers, node: state.node, nodeError: state.nodeError, providersError: state.providersError, idleWorktrees, godot });
+  /*
+    The machine's own check (#1380): MCP servers, Codex's config, proxy variables, the models its
+    endpoint serves. Re-run on Check again and after a fix, not on every re-read: it probes the network.
+  */
+  const [environmentRun, setEnvironmentRun] = useState(0);
+  const environment = useMachineEnvironment(state.connected ? state.machineId || undefined : undefined, environmentRun);
+  const hiddenModels = useSessionState((s) => (state.machineId ? s.hiddenModels[state.machineId] : undefined));
+  const findings = runEnvironmentChecks({
+    machine: state.machine, providers: state.providers, node: state.node, nodeError: state.nodeError, providersError: state.providersError, idleWorktrees, godot,
+    ...(environment.issues === undefined ? {} : { environment: environment.issues }),
+    ...(environment.error === undefined ? {} : { environmentError: environment.error }),
+    ...(hiddenModels === undefined ? {} : { hiddenModels }),
+    modelIdentity: (vendor, id) => modelIdentityOf(vendor, { id }).identity,
+  });
   const [checking, setChecking] = useState(false);
   /*
     **Check again** re-reads and waits for the answer to be on screen before it is pressable again;
@@ -55,6 +70,7 @@ export function LocalHomePage() {
     const machineId = state.machineId;
     if (!machineId || checking) return;
     setChecking(true);
+    setEnvironmentRun((n) => n + 1);
     try {
       if (vendor !== undefined) await controller.probeMachineProviders(machineId, { vendors: [vendor], force: true }).catch(() => undefined);
       await state.reread();
@@ -97,7 +113,7 @@ export function LocalHomePage() {
           findings={findings}
           machine={state.machineId && state.machine ? { machineId: state.machineId, name: state.machine.name } : undefined}
           checking={checking}
-          pending={!state.settled || state.machine === undefined || settling}
+          pending={!state.settled || state.machine === undefined || settling || environment.pending}
           onRedetect={() => void recheck()}
           onRetest={(vendor) => void recheck(vendor)}
         /> : null}
