@@ -2102,7 +2102,6 @@ export function SessionPanel({
                     writable={false}
                     forkable={!isObserver}
                     mirrorEvents={events}
-                    busy={turnRunning}
                     vendorName={vendorName}
                   />
                 </div>
@@ -2269,7 +2268,6 @@ export function SessionPanel({
                 <ComposerModelPicker
                   sessionId={sessionId}
                   writable={writable}
-                  busy={turnRunning}
                   vendorName={vendorName}
                   openRequest={modelPickerRequest}
                   mirrorEvents={occupied ? events : undefined}
