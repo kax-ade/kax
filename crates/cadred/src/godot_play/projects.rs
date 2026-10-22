@@ -181,24 +181,11 @@ pub fn list_scenes(root: &Path, project_id: &str) -> StudioResult<Value> {
 }
 
 pub async fn engine(configured: Option<&str>) -> StudioResult<(PathBuf, String)> {
-    let mut paths = Vec::new();
-    if let Some(path) = configured.filter(|p| !p.trim().is_empty()) {
-        paths.push(PathBuf::from(path));
-    } else {
-        if let Some(path) = std::env::var_os("GODOT_BIN") {
-            paths.push(path.into());
-        }
-        for name in ["godot", "godot4"] {
-            for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-                paths.push(dir.join(name));
-            }
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            paths.push(PathBuf::from(&home).join(".local/bin/godot"));
-            paths.push(PathBuf::from(home).join("Applications/Godot.app"));
-        }
-        paths.push("/Applications/Godot.app".into());
-    }
+    let paths = match configured.filter(|p| !p.trim().is_empty()) {
+        Some(path) => vec![PathBuf::from(path)],
+        // The one shared search (#1384): GODOT_BIN, PATH, then each package manager's layout.
+        None => crate::godot_discovery::system_search_paths(),
+    };
     for mut path in paths {
         if path.extension().is_some_and(|ext| ext == "app") {
             path = path.join("Contents/MacOS/Godot");

@@ -323,8 +323,9 @@ reading in full rather than skimming:
   viewed first (opening it again reads it again); a chat that is still open never does, so with
   several very long chats open at once the one being read stops short instead. A page read in
   the background while you are scrolled up lands above what you are reading without moving it. A chat larger than the per-chat budget — on one developer's machine, about 1% of
-  transcripts — keeps its "earlier messages not loaded" marker at the top and cannot be scrolled
-  back past it, and its Goals list says an older plan may exist instead of claiming there is none.
+  transcripts — is read in the background only that far: its Goals list says an older plan may
+  exist instead of claiming there is none, though you can still scroll back past that point by hand,
+  and what you scroll in is held beyond the budget.
   A chat on an engine that cannot page history at all is not read in the background either.
 - **What *is* enforced is a plugin's scope, and it is narrower than your own access.** A contribution
   declares the level it may stand at — machine, project or session — and that is checked on every

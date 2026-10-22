@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionStore } from "./store.js";
 import { emptyContext } from "./context.js";
 import { createController, HISTORY_PREFETCH_DELAY_MS } from "./controller.js";
+import { HISTORY_SESSION_MAX_BYTES, HISTORY_TOTAL_MAX_BYTES } from "./historyBudget.js";
 
 /**
  * The background history reader: an attached session's history is paged to its start without the
@@ -139,8 +140,8 @@ describe("background history reader", () => {
     controller.dispose?.();
   });
 
-  it("reads nothing more for a session the memory budget capped", async () => {
-    const { engine, store, controller, historyCommands } = harness();
+  it("reads nothing more in the background for a capped session, but still answers a scroll up", async () => {
+    const { engine, store, controller, historyCommands, answer } = harness();
     engine.emit(roster("s-1"));
     store.getState().patchContext(store.getState().active.contextId, (ctx) => {
       ctx.history.set("s-1", { events: [], cursor: "c", hasMore: true, capped: true });
@@ -148,8 +149,31 @@ describe("background history reader", () => {
     controller.attach("s-1");
     await tick();
     expect(historyCommands()).toHaveLength(0);
-    await expect(controller.loadOlderHistory("s-1")).resolves.toEqual({ fetched: 0, hasMore: true });
+    await expect(controller.loadOlderHistory("s-1", { background: true })).resolves.toEqual({ fetched: 0, hasMore: true });
     expect(historyCommands()).toHaveLength(0);
+    // The reader scrolls up: the cap bounds background reading, not how far a person may scroll.
+    const scrolled = controller.loadOlderHistory("s-1");
+    expect(historyCommands()).toHaveLength(1);
+    expect(historyCommands()[0].before).toBe("c");
+    answer(historyCommands()[0], { seqs: [5], hasMore: false });
+    await expect(scrolled).resolves.toEqual({ fetched: 1, hasMore: false });
+    controller.dispose?.();
+  });
+
+  it("keeps the background reader stopped after a scrolled-in page lands on a capped chat", async () => {
+    const { engine, store, controller, historyCommands, answer } = harness();
+    engine.emit(roster("s-1"));
+    store.getState().patchContext(store.getState().active.contextId, (ctx) => {
+      ctx.history.set("s-1", { events: [], cursor: "c", hasMore: true, capped: true, bytes: HISTORY_SESSION_MAX_BYTES });
+    });
+    controller.attach("s-1");
+    const scrolled = controller.loadOlderHistory("s-1");
+    answer(historyCommands()[0], { seqs: [5], cursor: "c2", hasMore: true });
+    await scrolled;
+    expect(store.getState().history.get("s-1")?.capped).toBe(true);
+    await tick();
+    await tick();
+    expect(historyCommands()).toHaveLength(1);
     controller.dispose?.();
   });
 
@@ -208,6 +232,59 @@ describe("background history reader", () => {
     await page;
     expect(store.getState().contexts.get(asked)?.history.get("s-1")?.events).toHaveLength(1);
     expect(store.getState().contexts.get("other")?.history.has("s-1")).toBe(false);
+    controller.dispose?.();
+  });
+
+  it("asks for no page once open chats alone fill the total budget", async () => {
+    const { engine, store, controller, historyCommands, answer } = harness();
+    engine.emit(roster("s-1"));
+    engine.emit(roster("s-2"));
+    controller.attach("s-2");
+    await tick();
+    expect(historyCommands().map((cmd) => cmd.sessionId)).toEqual(["s-2"]);
+    // The page lands, and s-2 (open) now holds the whole budget: nothing can be evicted for more.
+    answer(historyCommands()[0], { seqs: [900], cursor: "c", hasMore: true });
+    store.getState().patchContext(store.getState().active.contextId, (ctx) => {
+      ctx.history.set("s-2", { ...ctx.history.get("s-2")!, bytes: HISTORY_TOTAL_MAX_BYTES });
+    });
+    controller.attach("s-1");
+    await tick();
+    await tick();
+    await tick();
+    expect(historyCommands().map((cmd) => cmd.sessionId)).toEqual(["s-2"]);
+    controller.dispose?.();
+  });
+
+  it("resumes a chat refused for room once the chat holding the budget closes", async () => {
+    const { engine, store, controller, historyCommands, answer } = harness();
+    engine.emit(roster("s-1"));
+    engine.emit(roster("s-2"));
+    controller.attach("s-2");
+    await tick();
+    answer(historyCommands()[0], { seqs: [900], cursor: "c", hasMore: true });
+    store.getState().patchContext(store.getState().active.contextId, (ctx) => {
+      ctx.history.set("s-2", { ...ctx.history.get("s-2")!, bytes: HISTORY_TOTAL_MAX_BYTES });
+    });
+    controller.attach("s-1");
+    await tick();
+    expect(historyCommands().map((cmd) => cmd.sessionId)).toEqual(["s-2"]);
+    // Closing s-2 makes its history evictable, so s-1 has room again.
+    controller.detach("s-2");
+    await tick();
+    expect(historyCommands().map((cmd) => cmd.sessionId)).toEqual(["s-2", "s-1"]);
+    controller.dispose?.();
+  });
+
+  it("still reads when the history filling the budget belongs to a closed chat", async () => {
+    const { engine, store, controller, historyCommands } = harness();
+    engine.emit(roster("s-1"));
+    engine.emit(roster("s-2"));
+    store.getState().patchContext(store.getState().active.contextId, (ctx) => {
+      ctx.history.set("s-2", { events: [], cursor: "c", hasMore: true, bytes: HISTORY_TOTAL_MAX_BYTES });
+    });
+    controller.attach("s-1");
+    await tick();
+    expect(historyCommands().map((cmd) => cmd.sessionId)).toEqual(["s-1"]);
     controller.dispose?.();
   });
 

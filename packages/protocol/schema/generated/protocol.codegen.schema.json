@@ -5172,6 +5172,16 @@
           "items": {
             "$ref": "#/$defs/PluginSettingKey"
           }
+        },
+        "detected": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       },
       "required": [

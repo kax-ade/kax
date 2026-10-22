@@ -1090,6 +1090,13 @@ export const MachinePluginsConfigResult = z.object({
   requestId: RequestId.optional(),
   values: z.record(z.string()),
   secretsSet: z.array(PluginSettingKey),
+  /**
+   * Values the daemon found on its machine for a declared text setting, keyed by setting, in the
+   * order it would try them -- the choices the form offers beside the box. Today that is
+   * `godotPath`: the Godot programs installed by WinGet, Scoop, Steam, Homebrew, an app bundle or on
+   * `PATH` (#1384). Absent from an older daemon, and for a setting with nothing found.
+   */
+  detected: z.record(z.array(z.string().min(1))).optional(),
 });
 export type MachinePluginsConfigResultMsg = z.infer<typeof MachinePluginsConfigResult>;
 
