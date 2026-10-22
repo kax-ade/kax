@@ -3720,7 +3720,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * The `machine.environment.*` commands in flight (#1380), by `requestId`. One map for the three:
    * each settles on its own result type, and a refusal is claimed by id whichever it was.
    */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each entry resolves with its own result type; the id decides which
   const pendingEnvironment = new Map<string, Pending<any>>();
 
   function settleEnvironment(requestId: string, value: unknown): void {
