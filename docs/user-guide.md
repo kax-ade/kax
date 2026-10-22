@@ -72,6 +72,14 @@ later; the step lists them rather than asking you to pick. Off, nothing is regis
 tick the folders to import, or import none and your local workspace stays empty. A folder auto
 register has added once is not added again, so a project you remove stays removed. You can change
 the switch later on this machine's page, under Projects.
+Before listing the folders, CADRE asks this machine about each one. Your home directory, a folder
+above it, a drive root and a top-level system directory cannot be projects, so they are not offered:
+they appear under **Not offered** with the reason. A folder that no longer exists, a temporary
+folder, CADRE's own install folder, a system folder such as `C:\Windows\System32`, and a folder an
+agent app made for a chat with no project (Codex's `Documents/Codex/<date>/...`) are listed at the
+bottom with a label saying which, and start unticked; Auto register skips them, and you can still
+tick one by hand. Auto register also waits for that check, so a folder it cannot get an answer about
+yet is not added until it can. Every other folder starts ticked in the setup.
 Daemon, Node runtime and Agents show their information first, followed by source choices and
 other settings. Borderless Item rows keep the same height when selected, and the runtime details
 reserve the same space for errors and download feedback; the bundled runtime's Download or Update
@@ -922,8 +930,9 @@ CADRE finds on disk (a mirrored session) does not create one: it is listed once 
 project. When nothing is open, the editor area shows this machine's page, which offers **Create
 project** and **Import projects**. Import projects opens a page of its own with the same choices as
 the setup's Import sessions step: the Auto register switch, then every folder your local sessions ran
-in that no project holds. None is ticked to start with: tick the ones you want, or **Select all**,
-then **Import selected folders**, which stays at the bottom of the page. Turning Auto register on here
+in that no project holds, labelled and filtered as in the setup. None is ticked to start with: tick
+the ones you want, or **Select all**, then **Import selected folders**, which stays at the bottom of
+the page. Turning Auto register on here
 registers nothing until you leave the page, so you can switch it on and off without losing your
 ticks. A worktree is counted under its repository. A folder that is already in a project stays where
 it is, so importing again adds nothing. Import projects is for your **local workspace** only: a

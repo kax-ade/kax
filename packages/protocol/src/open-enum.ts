@@ -114,6 +114,11 @@ export const OPEN_ENUM_EXPORTS = [
   "AgentQuestionKind",
   "AutomationOrigin",
   "AutomationSource",
+  // Why a folder is not offered, or not ticked, on the import page (#1382). Open so a newer
+  // daemon's reason reaches an older page as "refused" / "not ticked" rather than as a result
+  // that fails to parse and leaves the list unvetted.
+  "FolderCaution",
+  "FolderRefusal",
   "FsDenialReason",
   "FsNativeAction",
   "GoalStatus",

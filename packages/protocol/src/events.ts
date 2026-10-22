@@ -2,7 +2,7 @@ import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, PermissionMode, SessionMode, VendorUnavailable } from "./binding.js";
 import { EventKind } from "./event-kind.js";
-import { openEnum } from "./open-enum.js";
+import { type OpenEnum, openEnum } from "./open-enum.js";
 import { MentionRef } from "./mentions.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
@@ -1851,6 +1851,57 @@ export function takeoverKind(
 export const ProjectListResult = z.object({ type: z.literal("project.list.result"), projects: z.array(ProjectInfo) });
 export type ProjectListResultMsg = z.infer<typeof ProjectListResult>;
 
+/**
+ * Why a folder **cannot** be a project: `project.add` would refuse it (#878). The import page leaves
+ * these out of its list and says why, rather than offering a tick that can only fail.
+ *
+ * - `filesystem-root`: `/`, a drive root, or a mounted volume's root.
+ * - `home`: the home directory itself.
+ * - `contains-home`: a folder above the home directory.
+ * - `system`: a top-level system directory (`/usr`, `C:\Windows`, `C:\Users`, ...).
+ *
+ * Open, so a reason added later does not fail an older client's parse; an unknown one reads as
+ * "refused, reason unspecified".
+ */
+export const FOLDER_REFUSALS = ["filesystem-root", "home", "contains-home", "system"] as const;
+export const FolderRefusal = openEnum(FOLDER_REFUSALS);
+export type FolderRefusal = OpenEnum<(typeof FOLDER_REFUSALS)[number]>;
+
+/**
+ * Why a folder that **could** be a project probably should not be one: the import page lists it but
+ * does not tick it, and auto register skips it (#1382).
+ *
+ * - `missing`: the folder no longer exists (or is not a folder).
+ * - `temp`: inside the machine's temporary directory.
+ * - `install`: inside the folder CADRE itself is installed in.
+ * - `system`: inside a system directory (`C:\Windows\System32`, `/usr/lib`, `/Library`, ...).
+ * - `scratch`: a folder an agent app made for a chat with no project — Codex's
+ *   `Documents/Codex/<date>/...`.
+ *
+ * Open, for the reason {@link FolderRefusal} is; an unknown one reads as "not ticked by default".
+ */
+export const FOLDER_CAUTIONS = ["missing", "temp", "install", "system", "scratch"] as const;
+export const FolderCaution = openEnum(FOLDER_CAUTIONS);
+export type FolderCaution = OpenEnum<(typeof FOLDER_CAUTIONS)[number]>;
+
+/** One folder's verdict. Neither field set: an ordinary folder, offered and ticked. */
+export const FolderVerdict = z.object({
+  /** Echoed exactly as it was asked, so the client matches by its own spelling. */
+  path: z.string(),
+  refusal: FolderRefusal.optional(),
+  caution: FolderCaution.optional(),
+});
+export type FolderVerdictMsg = z.infer<typeof FolderVerdict>;
+
+/** The answer to `project.vetFolders`: one verdict per path asked, in the order asked. */
+export const ProjectVetFoldersResult = z.object({
+  type: z.literal("project.vetFolders.result"),
+  requestId: RequestId,
+  machineId: MachineId,
+  folders: z.array(FolderVerdict),
+});
+export type ProjectVetFoldersResultMsg = z.infer<typeof ProjectVetFoldersResult>;
+
 export const ProjectLifecycle = z.object({
   type: z.literal("project.lifecycle"),
   change: z.enum(["added", "removed", "health"]),
@@ -2338,6 +2389,8 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   // Additive, and safe to drop for the reason the discovery result is: an older client never sent
   // the command that produces it.
   MachineNameResult,
+  // Additive (#1382), and safe to drop: an older client never sent the command that produces it.
+  ProjectVetFoldersResult,
   MachineProvidersResult,
   // Additive: an older client drops what it cannot parse, which is exactly right here — it never
   // sent the command that produces this.
