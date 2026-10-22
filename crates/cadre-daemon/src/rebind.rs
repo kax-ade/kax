@@ -260,6 +260,26 @@ impl SessionManager {
             };
             self.gated_rebind(session_id, to, RebindTier::T0, false, true, &pending.ctx)
                 .await;
+            self.inner.with_state(|state| {
+                /*
+                  **The pick is spent whatever the rebind did**, unless it was parked again because a
+                  new turn had already started. A refusal on the way (a T1 the T0 ceiling refused,
+                  a role check) has replied to the picker but may have returned before the clear in
+                  `do_rebind`, and an entry left behind would hold the hint up forever - and hold the
+                  queue, which `flush_queue` keeps back while a pick is waiting.
+                */
+                let idle = state
+                    .sessions
+                    .get(session_id)
+                    .is_none_or(|s| *s.lifecycle.state() == SessionActivityState::Idle);
+                if idle && state.clear_pending_model(session_id) {
+                    state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+                }
+                // The queue was held back for this switch; release it now that the switch is done.
+                if !state.flush_due.iter().any(|id| id == session_id) {
+                    state.flush_due.push(session_id.clone());
+                }
+            });
         }
     }
 
@@ -587,10 +607,6 @@ impl SessionManager {
                 state.park_pending_model(session_id, model, ctx);
                 return Plan::Done;
             }
-            // Anything that reaches past here supersedes a pick still waiting for the turn.
-            if model_only(&to) && state.clear_pending_model(session_id) {
-                state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
-            }
             // §4.2: rebind requires idle. The daemon's only witness to "a turn is under way" is the
             // turn lease, which `session.input` arms — so a held lease is treated as busy.
             // `interrupt` is the explicit confirmation the rule calls for. A switch held for the
@@ -617,6 +633,15 @@ impl SessionManager {
                     (lease.cancel)();
                 }
                 state.emit_turn(session_id, None);
+            }
+            /*
+              **A rebind that names a model or a vendor supersedes a pick still waiting for the turn**,
+              and only once it has passed every refusal above: a refused request must not take the
+              accepted one back with it. A permission-mode or endpoint change leaves the pick alone -
+              it is about something else, and the pick still says which model runs next.
+            */
+            if (to.model.is_some() || to.vendor.is_some()) && state.clear_pending_model(session_id) {
+                state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
             }
 
             let next = next_binding(&from, &to);

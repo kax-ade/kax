@@ -3250,6 +3250,17 @@ impl SessionManager {
                 return None;
             }
             /*
+              **Not while a model picked mid-turn is still waiting to be applied (#1418).** The
+              queue is the next turn, and the pick was made for the next turn. `run_due_flushes`
+              applies due picks first, but two drains can overlap - a command's tail and the pump
+              - and the one that did not take the pick could otherwise deliver the queue under the
+              old model while the other waits on the rebind gate. `apply_due_models` re-arms the
+              flush once the pick is spent.
+            */
+            if state.pending_models.contains_key(session_id) {
+                return None;
+            }
+            /*
               **Re-checked here, not merely at the moment the flush was armed**, and this is the one
               guard that keeps the whole design honest under concurrency.
 

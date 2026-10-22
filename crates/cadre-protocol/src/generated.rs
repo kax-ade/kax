@@ -11527,6 +11527,8 @@ pub struct SessionSummary {
     pub mode: Option<SessionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
+    #[serde(rename = "modelSwitchDefers", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model_switch_defers: Option<bool>,
     #[serde(rename = "modifiedAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub modified_at: Option<Timestamp>,
     #[serde(default = "default_session_summary_name")]

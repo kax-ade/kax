@@ -1075,6 +1075,7 @@ pub fn summary(session_id: &str) -> SessionSummary {
         mode: None,
         model: None,
         pending_model: None,
+        model_switch_defers: None,
         modified_at: None,
         name: "work".to_owned(),
         occupant: None,
