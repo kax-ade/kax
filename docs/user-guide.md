@@ -319,15 +319,16 @@ bills your own account for every image; CADRE does not charge for it. To set it 
 **OpenRouter** — a service that resells many companies' AI models under one key — does not offer
 the image API 2D Asset Studio speaks, so an OpenRouter key does not work here yet.
 
-Once the key works, **Image model** lists only the models that key can call, best first, each with
+Once the key works, **Image model** lists only the GPT Image models that key can call, best first, each with
 its version, what it is for, and its price per image. The price comes from a table CADRE keeps (the
 services do not report prices), dated in the panel; a model missing from it shows "price unknown".
 
 Every paid generation shows its **estimated cost** first and asks before it starts. To skip the
 question for cheap generations, set **Ask before generations costing more than (USD)** in the same
 Settings: a generation estimated at or below that amount starts at once. Empty or 0 asks every time,
-and a model with no known price always asks. The estimate covers the image itself; the prompt and
-any reference images add a small charge. The agent's own `generate_image` and `edit_image` tools
+and a model with no known price always asks. The estimate covers the image itself, at the larger
+size the service may choose for an edit or animation; the prompt, and for an edit the image sent with
+it, add an input charge on top. The agent's own `generate_image` and `edit_image` tools
 ask in the chat instead, without an estimate.
 
 ### Turning an agent off
