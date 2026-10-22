@@ -6,7 +6,7 @@ import { useT } from "../../i18n/index.js";
 import { usePlatform } from "../../platform/context.js";
 import { Button } from "../ui/button.js";
 import { SECTION_LABEL } from "../ui/typography.js";
-import { openMachineSettings } from "../workspacePages/route.js";
+import { openMachineSettings, openPluginStore } from "../workspacePages/route.js";
 import { IdleWorktreesDialog } from "../project/IdleWorktreesDialog.js";
 import { hasProblems, type CheckFix, type CheckSeverity, type EnvironmentFinding } from "./environmentChecks.js";
 
@@ -127,6 +127,8 @@ function FixButton({ fix, machine, checking, onRedetect, onRetest, onReviewIdle 
           ...(fix.kind === "openProviders" ? { vendor: fix.vendor } : {}),
         }),
       );
+    case "openPluginStore":
+      return button(t("workspace.home.checks.fix.openPluginStore"), () => openPluginStore(machine?.machineId));
     case "openInstall":
       return button(t("workspace.home.checks.fix.openInstall"), () => {
         void platform.openExternal(fix.url).catch((cause: unknown) => setNote(String(cause instanceof Error ? cause.message : cause)));
