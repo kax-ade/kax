@@ -270,7 +270,13 @@ The plugins that come with CADRE offer:
 
 - **GitHub** and **GitLab**: the pull or merge requests for the chat's branch.
 - **Godot Play**: whether Godot is installed, the Godot projects in the chat's folder, and their
-  scenes.
+  scenes. It also brings a skill, `cadre:godot-play-gameplay-brief`, to chats started after you turn
+  Godot Play on (it is off until you do): before the agent builds a new
+  game, mechanic or other change to how a game plays, it shows you a short design brief -- the core
+  loop, controls, how you win and lose, what the first build will include, and a sketch of the
+  screen in text or a diagram, or a tiny playable prototype -- and waits for you to confirm or
+  change it. Say "just build it" (or "直接做") to skip the brief; it is also skipped for bug fixes
+  and changes that do not alter how the game plays.
 - **2D Asset Studio**: its projects and their images, creating a project, and generating or editing
   an image (these ask first).
 - **Perforce**: the chat's client workspace and stream, its pending changelists and shelves, and
@@ -376,6 +382,10 @@ To start one inside a project instead, press the **+** on that project's heading
 | **Ask me** (default) | Every tool call waits for a person to allow it. |
 | **No approvals** | Every tool call runs immediately. Nobody is asked, including you. |
 | **Plan only** | The agent writes a plan instead of acting on it. |
+
+**Plan only** uses Claude's own plan mode; Codex and Gemini have none, so for them the row is
+greyed out and says why. It is the strict way to have the agent propose before it builds, and the
+same pill in a running chat's composer switches the chat into it or out of it.
 
 The provider has to be installed on the machine you are starting the session **on**. If it is not,
 the picker says **Not usable on this machine**. **Configure providers…** takes you to where CADRE
