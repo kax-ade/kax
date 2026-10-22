@@ -261,10 +261,10 @@ fn ungated_consequence(mode: &str) -> &'static str {
 #[derive(Debug, Default)]
 struct Turns(Mutex<TurnState>);
 
-/// How many uuids [`Turns`] remembers per list: a memory bound, not a working size. Entries are
-/// retired by the `result` that names them, so only a CLI that never echoes a uuid fills a list. An
-/// entry evicted while its turn still runs would lose that turn's mark, which takes this many
-/// messages sent into one running turn — the daemon queues while a turn runs, so it does not.
+/// How many uuids [`Turns`] remembers per list **until the CLI has echoed one**: a memory bound for a
+/// CLI that never echoes, whose entries no `result` retires. Once a `result` has carried a uuid,
+/// every entry is retired by the `result` that names it and nothing is evicted, because an entry
+/// evicted while its turn still runs would lose that turn's mark (the review's third pass).
 const MAX_TRACKED_TURNS: usize = 256;
 
 #[derive(Debug, Default)]
@@ -277,6 +277,8 @@ struct TurnState {
     abort_pending: bool,
     /// …and a message has been sent since that interrupt.
     sent_since_interrupt: bool,
+    /// A `result` has carried a uuid, so this CLI echoes them and the lists need no bound.
+    echoes: bool,
 }
 
 #[derive(Debug)]
@@ -289,9 +291,9 @@ struct Interrupted {
     superseded_by: Option<String>,
 }
 
-/// Keep the newest [`MAX_TRACKED_TURNS`] of `list`.
-fn bounded<T>(list: &mut Vec<T>) {
-    if list.len() > MAX_TRACKED_TURNS {
+/// Keep the newest [`MAX_TRACKED_TURNS`] of `list`, unless the CLI echoes uuids.
+fn bounded<T>(list: &mut Vec<T>, echoes: bool) {
+    if !echoes && list.len() > MAX_TRACKED_TURNS {
         list.drain(..list.len() - MAX_TRACKED_TURNS);
     }
 }
@@ -310,7 +312,7 @@ impl Turns {
     fn sending(&self, uuid: &str) -> bool {
         self.with(|state| {
             state.open.push(uuid.to_string());
-            bounded(&mut state.open);
+            bounded(&mut state.open, state.echoes);
             for turn in &mut state.interrupted {
                 turn.superseded_by.get_or_insert_with(|| uuid.to_string());
             }
@@ -345,7 +347,7 @@ impl Turns {
                     });
                 }
             }
-            bounded(&mut state.interrupted);
+            bounded(&mut state.interrupted, state.echoes);
             state.abort_pending = true;
             state.sent_since_interrupt = false;
         });
@@ -381,6 +383,7 @@ impl Turns {
                 return (aborted && crate::claude::normalize::is_interrupted_result(message))
                     .then(|| level(state.sent_since_interrupt));
             }
+            state.echoes = true;
             let answers = |uuid: &str| uuids.contains(&uuid);
             let interrupted = |uuid: &str| state.interrupted.iter().any(|turn| turn.uuid == uuid);
             // A `result` that consumed a message nobody interrupted ends that message's turn — even
@@ -391,8 +394,10 @@ impl Turns {
                 .iter()
                 .filter(|turn| answers(&turn.uuid))
                 .collect();
+            // Superseded only if every turn it answers was: a `result` that folded in a turn no later
+            // message replaced may be the one thing left to end that turn (the review's third pass).
             let mark = (!live && !answered.is_empty())
-                .then(|| level(answered.iter().any(|turn| turn.superseded_by.is_some())));
+                .then(|| level(answered.iter().all(|turn| turn.superseded_by.is_some())));
             state.open.retain(|uuid| !answers(uuid));
             state.interrupted.retain(|turn| !answers(&turn.uuid));
             mark
@@ -1639,6 +1644,47 @@ mod tests {
             "{out:?}"
         );
         let out = relayed(&transport, &mut events, result_of(&transport, 1, false)).await;
+        assert_eq!(out[0].data[INTERRUPTED_TURN_KEY], INTERRUPTED_TURN_STOPPED);
+    }
+
+    /// **A folded `result` is superseded only if every turn it answers was.** As above, but the CLI
+    /// reports A and B in one `result`: B was stopped by an interrupt that was refused, and nothing
+    /// replaced it, so the daemon must still be able to settle B with it.
+    #[tokio::test]
+    async fn a_folded_result_is_superseded_only_if_every_turn_it_answers_was() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        accepted_send(&session, &transport).await;
+        acknowledged_interrupt(&session, &transport).await;
+        accepted_send(&session, &transport).await;
+        let answer = answer_next(
+            &transport,
+            json!({ "ok": false, "unsupported": true, "reason": "no" }),
+            None,
+        );
+        session.interrupt().await.expect_err("a refused interrupt");
+        answer.await.expect("the feeder task");
+        let mut folded = result_of(&transport, 1, false);
+        folded["user_message_uuids"] = json!([sent_uuid(&transport, 0), sent_uuid(&transport, 1)]);
+        let out = relayed(&transport, &mut events, folded).await;
+        assert_eq!(
+            out[0].data[INTERRUPTED_TURN_KEY], INTERRUPTED_TURN_STOPPED,
+            "{out:?}"
+        );
+    }
+
+    /// **Nothing is evicted once the CLI echoes uuids**, so a turn with many messages sent into it
+    /// keeps its mark (the review's third pass).
+    #[tokio::test]
+    async fn a_running_turn_is_not_evicted_once_the_cli_echoes() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        accepted_send(&session, &transport).await;
+        relayed(&transport, &mut events, result_of(&transport, 0, false)).await;
+        accepted_send(&session, &transport).await;
+        for _ in 0..MAX_TRACKED_TURNS {
+            accepted_send(&session, &transport).await;
+        }
+        acknowledged_interrupt(&session, &transport).await;
+        let out = relayed(&transport, &mut events, result_of(&transport, 1, true)).await;
         assert_eq!(out[0].data[INTERRUPTED_TURN_KEY], INTERRUPTED_TURN_STOPPED);
     }
 
