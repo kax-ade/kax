@@ -12615,6 +12615,10 @@
           "type": "string",
           "minLength": 1
         },
+        "pendingModel": {
+          "type": "string",
+          "minLength": 1
+        },
         "permissionMode": {
           "$ref": "#/$defs/PermissionMode"
         },

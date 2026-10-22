@@ -578,6 +578,22 @@ pub(crate) struct State {
     /// against a race with an ordinary send — both re-read the queue under the lock, and whichever
     /// arrives second finds it already empty and does nothing.
     pub flush_due: Vec<String>,
+    /// A model chosen while a turn was running, per session, waiting for that turn to settle
+    /// (#1418). Mirrored onto `SessionSummary::pending_model` so every window can say so.
+    ///
+    /// **Held here rather than sent to the agent**, because a vendor's in-place switch is not
+    /// scoped to a turn: Claude's `set_model` control request is answered while the turn runs, and
+    /// nothing about it promises the turn's remaining tool rounds stay on the old model — which is
+    /// the turn the person asked to leave alone. The daemon is the only party that sees the turn end and the queued message
+    /// go out on the same lock, so it is the only one that can put the switch between them.
+    ///
+    /// The context is the picker's own, kept so the switch is attributed to them in
+    /// `binding_changed` and a refusal reaches them, exactly as if it had run at once.
+    pub pending_models: HashMap<String, PendingModel>,
+    /// Sessions whose turn just settled with a [`Self::pending_models`] entry waiting. Parked for
+    /// the pump to apply, and drained **before** [`Self::flush_due`] by `run_due_flushes`, so a
+    /// queued follow-up is the first turn under the new model rather than the last under the old.
+    pub model_due: Vec<String>,
 
     pub session_bindings: HashMap<String, String>,
     /// What a resting conversation has been *asked* to come back as, until something wakes it.
@@ -851,6 +867,8 @@ impl State {
             live_mirror_cap_warned: false,
             mirror_resume_ids: HashMap::new(),
             flush_due: Vec::new(),
+            pending_models: HashMap::new(),
+            model_due: Vec::new(),
             session_bindings: HashMap::new(),
             pending_rebind: HashMap::new(),
             origins: HashMap::new(),
@@ -2180,6 +2198,7 @@ impl State {
         if let Some(session) = self.stream_session_mut(session_id) {
             session.activity.send_replace(update.state.clone());
         }
+        self.arm_pending_model(session_id, update);
         self.arm_queue_flush(session_id, update);
         let data = serde_json::to_value(update).expect("StateUpdateData serializes");
         self.emit_in_stream(session_id, EventKind::StateUpdate, data);
@@ -2230,6 +2249,52 @@ impl State {
         if !self.flush_due.iter().any(|id| id == session_id) {
             self.flush_due.push(session_id.to_string());
         }
+    }
+
+    /// Note that this edge ended the turn a mid-turn model pick was waiting for (#1418).
+    ///
+    /// **Every reason, unlike [`Self::arm_queue_flush`].** The queue's exclusions are about not
+    /// starting work nobody asked for; a model switch starts nothing. A Stop is exactly the moment
+    /// the next turn is decided, and an exit leaves a resting conversation, where the same command
+    /// records the choice for the next start.
+    fn arm_pending_model(&mut self, session_id: &str, update: &StateUpdateData) {
+        if update.state != SessionActivityState::Idle
+            || !self.pending_models.contains_key(session_id)
+        {
+            return;
+        }
+        if !self.model_due.iter().any(|id| id == session_id) {
+            self.model_due.push(session_id.to_string());
+        }
+    }
+
+    /// Take the sessions armed since the last call. The pump's half of [`Self::model_due`].
+    pub fn take_model_due(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.model_due)
+    }
+
+    /// Hold `model` for the end of the running turn, replacing any earlier pick, and say so.
+    pub fn park_pending_model(&mut self, session_id: &str, model: String, ctx: &ReplyContext) {
+        if let Some(summary) = self.summaries.get_mut(session_id) {
+            summary.pending_model = Some(model.clone());
+        }
+        self.pending_models.insert(
+            session_id.to_string(),
+            PendingModel {
+                model,
+                ctx: ctx.clone(),
+            },
+        );
+        self.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+    }
+
+    /// Drop whatever pick was waiting for this session. `true` when there was one, in which case
+    /// the summary has moved and the caller owes the roster a refresh.
+    pub fn clear_pending_model(&mut self, session_id: &str) -> bool {
+        if let Some(summary) = self.summaries.get_mut(session_id) {
+            summary.pending_model = None;
+        }
+        self.pending_models.remove(session_id).is_some()
     }
 
     /// Take the sessions armed since the last call. The pump's half of [`Self::flush_due`].
@@ -3311,6 +3376,13 @@ pub(crate) fn state_key(state: SessionState, occupant: Option<&SessionOccupant>)
 /// boundary: it is broadcast in `session.lifecycle`, replied to in `session.list.result`, and read
 /// by the relay forwarder. Redacting at each of those is three places to forget; redacting where
 /// the value is written down is one.
+/// One entry of [`State::pending_models`].
+#[derive(Clone)]
+pub struct PendingModel {
+    pub model: String,
+    pub ctx: ReplyContext,
+}
+
 pub(crate) fn apply_binding(
     summary: &mut SessionSummary,
     conversation_id: &str,
@@ -3560,6 +3632,7 @@ pub(crate) fn discovered_summary(
         // no mode to report — which is what `mirror` was pretending to be.
         mode: None,
         model: None,
+        pending_model: None,
         endpoint: None,
         conversation_id: None,
         repo_root: repo_root(cwd),
@@ -3625,6 +3698,7 @@ pub(crate) fn spawned_summary(
         title_pending: None,
         mode: Some(mode),
         model,
+        pending_model: None,
         endpoint: None,
         conversation_id: None,
         repo_root: repo_root(cwd),
