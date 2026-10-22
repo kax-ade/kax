@@ -6,7 +6,7 @@ import type { Controller } from "../../store/controller.js";
 import { useLocalImport, type LocalImport } from "./StartActions.js";
 import { SessionImport } from "../setup/SessionImport.js";
 
-const importer: LocalImport = { folders: [], busy: false, result: undefined, run: async () => {} };
+const importer: LocalImport = { folders: [], busy: false, result: undefined, verdict: () => null, run: async () => {} };
 
 function renderWith(node: React.ReactNode, remote: boolean, enrolled = false) {
   const store = createSessionStore();

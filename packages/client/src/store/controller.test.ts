@@ -2715,6 +2715,20 @@ describe("a VCS failure the daemon reports on no session at all", () => {
     }]);
   });
 
+  /**
+   * #1382: the home directory refused as a project read as "a version-control action failed" --
+   * neither the action nor the reason. A refusal correlated to an add says what was refused.
+   */
+  it("names a refused folder add as one, not as a version-control failure", async () => {
+    const { engine, controller, problems } = harness();
+    const added = controller.addDaemonProject("local", "/Users/me");
+    const sent = engine.sent.find((command) => command.type === "project.add");
+    const reason = "/Users/me is your home directory, which is too broad to be a project";
+    engine.fire({ ...vcsError(reason), ...(sent && "requestId" in sent && sent.requestId ? { requestId: sent.requestId } : {}) });
+    await expect(added).rejects.toThrow(reason);
+    expect(problems).toEqual([{ what: "A folder could not be added as a project", detail: reason }]);
+  });
+
   it("says so rather than nothing when the daemon gave no message", () => {
     const { engine, problems } = harness();
     engine.fire(vcsError("  "));

@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "FsNativeAction", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "ModelOrigin", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderDriverKind", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FolderCaution", "FolderRefusal", "FsDenialReason", "FsNativeAction", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "ModelOrigin", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderDriverKind", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -1507,6 +1507,8 @@ pub enum ClientCommand {
     ProjectListCmd(ProjectListCmd),
     /// `type`: `project.add`
     ProjectAddCmd(ProjectAddCmd),
+    /// `type`: `project.vetFolders`
+    ProjectVetFoldersCmd(ProjectVetFoldersCmd),
     /// `type`: `project.remove`
     ProjectRemoveCmd(ProjectRemoveCmd),
     /// `type`: `project.reconnect`
@@ -1788,6 +1790,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("project.add") => serde_json::from_value(value)
                 .map(Self::ProjectAddCmd)
                 .map_err(D::Error::custom),
+            Some("project.vetFolders") => serde_json::from_value(value)
+                .map(Self::ProjectVetFoldersCmd)
+                .map_err(D::Error::custom),
             Some("project.remove") => serde_json::from_value(value)
                 .map(Self::ProjectRemoveCmd)
                 .map_err(D::Error::custom),
@@ -2049,6 +2054,8 @@ pub enum DaemonEvent {
     MachineModelsResult(MachineModelsResult),
     /// `type`: `machine.name.result`
     MachineNameResult(MachineNameResult),
+    /// `type`: `project.vetFolders.result`
+    ProjectVetFoldersResult(ProjectVetFoldersResult),
     /// `type`: `machine.providers.result`
     MachineProvidersResult(MachineProvidersResult),
     /// `type`: `machine.providers.discovered`
@@ -2196,6 +2203,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.name.result") => serde_json::from_value(value)
                 .map(Self::MachineNameResult)
+                .map_err(D::Error::custom),
+            Some("project.vetFolders.result") => serde_json::from_value(value)
+                .map(Self::ProjectVetFoldersResult)
                 .map_err(D::Error::custom),
             Some("machine.providers.result") => serde_json::from_value(value)
                 .map(Self::MachineProvidersResult)
@@ -2884,6 +2894,206 @@ pub enum FileEntryStatus {
 pub struct FileStatusEntry {
     pub path: String,
     pub status: FileEntryStatus,
+}
+
+/// `#/$defs/FolderCaution`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FolderCaution {
+    /// `missing`
+    Missing,
+    /// `temp`
+    Temp,
+    /// `install`
+    Install,
+    /// `system`
+    System,
+    /// `scratch`
+    Scratch,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl FolderCaution {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["missing", "temp", "install", "system", "scratch"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Missing => "missing",
+            Self::Temp => "temp",
+            Self::Install => "install",
+            Self::System => "system",
+            Self::Scratch => "scratch",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for FolderCaution {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "missing" => Self::Missing,
+            "temp" => Self::Temp,
+            "install" => Self::Install,
+            "system" => Self::System,
+            "scratch" => Self::Scratch,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for FolderCaution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for FolderCaution {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FolderCaution {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/FolderRefusal`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FolderRefusal {
+    /// `filesystem-root`
+    FilesystemRoot,
+    /// `home`
+    Home,
+    /// `contains-home`
+    ContainsHome,
+    /// `system`
+    System,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl FolderRefusal {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["filesystem-root", "home", "contains-home", "system"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::FilesystemRoot => "filesystem-root",
+            Self::Home => "home",
+            Self::ContainsHome => "contains-home",
+            Self::System => "system",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for FolderRefusal {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "filesystem-root" => Self::FilesystemRoot,
+            "home" => Self::Home,
+            "contains-home" => Self::ContainsHome,
+            "system" => Self::System,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for FolderRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for FolderRefusal {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FolderRefusal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/FolderVerdict`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FolderVerdict {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub caution: Option<FolderCaution>,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub refusal: Option<FolderRefusal>,
 }
 
 /// `#/$defs/FrameScope`
@@ -7984,6 +8194,42 @@ pub struct ProjectRemoveCmd {
 impl ProjectRemoveCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "project.remove";
+}
+
+/// `#/$defs/ProjectVetFoldersCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectVetFoldersCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub paths: Vec<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl ProjectVetFoldersCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "project.vetFolders";
+}
+
+/// `#/$defs/ProjectVetFoldersResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectVetFoldersResult {
+    pub folders: Vec<FolderVerdict>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl ProjectVetFoldersResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "project.vetFolders.result";
 }
 
 /// `#/$defs/ProjectionConfirmRequest`

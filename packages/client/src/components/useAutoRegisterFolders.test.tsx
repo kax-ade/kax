@@ -5,6 +5,7 @@ import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import type { DiscoveredFolder } from "./session-list.js";
+import type { Verdict } from "./folderVetting.js";
 import { closeWorkspacePage, openImportProjects, resetWorkspacePage } from "./workspacePages/route.js";
 
 const detected = vi.hoisted(() => ({ folders: [] as DiscoveredFolder[] }));
@@ -33,12 +34,17 @@ const API: DiscoveredFolder = { machineId: "local", path: "/work/api", name: "ap
 const NOTES: DiscoveredFolder = { machineId: "local", path: "/work/notes", name: "notes", sessionCount: 1, lastActiveAt: "2026-10-09" };
 
 /** A store for an install whose setup has been offered and closed, connected to its local engine. */
-function harness({ setupDone = true } = {}) {
+/** A daemon that vets every folder as ordinary, so the cases below are about the hook's other rules. */
+const ORDINARY: Partial<Controller> = {
+  vetFolders: async (_machineId: string, paths: readonly string[]) => paths.map((path) => ({ path })),
+};
+
+function harness({ setupDone = true, controller = ORDINARY } = {}) {
   const store = createSessionStore();
   store.getState().setConnection("connected");
   if (setupDone) store.getState().setQuickSetup({ version: 1, state: "completed" });
   const wrapper = ({ children }: { children: ReactNode }) =>
-    <AppProvider value={{ store, controller: {} as unknown as Controller }}>{children}</AppProvider>;
+    <AppProvider value={{ store, controller: controller as unknown as Controller }}>{children}</AppProvider>;
   return { store, wrapper };
 }
 
@@ -63,6 +69,20 @@ describe("foldersToAutoRegister", () => {
     expect(foldersToAutoRegister([API, NOTES], { enabled: true, handled: [autoRegisterKey(API)] })).toEqual([NOTES]);
   });
   /** Discovery names a group after whichever of its sessions came first, so the spelling can move. */
+  /** #1382: only a folder the machine judged ordinary; one still being asked about waits. */
+  it("offers only folders vetted as ordinary", () => {
+    const TEMP: DiscoveredFolder = { ...NOTES, path: "/tmp/x" };
+    const HOME: DiscoveredFolder = { ...NOTES, path: "/Users/me" };
+    const verdicts: Record<string, Verdict> = {
+      [API.path]: { path: API.path },
+      [TEMP.path]: { path: TEMP.path, caution: "temp" },
+      [HOME.path]: { path: HOME.path, refusal: "home" },
+      [NOTES.path]: undefined,
+    };
+    expect(foldersToAutoRegister([API, NOTES, TEMP, HOME], { enabled: true, handled: [], verdict: (folder) => verdicts[folder.path] })).toEqual([API]);
+    // No answer came (a deadline, a refusal): unattended registration waits for one.
+    expect(foldersToAutoRegister([NOTES], { enabled: true, handled: [], verdict: () => null })).toEqual([]);
+  });
   it("knows a folder however its path is spelled", () => {
     const spelled = { ...NOTES, path: "C:\\Work\\Notes\\" };
     expect(foldersToAutoRegister([spelled], { enabled: true, handled: [autoRegisterKey({ ...NOTES, path: "c:/work/notes" })] })).toEqual([]);
@@ -195,6 +215,35 @@ describe("useAutoRegisterFolders", () => {
     view.rerender(); // seen while the first pass is still in flight, so skipped
     imports.hold = false;
     await act(async () => { imports.release(); });
+    await waitFor(() => expect(imports.calls).toEqual([API.path, NOTES.path]));
+  });
+  /**
+   * #1382: "import all" took System32, the temp directory and the home directory with it. The hook
+   * asks the machine first, and registers only what it judged ordinary -- leaving the rest unhandled,
+   * so they stay a choice on the Import projects page.
+   */
+  it("registers only the folders the machine vetted as ordinary", async () => {
+    const TEMP: DiscoveredFolder = { ...NOTES, path: "/tmp/x", name: "x" };
+    detected.folders = [API, TEMP, NOTES];
+    const vetFolders = vi.fn(async (_machineId: string, paths: readonly string[]) =>
+      paths.map((path) => (path === TEMP.path ? { path, caution: "temp" } : path === NOTES.path ? { path, refusal: "home" } : { path })));
+    const { store, wrapper } = harness({ controller: { vetFolders } });
+    renderHook(() => useAutoRegisterFolders(), { wrapper });
+    await waitFor(() => expect(imports.calls).toEqual([API.path]));
+    await settle();
+    expect(imports.calls).toEqual([API.path]);
+    expect(vetFolders).toHaveBeenCalledWith("local", [API.path, TEMP.path, NOTES.path]);
+    expect(store.getState().autoRegisteredFolders).toEqual([autoRegisterKey(API)]);
+  });
+
+  it("waits for the machine's answer before registering anything", async () => {
+    let answer: (verdicts: { path: string }[]) => void = () => {};
+    const vetFolders = vi.fn(() => new Promise<{ path: string }[]>((resolve) => { answer = resolve; }));
+    const { wrapper } = harness({ controller: { vetFolders } });
+    renderHook(() => useAutoRegisterFolders(), { wrapper });
+    await settle();
+    expect(imports.calls).toEqual([]);
+    await act(async () => { answer([{ path: API.path }, { path: NOTES.path }]); });
     await waitFor(() => expect(imports.calls).toEqual([API.path, NOTES.path]));
   });
 });
