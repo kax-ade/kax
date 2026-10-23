@@ -8847,13 +8847,15 @@ function chatImagesScenario(themeMode: "light" | "dark"): ReactElement {
 /**
  * `chat-media`: a GIF and a video played in place (#1377) - the GIF with its own controls - and the two failures the reporter met
  * (#1376) as the tiles now word them - one file stat'ed past the chat's ceiling, one whose read
- * times out the way the fs client reports a stuck engine (`ETIMEDOUT`, carried on `.code`).
+ * times out the way the fs client reports a stuck engine (`ETIMEDOUT`, carried on `.code`). A second
+ * answer only *names* a recording, which plays after its paragraph, and names a take that does not
+ * exist yet, which stays a mention and draws nothing.
  */
 function chatMediaScenario(): ReactElement {
   const { store, controller } = createScenarioContext({ themeMode: "light" });
   const sessionId = "session-chat-media";
   seedMachines(store, [MACHINES[0]]);
-  seedSession(store, claudeSession(sessionId, EDITOR_CWD, { machineId: "machine-studio", lastSeq: 4 }), { active: true });
+  seedSession(store, claudeSession(sessionId, EDITOR_CWD, { machineId: "machine-studio", lastSeq: 6 }), { active: true });
   seedTranscript(store, sessionId, chatMediaTranscript());
   installMemoryFileSystem({}, chatMediaFiles());
   const base = memoryFileSystem({}, chatMediaFiles());
