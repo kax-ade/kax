@@ -441,3 +441,65 @@ async fn a_flush_does_not_resend_a_steer_the_agent_holds() {
     assert_eq!(left[0].id, steering);
     h.manager.stop_all().await;
 }
+
+/// **Clear withdraws an unread steer** (independent review): otherwise the agent acts on a
+/// message the person discarded, and its delivery finds nothing to log.
+#[tokio::test]
+async fn clear_withdraws_an_unread_steer() {
+    let (h, queue) = busy(true).await;
+    send(&h, input("only Source", true)).await;
+    let id = queue_now(&h)[0].id.clone();
+    send(
+        &h,
+        ClientCommand::SessionQueueClear(cadre_protocol::generated::SessionQueueClear {
+            r#type: cadre_protocol::generated::SessionQueueClear::TYPE.to_string(),
+            session_id: SESSION.to_string(),
+            user_id: "u-1".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(agent(&h).unsteers(), vec![id]);
+    assert!(queue_now(&h).is_empty());
+    end_turn(&h, &queue).await;
+    assert!(agent(&h).sent().is_empty());
+    h.manager.stop_all().await;
+}
+
+/// A steer Clear could not take back because the agent already read it stays until delivered.
+#[tokio::test]
+async fn clear_leaves_a_steer_the_agent_already_read() {
+    let (h, _queue) = busy(true).await;
+    send(&h, input("only Source", true)).await;
+    agent(&h).refuse_unsteer();
+    send(
+        &h,
+        ClientCommand::SessionQueueClear(cadre_protocol::generated::SessionQueueClear {
+            r#type: cadre_protocol::generated::SessionQueueClear::TYPE.to_string(),
+            session_id: SESSION.to_string(),
+            user_id: "u-1".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(queue_now(&h).len(), 1);
+    h.manager.stop_all().await;
+}
+
+/// **A withdrawal that failed during Stop is said** (independent review), not taken as read.
+#[tokio::test]
+async fn stop_says_when_a_steer_could_not_be_taken_back() {
+    let (h, _queue) = busy(true).await;
+    send(&h, input("only Source", true)).await;
+    agent(&h).fail_unsteer("host wedged");
+    send(&h, stop()).await;
+    let errors: Vec<String> = h
+        .out
+        .session_events(EventKind::Error)
+        .into_iter()
+        .filter_map(|e| e.event.data?.get("message")?.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        errors.iter().any(|m| m.contains("could not be taken back")),
+        "{errors:?}"
+    );
+    h.manager.stop_all().await;
+}

@@ -763,10 +763,10 @@ impl Session {
         true
     }
 
-    /// Drop every message `user_id` queued; `true` if anything went.
-    pub fn clear_queued(&mut self, user_id: &str) -> bool {
+    /// Drop every message `user_id` queued **except** steers the agent holds; `true` if any went.
+    pub fn clear_waiting(&mut self, user_id: &str) -> bool {
         let before = self.queued.len();
-        self.queued.retain(|m| m.user_id != user_id);
+        self.queued.retain(|m| m.user_id != user_id || m.steering);
         if self.queued.len() == before {
             return false;
         }

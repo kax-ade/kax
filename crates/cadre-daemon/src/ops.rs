@@ -3072,45 +3072,83 @@ impl SessionManager {
     pub(crate) async fn queue_remove(&self, command: SessionQueueRemove, ctx: &ReplyContext) {
         // A steer the agent holds is withdrawn from it first; one it already read cannot be removed —
         // it has been said — and its own delivery takes it out of the queue (#1443).
-        let steering = self.inner.with_state(|state| {
-            let who = identity_of(ctx, Some(&command.user_id));
-            let session = state.sessions.get(&command.session_id)?;
-            let message = session.queued_message(&command.queued_id, Some(&who.user_id))?;
-            message.steering.then(|| Arc::clone(&session.agent))
-        });
-        if let Some(agent) = steering {
+        //
+        // **Decided and done under one lock.** A Steer from another window can hand the message to
+        // the agent between a first look and the removal, so the removal re-reads `steering` and,
+        // if the message has become a steer, withdraws it and tries again rather than deleting an
+        // entry the agent still holds (independent review).
+        let mut withdrawn = false;
+        for _ in 0..3 {
+            let next = self.inner.with_state(|state| {
+                let who = identity_of(ctx, Some(&command.user_id));
+                if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
+                    state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
+                    return None;
+                }
+                let session = state.sessions.get_mut(&command.session_id)?;
+                let message = session.queued_message(&command.queued_id, Some(&who.user_id))?;
+                if message.steering && !withdrawn {
+                    return Some(Arc::clone(&session.agent));
+                }
+                if session.remove_queued(&command.queued_id, &who.user_id) {
+                    state.emit_queue_state(&command.session_id);
+                }
+                None
+            });
+            let Some(agent) = next else {
+                return;
+            };
             if !agent.unsteer(&command.queued_id).await.unwrap_or(false) {
+                // Read already: it has been said, and its delivery takes it out of the queue.
                 return;
             }
+            withdrawn = true;
+            self.inner.with_state(|state| {
+                if let Some(s) = state.sessions.get_mut(&command.session_id) {
+                    s.set_steering(&command.queued_id, false);
+                }
+            });
         }
-        self.inner.with_state(|state| {
-            let who = identity_of(ctx, Some(&command.user_id));
-            if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
-                state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
-                return;
-            }
-            let removed = state
-                .sessions
-                .get_mut(&command.session_id)
-                .is_some_and(|s| s.remove_queued(&command.queued_id, &who.user_id));
-            if removed {
-                state.emit_queue_state(&command.session_id);
-            }
-        });
     }
 
     /// `session.queue.clear` — drop everything the caller has queued on this session.
-    pub(crate) fn queue_clear(&self, command: SessionQueueClear, ctx: &ReplyContext) {
-        self.inner.with_state(|state| {
+    ///
+    /// A steer the agent holds is withdrawn first (#1443); one it has already read stays, because
+    /// it has been said and its delivery logs it. Clearing it would leave the agent acting on an
+    /// instruction the log never shows (independent review).
+    pub(crate) async fn queue_clear(&self, command: SessionQueueClear, ctx: &ReplyContext) {
+        let steering = self.inner.with_state(|state| {
             let who = identity_of(ctx, Some(&command.user_id));
             if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
                 state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
-                return;
+                return None;
             }
+            let session = state.sessions.get(&command.session_id)?;
+            let ids: Vec<String> = session
+                .queued()
+                .iter()
+                .filter(|m| m.steering && m.user_id == who.user_id)
+                .map(|m| m.id.clone())
+                .collect();
+            Some((Arc::clone(&session.agent), ids, who.user_id))
+        });
+        let Some((agent, ids, user_id)) = steering else {
+            return;
+        };
+        for id in &ids {
+            if agent.unsteer(id).await.unwrap_or(false) {
+                self.inner.with_state(|state| {
+                    if let Some(s) = state.sessions.get_mut(&command.session_id) {
+                        s.set_steering(id, false);
+                    }
+                });
+            }
+        }
+        self.inner.with_state(|state| {
             let cleared = state
                 .sessions
                 .get_mut(&command.session_id)
-                .is_some_and(|s| s.clear_queued(&who.user_id));
+                .is_some_and(|s| s.clear_waiting(&user_id));
             if cleared {
                 state.emit_queue_state(&command.session_id);
             }
@@ -3270,13 +3308,28 @@ impl SessionManager {
         });
         let mut changed = false;
         for id in ids {
-            if agent.unsteer(&id).await.unwrap_or(false) {
-                changed |= self.inner.with_state(|state| {
-                    state
-                        .sessions
-                        .get_mut(session_id)
-                        .is_some_and(|s| s.set_steering(&id, false))
-                });
+            match agent.unsteer(&id).await {
+                Ok(true) => {
+                    changed |= self.inner.with_state(|state| {
+                        state
+                            .sessions
+                            .get_mut(session_id)
+                            .is_some_and(|s| s.set_steering(&id, false))
+                    });
+                }
+                // Read already: it steered, and its delivery logs it.
+                Ok(false) => {}
+                // Unknown: the agent may still hold it and run it after this Stop. Said in the
+                // stream, where everyone sees it, rather than assumed read (independent review).
+                Err(err) => self.inner.with_state(|state| {
+                    state.emit_session_event(
+                        session_id,
+                        EventKind::Error,
+                        json!({ "message": format!(
+                            "a message sent to steer the turn could not be taken back before                              stopping, so the agent may still act on it: {err}"
+                        ) }),
+                    );
+                }),
             }
         }
         if changed {
