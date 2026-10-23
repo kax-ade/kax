@@ -29,12 +29,6 @@ by following the Gatekeeper / SmartScreen steps in [docs/install.md](docs/instal
 
 _Written by hand when 0.3.0 is cut._
 
-### Added
-
-- **Release notes in the app.** The first launch after an update shows what changed since the
-  version you last saw, and **Settings › About › What's new** shows every release. The download
-  page shows the current notes and links a full changelog.
-
 ### Breaking
 
 - The local daemon socket requires its token by default (from 0.2.16). A client that dials
@@ -47,6 +41,87 @@ _Written by hand when 0.3.0 is cut._
 ### Known issues
 
 _Written by hand when 0.3.0 is cut._
+
+## [0.2.23] — 2026-10-23
+
+Release notes in the app, videos in the chat, plugins that give the agent tools, and the Unreal
+Engine plugins. No new minimum version.
+
+### Added
+
+- **Release notes in the app.** The first launch after an update shows what
+  changed since the version you last saw, and **Settings › About › What's new** shows every
+  release. The download page shows the current notes and links a full changelog (#1449).
+- **Videos and GIFs play in the chat**, including a bare video path the agent mentions. Animated
+  GIFs can be paused, scrubbed and looped, and consecutive images sit side by side (#1400, #1404,
+  #1432, #1438).
+- **Plugins can give the agent tools, skills and `/` prompts.** The agent in a chat calls a
+  plugin's tools over MCP, and a plugin service knows which chat called it. A plugin's panel can
+  open a web address or another of its own views (#1313, #1314, #1316, #1351).
+- **Unreal Engine plugins** are bundled, along with Unreal Farm for builds across machines, and the
+  Perforce plugin. Git and Perforce now show file status in the file tree (#1351, #1352, #1353,
+  #1355, #1409, #1410).
+- **A step that stalls is flagged**, with buttons to interrupt it or let it continue (#1413).
+- **Background tasks are listed**, and you get a notification when one finishes (#1424).
+- **Choose a different model while a turn is running.** It is used from the next turn (#1429).
+- **Home checks this machine's setup at every start**: MCP servers, Codex's configuration and
+  proxies, with fixes to vendor files applied only once you confirm them (#1405, #1431).
+- **Idle worktrees are marked** and can be cleaned up in one batch (#1412).
+- **Importing local projects** has a page of its own; detected folders can be registered
+  automatically (switchable in setup), and session folders are checked before they are imported
+  (#1329, #1337, #1425).
+- **The session list can be resized and hidden** (#1330, #1338). Hovering a round's history dot
+  summarises it, and the selected dot is centred rather than scrolling the rail (#1444, #1447).
+- A floating toolbar opens a chat's files in other apps (#1411). On a narrow window the right
+  panel stacks above the chat (#1446).
+- The browser build has a phone layout and can be installed on a phone's home screen as a web app
+  (#1349).
+- Proxy models are listed in full, grouped by vendor, with a per-machine hide (#1398, #1407).
+- The agent's reply language can be pinned, with a hint when a chat grows long (#1408).
+- 2D Asset Studio walks you through setting up an image key, lists the key's models and shows the
+  cost; each image provider shows its own sign-in options (#1426, #1430).
+- Godot is found where it is installed and offered to plugins (#1419), and Godot Play ships a
+  gameplay-brief skill (#1420).
+
+### Changed
+
+- **Machine settings open in their own dialog**, beside App settings, and every settings page has
+  one entry on Home, in the sidebar and in the switcher (#1350, #1354).
+- The Alaya Lab theme is redesigned after the Alaya Studio design system (#1365), and the Core
+  section in settings matches the built-in sections (#1292).
+- **No-approval mode uses Claude's and Codex's own approval bypass** (#1428, #1440).
+- Claude, Codex and Gemini are built-in provider plugins (#1282).
+- Open chats' history is read in the background, within a memory budget (#1406, #1421).
+- The edited-files card covers only the chat's workspace and is coloured by what the turn did
+  (#1348, #1361).
+
+### Fixed
+
+- **A hung or dead engine is recovered**, and every way the engine ends is logged (#1403).
+- **Sending a message scrolls the chat to its end**, even from older history (#1310).
+- A turn is never headed "Human": locally it is **You**, and over a relay it names the person
+  (#1294).
+- Chats interrupted by a CLI update are kept, and the next message resumes them (#1402).
+- On Windows, Claude installed from npm starts directly instead of through its `.cmd` shim, and
+  the app says when Claude is unavailable (#1395, #1401).
+- An interrupted Claude turn shows as cancelled, not failed (#1397, #1433).
+- A live mirrored session keeps following its new output (#1333), and a long session shows its
+  newest plan rather than an older one (#1299).
+- The import page keeps your ticks when folders are registered automatically, stops listing kept
+  folders once that is off, and counts only listed folders (#1335, #1336, #1339).
+- A hovered file header in Review stays opaque (#1445).
+- Chat links end where the address or path ends (#1399), and preview tabs name their file (#1423).
+- Older messages stay reachable when you scroll beyond the history first loaded for a chat
+  (#1422).
+- `cadre daemon stop` and `restart` act on the daemon a `--state-dir` names, and a session command
+  waits for its key instead of failing (#1305).
+
+### Security
+
+- The relay's signing key can be rotated with an overlap (#1306).
+- Encryption moved to `crypto_secretbox`, file reads are capped, a plugin panel's frame is torn
+  down on a tab switch, and Godot's remote-debug listener accepts only the Godot it started
+  (#1308, #1309, #1311, #1312).
 
 ## [0.2.22] — 2026-10-15
 
