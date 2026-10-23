@@ -406,6 +406,13 @@ export const PluginContributionService = z.object({
    * with a kind it does not know, so a plugin that adds tools still loads, without them, there.
    */
   tools: z.array(PluginAgentTool).max(32).optional(),
+  /**
+   * This service's IPC helper understands a **cancel frame** (`{ cancel: <id> }`), so the daemon
+   * may stop a call it gave up on -- a timeout -- and the service kills whatever that call started.
+   * Absent: the daemon never sends one, because an older helper answers an unknown frame with a
+   * stray reply that would put the request/answer pairing out of step.
+   */
+  cancellable: z.boolean().optional(),
 });
 export type PluginContributionServiceMsg = z.infer<typeof PluginContributionService>;
 
