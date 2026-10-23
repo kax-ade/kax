@@ -32,15 +32,51 @@ import { useState } from "react";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { Button } from "../ui/button.js";
-import { FRAME, TileStatus, type TileSize } from "./ChatImages.js";
+import { FOCUS_RING } from "../ui/focus.js";
+import { FRAME, TileStatus, retryable, useFailureText, type TileSize } from "./ChatImages.js";
 import { useImage, type GalleryImage } from "./source.js";
 
-export function ChatVideo({ video, size = "inline" }: { video: GalleryImage; size?: Exclude<TileSize, "thumb"> }) {
+export function ChatVideo({
+  video,
+  size = "inline",
+  quiet = false,
+}: {
+  video: GalleryImage;
+  size?: Exclude<TileSize, "thumb">;
+  /**
+   * For a video an answer only *named* (`MentionedVideos.tsx`): a failure is one small line under
+   * the words rather than a tile-sized error, because nobody asked for a picture there.
+   */
+  quiet?: boolean;
+}) {
   const t = useT();
+  const failureText = useFailureText();
   const [attempt, setAttempt] = useState(0);
   const [loop, setLoop] = useState(false);
   const state = useImage(video.source, attempt);
   const label = t("session.images.video", { name: video.alt || video.name });
+
+  if (quiet && state.status === "error") {
+    return (
+      <span
+        data-chat-video="error"
+        data-chat-video-quiet=""
+        title={video.source.kind === "file" ? `${video.source.path} - ${state.detail}` : state.detail}
+        className="inline-flex max-w-full items-center gap-1 text-xs text-muted-foreground"
+      >
+        <span className="truncate">{failureText(state, video.machineName ?? "", "video")}</span>
+        {retryable(state.reason) ? (
+          <button
+            type="button"
+            onClick={() => setAttempt((n) => n + 1)}
+            className={cn("rounded-sm text-foreground underline underline-offset-2", FOCUS_RING)}
+          >
+            {t("session.images.retry")}
+          </button>
+        ) : null}
+      </span>
+    );
+  }
 
   return (
     <span

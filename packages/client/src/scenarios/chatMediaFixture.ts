@@ -29,6 +29,11 @@ const CHAT_MEDIA_MP4_B64 = "AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAA2Jtb292AAAA
 
 export const CHAT_MEDIA_GIF_PATH = `${EDITOR_CWD}/out/walk-cycle.gif`;
 export const CHAT_MEDIA_VIDEO_PATH = `${EDITOR_CWD}/out/playtest.mp4`;
+/**
+ * A video the second answer only *names* - "saved to out/boss-fight.mp4" - which plays in place all
+ * the same (follow-up to #1377). The same bytes as the playtest, under its own path.
+ */
+export const CHAT_MEDIA_MENTIONED_PATH = `${EDITOR_CWD}/out/boss-fight.mp4`;
 /** A file the scenario's filesystem stats at 80 MB: over the chat's 64 MiB ceiling. */
 export const CHAT_MEDIA_HUGE_PATH = `${EDITOR_CWD}/out/full-capture.webm`;
 /** A file whose read times out, the way it did while the reporter's engine was stuck (#1376). */
@@ -43,6 +48,7 @@ export function chatMediaFiles(): Record<string, Uint8Array> {
   return {
     [CHAT_MEDIA_GIF_PATH]: decode(CHAT_MEDIA_GIF_B64),
     [CHAT_MEDIA_VIDEO_PATH]: decode(CHAT_MEDIA_MP4_B64),
+    [CHAT_MEDIA_MENTIONED_PATH]: decode(CHAT_MEDIA_MP4_B64),
     // Stat'ed as huge by the scenario, so its bytes are never read; present so it is not "missing".
     [CHAT_MEDIA_HUGE_PATH]: new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]),
   };
@@ -66,6 +72,18 @@ export function chatMediaTranscript(): SeedTranscriptEvent[] {
           + "![walk cycle](out/walk-cycle.gif)\n\n"
           + "And the playtest recording:\n\n"
           + "![playtest](out/playtest.mp4)",
+      },
+    },
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "And the boss fight?" } },
+    {
+      kind: "assistant_text",
+      data: {
+        // No `![]()` here: the path is just named, the way agents write it, and the player follows the
+        // paragraph. The second take does not exist yet, so it stays a plain mention with no player.
+        text:
+          "Recorded it - saved to out/boss-fight.mp4 at 10 fps. "
+          + "The next take will go to `out/boss-fight-take2.mp4`.\n\n"
+          + "Both use the same seed.",
       },
     },
   ];

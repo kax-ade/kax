@@ -701,9 +701,20 @@ The loop button starts on if the GIF itself loops. If your system is set to redu
 start paused on their first frame. A GIF that is a single still picture is shown as a plain image.
 A video the agent puts in its answer the same way, as `![playtest](out/playtest.mp4)`, plays in place: MP4, WebM, MOV, M4V and OGV files are
 recognised, the player has the usual play, pause, seek, volume and full-screen controls, and the
-loop button on the video repeats it. Nothing plays until you press play. Ask the agent to "show
-the video in the chat" if it only names the file. A video whose format your system cannot decode
-says so in its place. An image or video larger than 64 MB is not shown in the chat; open it from
+loop button on the video repeats it. Nothing plays until you press play. A video whose format
+your system cannot decode says so in its place.
+
+The agent does not have to embed a video for you to watch it. When a message just names a video
+file, as a path in a sentence ("saved to out/playtest.mp4"), a path in inline code, or a link
+such as `[playtest](out/playtest.mp4)`, the words stay as they are and a player appears below the
+paragraph, list or table that names it. Relative paths are found the same way file links are,
+against the session's folders, and Windows paths work too. Each file gets one player per message,
+none if the message also embeds it, and after three players the rest wait behind a "N more
+videos" button. A player only appears once the file is confirmed to exist, so a path the agent
+mentions before writing it, or only as an example, shows nothing extra; it appears once the file
+is there. The video is read only when it scrolls near the screen, and one that cannot be read or
+played says so in a single small line. Paths inside fenced code blocks are left alone, and links
+to videos on the web stay links: the chat does not download anything from the internet by itself. An image or video larger than 64 MB is not shown in the chat; open it from
 the file explorer instead. If the engine on that machine is busy or stuck, the tile says the engine
 did not answer in time, and **Retry** reads it again once it responds.
 

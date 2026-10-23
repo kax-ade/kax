@@ -168,7 +168,7 @@ for (const id of SCENARIO_IDS) {
     }
     if (id === "chat-media") {
       // The loop toggle pressed, on a hovered video; then the two failure tiles of #1376.
-      const video = page.locator("[data-chat-video=ready]");
+      const video = page.locator("[data-chat-video=ready]").filter({ has: page.getByLabel("Video: playtest") });
       await video.hover();
       await video.getByRole("button", { name: "Loop" }).click();
       await page.screenshot({ path: `screenshots/${id}-loop.png`, fullPage: false });
@@ -180,6 +180,11 @@ for (const id of SCENARIO_IDS) {
       await gif.hover();
       await gif.getByRole("button", { name: "Pause" }).click();
       await page.screenshot({ path: `screenshots/${id}-gif.png`, fullPage: false });
+      // The second answer only names its recording; the player follows the paragraph.
+      const named = page.locator("[data-cadre-video-mentions] [data-chat-video=ready]");
+      await named.scrollIntoViewIfNeeded();
+      await named.locator("video").waitFor();
+      await page.screenshot({ path: `screenshots/${id}-named.png`, fullPage: false });
     }
     if (id === "session-file-actions" || id === "session-file-actions-remote") {
       // The toolbar on a path (#1378), then on an image tile (#1379, #1386), then the "Run it?" ask.
