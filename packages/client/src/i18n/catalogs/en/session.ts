@@ -1420,6 +1420,8 @@ export const session = {
        * a paraphrase costs a click and teaches the reader to stop clicking.
        */
       interrupted: "Turn interrupted",
+      /** #1443: a message read mid-turn, at the agent's next tool call; the text follows. */
+      steer: "Steer from {{name}}:",
       /** Codex's own compaction, whose payload is the whole handoff summary. */
       compacted: "Context compacted",
       /** Claude's, where the payload is the model-written summary that replaced the history. */

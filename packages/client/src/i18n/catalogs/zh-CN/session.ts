@@ -676,6 +676,7 @@ export const session = {
     log: {
       level: { error: "错误", warn: "警告", info: "信息", debug: "调试", trace: "追踪" },
       interrupted: "回合被打断",
+      steer: "引导（{{name}}）：",
       compacted: "上下文已压缩",
       compactSummary: "上下文已压缩，并附摘要",
       compactBoundary: "对话已压缩",
