@@ -143,6 +143,15 @@ not offer that yet. A Codex subagent can only be stopped while it is working on 
   Chinese and continues in English or digits, such as `文档v2/a.md` written right after Chinese text,
   is read from the English part on. A path that contains a full-width bracket or comma is cut there.
   A web address written straight into text ends at its first Chinese character.
+- **Videos a message names are counted per stretch of text, not per whole message.** When an
+  answer has text, then a tool call, then more text, each stretch of text gets its own players, its
+  own limit of three and its own "N more videos". The same video named in two stretches can then
+  get two players, or a player beside an embed of it in the other stretch.
+- **The "N more videos" button can move.** If a video named earlier in a message only appears on
+  disk later, the button may jump to an earlier paragraph and fold away players you had already
+  expanded.
+- **On Windows, the same video written in different letter case gets two players**, for example
+  `C:\Out\Run.mp4` and `c:\out\run.mp4` in one message.
 
 ## Not in the alpha
 
