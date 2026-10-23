@@ -23,17 +23,20 @@ const PopoverAnchor = React.forwardRef<HTMLElement, React.HTMLAttributes<HTMLEle
   return useRender({ render: childRender(asChild, children), ref: [anchor, ref], props: { ...props, children: asChild ? undefined : children } });
 });
 PopoverAnchor.displayName = "PopoverAnchor";
-type PopoverContentProps = PopoverPrimitive.Popup.Props & PopupEvents & Pick<PopoverPrimitive.Positioner.Props, "side" | "align" | "sideOffset" | "alignOffset" | "collisionPadding">;
+type PopoverContentProps = PopoverPrimitive.Popup.Props & PopupEvents & Pick<PopoverPrimitive.Positioner.Props, "side" | "align" | "sideOffset" | "alignOffset" | "collisionPadding"> & {
+  /** Position against this instead of the `PopoverAnchor`, e.g. a virtual rect at the window's edge. */
+  anchor?: PopoverPrimitive.Positioner.Props["anchor"];
+};
 const PopoverContent = React.forwardRef<HTMLDivElement, PopoverContentProps>(({
   className, align = "center", sideOffset = 4, side = "bottom", alignOffset, collisionPadding = 8,
   onOpenAutoFocus, onCloseAutoFocus, onPointerDownOutside, onFocusOutside, onInteractOutside, onEscapeKeyDown,
-  initialFocus, finalFocus, ...props
+  initialFocus, finalFocus, anchor: anchorOverride, ...props
 }, ref) => {
   const anchor = React.useContext(AnchorContext);
   const popup = React.useRef<HTMLDivElement | null>(null);
   const mergedRef = useMergedRefs(popup, ref);
   usePopupRegistration(PopoverEvents, { onPointerDownOutside, onFocusOutside, onInteractOutside, onEscapeKeyDown });
-  return <PopoverPrimitive.Portal><PopoverPrimitive.Positioner className="z-50" anchor={() => anchor.current} side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={collisionPadding}>
+  return <PopoverPrimitive.Portal><PopoverPrimitive.Positioner className="z-50" anchor={anchorOverride ?? (() => anchor.current)} side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={collisionPadding}>
     <PopoverPrimitive.Popup ref={mergedRef}
       initialFocus={initialFocus ?? (() => { const event = popupEvent(document.activeElement, popup.current); onOpenAutoFocus?.(event); return !event.defaultPrevented; })}
       finalFocus={finalFocus ?? (onCloseAutoFocus ? (() => { const event = popupEvent(document.activeElement, popup.current); onCloseAutoFocus?.(event); return !event.defaultPrevented; }) : undefined)}

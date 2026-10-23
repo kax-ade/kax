@@ -922,11 +922,17 @@ The card never changes the width of the conversation. The chat's text column is 
 centred, and the card opens into a gutter reserved beside it: opening or closing the card moves no
 line of text.
 
-When the chat panel is wide (1100 px or more) and is the only chat on screen, the card is pinned
+When the chat panel is wide (1448 px or more) and is the only chat on screen, the card is pinned
 beside the conversation and is open by default; close it with its **×**. In a narrower panel, or
 when two chats are side by side, it is hidden: the list icon in the header opens it over the
-conversation, and **Esc**, the icon or a click elsewhere closes it again. The app remembers your
-choice for each of the two cases, on this computer, for every chat.
+conversation, against the right edge of the window, and **Esc**, the icon or a click elsewhere
+closes it again. The app remembers your choice for each of the two cases, on this computer, for
+every chat.
+
+When the area right of the sidebar is narrower than 1448 px, a file, review or other tab you open
+from a chat does not split the window: the right panel goes **above** the chat, at full width, and
+closing its last tab gives the chat the whole height back. On a wider window the two sit side by
+side.
 
 ### Sessions that have exited
 
