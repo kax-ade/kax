@@ -25,7 +25,7 @@ function mount(doc: string | undefined, kind: Platform["kind"] = "tauri", strict
   );
   const wrap = (h: boolean) => (strict ? <StrictMode>{tree(h)}</StrictMode> : tree(h));
   const { rerender } = render(wrap(held));
-  return Object.assign(store, { release: () => rerender(wrap(false)) });
+  return Object.assign(store, { release: () => rerender(wrap(false)), hold: () => rerender(wrap(true)) });
 }
 
 describe("WhatsNewOnLaunch", () => {
@@ -68,6 +68,17 @@ describe("WhatsNewOnLaunch", () => {
     store.release();
     expect(await screen.findByRole("heading", { name: "What's new in 0.2.23" })).toBeDefined();
     expect(store.getState().lastSeenVersion).toBe("0.2.22");
+  });
+
+  it("once closed, a hold taken and released later in the launch does not reopen it", async () => {
+    const store = mount(JSON.stringify({ lastSeenVersion: "0.2.22" }));
+    expect(await screen.findByRole("heading", { name: "What's new in 0.2.23" })).toBeDefined();
+    store.hold();
+    fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]!);
+    expect(store.getState().lastSeenVersion).toBe("0.2.23");
+    store.release();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("while held a fresh install is not recorded either", async () => {

@@ -52,6 +52,9 @@ export function WhatsNewOnLaunch({
       entries={shown.entries}
       load={load}
       onClose={() => {
+        // The baseline moves too: a hold taken and released later in this launch re-runs the
+        // decision, and against the launch value it would open the same notes a second time.
+        atLaunch.current = shown.version;
         setLastSeen(shown.version);
         setShown(null);
       }}

@@ -82,13 +82,29 @@ export function lintChangelog(text) {
   let previous = null;
   let open = null;
   let openedAt = 0;
+  // The entry being read, so an empty one and a stray `##` inside one can be named.
+  let entry = null;
+  const closeEntry = () => {
+    if (entry !== null && !entry.hasText) problems.push(`line ${entry.line}: ${entry.version} has no notes`);
+    entry = null;
+  };
   normalize(text).split("\n").forEach((line, index) => {
     const inFence = open !== null;
     open = fenceAfter(line, open);
     if (!inFence && open !== null) openedAt = index + 1;
+    if (entry !== null && line.trim() !== "") entry.hasText ||= inFence || open !== null || !line.startsWith("## ");
     if (inFence || open !== null) return;
     const bracketed = line.startsWith("## [") && !line.startsWith("## [Unreleased]");
-    if (!bracketed && !VERSIONISH.test(line)) return;
+    if (!bracketed && !VERSIONISH.test(line)) {
+      // Any other `##` ends the entry above it for every reader of this file (`parseChangelog`), so
+      // inside the entries it silently drops what follows: usually a `## Fixed` meant as `### Fixed`.
+      if (entry !== null && line.startsWith("## ")) {
+        problems.push(`line ${index + 1}: "${line}" ends ${entry.version}'s entry and hides what follows; use "#${line}"`);
+        entry.hasText = true;
+      }
+      return;
+    }
+    closeEntry();
     const m = ENTRY.exec(line);
     if (!m) {
       problems.push(`line ${index + 1}: "${line}" is not "## [MAJOR.MINOR.PATCH] — YYYY-MM-DD"`);
@@ -106,7 +122,9 @@ export function lintChangelog(text) {
     }
     seen.add(version);
     previous = version;
+    entry = { version, line: index + 1, hasText: false };
   });
+  closeEntry();
   if (open !== null) problems.push(`line ${openedAt}: code fence opened here is never closed`);
   return problems;
 }

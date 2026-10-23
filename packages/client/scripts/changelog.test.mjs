@@ -77,12 +77,17 @@ test("entryFor finds one version; entriesBetween is (after, upTo], newest first"
 
 test("lint accepts the sample and names each kind of problem", () => {
   assert.deepEqual(lintChangelog(SAMPLE), []);
+  // Each entry has a body, so the only problems are the ones named beside its heading.
   const bad = [
     "## [0.2.3] - 2026-09-02", // hyphen, not an em dash
     "## [0.2.4] — 2026-09-02",
+    "notes",
     "## [0.2.4] — 2026-09-02", // duplicate
+    "notes",
     "## [0.2.5] — 2026-09-02", // not descending
+    "notes",
     "## [0.2.1] — 2026-02-30", // impossible date
+    "notes",
   ].join("\n");
   const problems = lintChangelog(bad);
   assert.equal(problems.length, 4, problems.join("\n"));
@@ -139,6 +144,14 @@ test("cli notes prints one entry's body", () => {
   const r = cli("notes", "0.2.10", "--file", sampleFile());
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "Summary ten.\n\n### Fixed\n\n- a fix (#1)\n");
+});
+
+test("cli refuses surplus arguments instead of ignoring them", () => {
+  for (const verb of ["notes", "check"]) {
+    const r = cli(verb, "0.2.9", "0.2.10", "--file", sampleFile());
+    assert.equal(r.status, 1, `${verb} accepted a second version`);
+    assert.match(r.stderr, /usage/);
+  }
 });
 
 test("cli notes and check refuse a version with no entry, naming the heading to write", () => {
@@ -320,4 +333,16 @@ test("the real CHANGELOG.md renders without leaking markup", () => {
     const html = renderMarkdownSubset(e.markdown);
     assert.doesNotMatch(html, /<(?!\/?(p|h[1-6]|ul|li|strong|em|code|pre|a)[ >])/, e.version);
   }
+});
+
+test("lint refuses an entry with no notes, which would publish blank release notes", () => {
+  const problems = lintChangelog("## [1.2.3] — 2026-10-23\n\n## [1.2.2] — 2026-10-01\n\n- Previous notes.\n");
+  assert.equal(problems.length, 1, problems.join("\n"));
+  assert.match(problems[0], /line 1: 1\.2\.3 has no notes/);
+});
+
+test("lint refuses a level-two heading inside the entries, which would cut the entry above it short", () => {
+  const problems = lintChangelog("## [Unreleased]\n\n## [1.2.3] — 2026-10-23\n\nIntro.\n\n## Fixed\n\n- A fix.\n\n## [1.2.2] — 2026-10-01\n\nOlder.\n");
+  assert.equal(problems.length, 1, problems.join("\n"));
+  assert.match(problems[0], /line 7: "## Fixed" ends 1\.2\.3's entry.*### Fixed/);
 });

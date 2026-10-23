@@ -33,7 +33,8 @@ const flag = (name) => {
 };
 const file = flag("file") ?? fileURLToPath(new URL("../../../CHANGELOG.md", import.meta.url));
 const [verb, given] = args;
-if (verb !== "notes" && verb !== "check") fail(USAGE);
+// Extra arguments are a malformed invocation (a workflow passing two versions), never ignored.
+if ((verb !== "notes" && verb !== "check") || args.length > 2) fail(USAGE);
 if (verb === "notes" && given === undefined) fail(USAGE);
 
 const version = given
