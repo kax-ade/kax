@@ -186,7 +186,7 @@ pub struct FakeSession {
     /// session is not in.
     permission_mode_error: Option<String>,
     /// A `set_approvals_bypassed(false)` that fails — a vendor that cannot leave its own bypass.
-    approvals_bypassed_error: Option<String>,
+    approvals_bypassed_error: Mutex<Option<String>>,
     /// Decremented exactly once, on the first `stop`. See [`FakeAdapter::live_peak`].
     live: Arc<Mutex<LiveAgents>>,
     stopped: Mutex<bool>,
@@ -339,6 +339,12 @@ impl FakeSession {
     #[must_use]
     pub fn permission_modes(&self) -> Vec<String> {
         self.state.lock().unwrap().permission_modes.clone()
+    }
+
+    /// Make `set_approvals_bypassed(false)` refuse with `message`, or accept again with `None` -- a
+    /// driver that can leave its bypass only between turns, as Codex can (#1417).
+    pub fn refuse_leaving_bypass(&self, message: Option<&str>) {
+        *self.approvals_bypassed_error.lock().unwrap() = message.map(str::to_owned);
     }
 
     /// Every no-approval switch this session was told about, and how many vendor modes preceded
@@ -508,7 +514,7 @@ impl AgentSession for FakeSession {
 
     async fn set_approvals_bypassed(&self, bypassed: bool) -> Result<(), AgentError> {
         if !bypassed {
-            if let Some(message) = self.approvals_bypassed_error.clone() {
+            if let Some(message) = self.approvals_bypassed_error.lock().unwrap().clone() {
                 return Err(AgentError::new(message));
             }
         }
@@ -851,7 +857,7 @@ impl AgentAdapter for FakeAdapter {
                 Arc::new(memo)
             },
             permission_mode_error: self.options.permission_mode_error.clone(),
-            approvals_bypassed_error: self.options.approvals_bypassed_error.clone(),
+            approvals_bypassed_error: Mutex::new(self.options.approvals_bypassed_error.clone()),
             live: Arc::clone(&self.live),
             stopped: Mutex::new(false),
         });
