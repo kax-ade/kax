@@ -100,8 +100,10 @@ export function AppShell() {
   const [setup, setSetup] = useState<QuickSetupIntent>();
   const [setupReady, setSetupReady] = useState(false);
   const [setupDecisionMade, setSetupDecisionMade] = useState(false);
-  // Pending (not yet offered, or offered and not taken) or open: What's new waits for either.
-  const quickSetupHolds = useSessionState((s) => s.quickSetup.state === "pending" || s.quickSetupActive);
+  // Open: What's new waits for it. Not `pending` as well: closing setup moves it to `deferred`, and a
+  // pending user the auto-setup decision skipped (a chat open at boot, a remote workspace) would
+  // otherwise never see the notes until they ran setup by hand.
+  const quickSetupHolds = useSessionState((s) => s.quickSetupActive);
   const setupReturn = useRef<ActiveScope | undefined>(undefined);
   const setupEntry = useRef<Promise<void>>(Promise.resolve());
   const setupOwned = useRef(false);
