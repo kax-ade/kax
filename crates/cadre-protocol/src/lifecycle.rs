@@ -462,6 +462,11 @@ pub const STEER_DELIVERED_PHASE: &str = "steer_delivered";
 /// The id the daemon handed `steer`, on a [`STEER_DELIVERED_PHASE`] status.
 pub const STEER_ID_KEY: &str = "steerId";
 
+/// `true` on a [`STEER_DELIVERED_PHASE`] status when the turn the steer was meant for had already
+/// ended, so the agent read it as the **next** turn's prompt. The daemon then logs an ordinary
+/// message, which opens a round, rather than a steer.
+pub const STEER_STARTED_TURN_KEY: &str = "startedTurn";
+
 /// The most characters of a subagent's brief a `subagent` event carries — `SUBAGENT_PROMPT_LIMIT`
 /// in `packages/protocol/src/events.ts`, which is the source; the full brief is the spawning
 /// `tool_call`'s `input.prompt`.
