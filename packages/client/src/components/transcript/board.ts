@@ -233,7 +233,9 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
   // turn; the one whose result names a background task becomes a row, and needs the call's
   // description, command and time — none of which the result repeats.
   const bashCalls = new Map<string, { command: string; label: string; ts: string }>();
-  // Every stop call of the turn, by id: the task it names. Its result says whether it worked.
+  // Every stop call still awaiting its result, by id: the task it names. Its result says whether it
+  // worked. Kept across a turn boundary, unlike `bashCalls`: a stop's result is the only end its
+  // shell will ever get, so losing the pair to a message typed in between would strand the row.
   const stopCalls = new Map<string, string>();
 
   for (const event of events) {
@@ -252,7 +254,6 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       shellById.clear();
       for (const row of shells) shellById.set(row.toolCallId, row);
       bashCalls.clear();
-      stopCalls.clear();
       continue;
     }
 
@@ -343,6 +344,7 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       if (toolCallId === undefined) continue;
       const stopped = stopCalls.get(toolCallId);
       if (stopped !== undefined) {
+        stopCalls.delete(toolCallId);
         // A stop that failed (no such task, already ended) ends nothing.
         const shell = data.isError === true ? undefined : shells.find((row) => row.taskId === stopped);
         if (shell && shell.status === "running") closeOnNotification(shell, "killed", event.ts);

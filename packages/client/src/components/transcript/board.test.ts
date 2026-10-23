@@ -311,6 +311,15 @@ describe("shell rows", () => {
       evt(4, "tool_result", { toolCallId: "toolu_s3", output: "Successfully stopped task: someone_else", isError: false }),
     ]);
     expect(other.shells).toMatchObject([{ status: "running" }]);
+
+    // Codex review: a message typed between the stop and its result must not lose the pair.
+    const interrupted = agentBoard([
+      ...start,
+      stop(3, "TaskStop", { task_id: "bh8v3jcad" }),
+      evt(4, "user_message", { text: "meanwhile…" }),
+      evt(5, "tool_result", { toolCallId: "toolu_s3", output: "Successfully stopped task: bh8v3jcad", isError: false }),
+    ]);
+    expect(interrupted.shells).toMatchObject([{ status: "failed", endedAt: "2026-08-21T10:00:05Z" }]);
   });
 
   it("ignores a notification for a call it never saw", () => {
