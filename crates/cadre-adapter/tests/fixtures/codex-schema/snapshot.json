@@ -7,6 +7,19 @@
     "ClientNotification|initialized|result": {
       "present": false
     },
+    "ClientRequest|config/read|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
+    "ClientRequest|config/read|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "config",
+        "origins"
+      ]
+    },
     "ClientRequest|initialize|params": {
       "alternatives": 1,
       "present": true,
@@ -56,6 +69,18 @@
       ]
     },
     "ClientRequest|skills/extraRoots/set|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
+    "ClientRequest|thread/archive|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    "ClientRequest|thread/archive|result": {
       "alternatives": 1,
       "present": true,
       "required": []
@@ -115,6 +140,20 @@
         "model",
         "modelProvider",
         "sandbox",
+        "thread"
+      ]
+    },
+    "ClientRequest|thread/unarchive|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    "ClientRequest|thread/unarchive|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
         "thread"
       ]
     },
@@ -377,6 +416,21 @@
     }
   },
   "paths": {
+    "ClientRequest|config/read|params|cwd": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ClientRequest|config/read|result|config": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "object"
+      ]
+    },
     "ClientRequest|initialize|params|capabilities": {
       "present": true,
       "stringValues": [],
@@ -454,6 +508,13 @@
         "array"
       ]
     },
+    "ClientRequest|thread/archive|params|threadId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
     "ClientRequest|thread/fork|params|approvalPolicy": {
       "present": true,
       "stringValues": [
@@ -499,11 +560,42 @@
         "string"
       ]
     },
+    "ClientRequest|thread/fork|params|sandbox": {
+      "present": true,
+      "stringValues": [
+        "danger-full-access",
+        "read-only",
+        "workspace-write"
+      ],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
     "ClientRequest|thread/fork|params|threadId": {
       "present": true,
       "stringValues": [],
       "types": [
         "string"
+      ]
+    },
+    "ClientRequest|thread/fork|result|approvalPolicy": {
+      "present": true,
+      "stringValues": [
+        "never",
+        "on-request",
+        "untrusted"
+      ],
+      "types": [
+        "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/fork|result|sandbox": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "object"
       ]
     },
     "ClientRequest|thread/fork|result|thread.id": {
@@ -550,11 +642,42 @@
         "string"
       ]
     },
+    "ClientRequest|thread/resume|params|sandbox": {
+      "present": true,
+      "stringValues": [
+        "danger-full-access",
+        "read-only",
+        "workspace-write"
+      ],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
     "ClientRequest|thread/resume|params|threadId": {
       "present": true,
       "stringValues": [],
       "types": [
         "string"
+      ]
+    },
+    "ClientRequest|thread/resume|result|approvalPolicy": {
+      "present": true,
+      "stringValues": [
+        "never",
+        "on-request",
+        "untrusted"
+      ],
+      "types": [
+        "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/resume|result|sandbox": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "object"
       ]
     },
     "ClientRequest|thread/resume|result|thread.id": {
@@ -609,7 +732,45 @@
         "string"
       ]
     },
+    "ClientRequest|thread/start|params|sandbox": {
+      "present": true,
+      "stringValues": [
+        "danger-full-access",
+        "read-only",
+        "workspace-write"
+      ],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/start|result|approvalPolicy": {
+      "present": true,
+      "stringValues": [
+        "never",
+        "on-request",
+        "untrusted"
+      ],
+      "types": [
+        "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/start|result|sandbox": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "object"
+      ]
+    },
     "ClientRequest|thread/start|result|thread.id": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|thread/unarchive|params|threadId": {
       "present": true,
       "stringValues": [],
       "types": [
@@ -630,11 +791,32 @@
         "string"
       ]
     },
+    "ClientRequest|turn/start|params|approvalPolicy": {
+      "present": true,
+      "stringValues": [
+        "never",
+        "on-request",
+        "untrusted"
+      ],
+      "types": [
+        "null",
+        "object",
+        "string"
+      ]
+    },
     "ClientRequest|turn/start|params|input": {
       "present": true,
       "stringValues": [],
       "types": [
         "array"
+      ]
+    },
+    "ClientRequest|turn/start|params|sandboxPolicy": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "object"
       ]
     },
     "ClientRequest|turn/start|params|threadId": {

@@ -38,7 +38,8 @@
 //!
 //! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
 //!    `codex-cli 0.162.1`, re-recorded for `thread/attachmentOwner/list` and
-//!    `thread/prediction/updated`, two methods CADRE does not model (#1217).
+//!    `thread/prediction/updated`, two methods CADRE does not model (#1217), and again for the
+//!    policy fields and methods no-approval mode uses (#1417), all of which that build has.
 //!    **CI obtains no `codex` at all.**
 //!    The Codex npm package supplies the platform-specific binary, so this is a choice
 //!    and not a limitation: pinning the
@@ -393,6 +394,9 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::writes(At::Params, "ephemeral", Shape::Boolean, "adapter.rs::init (provider probes only)"),
             Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "config", Shape::Object, "adapter.rs::init"),
+            Claim::writes(At::Params, "sandbox", Shape::Text, "adapter.rs::init (no-approval mode only)"),
+            Claim::reads(At::Result, "approvalPolicy", Shape::Opaque, "policy.rs::ThreadPolicy::record_thread"),
+            Claim::reads(At::Result, "sandbox", Shape::Object, "policy.rs::ThreadPolicy::record_thread"),
             Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
         ],
         note: "`model` is omitted entirely when the binding names none, so the claim is about the \
@@ -413,6 +417,9 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "config", Shape::Object, "adapter.rs::init"),
+            Claim::writes(At::Params, "sandbox", Shape::Text, "adapter.rs::init (no-approval mode only)"),
+            Claim::reads(At::Result, "approvalPolicy", Shape::Opaque, "policy.rs::ThreadPolicy::record_thread"),
+            Claim::reads(At::Result, "sandbox", Shape::Object, "policy.rs::ThreadPolicy::record_thread"),
             Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
         ],
         note: "Take-over and reconnect land here. A `thread.id` that stopped resolving would leave \
@@ -430,6 +437,9 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "config", Shape::Object, "adapter.rs::init"),
+            Claim::writes(At::Params, "sandbox", Shape::Text, "adapter.rs::init (no-approval mode only)"),
+            Claim::reads(At::Result, "approvalPolicy", Shape::Opaque, "policy.rs::ThreadPolicy::record_thread"),
+            Claim::reads(At::Result, "sandbox", Shape::Object, "policy.rs::ThreadPolicy::record_thread"),
             Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
         ],
         note: "\"Branch in new chat\" (#1027). `lastTurnId` is the cut: \"turns after `last_turn_id` \
@@ -483,12 +493,48 @@ pub const CONTRACT: &[MethodSpec] = &[
         claims: &[
             Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::send"),
             Claim::writes(At::Params, "input", Shape::Array, "adapter.rs::send"),
+            Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::send (no-approval switch)"),
+            Claim::writes(At::Params, "sandboxPolicy", Shape::Object, "adapter.rs::send (no-approval switch)"),
             Claim::reads(At::Result, "turn.id", Shape::Text, "adapter.rs::send"),
             Claim::reads(At::Result, "turn.status", Shape::Text, "adapter.rs::send"),
         ],
         note: "Every user message. The `input` element shape (`{type:text,text,text_elements}`) is \
                below the granularity this gate checks; the claim is that `input` is still an array \
                on the params object.",
+    },
+    MethodSpec {
+        method: "config/read",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::writes(At::Params, "cwd", Shape::Text, "adapter.rs::configured_sandbox"),
+            Claim::reads(At::Result, "config", Shape::Object, "policy.rs::sandbox_from_config"),
+        ],
+        note: "Leaving no-approval mode (#1417): the sandbox \"Ask me\" restores when the thread's own \
+               answer could not say (a no-approval start, or a resume that came back full access). \
+               Inside `config`, `sandbox_mode`, `sandbox_workspace_write` and `projects.<path>.\
+               trust_level` are read in `config.toml`'s own vocabulary; the object is open at the \
+               recorded build, so the gate can only claim it. Measured on codex-cli 0.163.0: the \
+               mapping matched `thread/start`'s answer for an explicit mode, a trusted project and an \
+               untrusted one. A failure falls back to read-only, never to full access.",
+    },
+    MethodSpec {
+        method: "thread/archive",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::unload_subagents")],
+        note: "Leaving no-approval mode (#1417) unloads each subagent, which keeps the sandbox it was \
+               spawned with until then. Measured on codex-cli 0.163.0: a child spawned under full \
+               access ran an out-of-workspace write unasked after the parent went back to \
+               `on-request`, and asked once archived and reloaded.",
+    },
+    MethodSpec {
+        method: "thread/unarchive",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::unload_subagents")],
+        note: "Puts the subagent `thread/archive` unloaded back in the person's thread list. It stays \
+               unloaded, so its next use still reloads it under the parent's policy (measured).",
     },
     MethodSpec {
         method: "model/list",
