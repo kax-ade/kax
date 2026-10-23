@@ -16,9 +16,9 @@ use cadre_protocol::generated::{
     PermissionDecisionScope, PermissionWithdrawalCause, RebindTarget, RebindTier, Role,
     SessionActivityState, SessionInput, SessionInterrupt, SessionLifecycleChange,
     SessionMcpRefresh, SessionMode, SessionQueueClear, SessionQueueDefer, SessionQueueFlush,
-    SessionQueueRemove, SessionQueueSteer,
-    SessionSetPermissionMode, SessionSpawn, SessionState, SessionStatus, SessionSubagentBackground,
-    SessionSubagentStop, SessionSummary, SessionTakeover, SpawnArgs, Vendor, Viewer,
+    SessionQueueRemove, SessionQueueSteer, SessionSetPermissionMode, SessionSpawn, SessionState,
+    SessionStatus, SessionSubagentBackground, SessionSubagentStop, SessionSummary, SessionTakeover,
+    SpawnArgs, Vendor, Viewer,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::{json, Value};

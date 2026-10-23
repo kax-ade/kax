@@ -688,7 +688,10 @@ impl dm::AgentSession for BridgedSession {
     }
 
     async fn unsteer(&self, steer_id: &str) -> Result<bool, dm::AgentError> {
-        self.inner.unsteer(steer_id).await.map_err(|e| agent_error(&e))
+        self.inner
+            .unsteer(steer_id)
+            .await
+            .map_err(|e| agent_error(&e))
     }
 
     async fn stop_all_subagents(&self) -> Result<usize, dm::AgentError> {

@@ -861,7 +861,9 @@ pub struct CodexAppServerSession {
 /// `-32600`); a stale `expectedTurnId` is the same fact about a turn that ended and another began.
 fn is_no_turn_refusal(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    lower.contains("no active turn") || lower.contains("expectedturnid") || lower.contains("expected turn")
+    lower.contains("no active turn")
+        || lower.contains("expectedturnid")
+        || lower.contains("expected turn")
 }
 
 /// A turn `send` started and may still be running.
@@ -1740,7 +1742,12 @@ impl AgentSession for CodexAppServerSession {
             Ok(_) => Ok(SteerOutcome::Delivered),
             Err(message) => {
                 // The turn ended, or another took its place, between our read and Codex's.
-                let still = self.turns.borrow().active.as_ref().map(|(_, id)| id.clone());
+                let still = self
+                    .turns
+                    .borrow()
+                    .active
+                    .as_ref()
+                    .map(|(_, id)| id.clone());
                 if is_no_turn_refusal(&message) || still.as_deref() != Some(turn_id.as_str()) {
                     Ok(SteerOutcome::NoTurn)
                 } else {
