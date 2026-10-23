@@ -25,6 +25,12 @@ describe("summaryText", () => {
       .toBe("Done built the client pnpm build quoted");
   });
 
+  // Codex review: markup stripped inside a fence changed the code it quoted.
+  it("keeps code inside a fence as written, dropping only the fences", () => {
+    expect(summaryText("Use:\n```py\nresult = base ** exponent\n- 1\n```\nDone.", 200))
+      .toBe("Use: result = base ** exponent - 1 Done.");
+  });
+
   it("keeps underscores, which are as often an identifier as emphasis", () => {
     expect(summaryText("renamed snake_case_name", 200)).toBe("renamed snake_case_name");
   });

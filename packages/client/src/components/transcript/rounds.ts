@@ -815,14 +815,18 @@ export interface RoundSummary {
  * {@link firstLine} gives.
  */
 export function summaryText(text: string, limit: number): string {
-  const flat = text
-    .split("\n")
-    .filter((line) => !/^\s*(```|~~~)/.test(line))
-    .map((line) => line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, ""))
-    .join(" ")
-    .replace(/\*\*|`/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  // Code is kept as written, only its fences dropped: markup stripped from inside one would change
+  // what it says (`base ** exponent`, a `- 1` at the start of a line).
+  let fenced = false;
+  const lines: string[] = [];
+  for (const line of text.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    lines.push(fenced ? line : line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, "").replace(/\*\*|`/g, ""));
+  }
+  const flat = lines.join(" ").replace(/\s+/g, " ").trim();
   const points = [...flat];
   return points.length <= limit ? flat : `${points.slice(0, limit).join("").trimEnd()}…`;
 }

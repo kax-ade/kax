@@ -44,7 +44,7 @@ import { DEFAULT_LOG_LEVEL, type LogLevel } from "./levels.js";
 import { AssistantPart, USER_PART_COMPONENTS, resolveUserTurn, useUserTurn, type CadrePluginOrigin } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
-import { RoundHistoryContext, indexedRoundSummary, type RoundHistoryState } from "./roundHistory.js";
+import { RoundHistoryContext, indexedRoundSummary, roundMessageKey, type RoundHistoryState } from "./roundHistory.js";
 import { VIEWPORT_ATTR } from "./useAnchoredToggle.js";
 import {
   indexRounds,
@@ -787,8 +787,13 @@ export function TranscriptRuntimeProvider({
     const local = at < 0 ? undefined : roundSummaryAt(messages, at);
     if (local !== undefined) return local;
     const indexed = roundHistoryRef.current?.byId.get(round.key);
-    return indexed === undefined ? undefined : indexedRoundSummary(indexed);
-  }, []);
+    if (indexed === undefined) return undefined;
+    // An indexed round's key is the daemon's id, not a message id; once its events are loaded the
+    // conversation holds it under its prompt's message key, and says at least what the preview does.
+    const opening = indexed.prompt ?? indexed.head;
+    const loaded = messages.findIndex((message) => message.id === roundMessageKey(sessionId, opening.seq));
+    return (loaded < 0 ? undefined : roundSummaryAt(messages, loaded)) ?? indexedRoundSummary(indexed);
+  }, [sessionId]);
 
   const liveWindow = useMemo<TranscriptWindow>(
     () => ({ start, sessionId, atBottom, extend: roundHistory?.extend ?? extend,
