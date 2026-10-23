@@ -280,6 +280,39 @@ describe("shell rows", () => {
     expect(board.shells).toMatchObject([{ status: "done", exitCode: 0 }]);
   });
 
+  // A shell stopped with `TaskStop` gets no notification; the stop's result is its end.
+  it("closes a shell the agent stopped, and only on a stop that worked", () => {
+    const start = [bash(1, "toolu_b1", { command: "bash falsify.sh", description: "Falsify" }), backgrounded(2, "toolu_b1", "bh8v3jcad")];
+    const stop = (seq: number, name: string, input: Record<string, unknown>) => evt(seq, "tool_call", { toolCallId: `toolu_s${seq}`, name, input });
+    const stopped = agentBoard([
+      ...start,
+      stop(3, "TaskStop", { task_id: "bh8v3jcad" }),
+      evt(4, "tool_result", { toolCallId: "toolu_s3", output: "Successfully stopped task: bh8v3jcad", isError: false }),
+    ]);
+    expect(stopped.shells).toMatchObject([{ status: "failed", endedAt: "2026-08-21T10:00:04Z" }]);
+
+    const legacy = agentBoard([
+      ...start,
+      stop(3, "KillShell", { shell_id: "bh8v3jcad" }),
+      evt(4, "tool_result", { toolCallId: "toolu_s3", output: "killed", isError: false }),
+    ]);
+    expect(legacy.shells).toMatchObject([{ status: "failed" }]);
+
+    const refused = agentBoard([
+      ...start,
+      stop(3, "TaskStop", { task_id: "bh8v3jcad" }),
+      evt(4, "tool_result", { toolCallId: "toolu_s3", output: "No task found", isError: true }),
+    ]);
+    expect(refused.shells).toMatchObject([{ status: "running" }]);
+
+    const other = agentBoard([
+      ...start,
+      stop(3, "TaskStop", { task_id: "someone_else" }),
+      evt(4, "tool_result", { toolCallId: "toolu_s3", output: "Successfully stopped task: someone_else", isError: false }),
+    ]);
+    expect(other.shells).toMatchObject([{ status: "running" }]);
+  });
+
   it("ignores a notification for a call it never saw", () => {
     const board = agentBoard([notice(1, "toolu_x", "zz", "completed", "Background command \"x\" completed (exit code 0)")]);
     expect(board).toEqual({ subagents: [], shells: [] });

@@ -21,7 +21,9 @@
 //! system                    -> status, or error when `level: "error"`
 //! attachment                -> dropped: context injected into the model's prompt
 //!                              (system-reminders, hook output, skill/agent listings), not
-//!                              conversation the human sees
+//!                              conversation the human sees -- **except** a queued
+//!                              `task-notification`, which is a background task's end
+//!                              (see `queued_task_notification`)
 //! last-prompt               -> dropped: duplicate of the user turn, for resume UI
 //! mode                      -> dropped: status-bar state, rewritten every turn
 //! permission-mode           -> status: the native approval mode for read-only viewers
@@ -128,9 +130,31 @@ fn classify_record(
                     json!({ "phase": "session_metadata", "permissionMode": mode }),
                 )]
             }),
+        Some("attachment") => queued_task_notification(rec),
         Some(kind) if DROPPED_TYPES.contains(&kind) => Vec::new(),
         Some(kind) => unclassified_record(SCOPE, line, kind, opts, Some(rec)),
         None => unclassified_record(SCOPE, line, "undefined", opts, Some(rec)),
+    }
+}
+
+/// An `attachment` record that is a background task's **end notice**, as the same `status` aside a
+/// `<task-notification>` user turn becomes; every other attachment is dropped.
+///
+/// Claude Code used to write the notice only as a user turn. Newer versions often write it as
+/// `{type: "attachment", attachment: {type: "queued_command", commandMode: "task-notification",
+/// prompt: "<task-notification>…"}}` and **no** user turn at all (274 of them over 25 transcripts on
+/// the machine this was written on). Dropping those left every such shell "running" on the board
+/// forever. A queued `prompt` (`commandMode: "prompt"`) is still dropped: that one is replayed as a
+/// real user turn when it is dequeued.
+fn queued_task_notification(rec: &Value) -> Vec<NormalizedEvent> {
+    let Some(attachment) = rec.get("attachment") else {
+        return Vec::new();
+    };
+    let queued = attachment.get("type").and_then(Value::as_str) == Some("queued_command")
+        && attachment.get("commandMode").and_then(Value::as_str) == Some("task-notification");
+    match attachment.get("prompt").and_then(Value::as_str) {
+        Some(prompt) if queued => human_turn(prompt, extract_claude_human_input),
+        _ => Vec::new(),
     }
 }
 
@@ -486,6 +510,43 @@ mod tests {
             data.get("pluginOrigin").is_none(),
             "nor the identity: {data}"
         );
+    }
+
+    /// Newer Claude Code writes a background task's end **only** as a queued attachment. Dropped
+    /// with every other attachment, the shell it ends stayed "running" on the board for good.
+    #[test]
+    fn a_queued_task_notification_attachment_is_the_tasks_end() {
+        let line = json!({
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "commandMode": "task-notification",
+                "prompt": "<task-notification>\n<task-id>b01h2smj6</task-id>\n<tool-use-id>toolu_019f</tool-use-id>\n<output-file>/tmp/b01h2smj6.output</output-file>\n<status>completed</status>\n<summary>Background command \"Install\" completed (exit code 0)</summary>\n</task-notification>",
+            },
+        })
+        .to_string();
+        let events = normalize(&line);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].kind, EventKind::Status);
+        assert_eq!(events[0].data["phase"], json!("task_notification"));
+        assert_eq!(events[0].data["task"]["taskId"], json!("b01h2smj6"));
+        assert_eq!(events[0].data["task"]["toolUseId"], json!("toolu_019f"));
+        assert_eq!(events[0].data["task"]["status"], json!("completed"));
+    }
+
+    /// Only that one attachment: a queued **prompt** is replayed as a real user turn when it is
+    /// dequeued, and a system-reminder attachment was never conversation.
+    #[test]
+    fn other_attachments_stay_dropped() {
+        for attachment in [
+            json!({ "type": "queued_command", "commandMode": "prompt", "prompt": "do the thing" }),
+            json!({ "type": "queued_command", "prompt": "<task-notification>x</task-notification>" }),
+            json!({ "type": "queued_command", "commandMode": "task-notification" }),
+            json!({ "type": "hook_output", "content": "<task-notification>x</task-notification>" }),
+        ] {
+            let line = json!({ "type": "attachment", "attachment": attachment }).to_string();
+            assert!(normalize(&line).is_empty(), "{attachment} must be dropped");
+        }
     }
 
     #[test]
