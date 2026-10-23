@@ -573,6 +573,10 @@ export interface Controller {
    * another person's queued message.
    */
   flushQueued(sessionId: string): void;
+  /** 立即引导: hand one of **your own** waiting messages to the running turn now (#1443). */
+  steerQueued(sessionId: string, queuedId: string): void;
+  /** 等这一轮结束再发: take your own steering message back to wait for the turn's end (#1443). */
+  deferQueued(sessionId: string, queuedId: string): void;
   /**
    * Subscribe to a session's **terminal bytes** (§7.2) and return the unsubscribe.
    *
@@ -2150,6 +2154,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
          * predates the field ignores it and behaves exactly as it does today.
          */
         queueWhenBusy: fork === undefined,
+        /**
+         * **Steer by default** when this session's agent can take a message mid-turn (#1443): the
+         * agent reads it at its next tool-call gap without the turn stopping. Only meaningful beside
+         * `queueWhenBusy`, and ignored by the daemon when the agent cannot, so a session that never
+         * advertised `canSteer` keeps the queue exactly as before.
+         */
+        steer: fork === undefined && store.getState().steerable.has(sessionId),
         ...(pluginOrigin === undefined ? {} : { pluginOrigin }),
         ...(effort === undefined ? {} : { effort }),
         ...(replyLanguage === undefined ? {} : { replyLanguage }),
@@ -2231,6 +2242,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   function flushQueued(sessionId: string): void {
     const { userId } = store.getState();
     send({ type: "session.queue.flush", sessionId, userId });
+  }
+
+  function steerQueued(sessionId: string, queuedId: string): void {
+    const { userId } = store.getState();
+    send({ type: "session.queue.steer", sessionId, userId, queuedId });
+  }
+
+  function deferQueued(sessionId: string, queuedId: string): void {
+    const { userId } = store.getState();
+    send({ type: "session.queue.defer", sessionId, userId, queuedId });
   }
 
   /**
@@ -5168,6 +5189,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     */
     if (event.type === "session.commands") {
       store.getState().setCommands(event.sessionId, event.commands);
+      store.getState().setSteerable(event.sessionId, event.canSteer === true);
     }
     /**
      * The binding's terminal size, which only a snapshot carries (§7.3).
@@ -6300,6 +6322,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     removeQueued,
     clearQueued,
     flushQueued,
+    steerQueued,
+    deferQueued,
     ptyAttach(sessionId, listener) {
       // Its own engine subscription rather than a shared registry: `engine.onEvent` already
       // multicasts and survives a transport swap, so a per-view handler is the whole mechanism.
