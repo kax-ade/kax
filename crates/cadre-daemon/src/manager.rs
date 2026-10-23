@@ -124,6 +124,8 @@ pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
         | ClientCommand::SessionQueueRemove(_)
         | ClientCommand::SessionQueueClear(_)
         | ClientCommand::SessionQueueFlush(_)
+        | ClientCommand::SessionQueueSteer(_)
+        | ClientCommand::SessionQueueDefer(_)
         | ClientCommand::PermissionDecision(_)
         | ClientCommand::QuestionAnswer(_)
         | ClientCommand::SessionRename(_)
@@ -163,6 +165,8 @@ fn command_session_id(command: &ClientCommand) -> Option<String> {
         ClientCommand::SessionQueueRemove(c) => &c.session_id,
         ClientCommand::SessionQueueClear(c) => &c.session_id,
         ClientCommand::SessionQueueFlush(c) => &c.session_id,
+        ClientCommand::SessionQueueSteer(c) => &c.session_id,
+        ClientCommand::SessionQueueDefer(c) => &c.session_id,
         ClientCommand::PermissionDecision(c) => &c.session_id,
         ClientCommand::QuestionAnswer(c) => &c.session_id,
         ClientCommand::SessionRename(c) => &c.session_id,
@@ -1083,9 +1087,11 @@ impl SessionManager {
                 self.subagent_background(cmd, ctx).await;
             }
             ClientCommand::SessionMcpRefresh(cmd) => self.refresh_mcp(cmd, ctx).await,
-            ClientCommand::SessionQueueRemove(cmd) => self.queue_remove(cmd, ctx),
+            ClientCommand::SessionQueueRemove(cmd) => self.queue_remove(cmd, ctx).await,
             ClientCommand::SessionQueueClear(cmd) => self.queue_clear(cmd, ctx),
             ClientCommand::SessionQueueFlush(cmd) => self.queue_flush(cmd, ctx).await,
+            ClientCommand::SessionQueueSteer(cmd) => self.queue_steer(cmd, ctx).await,
+            ClientCommand::SessionQueueDefer(cmd) => self.queue_defer(cmd, ctx).await,
             ClientCommand::PermissionDecision(cmd) => self.decision(&cmd, ctx),
             ClientCommand::QuestionAnswer(cmd) => self.answer_question(&cmd, ctx).await,
             ClientCommand::SessionList(_) => {
