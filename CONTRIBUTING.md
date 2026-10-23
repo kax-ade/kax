@@ -447,6 +447,13 @@ is compiled into clients that have already shipped.
   `pnpm --filter @cadre/client test:packaged` against the installed app. Run it from the Actions
   tab before cutting a release.
 
+**Every release needs a [CHANGELOG.md](./CHANGELOG.md) entry first**, headed exactly
+`## [x.y.z] — YYYY-MM-DD`. The release workflow refuses to publish a version without one, and fills
+the GitHub release notes, the update feed's `notes`, the download site and the app's "What's new"
+from it. `pnpm check:changelog` (CI) checks the file parses and covers the version in
+`tauri.conf.json`; `node packages/client/scripts/changelog-cli.mjs check <version>` checks a version
+you are about to publish. [docs/releasing.md](./docs/releasing.md) has the whole checklist.
+
 Bump the version first, as [Versions](#versions) describes. The design of the updater is
 [docs/superpowers/specs/2026-08-29-client-auto-update-design.md](./docs/superpowers/specs/2026-08-29-client-auto-update-design.md).
 

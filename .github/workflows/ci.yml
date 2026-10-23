@@ -540,6 +540,11 @@ jobs:
       - name: Plugin package build (node --test)
         run: node --test --test-concurrency=1 packages/client/scripts/*.test.mjs
 
+      # The release workflow refuses to publish a version with no entry; this is the same check on
+      # every commit, against the version the tree carries (the last released one between releases).
+      - name: Changelog parses and covers the current version
+        run: pnpm check:changelog
+
       # `pnpm test` runs the Go suites without `-race`, because the race detector needs cgo
       # and the developer machine this was built on has no C toolchain — so for the whole of
       # the Go relay's construction its concurrency was argued by inspection rather than

@@ -377,6 +377,16 @@ export const settings = {
     noticesLoading: "Loading…",
     noticesFailed: "The third-party notices could not be loaded.",
     noticesAria: "third-party notices",
+    whatsNew: "What's new",
+  },
+  /** The release-notes dialog (`changelog/WhatsNewDialog.tsx`). */
+  whatsNew: {
+    titleSince: "What's new in {{version}}",
+    titleFull: "Changelog",
+    viewFull: "View full changelog",
+    close: "Close",
+    loading: "Loading…",
+    failed: "The changelog could not be loaded.",
   },
   keybindings: {
     navBack: "Navigate back",

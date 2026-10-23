@@ -119,12 +119,25 @@ No workflow in this repository triggers on tags, so pushing one starts nothing.
 
 In this order. Each step depends on the one before it.
 
-1. **Bump the version, for a tag release.** Change the three version files (CONTRIBUTING.md,
-   "Bumping it"), and write the `CHANGELOG.md` entry in the same PR. Otherwise the tag and
-   `tauri.conf.json` disagree, and the `version` job refuses the run.
+1. **Write the `CHANGELOG.md` entry, and bump the version for a tag release.** Every release
+   needs an entry headed exactly `## [x.y.z] — YYYY-MM-DD` (an em dash, the publish date). **No
+   entry, no release:** the `version` job runs `changelog-cli.mjs check <version>` against the
+   source and fails in seconds when the entry is missing. For a tag release, change the three
+   version files (CONTRIBUTING.md, "Bumping it") in the same PR as the entry; otherwise the tag
+   and `tauri.conf.json` disagree, and the `version` job refuses the run.
 
-   A patch dispatch needs no bump. Its changelog entry can land before or after the build,
-   because the number is not known until the run starts: it is the next `run_number`.
+   A patch dispatch needs no bump, but its entry must name the version the run will produce:
+   `<major>.<minor>.<next run number>`. Read the last number with
+   `gh run list -R AlayaGear/gear-cadre-releases --workflow release.yml --limit 1 --json number`
+   and add one. Check the entry before dispatching:
+
+   ```sh
+   node packages/client/scripts/changelog-cli.mjs check <version>
+   ```
+
+   The same entry becomes the GitHub release notes, `latest.json`'s `notes`, the download site's
+   front page and changelog page, and the app's "What's new" dialog, so write it for users and
+   keep repo-relative links out of it.
 
    Draft the entry with:
 
@@ -193,18 +206,19 @@ Watch it with `gh run watch -R AlayaGear/gear-cadre-releases <run id>`. It takes
 
 ### Release notes
 
-The `Publish` step writes a fixed one-liner as the notes. After the run, replace the notes on
-**both** releases with the changelog entry. Both matter, because the alias is what the `latest`
-tag page shows:
+Nothing to do after the run. The workflow fills the notes of **both** releases (`v<version>` and
+the `latest` alias), `latest.json`'s `notes`, and the download site from the `CHANGELOG.md` entry
+(`changelog-cli.mjs notes <version>`), with the unsigned-build notice appended as a footer.
+
+A re-run of the same version rewrites them from the same entry, so a hand edit on the GitHub page
+does not survive one. To correct published notes, fix the entry and re-run, or for a typo apply the
+same text to both releases by hand:
 
 ```sh
+node packages/client/scripts/changelog-cli.mjs notes <version> > notes.md
 gh release edit v<version> -R AlayaGear/gear-cadre-releases --notes-file notes.md
 gh release edit latest     -R AlayaGear/gear-cadre-releases --notes-file notes.md
 ```
-
-The next publish overwrites the alias's notes. So does re-running or re-dispatching **the same
-version**, which rewrites the archive's notes too (`publish_to` edits an existing release), so
-redo this step after any re-run.
 
 Keep exploit detail out of security notes. Say that a fix is included, and name any mitigation for
 older builds.
