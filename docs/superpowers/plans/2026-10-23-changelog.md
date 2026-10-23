@@ -1546,7 +1546,7 @@ and pass `--notes "$(cat "$notes_file")"` to both `update-manifest.mjs` calls.
 
 ### Task 15: One-off outward steps (each confirmed with the user before running)
 
-- [ ] **Tags:** for each 0.1.x row of Task 4's table: `git tag -a v0.1.N <sha> -m "CADRE 0.1.N"`; push with `HOME=/c/Users/ADMIN git push origin v0.1.14 … v0.1.20`.
+- [ ] **Tags:** for each 0.1.x row of Task 4's table: `git tag -a v0.1.N <sha> -m "CADRE 0.1.N"`; push with `HOME=/c/Users/<you> git push origin v0.1.14 … v0.1.20`.
 - [ ] **Past release pages:** for each published version `v` (and `latest` with 0.2.22's entry):
 
 ```bash
