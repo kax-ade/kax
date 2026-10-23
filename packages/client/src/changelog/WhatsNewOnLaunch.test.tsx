@@ -13,18 +13,19 @@ import { WhatsNewOnLaunch } from "./WhatsNewOnLaunch.js";
 const e = (version: string): ChangelogEntry => ({ version, date: "2026-10-15", markdown: `notes for ${version}` });
 const ENTRIES = [e("0.2.23"), e("0.2.22")];
 
-function mount(doc: string | undefined, kind: Platform["kind"] = "tauri", strict = false) {
+function mount(doc: string | undefined, kind: Platform["kind"] = "tauri", strict = false, held = false) {
   const store = createSessionStore({ settings: settingsFromDocument(doc) });
   const platform: Platform = { ...webPlatform, kind, getAppVersion: async () => "0.2.23" };
-  const tree = (
+  const tree = (h: boolean) => (
     <PlatformProvider value={platform}>
       <AppProvider value={{ store, controller: {} as Controller }}>
-        <WhatsNewOnLaunch load={async () => ENTRIES} />
+        <WhatsNewOnLaunch load={async () => ENTRIES} held={h} />
       </AppProvider>
     </PlatformProvider>
   );
-  render(strict ? <StrictMode>{tree}</StrictMode> : tree);
-  return store;
+  const wrap = (h: boolean) => (strict ? <StrictMode>{tree(h)}</StrictMode> : tree(h));
+  const { rerender } = render(wrap(held));
+  return Object.assign(store, { release: () => rerender(wrap(false)) });
 }
 
 describe("WhatsNewOnLaunch", () => {
@@ -57,6 +58,35 @@ describe("WhatsNewOnLaunch", () => {
     expect(store.getState().lastSeenVersion).toBe("0.2.22");
     fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]!);
     expect(store.getState().lastSeenVersion).toBe("0.2.23");
+  });
+
+  it("while held (quick setup pending or active) neither opens nor records, then opens on release", async () => {
+    const store = mount(JSON.stringify({ lastSeenVersion: "0.2.22" }), "tauri", false, true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().lastSeenVersion).toBe("0.2.22");
+    store.release();
+    expect(await screen.findByRole("heading", { name: "What's new in 0.2.23" })).toBeDefined();
+    expect(store.getState().lastSeenVersion).toBe("0.2.22");
+  });
+
+  it("while held a fresh install is not recorded either", async () => {
+    const store = mount(undefined, "tauri", false, true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(store.getState().lastSeenVersion).toBeUndefined();
+    store.release();
+    await waitFor(() => expect(store.getState().lastSeenVersion).toBe("0.2.23"));
+  });
+
+  it("Escape closes it and records the version exactly once", async () => {
+    const store = mount(JSON.stringify({ lastSeenVersion: "0.2.22" }), "tauri", true);
+    const heading = await screen.findByRole("heading", { name: "What's new in 0.2.23" });
+    let writes = 0;
+    store.subscribe((s, prev) => { if (s.lastSeenVersion !== prev.lastSeenVersion) writes++; });
+    fireEvent.keyDown(heading, { key: "Escape" });
+    await waitFor(() => expect(store.getState().lastSeenVersion).toBe("0.2.23"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(writes).toBe(1);
   });
 
   it("under StrictMode a fresh install is recorded without opening", async () => {

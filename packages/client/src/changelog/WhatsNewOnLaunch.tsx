@@ -11,7 +11,18 @@ import { WhatsNewDialog } from "./WhatsNewDialog.js";
  * seen - and closing them records this one. Desktop only: a browser tab is not "updated", it is
  * whatever the relay serves today. See `decideWhatsNew` for every case.
  */
-export function WhatsNewOnLaunch({ load = loadChangelog }: { load?: () => Promise<ChangelogEntry[]> } = {}) {
+export function WhatsNewOnLaunch({
+  load = loadChangelog,
+  held = false,
+}: {
+  load?: () => Promise<ChangelogEntry[]>;
+  /**
+   * Quick Setup has the window (undecided, pending or open). While true nothing opens and nothing is
+   * recorded, so the notes are shown once it lets go - AppShell's automatic setup skips itself when
+   * any dialog is up, and a second modal over the full-screen setup would steal its focus trap.
+   */
+  held?: boolean;
+} = {}) {
   const platform = usePlatform();
   const lastSeen = useSessionState((s) => s.lastSeenVersion);
   const setLastSeen = useSessionState((s) => s.setLastSeenVersion);
@@ -22,7 +33,7 @@ export function WhatsNewOnLaunch({ load = loadChangelog }: { load?: () => Promis
   const [shown, setShown] = useState<{ version: string; entries: ChangelogEntry[] } | null>(null);
 
   useEffect(() => {
-    if (platform.kind !== "tauri") return;
+    if (platform.kind !== "tauri" || held) return;
     let cancelled = false;
     void Promise.all([platform.getAppVersion(), load()]).then(([version, entries]) => {
       if (cancelled) return;
@@ -31,7 +42,7 @@ export function WhatsNewOnLaunch({ load = loadChangelog }: { load?: () => Promis
       else if (decision.kind === "show") setShown({ version, entries: decision.entries });
     }, () => { /* no notes is not worth an error on launch */ });
     return () => { cancelled = true; };
-  }, [platform, load, setLastSeen]);
+  }, [platform, load, setLastSeen, held]);
 
   if (shown === null) return null;
   return (

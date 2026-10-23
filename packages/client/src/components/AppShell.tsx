@@ -100,6 +100,8 @@ export function AppShell() {
   const [setup, setSetup] = useState<QuickSetupIntent>();
   const [setupReady, setSetupReady] = useState(false);
   const [setupDecisionMade, setSetupDecisionMade] = useState(false);
+  // Pending (not yet offered, or offered and not taken) or open: What's new waits for either.
+  const quickSetupHolds = useSessionState((s) => s.quickSetup.state === "pending" || s.quickSetupActive);
   const setupReturn = useRef<ActiveScope | undefined>(undefined);
   const setupEntry = useRef<Promise<void>>(Promise.resolve());
   const setupOwned = useRef(false);
@@ -882,7 +884,7 @@ export function AppShell() {
               rather than in Settings for `StaleEngineNotice`'s reason — the reader who needs them
               is not the reader who opens Settings. */}
           <AppUpdateNotice />
-          <WhatsNewOnLaunch />
+          <WhatsNewOnLaunch held={!setupDecisionMade || setup !== undefined || quickSetupHolds} />
           <DaemonUpdateNotice />
           {/* The third thing the engine can need: to exist. In a relay workspace a stopped local
               engine used to show nothing anywhere — every machine row drew, and the first sign was
