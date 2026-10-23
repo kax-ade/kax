@@ -968,6 +968,25 @@ again before the reply ends.
 The provider menu (Claude or Codex) still works only when the chat is idle. A running Codex chat
 cannot change model at all, because Codex would have to restart the agent to do it.
 
+### Steering the agent while it works
+
+In a Claude or Codex chat, a message you send while the agent is working **steers** the turn in
+progress instead of waiting for it to end. The agent reads it at its next tool call and adjusts,
+and the turn is not interrupted. Until the agent has read it, the message stays above the composer
+marked **Steering** (引导中) with a **Send after this turn** (等这一轮结束再发) button that takes it
+back and sends it once the turn ends instead. Once read, it appears in the conversation where the
+agent actually received it, between the tool calls, labelled **Steer** (引导).
+
+A message that is waiting for the turn to end offers **Steer now** (立即引导) to hand it to the
+running turn straight away. Pressing Stop takes back any steer the agent has not read yet; it waits
+in the queue like any other message.
+
+Steering needs a Claude CLI that reports the `interrupt_receipt_v1` capability (Claude Code 2.1.280
+does) or Codex's app-server. Chats on an older Claude, on Gemini, in a terminal, or on an engine
+that predates this feature keep the old behaviour: messages sent mid-turn wait for the turn to end,
+and the steer buttons do not appear. If the turn ends just as a steer is sent, the message waits and
+is sent as the next turn.
+
 ### Which models a menu offers
 
 The model menus list what each agent's own CLI reports, read when CADRE starts and whenever you
