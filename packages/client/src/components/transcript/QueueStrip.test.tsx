@@ -66,3 +66,50 @@ describe("a queued plugin message", () => {
     expect(screen.getAllByText(/Reported by/)).toHaveLength(1);
   });
 });
+
+describe("the steer controls (#1443)", () => {
+  function steerStrip(entries: readonly QueueEntry[], over: { busy?: boolean; canSteer?: boolean } = {}) {
+    const onSteer = vi.fn();
+    const onDefer = vi.fn();
+    render(
+      <QueueStrip
+        entries={entries}
+        userId="u-1"
+        writable
+        busy={over.busy ?? true}
+        canSteer={over.canSteer ?? true}
+        onRemove={vi.fn()}
+        onClear={vi.fn()}
+        onFlush={vi.fn()}
+        onSteer={onSteer}
+        onDefer={onDefer}
+      />,
+    );
+    return { onSteer, onDefer };
+  }
+
+  it("offers 立即引导 on your own waiting message mid-turn, and sends its id", () => {
+    const { onSteer } = steerStrip([entry()]);
+    screen.getByRole("button", { name: "Steer now" }).click();
+    expect(onSteer).toHaveBeenCalledWith("q1");
+    expect(screen.queryByRole("button", { name: "Send after this turn" })).toBeNull();
+  });
+
+  it("offers 等这一轮结束再发 on a steering message and labels it", () => {
+    const { onDefer } = steerStrip([entry({ steering: true })]);
+    expect(screen.getByText("Steering")).toBeDefined();
+    screen.getByRole("button", { name: "Send after this turn" }).click();
+    expect(onDefer).toHaveBeenCalledWith("q1");
+    expect(screen.queryByRole("button", { name: "Steer now" })).toBeNull();
+  });
+
+  it("offers no steer control when the agent cannot steer", () => {
+    steerStrip([entry()], { canSteer: false });
+    expect(screen.queryByRole("button", { name: "Steer now" })).toBeNull();
+  });
+
+  it("offers no steer control on a colleague's message", () => {
+    steerStrip([entry({ userId: "u-2", name: "Bob" })]);
+    expect(screen.queryByRole("button", { name: "Steer now" })).toBeNull();
+  });
+});

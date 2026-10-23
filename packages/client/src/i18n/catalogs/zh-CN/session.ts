@@ -1047,6 +1047,10 @@ export const session = {
     clear: "丢弃我的",
     removeAria: "移除这条排队消息",
     explain: "智能体本轮结束后，这些消息会一起发出。",
+    steerNow: "立即引导",
+    defer: "等这一轮结束再发",
+    steering: "引导中",
+    explainSteer: "引导消息会在智能体下一次调用工具时送达，不会打断这一轮。",
   },
   enhance: {
     action: "增强提示词（{{shortcut}}）",
