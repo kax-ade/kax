@@ -342,6 +342,8 @@ impl AgentAdapter for CodexAppServerAdapter {
         let notified_subagents = Arc::clone(&subagents);
         let (turns, _) = tokio::sync::watch::channel(TurnState::default());
         let notified_turns = turns.clone();
+        let finished_turns: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
+        let notified_finished = Arc::clone(&finished_turns);
         client.start(ClientHandlers {
             on_notification: Box::new(move |method, params| {
                 // Owned by this handler, so dropped with it. See `stream_guard` above.
@@ -435,6 +437,12 @@ impl AgentAdapter for CodexAppServerAdapter {
                     .zip(params["turn"]["id"].as_str());
                 if matches!(method, "turn/started" | "turn/completed") {
                     if let Some((thread, id)) = turn {
+                        if method == "turn/completed" {
+                            notified_finished
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(id.to_string());
+                        }
                         let target = (thread.to_string(), id.to_string());
                         notified_turns.send_modify(|state| {
                             let mut emit = method == "turn/started"
@@ -556,6 +564,7 @@ impl AgentAdapter for CodexAppServerAdapter {
             policy: Mutex::default(),
             cwd: opts.cwd.clone(),
             started_turn: Mutex::default(),
+            finished_turns,
         };
         /*
           **A failed or hung handshake closes the server it started.** The process and its read pump
@@ -835,12 +844,24 @@ pub struct CodexAppServerSession {
     policy: Mutex<super::policy::ThreadPolicy>,
     /// The working directory, for `config/read`: trust is per project.
     cwd: String,
-    /// The last turn `send` started, as its `turn/start` answer named it. A turn is running until
-    /// `turns` has seen it complete, even when the answer was not what marked it active: a late
-    /// `turn/completed` from an earlier turn makes `send` leave `active` to the notification, which
-    /// may not have arrived yet. Leaving no-approval mode checks both. (Raised by an independent
-    /// review.)
-    started_turn: Mutex<Option<(String, String)>>,
+    /// The turn `send` last started, for leaving no-approval mode, which `TurnState::active` alone
+    /// cannot answer: a late `turn/completed` from an earlier turn makes `send` leave `active` to a
+    /// `turn/started` that may not have arrived yet, and a `send` dropped after writing its
+    /// `turn/start` never reads the answer at all. See [`StartedTurn`]. (Raised by an independent
+    /// review, twice.)
+    started_turn: Mutex<Option<StartedTurn>>,
+    /// Ids of this thread's turns that completed since the last `turn/start` was written. Shared
+    /// with the notification handler; emptied as each `turn/start` goes out.
+    finished_turns: Arc<Mutex<std::collections::HashSet<String>>>,
+}
+
+/// A turn `send` started and may still be running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StartedTurn {
+    /// `turn/start` was written and its answer not read: it may be starting or running.
+    Pending,
+    /// The answer named it, and it had not ended yet.
+    Turn(String),
 }
 
 /// The notification codex sends as each MCP server moves through startup.
@@ -1164,6 +1185,13 @@ impl CodexAppServerSession {
 }
 
 impl CodexAppServerSession {
+    fn set_started_turn(&self, turn: Option<StartedTurn>) {
+        *self
+            .started_turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = turn;
+    }
+
     fn policy(&self) -> std::sync::MutexGuard<'_, super::policy::ThreadPolicy> {
         self.policy
             .lock()
@@ -1380,13 +1408,22 @@ impl AgentSession for CodexAppServerSession {
             return Ok(());
         }
         let running = {
-            let turns = self.turns.borrow();
+            let finished = self
+                .finished_turns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let started = self
                 .started_turn
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            turns.active.is_some() || started.is_some_and(|t| turns.completed.as_ref() != Some(&t))
+            self.turns.borrow().active.is_some()
+                || match started {
+                    None => false,
+                    Some(StartedTurn::Turn(id)) => !finished.contains(&id),
+                    // Written, answer unread: running until some turn of ours is seen to end.
+                    Some(StartedTurn::Pending) => finished.is_empty(),
+                }
         };
         if running {
             return Err(AdapterError::Other(
@@ -1449,11 +1486,24 @@ impl AgentSession for CodexAppServerSession {
             params["sandboxPolicy"] = sandbox.clone();
             self.policy().dispatching();
         }
-        let response = self
-            .client
-            .request("turn/start", params)
-            .await
-            .map_err(AdapterError::Other)?;
+        /*
+          Marked before the write, and no `.await` sits between this and `request`'s first poll,
+          which is what writes: so `Pending` always means "written". A completion from before this
+          turn cannot be mistaken for this one's once the set is emptied here.
+        */
+        self.finished_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.set_started_turn(Some(StartedTurn::Pending));
+        let response = match self.client.request("turn/start", params).await {
+            Ok(response) => response,
+            Err(err) => {
+                // Refused: no turn started.
+                self.set_started_turn(None);
+                return Err(AdapterError::Other(err));
+            }
+        };
         // Only once accepted. Until then `dispatching` left the thread taken as possibly
         // unsandboxed, so a refused or abandoned `turn/start` has its override sent again.
         if let Some((approval, sandbox)) = policy {
@@ -1461,15 +1511,15 @@ impl AgentSession for CodexAppServerSession {
         }
         if let Some(id) = response["turn"]["id"].as_str() {
             let target = (thread_id, id.to_string());
-            if !matches!(
-                response["turn"]["status"].as_str(),
-                Some("completed" | "failed" | "interrupted")
-            ) {
-                *self
-                    .started_turn
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target.clone());
-            }
+            // A turn whose answer already says it ended is not running; an answer naming no id
+            // (which the schema forbids) leaves `Pending`, retired by the next completion.
+            self.set_started_turn(
+                (!matches!(
+                    response["turn"]["status"].as_str(),
+                    Some("completed" | "failed" | "interrupted")
+                ))
+                .then(|| StartedTurn::Turn(id.to_string())),
+            );
             // The reply may precede turn/started. Conversely, a complete short turn may have
             // arrived before the reply: never resurrect it or overwrite a newer notification.
             self.turns.send_if_modified(|state| {
@@ -4673,5 +4723,97 @@ mod tests {
         .expect("the switch to finish within the bound")
         .expect("an unarchive failure is survived");
         assert_eq!(frames(&transport, "thread/unarchive").len(), 1);
+    }
+
+    /// **A turn that ended does not keep refusing**, even when the next turn's answer already said
+    /// it was over: retiring turns by comparing with only the latest completion refused for ever
+    /// after a short turn. (Raised by the second independent review.)
+    #[tokio::test]
+    async fn a_short_turn_after_a_long_one_does_not_wedge_the_switch() {
+        let transport = ScriptedTransport::new(None);
+        let feeder = Arc::clone(&transport);
+        let inner = codex(
+            answer("never", json!({ "type": "dangerFullAccess" })),
+            Some(json!({ "sandbox_mode": "read-only" })),
+            false,
+        );
+        let turns = std::sync::atomic::AtomicUsize::new(0);
+        let _codex = respond_by_method(&transport, move |method, params| {
+            if method != "turn/start" {
+                return inner(method, params);
+            }
+            let n = turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let id = format!("turn-{n}");
+            if n == 0 {
+                // A: answered as running, its completion arrives later.
+                return Some(Ok(json!({ "turn": { "id": id, "status": "inProgress" } })));
+            }
+            // B: over before its answer was read.
+            feeder.feed(
+                json!({ "method": "turn/completed", "params": { "threadId": "t-1",
+                "turn": { "id": id, "status": "completed" } } }),
+            );
+            Some(Ok(json!({ "turn": { "id": id, "status": "completed" } })))
+        });
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let (session, _events) = adapter
+            .start(bypassing("/repo"))
+            .await
+            .expect("the handshake");
+        session.send("a").await.expect("turn A");
+        transport.feed(
+            json!({ "method": "turn/completed", "params": { "threadId": "t-1",
+            "turn": { "id": "turn-0", "status": "completed" } } }),
+        );
+        settle().await;
+        session.send("b").await.expect("turn B");
+        settle().await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("both turns ended, so the switch goes through");
+    }
+
+    /// **A `send` dropped after writing its `turn/start` still counts as a turn**: until some turn
+    /// of ours is seen to end, approvals cannot come back. (Raised by the second independent review.)
+    #[tokio::test]
+    async fn a_dropped_send_still_holds_the_switch_until_its_turn_ends() {
+        let inner = codex(
+            answer("never", json!({ "type": "dangerFullAccess" })),
+            Some(json!({ "sandbox_mode": "read-only" })),
+            false,
+        );
+        let (transport, session, _events, _codex) = started_against(
+            bypassing("/repo"),
+            // `turn/start` is never answered.
+            move |method, params| (method != "turn/start").then(|| inner(method, params))?,
+        )
+        .await;
+        let session: Arc<dyn AgentSession> = Arc::from(session);
+        let sending = Arc::clone(&session);
+        let send = tokio::spawn(async move { sending.send("go").await });
+        assert!(
+            spin_for(|| (!frames(&transport, "turn/start").is_empty()).then_some(()))
+                .await
+                .is_some(),
+            "turn/start was written"
+        );
+        send.abort();
+        let _ = send.await;
+        let refused = session.set_approvals_bypassed(false).await.unwrap_err();
+        assert!(refused.to_string().contains("still replying"), "{refused}");
+
+        // Codex ran it all the same, and it ended.
+        transport.feed(json!({ "method": "turn/started",
+            "params": { "threadId": "t-1", "turn": { "id": "turn-z" } } }));
+        transport.feed(
+            json!({ "method": "turn/completed", "params": { "threadId": "t-1",
+            "turn": { "id": "turn-z", "status": "completed" } } }),
+        );
+        settle().await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
     }
 }
