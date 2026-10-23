@@ -1930,6 +1930,14 @@ export const session = {
     jumpTo: "Jump to: {{prompt}}",
     /** A prompt whose text is empty — an attachment-only turn, or a mirrored transcript's. */
     jumpToUntitled: "Jump to this prompt",
+    /** The panel a hovered dot opens: the round's question, its final answer, and when it ran. */
+    summaryQuestion: "Question",
+    summaryAnswer: "Final answer",
+    /** A dot for a reply loaded without its prompt. */
+    summaryUntitled: "No prompt loaded",
+    summaryRunning: "Still working…",
+    /** The round ended on work, or was stopped, before saying anything. */
+    summaryNoAnswer: "No final answer",
   },
   /**
    * The send queue above the composer.

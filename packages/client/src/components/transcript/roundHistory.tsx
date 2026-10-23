@@ -1,7 +1,7 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
 import type { Controller } from "../../store/controller.js";
-import type { RoundStub } from "./rounds.js";
+import { SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT, summaryText, type RoundStub, type RoundSummary } from "./rounds.js";
 import { useOptionalSessionState, useOptionalStoreApi } from "../../react/context.js";
 import { mergeRoundReviewEvents } from "./roundReview.js";
 
@@ -16,6 +16,8 @@ export interface RoundHistoryState {
   liveEvents: readonly SessionEventMsg[];
   rounds: readonly RoundStub[];
   summaries: ReadonlyMap<string, SessionRoundSummaryMsg>;
+  /** Every indexed round by its id, which is the rail's key for it - for the hover summary. */
+  byId: ReadonlyMap<string, SessionRoundSummaryMsg>;
   loading: ReadonlySet<string>;
   errors: ReadonlyMap<string, string>;
   hasMore: ReadonlySet<string>;
@@ -43,6 +45,27 @@ export function roundMessageKey(sessionId: string, seq: number): string {
 
 export function roundHistoryViewKey(contextId: string, sessionId: string): string {
   return JSON.stringify([contextId, sessionId]);
+}
+
+/**
+ * The hover summary of a round the daemon indexed, from the previews the index already carries -
+ * the prompt and the final reply's text blocks - so hovering a dot far above the window reads
+ * nothing more over the wire.
+ */
+export function indexedRoundSummary(round: SessionRoundSummaryMsg): RoundSummary {
+  const text = (event: SessionRoundSummaryMsg["head"] | undefined) => {
+    const value = (event?.event.data as { text?: unknown } | undefined)?.text;
+    return typeof value === "string" ? value : "";
+  };
+  const replies = round.responses ?? (round.response === undefined ? [] : [round.response]);
+  const answer = summaryText(replies.map(text).join("\n\n"), SUMMARY_ANSWER_LIMIT);
+  return {
+    prompt: summaryText(text(round.prompt), SUMMARY_PROMPT_LIMIT),
+    answer: answer.length > 0 ? answer : undefined,
+    startedAt: round.startedAt,
+    // As `roundSummaryAt`: an end equal to the start says nothing, and "0s" would claim an instant round.
+    endedAt: round.endedAt !== round.startedAt ? round.endedAt : undefined,
+  };
 }
 
 function frame(sessionId: string, event: SessionRoundSummaryMsg["head"]): SessionEventMsg {
@@ -249,6 +272,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     if (readRounds === undefined || (current === undefined && fallback === scope)) return undefined;
     const visible = current?.rounds.slice(begin, begin + ROUND_PREVIEW_WINDOW) ?? [];
     const summaries = new Map<string, SessionRoundSummaryMsg>();
+    const byId = new Map((current?.rounds ?? []).map((round) => [round.id, round]));
     const rounds: RoundStub[] = (current?.rounds ?? []).map((round, position) => {
       for (const event of [round.head, round.prompt, round.response, ...(round.responses ?? []), ...(round.notices ?? [])]) {
         if (event !== undefined) summaries.set(roundMessageKey(sessionId, event.seq), round);
@@ -275,7 +299,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
           prompt: String((event.event.data as { text?: unknown } | undefined)?.text ?? ""), outcome: undefined });
       }
     }
-    return { initialLoading: current === undefined, events, historyEvents, liveEvents, rounds, summaries, loading, errors,
+    return { initialLoading: current === undefined, events, historyEvents, liveEvents, rounds, summaries, byId, loading, errors,
       hasMore: new Set([...details].filter(([, detail]) => detail.cursor !== undefined).map(([id]) => id)), loaded: new Set(details.keys()), expand, retry, loadMore,
       hasLater: begin + ROUND_PREVIEW_WINDOW < rounds.length,
       advance: () => setStart(Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)),
