@@ -1801,6 +1801,9 @@ export const session = {
     videoFailed: "Could not load this video",
     video: "Video: {{name}}",
     loop: "Loop",
+    /** Videos an answer named past the per-message cap (follow-up to #1377). */
+    moreVideos_one: "{{count}} more video",
+    moreVideos_other: "{{count}} more videos",
     /** An animated GIF's controls, which match a video's (follow-up to #1377). */
     play: "Play",
     pause: "Pause",

@@ -27,6 +27,9 @@ const KNOWN_EXTENSIONS = new Set([
   "css", "scss", "less", "html", "htm", "svg", "vue", "svelte",
   "sh", "bash", "zsh", "ps1", "bat", "cmd", "sql", "graphql", "proto", "lock", "log",
   "png", "jpg", "jpeg", "gif", "webp", "pdf", "csv", "tsv", "ipynb",
+  // The videos a chat plays in place (#1377, `markdown/images.ts`): a named recording is a file to
+  // open, and the link is what `videoMentions.ts` hangs its player on.
+  "mp4", "webm", "mov", "m4v", "ogv",
 ]);
 
 /**
