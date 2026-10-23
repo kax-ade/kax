@@ -1104,6 +1104,25 @@ impl CodexAppServerSession {
         if let Some(sandbox) = sandbox {
             params.insert("sandbox".into(), json!(sandbox));
         }
+        /*
+          "Approve for me" (owner, 2026-10-24): Codex's own reviewer decides each approval first.
+          Sent as the user's reviewer on a resume or fork that is not in that mode, because the
+          override is persisted with the thread and a chat resumed out of it must not keep a model
+          answering for the person. A fresh start outside it sends nothing, as before.
+        */
+        let auto_review = opts.permission_mode.as_deref() == Some("auto");
+        let fresh =
+            opts.arg_str("resumeThreadId").is_none() && opts.arg_str("forkThreadId").is_none();
+        let reviewer = if auto_review {
+            Some(super::policy::AUTO_REVIEW)
+        } else if fresh {
+            None
+        } else {
+            Some(super::policy::USER_REVIEW)
+        };
+        if let Some(reviewer) = reviewer {
+            params.insert("approvalsReviewer".into(), json!(reviewer));
+        }
         // Provider probes bypass the session manager; saving their rollouts would cause mirror
         // discovery (and the vendor's own history UI) to display internal health checks as chats.
         if opts.args.get("persistSession") == Some(&json!(false)) {
@@ -1171,6 +1190,12 @@ impl CodexAppServerSession {
             approval,
             method == "thread/start",
         );
+        // A fresh start that sent no reviewer got the user's, which is Codex's default.
+        self.policy().record_reviewer(
+            &answer,
+            auto_review,
+            Some(reviewer.unwrap_or(super::policy::USER_REVIEW)),
+        );
         let mut metadata = serde_json::Map::new();
         metadata.insert("phase".into(), json!("session_metadata"));
         for (source, target) in [
@@ -1196,6 +1221,49 @@ impl CodexAppServerSession {
 }
 
 impl CodexAppServerSession {
+    /// Refuse a switch that would loosen nothing but cannot reach a turn already running, then
+    /// unload the subagents that would keep the old policy. Called under `turn_operation`.
+    async fn refuse_while_working(&self, holding: &str, choose: &str) -> Result<(), AdapterError> {
+        let running = {
+            let finished = self
+                .finished_turns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let started = self
+                .started_turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            self.turns.borrow().active.is_some()
+                || match started {
+                    None => false,
+                    Some(StartedTurn::Turn(id)) => !finished.contains(&id),
+                    // Written, answer unread: running until some turn of ours is seen to end.
+                    Some(StartedTurn::Pending) => finished.is_empty(),
+                }
+        };
+        if running {
+            return Err(AdapterError::Other(format!(
+                "Codex is still replying with {holding}, and a running Codex turn cannot be \
+                 changed. Wait for the reply to finish or press Stop, then choose {choose} again."
+            )));
+        }
+        let working = self
+            .subagents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .working()
+            .len();
+        if working > 0 {
+            return Err(AdapterError::Other(format!(
+                "{working} Codex subagent(s) are still working with {holding}, and a running \
+                 Codex turn cannot be changed. Wait for them to finish or press Stop, then choose \
+                 {choose} again."
+            )));
+        }
+        self.unload_subagents().await
+    }
+
     fn set_started_turn(&self, turn: Option<StartedTurn>) {
         *self
             .started_turn
@@ -1283,7 +1351,7 @@ impl CodexAppServerSession {
             if working > 0 {
                 return Err(AdapterError::Other(format!(
                     "{working} Codex subagent(s) started working while approvals were being turned \
-                     back on. Wait for them to finish or press Stop, then choose Ask me again."
+                     back on. Wait for them to finish or press Stop, then choose Ask for approval again."
                 )));
             }
             if fresh.is_empty() {
@@ -1296,7 +1364,7 @@ impl CodexAppServerSession {
         }
         Err(AdapterError::Other(
             "Codex kept starting subagents while approvals were being turned back on. Wait for it \
-             to settle or press Stop, then choose Ask me again."
+             to settle or press Stop, then choose Ask for approval again."
                 .into(),
         ))
     }
@@ -1418,47 +1486,36 @@ impl AgentSession for CodexAppServerSession {
         if !self.policy().bypass() {
             return Ok(());
         }
-        let running = {
-            let finished = self
-                .finished_turns
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let started = self
-                .started_turn
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            self.turns.borrow().active.is_some()
-                || match started {
-                    None => false,
-                    Some(StartedTurn::Turn(id)) => !finished.contains(&id),
-                    // Written, answer unread: running until some turn of ours is seen to end.
-                    Some(StartedTurn::Pending) => finished.is_empty(),
-                }
-        };
-        if running {
-            return Err(AdapterError::Other(
-                "Codex is still replying with approvals off, and a running Codex turn cannot be \
-                 changed. Wait for the reply to finish or press Stop, then choose Ask me again."
-                    .into(),
-            ));
-        }
-        let working = self
-            .subagents
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .working()
-            .len();
-        if working > 0 {
-            return Err(AdapterError::Other(format!(
-                "{working} Codex subagent(s) are still working with approvals off, and a running \
-                 Codex turn cannot be changed. Wait for them to finish or press Stop, then choose \
-                 Ask me again."
-            )));
-        }
-        self.unload_subagents().await?;
+        self.refuse_while_working("approvals off", "Ask for approval")
+            .await?;
         self.policy().set_bypass(false);
         Ok(())
+    }
+
+    /// "Approve for me" (`auto`) in or out; `default` is the way out. Nothing else is a Codex mode.
+    ///
+    /// **Out** follows no-approval mode's rule and for its reason: a running turn, or a subagent
+    /// spawned under the reviewer, keeps it, so the switch is refused until they finish, and the
+    /// subagents are unloaded so none can still route a person's approval to a model.
+    async fn set_permission_mode(&self, mode: &str) -> Result<(), AdapterError> {
+        let _operation = self.turn_operation.lock().await;
+        match mode {
+            "auto" => {
+                self.policy().set_auto_review(true);
+                Ok(())
+            }
+            "default" => {
+                if self.policy().auto_review() {
+                    self.refuse_while_working("Approve for me on", "Ask for approval")
+                        .await?;
+                }
+                self.policy().set_auto_review(false);
+                Ok(())
+            }
+            other => Err(AdapterError::Other(format!(
+                "Codex has no permission mode {other}"
+            ))),
+        }
     }
 
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
@@ -1497,6 +1554,12 @@ impl AgentSession for CodexAppServerSession {
             params["sandboxPolicy"] = sandbox.clone();
             self.policy().dispatching();
         }
+        // "Approve for me", in or out: the same send-once, assume-the-worst-until-accepted rule.
+        let reviewer = self.policy().reviewer_next();
+        if let Some(reviewer) = reviewer {
+            params["approvalsReviewer"] = json!(reviewer);
+            self.policy().reviewer_dispatching();
+        }
         /*
           Marked before the write, and no `.await` sits between this and `request`'s first poll,
           which is what writes: so `Pending` always means "written". A completion from before this
@@ -1519,6 +1582,9 @@ impl AgentSession for CodexAppServerSession {
         // unsandboxed, so a refused or abandoned `turn/start` has its override sent again.
         if let Some((approval, sandbox)) = policy {
             self.policy().applied(approval, sandbox);
+        }
+        if let Some(reviewer) = reviewer {
+            self.policy().reviewer_applied(reviewer);
         }
         if let Some(id) = response["turn"]["id"].as_str() {
             let target = (thread_id, id.to_string());
@@ -4496,6 +4562,114 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The `approvalsReviewer` the latest `turn/start` carried, null when absent.
+    async fn next_turn_reviewer(
+        transport: &ScriptedTransport,
+        session: &dyn AgentSession,
+    ) -> Value {
+        session.send("go").await.expect("the turn to start");
+        frames(transport, "turn/start").last().unwrap()["params"]
+            .get("approvalsReviewer")
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    /// **"Approve for me" starts Codex with its reviewer** on all three ways a thread begins; a
+    /// resume or fork outside it names the user, because the reviewer persists with the thread; a
+    /// fresh start outside it sends the request it always sent.
+    #[tokio::test]
+    async fn approve_for_me_starts_codex_with_its_reviewer() {
+        for (arg, method) in [
+            (None, "thread/start"),
+            (Some("resumeThreadId"), "thread/resume"),
+            (Some("forkThreadId"), "thread/fork"),
+        ] {
+            for auto in [true, false] {
+                let mut opts = SpawnOptions::new("/repo");
+                if auto {
+                    opts.permission_mode = Some("auto".into());
+                }
+                if let Some(arg) = arg {
+                    opts.args.insert(arg.into(), json!("t-1"));
+                }
+                let (transport, _session, _events) = started(opts, "t-1").await;
+                let params = &frames(&transport, method)[0]["params"];
+                assert_eq!(params["approvalPolicy"], "on-request", "{method}");
+                match (auto, arg) {
+                    (true, _) => assert_eq!(params["approvalsReviewer"], "auto_review", "{method}"),
+                    (false, None) => assert!(params.get("approvalsReviewer").is_none(), "{params}"),
+                    (false, Some(_)) => assert_eq!(params["approvalsReviewer"], "user", "{method}"),
+                }
+            }
+        }
+    }
+
+    /// On a live chat: in sends the reviewer on the next turn, once; out sends the user back.
+    #[tokio::test]
+    async fn approve_for_me_switches_live_and_leaving_it_sends_the_user() {
+        let mut thread = answer("on-request", workspace_write());
+        thread["approvalsReviewer"] = json!("user");
+        let (transport, session, _events, _codex) =
+            started_against(SpawnOptions::new("/repo"), codex(thread, None, false)).await;
+        assert_eq!(
+            next_turn_reviewer(&transport, session.as_ref()).await,
+            Value::Null
+        );
+        session.set_permission_mode("auto").await.expect("in");
+        assert_eq!(
+            next_turn_reviewer(&transport, session.as_ref()).await,
+            json!("auto_review")
+        );
+        assert_eq!(
+            next_turn_reviewer(&transport, session.as_ref()).await,
+            Value::Null,
+            "persisted by Codex, so sent once"
+        );
+        session
+            .set_permission_mode("default")
+            .await
+            .expect("out, at rest");
+        assert_eq!(
+            next_turn_reviewer(&transport, session.as_ref()).await,
+            json!("user")
+        );
+        assert!(
+            session.set_permission_mode("plan").await.is_err(),
+            "Codex has no plan mode"
+        );
+    }
+
+    /// Leaving "Approve for me" waits for a running turn, which keeps the reviewer it started with.
+    #[tokio::test]
+    async fn approve_for_me_cannot_be_left_while_a_codex_turn_is_running() {
+        let mut opts = SpawnOptions::new("/repo");
+        opts.permission_mode = Some("auto".into());
+        let mut thread = answer("on-request", workspace_write());
+        thread["approvalsReviewer"] = json!("auto_review");
+        let (transport, session, _events, _codex) =
+            started_against(opts, codex(thread, None, false)).await;
+        transport.feed(json!({ "method": "turn/started",
+            "params": { "threadId": "t-1", "turn": { "id": "turn-x" } } }));
+        settle().await;
+        let refused = session
+            .set_permission_mode("default")
+            .await
+            .expect_err("a running turn refuses the switch")
+            .to_string();
+        assert!(refused.contains("Approve for me"), "{refused}");
+        transport.feed(json!({ "method": "turn/completed",
+            "params": { "threadId": "t-1", "turn": { "id": "turn-x", "status": "completed" } } }));
+        settle().await;
+        session
+            .set_permission_mode("default")
+            .await
+            .expect("at rest");
+        assert_eq!(
+            next_turn_reviewer(&transport, session.as_ref()).await,
+            json!("user")
+        );
     }
 
     /// A thread already in the bypass is turned as it always was; leaving it sends `on-request` and

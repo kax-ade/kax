@@ -33,6 +33,12 @@ pub const ASK: &str = "on-request";
 /// The `approvalPolicy` of no-approval mode: Codex asks nobody.
 pub const NEVER: &str = "never";
 
+/// `approvalsReviewer` for CADRE's "Approve for me": Codex's own reviewer decides each approval
+/// first, and only what it will not approve reaches a person.
+pub const AUTO_REVIEW: &str = "auto_review";
+/// `approvalsReviewer` for every other mode: approvals go to the user, which is CADRE's gate.
+pub const USER_REVIEW: &str = "user";
+
 /// `turn/start`'s spelling of the `danger-full-access` sandbox.
 #[must_use]
 pub fn full_access() -> Value {
@@ -70,6 +76,21 @@ pub struct ThreadPolicy {
     /// The sandbox "Ask me" restores — the one the person's own Codex configuration gives. `None`
     /// until something said: an "Ask me" start's answer, or [`sandbox_from_config`].
     ask_sandbox: Option<Value>,
+    /// CADRE's "Approve for me" is on: approvals go to Codex's reviewer.
+    auto_review: bool,
+    /// The `approvalsReviewer` the thread was last started, resumed or turned under. `None` when it
+    /// may be the reviewer: an override in flight, or an answer that did not say.
+    applied_reviewer: Option<String>,
+}
+
+/// One `approvalsReviewer` as the policy compares it: Codex's legacy name for the reviewer is the
+/// reviewer.
+fn reviewer_of(value: &str) -> &str {
+    if value == "guardian_subagent" {
+        AUTO_REVIEW
+    } else {
+        value
+    }
 }
 
 impl ThreadPolicy {
@@ -121,6 +142,51 @@ impl ThreadPolicy {
             self.ask_sandbox = Some(sandbox.clone());
         }
         self.applied = (approval, sandbox);
+    }
+
+    /// Record the reviewer `thread/start` / `resume` / `fork` answered with, or `sent` when the
+    /// answer does not say. Nothing sent and nothing said leaves it unknown, which [`Self::reviewer_next`]
+    /// treats as possibly the reviewer: a redundant `user` costs nothing, a missing one leaves
+    /// approvals with a model after a person asked for them back.
+    pub fn record_reviewer(&mut self, answer: &Value, auto_review: bool, sent: Option<&str>) {
+        self.auto_review = auto_review;
+        self.applied_reviewer = answer
+            .get("approvalsReviewer")
+            .and_then(Value::as_str)
+            .or(sent)
+            .map(|value| reviewer_of(value).to_owned());
+    }
+
+    /// Switch "Approve for me" on or off. It reaches Codex on the next `turn/start`.
+    pub fn set_auto_review(&mut self, auto_review: bool) {
+        self.auto_review = auto_review;
+    }
+
+    #[must_use]
+    pub fn auto_review(&self) -> bool {
+        self.auto_review
+    }
+
+    /// The `approvalsReviewer` the next `turn/start` carries, if it must change.
+    #[must_use]
+    pub fn reviewer_next(&self) -> Option<&'static str> {
+        let desired = if self.auto_review {
+            AUTO_REVIEW
+        } else {
+            USER_REVIEW
+        };
+        (self.applied_reviewer.as_deref() != Some(desired)).then_some(desired)
+    }
+
+    /// A `turn/start` carrying a reviewer override is about to be written; until it is accepted the
+    /// thread may hold either, so whichever comes next is sent again. See [`Self::dispatching`].
+    pub fn reviewer_dispatching(&mut self) {
+        self.applied_reviewer = None;
+    }
+
+    /// A `turn/start` carrying `reviewer` was accepted.
+    pub fn reviewer_applied(&mut self, reviewer: &str) {
+        self.applied_reviewer = Some(reviewer_of(reviewer).to_owned());
     }
 
     /// Switch no-approval mode on or off. It reaches Codex on the next `turn/start` ([`Self::next`]).
@@ -243,6 +309,53 @@ fn trusted(projects: Option<&Value>, cwd: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod reviewer_tests {
+    use super::*;
+
+    #[test]
+    fn approve_for_me_is_sent_once_and_leaving_it_sends_the_user_back() {
+        let mut policy = ThreadPolicy::default();
+        policy.record_reviewer(&json!({ "approvalsReviewer": "user" }), false, None);
+        assert_eq!(
+            policy.reviewer_next(),
+            None,
+            "an asking thread sends nothing"
+        );
+        policy.set_auto_review(true);
+        assert_eq!(policy.reviewer_next(), Some(AUTO_REVIEW));
+        policy.reviewer_dispatching();
+        policy.reviewer_applied(AUTO_REVIEW);
+        assert_eq!(policy.reviewer_next(), None);
+        policy.set_auto_review(false);
+        assert_eq!(policy.reviewer_next(), Some(USER_REVIEW));
+    }
+
+    #[test]
+    fn an_unknown_or_unaccepted_reviewer_is_taken_as_possibly_the_model() {
+        let mut policy = ThreadPolicy::default();
+        policy.record_reviewer(&json!({}), false, None);
+        assert_eq!(policy.reviewer_next(), Some(USER_REVIEW));
+        policy.record_reviewer(
+            &json!({ "approvalsReviewer": "guardian_subagent" }),
+            false,
+            None,
+        );
+        assert_eq!(
+            policy.reviewer_next(),
+            Some(USER_REVIEW),
+            "the legacy name is the reviewer"
+        );
+        policy.reviewer_applied(USER_REVIEW);
+        policy.reviewer_dispatching();
+        assert_eq!(
+            policy.reviewer_next(),
+            Some(USER_REVIEW),
+            "an override in flight may not have landed"
+        );
+    }
 }
 
 #[cfg(test)]

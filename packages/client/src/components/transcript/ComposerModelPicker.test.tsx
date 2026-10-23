@@ -157,7 +157,7 @@ describe("composer approval mode pill", () => {
     const { controller } = setup({ machine: MACHINE });
 
     await user.click(screen.getByLabelText(APPROVALS));
-    await user.click(await screen.findByRole("option", { name: "No approvals" }));
+    await user.click(await screen.findByRole("option", { name: "Full access" }));
 
     expect(controller.setPermissionMode).toHaveBeenCalledWith("s-1", "bypass");
   });
@@ -168,13 +168,13 @@ describe("composer approval mode pill", () => {
 
     // Already off, from the summary: another window switched it, or this one did and the daemon
     // agreed. Either way the pill is the daemon's word.
-    expect(screen.getByLabelText(APPROVALS).textContent).toContain("No approvals");
+    expect(screen.getByLabelText(APPROVALS).textContent).toContain("Full access");
 
     // And a click that the daemon has not answered does **not** move it. This is the property that
     // makes a refusal legible: the pill still says what the session really is.
     await user.click(screen.getByLabelText(APPROVALS));
-    await user.click(await screen.findByRole("option", { name: "Ask me" }));
-    expect(screen.getByLabelText(APPROVALS).textContent).toContain("No approvals");
+    await user.click(await screen.findByRole("option", { name: "Ask for approval" }));
+    expect(screen.getByLabelText(APPROVALS).textContent).toContain("Full access");
   });
 });
 

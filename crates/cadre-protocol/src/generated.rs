@@ -6891,6 +6891,8 @@ pub enum PermissionDecisionScope {
 pub enum PermissionMode {
     /// `ask`
     Ask,
+    /// `auto`
+    Auto,
     /// `bypass`
     Bypass,
     /// `plan`
@@ -6907,13 +6909,14 @@ pub enum PermissionMode {
 
 impl PermissionMode {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["ask", "bypass", "plan"];
+    pub const KNOWN: &'static [&'static str] = &["ask", "auto", "bypass", "plan"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
             Self::Ask => "ask",
+            Self::Auto => "auto",
             Self::Bypass => "bypass",
             Self::Plan => "plan",
             Self::Unknown(member) => member.as_str(),
@@ -6931,6 +6934,7 @@ impl From<String> for PermissionMode {
     fn from(value: String) -> Self {
         match value.as_str() {
             "ask" => Self::Ask,
+            "auto" => Self::Auto,
             "bypass" => Self::Bypass,
             "plan" => Self::Plan,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
@@ -9062,6 +9066,8 @@ impl<'de> serde::Deserialize<'de> for ProviderAuthMode {
 pub struct ProviderCapabilities {
     #[serde(rename = "appServerRestart", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub app_server_restart: Option<bool>,
+    #[serde(rename = "autoApproval", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub auto_approval: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub branching: Option<bool>,
     #[serde(rename = "forkNeedsSameFolder", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]

@@ -306,7 +306,7 @@ describe("send", () => {
     await choose(user, /folder/i, "C:/work/cadre");
     await choose(user, /provider/i, "claude");
     await choose(user, /model/i, "Default");
-    await choose(user, /Approvals for this conversation/i, "No approvals");
+    await choose(user, /Approvals for this conversation/i, "Full access");
     await user.type(message(), "just do it");
     await user.click(send());
 
