@@ -140,6 +140,7 @@ mod tests {
             plugin_origin: None,
             effort: None,
             reply_language: None,
+            steering: false,
             id: id.to_string(),
             user_id: user_id.to_string(),
             name: name.to_string(),

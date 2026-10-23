@@ -262,6 +262,8 @@ describe("the start frame, through the host and the real SDK, to the process it 
     expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
     expect(launch.argv).not.toContain("--strict-mcp-config");
     expect(launch.argv).not.toContain("--append-system-prompt");
+    // The one flag the host always adds: where a steer landed is read off its replay (#1443).
+    expect(launch.argv).toContain("--replay-user-messages");
   });
 
   /**

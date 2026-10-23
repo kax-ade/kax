@@ -47,6 +47,10 @@ function fakeQuery({ messages = [], controlFailure = undefined } = {}) {
       setPermissionMode: vi.fn(async () => fail()),
       applyFlagSettings: (state.applyFlagSettings = vi.fn(async () => fail())),
       supportedModels: vi.fn(async () => [{ id: "claude-opus-5" }]),
+      cancelAsyncMessage: vi.fn(async (uuid) => {
+        (state.cancelled ??= []).push(uuid);
+        return state.cancel === true;
+      }),
       /*
         The handshake. `start` awaits it so a bad `claude` is refused there rather than becoming a
         session that silently dies later — the live test caught the host answering `{ok: true}` for
@@ -132,11 +136,11 @@ describe("the settings boundary", () => {
       executable: "/usr/bin/claude",
       extraArgs: { "strict-mcp-config": null },
     });
-    expect(present.state.options.extraArgs).toEqual({ "strict-mcp-config": null });
+    expect(present.state.options.extraArgs).toEqual({ "strict-mcp-config": null, "replay-user-messages": null });
 
     const absent = fakeQuery();
     await new Session(collector().emit, absent.query).start({ executable: "/usr/bin/claude", extraArgs: null });
-    expect("extraArgs" in absent.state.options).toBe(false);
+    expect(absent.state.options.extraArgs).toEqual({ "replay-user-messages": null });
   });
 
   it("does not pass cwd to the SDK, so a relative one is applied once", async () => {
@@ -365,6 +369,15 @@ describe("controls", () => {
     await session.start({ executable: "/usr/bin/claude" });
     return { session, state };
   }
+
+  it("withdraws an unread steer by uuid, and says when it was already read (#1443)", async () => {
+    const { session, state } = await started();
+    state.cancel = true;
+    expect(await session.control("cancelAsyncMessage", "u-1")).toEqual({ ok: true, cancelled: true });
+    state.cancel = false;
+    expect(await session.control("cancelAsyncMessage", "u-1")).toEqual({ ok: true, cancelled: false });
+    expect(state.cancelled).toEqual(["u-1", "u-1"]);
+  });
 
   it("forwards setModel, interrupt and setPermissionMode", async () => {
     const { session } = await started();

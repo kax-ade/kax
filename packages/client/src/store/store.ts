@@ -688,6 +688,14 @@ export interface SessionState {
    */
   commands: Map<string, readonly SlashCommand[]>;
   /**
+   * Sessions whose running agent can take a message mid-turn as a **steer** (#1443).
+   *
+   * From `session.commands.canSteer`, on {@link SessionState.commands}' terms: what this connection
+   * last heard, dropped on disconnect. Absent — a daemon or agent that cannot — means a message sent
+   * mid-turn waits for the turn boundary, and the queue offers no steer controls.
+   */
+  steerable: ReadonlySet<string>;
+  /**
    * Per session, the terminal size the last `pty.snapshot` reported - the *binding's* size (§7.3).
    *
    * Not on `SessionSummary`: the daemon flattens `mode`, `model` and `endpoint` onto the roster but
@@ -1129,6 +1137,8 @@ export interface SessionState {
   setCommands(sessionId: string, commands: readonly SlashCommand[]): void;
   /** Drop every advertisement — what a disconnect does. See {@link SessionState.commands}. */
   clearCommands(): void;
+  /** Record whether a session's agent can steer. See {@link SessionState.steerable}. */
+  setSteerable(sessionId: string, canSteer: boolean): void;
   /** Record the terminal size a snapshot reported. See {@link SessionState.ptySize}. */
   setPtySize(sessionId: string, size: { cols: number; rows: number }): void;
   /**
@@ -3269,6 +3279,7 @@ export function createSessionStore(options: {
     ptyIdle: new Map<string, boolean>(),
     queues: new Map<string, readonly QueueEntry[]>(),
     commands: new Map<string, readonly SlashCommand[]>(),
+    steerable: new Set<string>(),
     ptySize: new Map<string, { cols: number; rows: number }>(),
 
     setConnection: (state, error, contextId) => {
@@ -3641,7 +3652,14 @@ export function createSessionStore(options: {
       else commands.set(sessionId, list);
       return { commands };
     }),
-    clearCommands: () => set((s) => (s.commands.size === 0 ? s : { commands: new Map() })),
+    clearCommands: () => set((s) => (s.commands.size === 0 && s.steerable.size === 0 ? s : { commands: new Map(), steerable: new Set() })),
+    setSteerable: (sessionId, canSteer) => set((s) => {
+      if (s.steerable.has(sessionId) === canSteer) return s;
+      const steerable = new Set(s.steerable);
+      if (canSteer) steerable.add(sessionId);
+      else steerable.delete(sessionId);
+      return { steerable };
+    }),
     setPtySize: (sessionId, size) => set((s) => {
       const held = s.ptySize.get(sessionId);
       // Value equality, not identity: every snapshot carries a size, and the ordinary case is the same

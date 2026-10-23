@@ -1420,6 +1420,8 @@ export const session = {
        * a paraphrase costs a click and teaches the reader to stop clicking.
        */
       interrupted: "Turn interrupted",
+      /** #1443: a message read mid-turn, at the agent's next tool call; the text follows. */
+      steer: "Steer from {{name}}:",
       /** Codex's own compaction, whose payload is the whole handoff summary. */
       compacted: "Context compacted",
       /** Claude's, where the payload is the model-written summary that replaced the history. */
@@ -1966,6 +1968,12 @@ export const session = {
      * alternative is a person watching a message sit there and wondering whether it is stuck.
      */
     explain: "These are sent together when the agent finishes its turn.",
+    /** #1443: a steer is handed to the running turn and read at the agent's next tool call. */
+    steerNow: "Steer now",
+    defer: "Send after this turn",
+    /** On an entry the agent holds but has not read yet. */
+    steering: "Steering",
+    explainSteer: "Steering messages reach the agent at its next tool call, without stopping the turn.",
   },
   /**
    * The composer's **Enhance prompt** action (#1001). It rewrites the draft on the chat's machine and

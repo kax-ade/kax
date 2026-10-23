@@ -36,7 +36,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use cadre_protocol::generated::EventKind;
 use cadre_protocol::lifecycle::{
-    INTERRUPTED_TURN_KEY, INTERRUPTED_TURN_STOPPED, INTERRUPTED_TURN_SUPERSEDED,
+    SteerOutcome, INTERRUPTED_TURN_KEY, INTERRUPTED_TURN_STOPPED, INTERRUPTED_TURN_SUPERSEDED,
+    STEER_DELIVERED_PHASE, STEER_ID_KEY, STEER_STARTED_TURN_KEY,
 };
 use serde_json::{json, Value};
 
@@ -320,6 +321,25 @@ impl Turns {
         })
     }
 
+    /// The turns this session started that are still waiting on their `result` — what a steer
+    /// can join. Empty means nothing is running.
+    fn running(&self) -> Vec<String> {
+        self.with(|state| state.open.clone())
+    }
+
+    /// A steer was read. If every turn it could have joined had already ended, the CLI took it as a
+    /// new turn's prompt: it is tracked like a sent message so that turn's `result` retires it, and
+    /// `true` says so.
+    fn steer_landed(&self, uuid: &str, joins: &[String]) -> bool {
+        self.with(|state| {
+            let started = !state.open.iter().any(|open| joins.contains(open));
+            if started {
+                state.open.push(uuid.to_string());
+            }
+            started
+        })
+    }
+
     /// The send of `uuid` was refused, so it opened no turn and superseded nothing.
     fn unsent(&self, uuid: &str, sent_since_interrupt: bool) {
         self.with(|state| {
@@ -405,6 +425,81 @@ impl Turns {
     }
 }
 
+/// The `system/init` capability that gates steering (#1443).
+///
+/// `interrupt_receipt_v1` is the contract that names per-uuid `cancel_async_message` as how a
+/// wrapper withdraws a message it sent into a running turn, and a CLI that has it echoes the uuid
+/// on each turn's `result` (claude 2.1.280 advertises it, and both were measured). A CLI without it
+/// cannot steer here: no half-capability mode — its messages wait for the turn boundary.
+const STEER_CAPABILITY: &str = "interrupt_receipt_v1";
+
+/// Messages sent into a running turn as steers, until the CLI reads them (#1443).
+///
+/// The host runs `claude --replay-user-messages`, so the CLI echoes every user message it reads,
+/// with `isReplay: true` and our uuid, **at the moment it reads it** — for a steer, at the next
+/// tool-call gap. That echo is turned into a [`STEER_DELIVERED_PHASE`] status naming the daemon's
+/// id; every other replay (the prompt that started a turn) is dropped, because the daemon logged
+/// that message itself before sending it.
+#[derive(Debug, Default)]
+struct Steers {
+    /// The CLI advertised [`STEER_CAPABILITY`] on `system/init`.
+    capable: AtomicBool,
+    /// uuid sent to the CLI → the steer, for steers the CLI has not read.
+    pending: Mutex<HashMap<String, PendingSteer>>,
+    /// Held across a whole `steer` submission, an `unsteer` and an `interrupt`, so a Stop cannot
+    /// withdraw "everything" while a steer is between its check and its write and then have that
+    /// steer land after the Stop as a new turn (independent review).
+    gate: tokio::sync::Mutex<()>,
+}
+
+/// One steer the CLI has not read.
+#[derive(Debug)]
+struct PendingSteer {
+    /// The daemon's id for it.
+    steer_id: String,
+    /// The turns that were running when it was sent. It joins one of them only if one is still
+    /// running when the CLI reads it; any other open turn is a later prompt it did not join
+    /// (independent review: a flushed message after the steered turn ended).
+    joins: Vec<String>,
+}
+
+impl Steers {
+    fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<String, PendingSteer>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Read the capability off `system/init`; any other frame is ignored.
+    fn observe_init(&self, message: &Value) {
+        if message.get("type").and_then(Value::as_str) != Some("system")
+            || message.get("subtype").and_then(Value::as_str) != Some("init")
+        {
+            return;
+        }
+        let capable = message
+            .get("capabilities")
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.iter().any(|c| c.as_str() == Some(STEER_CAPABILITY)));
+        self.capable.store(capable, Ordering::SeqCst);
+    }
+
+    /// What one replayed user message becomes: a delivery when it is a steer, else nothing.
+    fn replayed(&self, message: &Value, turns: &Turns) -> Option<NormalizedEvent> {
+        let uuid = message.get("uuid").and_then(Value::as_str)?;
+        let PendingSteer { steer_id, joins } = self.pending().remove(uuid)?;
+        let started_turn = turns.steer_landed(uuid, &joins);
+        Some(NormalizedEvent::new(
+            EventKind::Status,
+            json!({
+                "phase": STEER_DELIVERED_PHASE,
+                STEER_ID_KEY: steer_id,
+                STEER_STARTED_TURN_KEY: started_turn,
+            }),
+        ))
+    }
+}
+
 /// Mark `event` as made from an interrupted turn's `result`. See [`Turns`].
 fn mark_interrupted_turn(mut event: NormalizedEvent, mark: &str) -> NormalizedEvent {
     if let Some(data) = event.data.as_object_mut() {
@@ -468,6 +563,8 @@ pub struct ClaudeHostSession {
     /// Which turns are open and which were interrupted, so their `result` can be marked. See
     /// [`Turns`].
     turns: Arc<Turns>,
+    /// Steers the CLI has not read yet, and whether it can take any. See [`Steers`].
+    steers: Arc<Steers>,
     // **No sink of its own.** It held one "so the event stream stays open for the session's
     // lifetime", and that was a cycle: the daemon holds the session until the stream ends, so the
     // stream could not end until the session was dropped, and the session was not dropped until
@@ -526,6 +623,8 @@ impl ClaudeHostSession {
         let on_result = Arc::clone(&turns);
         let bypass: Arc<VendorBypass> = Arc::default();
         let on_init = Arc::clone(&bypass);
+        let steers: Arc<Steers> = Arc::default();
+        let on_steers = Arc::clone(&steers);
 
         let handlers = ClientHandlers {
             /*
@@ -537,6 +636,18 @@ impl ClaudeHostSession {
             on_notification: Box::new(move |method, params| match method {
                 EVENT => {
                     if let Some(message) = params.get("message") {
+                        on_steers.observe_init(message);
+                        /*
+                          **A replayed user message is never conversation** (#1443): the daemon
+                          logged it before sending. A steer's echo is the one exception, and becomes
+                          the delivery that tells the daemon where it landed. See [`Steers`].
+                        */
+                        if message.get("isReplay").and_then(Value::as_bool) == Some(true) {
+                            if let Some(delivered) = on_steers.replayed(message, &on_result) {
+                                event_sink.push(delivered);
+                            }
+                            return;
+                        }
                         // Every event this frame makes carries the mark, so the daemon keeps or
                         // drops the frame whole. See [`Turns`].
                         let mark = on_result.mark_for(message);
@@ -655,6 +766,7 @@ impl ClaudeHostSession {
                 executable,
                 turns,
                 bypass,
+                steers,
             },
             handlers,
         )
@@ -892,7 +1004,78 @@ impl AgentSession for ClaudeHostSession {
         Ok(())
     }
 
+    /// Only once `system/init` advertised [`STEER_CAPABILITY`]; see [`Steers`].
+    fn can_steer(&self) -> bool {
+        self.steers.capable.load(Ordering::SeqCst)
+    }
+
+    /// Push `text` into the CLI's input under a fresh uuid while a turn runs.
+    ///
+    /// Measured on claude 2.1.280: the CLI reads it at the running turn's next tool-call gap and
+    /// folds it into that turn — whose one `result` then lists both uuids, so [`Turns`] settles it
+    /// once. Recorded in [`Steers`] **before** the request, because the replay echo can beat the
+    /// host's reply. No turn running means nothing to steer: the CLI would take it as a new prompt.
+    async fn steer(&self, steer_id: &str, text: &str) -> Result<SteerOutcome, AdapterError> {
+        let _gate = self.steers.gate.lock().await;
+        let joins = self.turns.running();
+        if !self.can_steer() || joins.is_empty() {
+            return Ok(SteerOutcome::NoTurn);
+        }
+        let uuid = uuid::Uuid::new_v4().to_string();
+        self.steers.pending().insert(
+            uuid.clone(),
+            PendingSteer {
+                steer_id: steer_id.to_string(),
+                joins,
+            },
+        );
+        let refused = match self
+            .client
+            .request(INPUT, json!({ "text": text, "uuid": uuid }))
+            .await
+        {
+            Err(err) => err,
+            Ok(reply) if reply.get("accepted").and_then(Value::as_bool) == Some(false) => reply
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("the Claude host did not accept the message")
+                .to_string(),
+            Ok(_) => return Ok(SteerOutcome::Pending),
+        };
+        self.steers.pending().remove(&uuid);
+        Err(AdapterError::Other(refused))
+    }
+
+    /// `cancel_async_message` for a steer the CLI has not read: `true` before its replay echo and
+    /// it never reaches the model, `false` after (both measured on claude 2.1.280).
+    async fn unsteer(&self, steer_id: &str) -> Result<bool, AdapterError> {
+        let _gate = self.steers.gate.lock().await;
+        let uuid = self
+            .steers
+            .pending()
+            .iter()
+            .find(|(_, pending)| pending.steer_id == steer_id)
+            .map(|(uuid, _)| uuid.clone());
+        let Some(uuid) = uuid else {
+            return Ok(false);
+        };
+        let outcome = self
+            .control(
+                "cancelAsyncMessage",
+                json!({ "control": "cancelAsyncMessage", "value": uuid }),
+                "withdraw a message sent into the running turn",
+            )
+            .await?;
+        let cancelled = outcome.get("cancelled").and_then(Value::as_bool) == Some(true);
+        if cancelled {
+            self.steers.pending().remove(&uuid);
+        }
+        Ok(cancelled)
+    }
+
     async fn interrupt(&self) -> Result<cadre_protocol::lifecycle::InterruptOutcome, AdapterError> {
+        // No steer may be submitted while the turn is being stopped; see [`Steers::gate`].
+        let _gate = self.steers.gate.lock().await;
         // Before the request, because the interrupted turn's `result` can beat the acknowledgement.
         // A refused interrupt needs no undoing: the daemon confirmed nothing, so it lets the marked
         // `result` settle the turn. See [`Turns`].
@@ -1503,6 +1686,180 @@ mod tests {
             1,
             "the new turn's own result must settle it: {out:?}"
         );
+    }
+
+    /// The `system/init` a CLI that can steer sends (claude 2.1.280's capability list, in part).
+    fn init_with(capabilities: &[&str]) -> Value {
+        json!({ "type": "system", "subtype": "init", "capabilities": capabilities })
+    }
+
+    /// The echo `--replay-user-messages` writes when the CLI reads the message sent as `uuid`.
+    fn replay_of(uuid: &Value, text: &str) -> Value {
+        json!({ "type": "user", "isReplay": true, "uuid": uuid,
+                "message": { "role": "user", "content": text }, "parent_tool_use_id": null })
+    }
+
+    /// The uuid the `nth` input frame went out under, steers included.
+    fn input_uuid(transport: &crate::jsonrpc::ScriptedTransport, nth: usize) -> Value {
+        sent_uuid(transport, nth)
+    }
+
+    /// **No steer without the capability** (#1443): a CLI that never advertised
+    /// `interrupt_receipt_v1` keeps the queue, and nothing is written to it.
+    #[tokio::test]
+    async fn a_cli_without_the_capability_cannot_steer() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        relayed(
+            &transport,
+            &mut events,
+            init_with(&["mcp_read_resource_v1"]),
+        )
+        .await;
+        accepted_send(&session, &transport).await;
+        assert!(!session.can_steer());
+        assert_eq!(
+            session.steer("q1", "only Source").await.unwrap(),
+            SteerOutcome::NoTurn
+        );
+        assert_eq!(
+            transport
+                .sent()
+                .iter()
+                .filter(|f| f["method"] == INPUT)
+                .count(),
+            1
+        );
+    }
+
+    /// With the capability but no turn running, a steer would start a new turn: refused as `NoTurn`.
+    #[tokio::test]
+    async fn a_steer_with_no_running_turn_is_not_sent() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        relayed(&transport, &mut events, init_with(&[STEER_CAPABILITY])).await;
+        assert!(session.can_steer());
+        assert_eq!(
+            session.steer("q1", "only Source").await.unwrap(),
+            SteerOutcome::NoTurn
+        );
+        assert!(!transport.sent().iter().any(|f| f["method"] == INPUT));
+    }
+
+    /// **The whole Claude path** (measured on claude 2.1.280): pushed mid-turn and `Pending`; the
+    /// prompt's own replay is dropped; the steer's replay becomes the delivery naming the daemon's
+    /// id; and the turn's one `result`, listing both uuids, settles it once and unmarked.
+    #[tokio::test]
+    async fn a_steer_is_delivered_where_the_cli_reads_it_and_the_turn_settles_once() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        relayed(&transport, &mut events, init_with(&[STEER_CAPABILITY])).await;
+        accepted_send(&session, &transport).await;
+        let prompt = input_uuid(&transport, 0);
+        let out = relayed(&transport, &mut events, replay_of(&prompt, "next")).await;
+        assert!(
+            out.is_empty(),
+            "an ordinary replay is not conversation: {out:?}"
+        );
+
+        let answer = answer_next(&transport, json!({ "accepted": true }), None);
+        assert_eq!(
+            session.steer("q1", "only Source").await.unwrap(),
+            SteerOutcome::Pending
+        );
+        answer.await.unwrap();
+        let steer = input_uuid(&transport, 1);
+        assert_ne!(steer, prompt);
+
+        let out = relayed(&transport, &mut events, replay_of(&steer, "only Source")).await;
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].data["phase"], STEER_DELIVERED_PHASE);
+        assert_eq!(out[0].data[STEER_ID_KEY], "q1");
+        assert_eq!(out[0].data[STEER_STARTED_TURN_KEY], false);
+        // Read once: a second echo of the same uuid is not a second delivery.
+        assert!(
+            relayed(&transport, &mut events, replay_of(&steer, "only Source"))
+                .await
+                .is_empty()
+        );
+
+        let mut result = result_of(&transport, 0, false);
+        result["user_message_uuids"] = json!([prompt, steer]);
+        let out = relayed(&transport, &mut events, result).await;
+        assert_eq!(unmarked_settles(&out).len(), 1, "{out:?}");
+        assert!(
+            session.turns.running().is_empty(),
+            "the folded result retires both"
+        );
+    }
+
+    /// Withdrawn before it was read: the cancel reaches the CLI by uuid, and a later echo (which the
+    /// CLI would not write) delivers nothing. After it is read, `unsteer` is `false` without asking.
+    #[tokio::test]
+    async fn an_unread_steer_can_be_withdrawn_and_a_read_one_cannot() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        relayed(&transport, &mut events, init_with(&[STEER_CAPABILITY])).await;
+        accepted_send(&session, &transport).await;
+        let answer = answer_next(&transport, json!({ "accepted": true }), None);
+        session.steer("q1", "only Source").await.unwrap();
+        answer.await.unwrap();
+        let steer = input_uuid(&transport, 1);
+
+        let answer = answer_next(&transport, json!({ "ok": true, "cancelled": true }), None);
+        assert!(session.unsteer("q1").await.unwrap());
+        answer.await.unwrap();
+        let cancel = transport.sent().last().cloned().unwrap();
+        assert_eq!(cancel["params"]["control"], "cancelAsyncMessage");
+        assert_eq!(cancel["params"]["value"], steer);
+        assert!(relayed(&transport, &mut events, replay_of(&steer, "x"))
+            .await
+            .is_empty());
+
+        let answer = answer_next(&transport, json!({ "accepted": true }), None);
+        session.steer("q2", "only Docs").await.unwrap();
+        answer.await.unwrap();
+        let second = input_uuid(&transport, 2);
+        relayed(&transport, &mut events, replay_of(&second, "only Docs")).await;
+        let before = transport.sent().len();
+        assert!(!session.unsteer("q2").await.unwrap());
+        assert_eq!(
+            transport.sent().len(),
+            before,
+            "nothing to cancel once read"
+        );
+    }
+
+    /// A steer the turn outran: read after the turn's `result`, as the next turn's prompt. The
+    /// delivery says so, and that turn's own `result` is not mistaken for an interrupted one.
+    #[tokio::test]
+    async fn a_steer_read_after_its_turn_ended_says_it_started_one() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        relayed(&transport, &mut events, init_with(&[STEER_CAPABILITY])).await;
+        accepted_send(&session, &transport).await;
+        let answer = answer_next(&transport, json!({ "accepted": true }), None);
+        session.steer("q1", "only Source").await.unwrap();
+        answer.await.unwrap();
+        let steer = input_uuid(&transport, 1);
+        relayed(&transport, &mut events, result_of(&transport, 0, false)).await;
+        let out = relayed(&transport, &mut events, replay_of(&steer, "only Source")).await;
+        assert_eq!(out[0].data[STEER_STARTED_TURN_KEY], true, "{out:?}");
+        assert!(!session.turns.running().is_empty());
+    }
+
+    /// **A late echo after the queue flushed is still a new turn** (independent review). The
+    /// steered turn ends, the daemon flushes another message (its uuid is now open), and only then
+    /// does the CLI read the steer — as the next prompt. It must say it started a turn, not join
+    /// the flushed message's.
+    #[tokio::test]
+    async fn a_steer_read_after_a_flush_is_not_taken_for_a_join() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        relayed(&transport, &mut events, init_with(&[STEER_CAPABILITY])).await;
+        accepted_send(&session, &transport).await;
+        let answer = answer_next(&transport, json!({ "accepted": true }), None);
+        session.steer("q1", "only Source").await.unwrap();
+        answer.await.unwrap();
+        let steer = input_uuid(&transport, 1);
+        relayed(&transport, &mut events, result_of(&transport, 0, false)).await;
+        accepted_send(&session, &transport).await;
+        let out = relayed(&transport, &mut events, replay_of(&steer, "only Source")).await;
+        assert_eq!(out[0].data[STEER_STARTED_TURN_KEY], true, "{out:?}");
     }
 
     /// **Each message carries its own uuid**, which is what the CLI echoes on its turn's `result`.

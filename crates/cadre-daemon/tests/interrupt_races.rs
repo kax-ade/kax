@@ -41,6 +41,7 @@ fn input(text: &str, queue_when_busy: bool, effort: Option<&str>) -> ClientComma
         client_msg_id: format!("m-{text}"),
         mentions: vec![],
         queue_when_busy,
+        steer: false,
         plugin_origin: None,
         effort: effort.map(str::to_string),
         reply_language: None,

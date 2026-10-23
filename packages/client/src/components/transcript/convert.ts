@@ -1205,7 +1205,8 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundCl
     const event = events[index]!;
     // No position in the conversation, so it can neither open a round nor close one. See below.
     if (event.seq === OUT_OF_BAND_SEQ) continue;
-    if (event.event.kind === "user_message") {
+    // A steer (#1443) was read inside the running round: it extends that round, it does not open one.
+    if (event.event.kind === "user_message" && dataOf(event).steer !== true) {
       if (open !== undefined && last !== undefined) ends.set(open, { endedAt: last, outcome: verdict });
       open = index;
       last = event.ts;
@@ -1566,6 +1567,18 @@ export function eventsToMessages(
       }
 
       case "user_message": {
+        /*
+          **A steer is part of the turn it steered (#1443)**, logged where the agent read it — between
+          the tool calls it fell between. A user bubble would open a new round and split the turn in
+          two, so it is a labelled row inside the running one. Pushed past the level filter: these are
+          a person's words, not machinery a reader may choose to hide.
+        */
+        if (d.steer === true) {
+          out.push(dataMessage(id(), DATA_PART.log, logRow("info", "user_message", [
+            { key: "session.transcript.log.steer", values: { name: str(d.name) } },
+          ], { note: str(d.text) })));
+          break;
+        }
         separate(str(d.text));
         const author: CadreAuthor = { userId: str(d.userId), name: str(d.name) };
         const custom: Record<string, unknown> = { author };

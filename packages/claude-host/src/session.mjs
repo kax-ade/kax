@@ -61,6 +61,7 @@ const SUBTYPES = {
   interrupt: "interrupt",
   setPermissionMode: "set_permission_mode",
   setEffort: "apply_flag_settings",
+  cancelAsyncMessage: "cancel_async_message",
 };
 
 /** The refusal the SDK throws for exactly `subtype`, and nothing else. */
@@ -88,6 +89,9 @@ export function childEnv(env) {
 
 /** The vendor's own name for "approve every tool call without asking" (#1417). */
 export const BYPASS = "bypassPermissions";
+
+/** The CLI flag that echoes each user message as it is read. See `Session#start`. */
+export const REPLAY_USER_MESSAGES = "replay-user-messages";
 
 /**
  * Would `claude` refuse to start in {@link BYPASS} here?
@@ -297,7 +301,15 @@ export class Session {
         `null` is "nothing to add" here exactly as it is for `mcpServers` — the same layer that
         once dropped that field.
       */
-      ...(extraArgs === undefined || extraArgs === null ? {} : { extraArgs }),
+      /*
+        **`--replay-user-messages`, always (#1443).** The CLI then echoes each user message it
+        reads, with `isReplay: true` and our uuid, at the moment it reads it. That is the only
+        signal of where a message sent into a running turn (a *steer*) actually landed: measured on
+        claude 2.1.280, the echo arrives at the next tool-call gap, between the tool calls the steer
+        fell between. The SDK fixes `extraArgs` for the life of the query, so it cannot be switched
+        on per message; the Rust driver drops every replay that is not a steer.
+      */
+      extraArgs: { ...(extraArgs ?? {}), [REPLAY_USER_MESSAGES]: null },
       /*
         **Plugin skills, as a local plugin, and nothing else from it.** The daemon wrote this
         directory: `.claude-plugin/plugin.json` and `skills/`, each `SKILL.md` already held to
@@ -507,6 +519,13 @@ export class Session {
           */
           await this.#started.applyFlagSettings({ effortLevel: value === "default" ? null : value });
           return { ok: true };
+        case "cancelAsyncMessage":
+          /*
+            Withdraw a message sent into a running turn (a steer, #1443) that the CLI has not read
+            yet. `cancelled: false` means it was already read — measured on claude 2.1.280: `true`
+            before the replay echo, and the message never reaches the model; `false` after it.
+          */
+          return { ok: true, cancelled: (await this.#started.cancelAsyncMessage(value)) === true };
         default:
           /*
             **An unknown op is a refusal too**, and it is the other half of the same distinction:
