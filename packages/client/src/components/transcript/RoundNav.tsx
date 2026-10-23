@@ -199,7 +199,9 @@ export function RoundNav({
   const columnRef = useRef<HTMLDivElement | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | undefined>(undefined);
   const [offset, setOffset] = useState(0);
-  const centred = focusedKey ?? current;
+  // Only while that dot is still on the rail: a round removed under keyboard focus emits no blur.
+  const focusedDot = focusedKey !== undefined && rounds.some((round) => round.key === focusedKey) ? focusedKey : undefined;
+  const centred = focusedDot ?? current;
   const dotKeys = rounds.map((round) => round.key).join(",");
   useLayoutEffect(() => {
     const rail = railRef.current;
@@ -236,15 +238,27 @@ export function RoundNav({
       // `overflow-clip`, not `hidden`: a hidden box still scrolls when a dot inside it takes focus,
       // which would add a scroll offset on top of the slide below. A clipped one cannot scroll at all.
       className="flex w-7 shrink-0 flex-col overflow-clip"
-      onFocus={(event) => setFocusedKey(event.target.getAttribute("data-round-dot") ?? undefined)}
+      // Keyboard focus only: a click focuses the button too, and pinning the rail to it would stop the
+      // rail following the transcript afterwards. A click's dot is marked by `jumped` instead.
+      onFocus={(event) => {
+        if (event.target.matches(":focus-visible")) setFocusedKey(event.target.getAttribute("data-round-dot") ?? undefined);
+      }}
       /*
         The wheel over the rail scrolls the **transcript**: the rail has no scroll of its own, and as
         the reading position moves the marked dot does, and the rail slides to keep it centred. So
         every dot is reachable by pointer without the rail becoming a second scroll box.
       */
       onWheel={(event) => {
+        // Ctrl+wheel (and a trackpad pinch, which arrives as one) is the browser's zoom, not a scroll.
+        if (event.ctrlKey) return;
         const viewport = viewportOf(frameRef.current);
-        if (viewport !== null && typeof viewport.scrollBy === "function") viewport.scrollBy({ top: event.deltaY });
+        if (viewport === null || typeof viewport.scrollBy !== "function") return;
+        // The reader taking the wheel back, as the same gesture over the transcript is: neither a
+        // pressed dot nor a focused one may hold the marker against it.
+        setJumped(undefined);
+        setFocusedKey(undefined);
+        const unit = event.deltaMode === 1 ? WHEEL_LINE_PX : event.deltaMode === 2 ? viewport.clientHeight : 1;
+        viewport.scrollBy({ top: event.deltaY * unit });
       }}
       onBlur={(event) => {
         if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFocusedKey(undefined);
@@ -380,6 +394,9 @@ export function railOffset(rail: HTMLElement, column: HTMLElement, key: string |
   const centre = dot.offsetTop + dot.offsetHeight / 2;
   return Math.min(Math.max(0, centre - rail.clientHeight / 2), overflow);
 }
+
+/** One wheel "line" in pixels, for a wheel that reports lines (`deltaMode` 1) rather than pixels. */
+const WHEEL_LINE_PX = 16;
 
 /** Wide enough for a few lines of an answer, narrow enough not to cover the transcript beside it. */
 const PANEL_MAX_WIDTH_PX = 320;
