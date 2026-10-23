@@ -44,15 +44,17 @@ import { DEFAULT_LOG_LEVEL, type LogLevel } from "./levels.js";
 import { AssistantPart, USER_PART_COMPONENTS, resolveUserTurn, useUserTurn, type CadrePluginOrigin } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
-import { RoundHistoryContext, type RoundHistoryState } from "./roundHistory.js";
+import { RoundHistoryContext, indexedRoundSummary, type RoundHistoryState } from "./roundHistory.js";
 import { VIEWPORT_ATTR } from "./useAnchoredToggle.js";
 import {
   indexRounds,
   planAgentRun,
+  roundSummaryAt,
   splitRounds,
   type Round,
   type RoundMessageLike,
   type RoundStub,
+  type RoundSummary,
 } from "./rounds.js";
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./scroll-anchor.js";
 import { ToolRun } from "./ToolRun.js";
@@ -424,6 +426,14 @@ interface TranscriptWindow {
    */
   reveal: (index: number) => void;
   /**
+   * What a rail dot's hover panel says about its round: question, final answer, when.
+   *
+   * Resolved on hover, never per event: the panel for one dot is all anybody reads at once, and the
+   * answer needs the per-part pass {@link rounds} keeps off the index. From the conversation when the
+   * round is in it, else from the daemon's round index, whose previews carry the same three things.
+   */
+  describe: (round: RoundStub) => RoundSummary | undefined;
+  /**
    * A rail reveal whose scroll has not been observed yet.
    *
    * The one condition under which {@link atBottom} being false is *not* an observation about where
@@ -459,6 +469,7 @@ const WHOLE_CONVERSATION: TranscriptWindow = {
   extend: () => {},
   rounds: [],
   reveal: () => {},
+  describe: () => undefined,
   revealInFlight: { current: false },
   reachedStart: { current: undefined },
 };
@@ -762,6 +773,23 @@ export function TranscriptRuntimeProvider({
     setRequestedStart((current) => Math.min(current, Math.max(0, index)));
   }, []);
 
+  /*
+    Refs, so the function is stable and a streamed token does not re-render every dot: it is read
+    only when a panel opens, and then it wants whatever is current.
+  */
+  const conversationRef = useRef(conversation);
+  conversationRef.current = conversation;
+  const roundHistoryRef = useRef(roundHistory);
+  roundHistoryRef.current = roundHistory;
+  const describe = useCallback((round: RoundStub): RoundSummary | undefined => {
+    const messages = conversationRef.current as readonly RoundMessageLike[];
+    const at = round.key === "" ? round.index : messages.findIndex((message) => message.id === round.key);
+    const local = at < 0 ? undefined : roundSummaryAt(messages, at);
+    if (local !== undefined) return local;
+    const indexed = roundHistoryRef.current?.byId.get(round.key);
+    return indexed === undefined ? undefined : indexedRoundSummary(indexed);
+  }, []);
+
   const liveWindow = useMemo<TranscriptWindow>(
     () => ({ start, sessionId, atBottom, extend: roundHistory?.extend ?? extend,
       rounds: roundHistory?.rounds ?? rounds,
@@ -769,8 +797,8 @@ export function TranscriptRuntimeProvider({
         atBottom.current = false;
         revealInFlight.current = true;
         roundHistory.reveal(index);
-      }, reachedStart, revealInFlight }),
-    [start, sessionId, extend, rounds, reveal, roundHistory],
+      }, describe, reachedStart, revealInFlight }),
+    [start, sessionId, extend, rounds, reveal, roundHistory, describe],
   );
 
   const [composerSends, setSent] = useState(0);
@@ -1961,7 +1989,7 @@ export function TranscriptThread({
   const rounds = useMemo(() => splitRounds(messages as readonly RoundMessageLike[]), [messages]);
   // The index of the *whole* conversation, for the rail. Computed above the runtime, because that is
   // the only place the whole conversation exists — see `TranscriptWindow.rounds`.
-  const { rounds: allRounds, reveal, sessionId } = useContext(WindowContext);
+  const { rounds: allRounds, reveal, sessionId, describe } = useContext(WindowContext);
   const indexedHistory = useContext(RoundHistoryContext);
   /*
     **At most the last round**, and only while the session says it is working.
@@ -2009,6 +2037,7 @@ export function TranscriptThread({
         sessionId={sessionId}
         frameRef={frame}
         onReveal={reveal}
+        describe={describe}
       />
       {/*
         `role="log"`, because that is what this is: an append-only record whose newest entry is at

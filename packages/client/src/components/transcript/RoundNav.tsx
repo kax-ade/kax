@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 
-import { useT } from "../../i18n/index.js";
+import type { TFunction } from "i18next";
+import { useLocale, useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import type { RoundStub } from "./rounds.js";
+import type { RoundStub, RoundSummary } from "./rounds.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
-import { truncateForTooltip } from "../../lib/tooltip.js";
+import { Tooltip } from "../ui/tooltip.js";
+import { elapsedMs, formatElapsed } from "./elapsed.js";
 
 /**
  * A column of dots down the left of the transcript, one per prompt.
@@ -45,6 +47,7 @@ export function RoundNav({
   sessionId,
   frameRef,
   onReveal,
+  describe,
 }: {
   /**
    * Every round in the **conversation** — see `indexRounds`.
@@ -80,8 +83,14 @@ export function RoundNav({
    * `TranscriptWindow.reveal`.
    */
   onReveal: (index: number) => void;
+  /**
+   * The round's question, final answer and time, for the panel a hovered dot shows. Read only while
+   * that panel is open. Absent, a dot's panel shows its prompt alone.
+   */
+  describe?: (round: RoundStub) => RoundSummary | undefined;
 }) {
   const tr = useT();
+  const locale = useLocale();
   const spy = useRoundInView(frameRef, rounds);
   /**
    * The round the reader last **navigated to**, which outranks the spy until they scroll again.
@@ -217,16 +226,34 @@ export function RoundNav({
           ? tr("session.round.jumpTo", { prompt: round.prompt })
           : tr("session.round.jumpToUntitled");
         return (
-          <button
+          /*
+            A panel rather than the native `title` it replaced: the question alone said which round,
+            and a reader hovering a dot wants to know what came of it without scrolling there - the
+            final answer and when it happened, trimmed so a long reply cannot cover the transcript.
+            Through `Tooltip` for its portal (the rail sits inside a clipping pane) and its hover and
+            focus timing, so a sweep down the rail does not strobe a panel at every dot.
+          */
+          <Tooltip
             key={round.key}
+            label={name}
+            side="right"
+            maxWidth={PANEL_MAX_WIDTH_PX}
+            anchorClassName="w-full shrink-0"
+            className="w-80 px-3 py-2 text-xs"
+            render={() => (
+              <RoundSummaryPanel
+                summary={describe?.(round)}
+                fallback={round.prompt}
+                running={running}
+                tr={tr}
+                locale={locale}
+              />
+            )}
+          >
+          <button
             type="button"
             data-round-dot={round.key}
             {...(active ? { "data-round-dot-active": "" } : {})}
-            // `title` as well as the accessible name: the name is what a screen reader announces,
-            // the title is what a sighted reader gets on hover, and the two carry the same words on
-            // purpose. The title is cut, though: a round's name is its whole prompt, and a native
-            // tooltip draws every line of it (#976).
-            title={truncateForTooltip(name)}
             aria-label={name}
             aria-current={active ? "true" : undefined}
             onClick={() => {
@@ -272,10 +299,75 @@ export function RoundNav({
               )}
             />
           </button>
+          </Tooltip>
         );
       })}
     </nav>
   );
+}
+
+/** Wide enough for a few lines of an answer, narrow enough not to cover the transcript beside it. */
+const PANEL_MAX_WIDTH_PX = 320;
+
+/**
+ * What a hovered dot says: when the round ran, what was asked, and what the agent finally answered.
+ *
+ * The texts arrive trimmed (`summaryText`), and are clamped again here by line, because a trimmed
+ * paragraph still wraps further on a narrow window.
+ */
+function RoundSummaryPanel({
+  summary,
+  fallback,
+  running,
+  tr,
+  locale,
+}: {
+  summary: RoundSummary | undefined;
+  /** The prompt line the dot already carries, for a round nothing can describe. */
+  fallback: string;
+  running: boolean;
+  tr: TFunction;
+  locale: string;
+}) {
+  const prompt = summary?.prompt || fallback;
+  const when = roundWhen(summary, tr, locale);
+  return (
+    <div data-round-summary className="flex min-w-0 flex-col gap-1.5">
+      {when === undefined ? null : <p data-round-summary-when className="tabular-nums text-muted-foreground">{when}</p>}
+      <div className="min-w-0">
+        <p className="text-2xs font-medium text-muted-foreground">{tr("session.round.summaryQuestion")}</p>
+        <p data-round-summary-question className="line-clamp-3 [overflow-wrap:anywhere]">
+          {prompt.length > 0 ? prompt : tr("session.round.summaryUntitled")}
+        </p>
+      </div>
+      <div className="min-w-0">
+        <p className="text-2xs font-medium text-muted-foreground">{tr("session.round.summaryAnswer")}</p>
+        {summary?.answer === undefined ? (
+          <p data-round-summary-answer className="italic text-muted-foreground">
+            {tr(running ? "session.round.summaryRunning" : "session.round.summaryNoAnswer")}
+          </p>
+        ) : (
+          <p data-round-summary-answer className="line-clamp-5 [overflow-wrap:anywhere]">{summary.answer}</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * "14:32 · 5m 34s", with the date in front when the round was not today. The clock is `Intl`'s, from
+ * the UI's locale, for the reason `Round.tsx`'s `outcomeWord` gives.
+ */
+function roundWhen(summary: RoundSummary | undefined, tr: TFunction, locale: string): string | undefined {
+  const at = summary?.startedAt === undefined ? Number.NaN : Date.parse(summary.startedAt);
+  if (Number.isNaN(at)) return undefined;
+  const started = new Date(at);
+  const today = new Date().toDateString() === started.toDateString();
+  const clock = new Intl.DateTimeFormat(locale, today
+    ? { hour: "numeric", minute: "2-digit" }
+    : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(started);
+  const span = elapsedMs(summary?.startedAt, summary?.endedAt);
+  return span === undefined ? clock : `${clock} · ${formatElapsed(span, tr)}`;
 }
 
 /** The scroll box inside the frame. Kept in one place so the rail has one idea of where it is. */
