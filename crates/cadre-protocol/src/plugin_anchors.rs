@@ -206,6 +206,7 @@ mod tests {
                     entry: None,
                     methods: None,
                     tools: None,
+                    cancellable: None,
                 }),
                 PluginContribution::PluginContributionTheme(PluginContributionTheme {
                     kind: "theme".into(),
