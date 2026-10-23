@@ -73,6 +73,8 @@ function noop(): Controller {
     removeQueued: vi.fn(),
     clearQueued: vi.fn(),
     flushQueued: vi.fn(),
+    steerQueued: vi.fn(),
+    deferQueued: vi.fn(),
     interrupt: vi.fn(),
     refreshMcp: vi.fn(),
     stopSubagent: vi.fn(),
