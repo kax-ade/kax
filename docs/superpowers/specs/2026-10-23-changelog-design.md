@@ -84,13 +84,15 @@ In this repository:
 
 `build-download-site.mjs --changelog <file>`:
 
-- Renders Markdown to HTML at build time (a small Markdown dependency of `@cadre/client`'s
-  scripts, links restricted to `http(s)`), escaping all raw HTML.
-- Front page (`index.html` template): a "What's new in <version>" section under the download
-  buttons with the current entry, and a "Full changelog" link.
+- Renders Markdown to HTML at build time with `changelog.mjs`'s own dependency-free subset
+  renderer (the release workflow's sparse checkout has no `node_modules`), links restricted to
+  `http(s)`, escaping all raw HTML.
+- Front page (`index.html` template): a "What's new" section under the download buttons with the
+  current entry (the version is already in the stamp above it), and a "Full changelog" link.
 - New `changelog.html` with every entry, each with an anchor `#v<version>`, styled like the
   front page.
-- `downloads.json` gains `notes` (the current entry's Markdown) for any other consumer.
+- `downloads.json` gains `notesHtml` (the current entry, pre-rendered and escaped), which the
+  page assigns as-is; anyone wanting Markdown reads `latest.json`'s `notes`.
 - Without `--changelog` the site builds exactly as today (old workflow revisions keep working).
 
 The site is rebuilt only by a release run, so this goes live with the next release.
