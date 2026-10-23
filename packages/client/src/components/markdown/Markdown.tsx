@@ -47,6 +47,23 @@ import {
   type MarkdownImageLoader,
 } from "./images.js";
 import type { MathPlugins } from "./math.js";
+import {
+  parseVideoMentionPlan,
+  remarkVideoMentions,
+  VIDEO_MENTIONS_BLOCK,
+  VIDEO_MENTIONS_PLAN,
+  VIDEO_MENTIONS_TAG,
+} from "./videoMentions.js";
+import { MentionedVideos } from "../chatImages/MentionedVideos.js";
+
+/**
+ * The video a file link names, as `videoMentions.ts` asks: the path without its `:42` suffix, when
+ * its extension is one a chat plays.
+ */
+function mentionedVideoPath(raw: string): string | undefined {
+  const ref = parseFileRef(raw);
+  return ref !== undefined && videoMimeType(ref.path) !== undefined ? ref.path : undefined;
+}
 
 /**
  * The markdown renderer. **One renderer, two surfaces**: chat turns and the `.md` editor tab.
@@ -828,6 +845,13 @@ function componentsFor(variant: MarkdownVariant): Components {
     img: (props) => (compact ? <ChatMarkdownImage {...props} /> : <Image {...props} allowLocal />),
     // A run of images in an answer, put side by side by `remarkImageRows` (chat only).
     [IMAGE_ROW_TAG]: (props: { node?: { children?: HastChild[] }; children?: ReactNode }) => <ChatImageRow {...props} />,
+    // The players for videos a block names without embedding, put after it by `remarkVideoMentions`
+    // (chat only). An element whose plan does not parse draws nothing rather than taking the turn down.
+    [VIDEO_MENTIONS_TAG]: (props: Record<string, unknown>) => {
+      const plan = parseVideoMentionPlan(props[VIDEO_MENTIONS_PLAN]);
+      const block = Number(props[VIDEO_MENTIONS_BLOCK]);
+      return plan === undefined || !Number.isInteger(block) ? null : <MentionedVideos plan={plan} block={block} />;
+    },
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     em: ({ children }) => <em className="italic">{children}</em>,
     del: ({ children }) => <del className="line-through">{children}</del>,
@@ -985,6 +1009,8 @@ const CHAT_PLUGINS = [
   remarkSoftBreaks,
   remarkFilePaths(filePathSpans),
   remarkImageRows,
+  // Last: it reads the file paths and images the two before it settled. See `videoMentions.ts`.
+  remarkVideoMentions(mentionedVideoPath),
 ];
 /**
  * `remarkSourceLines` runs **last**, so it stamps the tree the renderer will actually walk - in

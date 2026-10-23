@@ -13,7 +13,8 @@ import { gotoScenario } from "./_ready";
 test("an agent's video plays in place, with a loop toggle", async ({ page }) => {
   await gotoScenario(page, "chat-media");
 
-  const tile = page.locator("[data-chat-video=ready]");
+  // The embed's tile; the second answer's named video is the next test's.
+  const tile = page.locator("[data-chat-video=ready]").filter({ has: page.getByLabel("Video: playtest") });
   await expect(tile).toHaveCount(1);
   const video = tile.locator("video[data-chat-video-element]");
   await expect(video).toHaveAttribute("aria-label", "Video: playtest");
@@ -55,6 +56,37 @@ test("an agent's video plays in place, with a loop toggle", async ({ page }) => 
   expect((await tile.boundingBox())?.height).toBe(240);
 });
 
+test("a reply that merely names out/boss-fight.mp4 plays it after the paragraph", async ({ page }) => {
+  await gotoScenario(page, "chat-media");
+
+  // The sentence is as the agent wrote it, the path still a file link inside it.
+  const paragraph = page.locator("[data-markdown] > p", { hasText: "saved to out/boss-fight.mp4" });
+  await expect(paragraph.locator("[data-cadre-file-link]").first()).toHaveText("out/boss-fight.mp4");
+  await expect(paragraph.locator("video")).toHaveCount(0);
+
+  // The player follows the paragraph, as the embed's would - and only one: the second take does not
+  // exist, so it draws nothing, not even an error.
+  const mentions = page.locator("[data-cadre-video-mentions]");
+  await expect(mentions).toHaveCount(1);
+  expect(await paragraph.evaluate((p) => p.nextElementSibling?.hasAttribute("data-cadre-video-mentions"))).toBe(true);
+  await mentions.scrollIntoViewIfNeeded();
+  const video = mentions.locator("[data-chat-video=ready] video[data-chat-video-element]");
+  await expect(video).toHaveCount(1);
+  await expect(video).toHaveAttribute("aria-label", "Video: boss-fight.mp4");
+  expect(await video.getAttribute("src")).toMatch(/^blob:/);
+  expect(await video.getAttribute("autoplay")).toBeNull();
+  await expect(mentions.locator("[data-chat-video=error]")).toHaveCount(0);
+
+  // Playable: decoded, and time moves once played.
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThanOrEqual(2);
+  expect(await video.evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(192);
+  await video.evaluate(async (v: HTMLVideoElement) => {
+    v.muted = true;
+    await v.play();
+  });
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.2);
+});
+
 test("an agent's GIF plays on a canvas with pause, seek and loop, and the two failures say why", async ({ page }) => {
   await gotoScenario(page, "chat-media");
 
@@ -66,6 +98,19 @@ test("an agent's GIF plays on a canvas with pause, seek and loop, and the two fa
   const canvas = tile.getByRole("img", { name: "walk cycle" });
   await expect(canvas).toHaveAttribute("width", "192");
   await expect(canvas).toHaveAttribute("height", "108");
+
+  // A GIF off screen holds its frame (`ChatGif`'s `useOnScreen`), and the chat opens pinned to its
+  // last answer - the boss-fight reply below this one. That reply's player appears only once the file
+  // is confirmed, and the chat follows the content as it grows, so let it settle before scrolling up.
+  await expect(page.locator("[data-cadre-video-mentions] [data-chat-video=ready]")).toHaveCount(1);
+  // Scroll the way a reader does - a wheel over the transcript - since the tail-follow yields to
+  // that and not to a programmatic `scrollIntoView`, which it pins straight back.
+  const box = await page.locator("[data-markdown]").last().boundingBox();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await expect(async () => {
+    await page.mouse.wheel(0, -400);
+    await expect(tile).toBeInViewport({ ratio: 1, timeout: 300 });
+  }).toPass({ timeout: 10_000 });
 
   // Playing on arrival, as a GIF always has: the frame moves on the GIF's own 250 ms clock.
   await expect(player).toHaveAttribute("data-chat-gif", "playing");
