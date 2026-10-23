@@ -128,6 +128,12 @@ const REGISTRY = {
     kind: "input",
     why: "The POSIX spelling of the above, and what `pty-live-sync.spec.ts` falls back to.",
   },
+  CODEX_HOME: {
+    kind: "input",
+    why:
+      "Where `live_codex_bypass.rs` copies the user's Codex provider and login from, falling back " +
+      "to `~/.codex`. Not a gate: those tests are `#[ignore]`d and only run by hand.",
+  },
   CADRE_OFFICIAL_RELAY_URL: {
     kind: "input",
     why:
