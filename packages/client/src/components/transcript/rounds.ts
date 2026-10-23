@@ -784,3 +784,84 @@ function firstLine(text: string): string {
   const points = [...line];
   return points.length <= PROMPT_LINE_LIMIT ? line : `${points.slice(0, PROMPT_LINE_LIMIT).join("")}…`;
 }
+
+/** How much of a round's question a hover summary shows. */
+export const SUMMARY_PROMPT_LIMIT = 180;
+/** How much of a round's final answer a hover summary shows. */
+export const SUMMARY_ANSWER_LIMIT = 320;
+
+/**
+ * A round as the rail's hover panel says it: what was asked, what the agent finally answered, and
+ * when. Both texts are already trimmed to their limits, so the panel never grows taller than a few
+ * lines however long the prompt or the reply was.
+ */
+export interface RoundSummary {
+  /** The question, flattened to one paragraph; empty for a reply loaded without its prompt. */
+  readonly prompt: string;
+  /** The final answer, flattened; `undefined` while nothing has answered, or when the round ended on work. */
+  readonly answer: string | undefined;
+  readonly startedAt: string | undefined;
+  /** `undefined` until something answered: a span whose end equals its start has not ended. */
+  readonly endedAt: string | undefined;
+}
+
+/**
+ * Text for a summary line: markdown markup dropped, every line joined into one paragraph, cut at
+ * `limit` code points with an ellipsis.
+ *
+ * Plain text rather than rendered markdown, because the panel is a glance of a few lines: a
+ * heading, a fence or a table would spend them on structure. Underscores are kept, since they are
+ * as often an identifier (`snake_case`) as emphasis. Cut in code points for the reason
+ * {@link firstLine} gives.
+ */
+export function summaryText(text: string, limit: number): string {
+  const flat = text
+    .split("\n")
+    .filter((line) => !/^\s*(```|~~~)/.test(line))
+    .map((line) => line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, ""))
+    .join(" ")
+    .replace(/\*\*|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const points = [...flat];
+  return points.length <= limit ? flat : `${points.slice(0, limit).join("").trimEnd()}…`;
+}
+
+/**
+ * The summary of the round that opens at `index` in `messages`, or `undefined` when nothing there
+ * opens one.
+ *
+ * The answer is the text a folded round keeps on screen (the `tail` slots of the message owning
+ * the tail), so the panel and the transcript cannot disagree about what the reply was. Called on
+ * hover rather than for every round, so it can afford the {@link planAgentRun} pass that
+ * {@link indexRounds} deliberately skips.
+ */
+export function roundSummaryAt(messages: readonly RoundMessageLike[], index: number): RoundSummary | undefined {
+  const first = messages[index];
+  if (first === undefined || (first.role !== "user" && index !== 0)) return undefined;
+  const prompt = first.role === "user" ? first : undefined;
+  const agents: RoundMessageLike[] = [];
+  for (let at = prompt === undefined ? index : index + 1; at < messages.length; at += 1) {
+    const message = messages[at]!;
+    if (message.role === "user") break;
+    agents.push(message);
+  }
+  const owner = tailOwnerIndex(agents);
+  let answer: string | undefined;
+  if (owner !== undefined) {
+    const parts = agents[owner]?.content ?? [];
+    const text = planAgentRun(parts, true)
+      .flatMap((slot) => (slot.kind === "part" && slot.visibility === "tail" ? [(parts[slot.index] as PartLike).text] : []))
+      .filter((part): part is string => typeof part === "string")
+      .join("\n\n");
+    const trimmed = summaryText(text, SUMMARY_ANSWER_LIMIT);
+    answer = trimmed.length > 0 ? trimmed : undefined;
+  }
+  const span = spanOf(prompt);
+  return {
+    prompt: summaryText(promptTextOf(prompt), SUMMARY_PROMPT_LIMIT),
+    answer,
+    startedAt: span?.startedAt,
+    endedAt: span !== undefined && span.endedAt !== span.startedAt ? span.endedAt : undefined,
+  };
+}

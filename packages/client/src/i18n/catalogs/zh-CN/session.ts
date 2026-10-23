@@ -1030,6 +1030,11 @@ export const session = {
     navAria: "本会话中的提问",
     jumpTo: "跳转到：{{prompt}}",
     jumpToUntitled: "跳转到这条提问",
+    summaryQuestion: "提问",
+    summaryAnswer: "最终回答",
+    summaryUntitled: "未加载提问",
+    summaryRunning: "仍在进行…",
+    summaryNoAnswer: "没有最终回答",
   },
   queue: {
     listAria: "排队中的消息",

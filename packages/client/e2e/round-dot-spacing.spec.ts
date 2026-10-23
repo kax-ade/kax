@@ -33,7 +33,9 @@ for (const width of [390, 1280]) {
       if (scenario === "session-partial-reply") {
         await expect(dots).toHaveCount(1);
         await expect(page.locator("[data-tool-call='Bash']")).toBeVisible();
-        await expect(page.getByText("The rebuilt client is running.", { exact: true })).toBeVisible();
+        // In the transcript: the dot just clicked is still hovered, and its summary panel quotes the
+        // same answer.
+        await expect(page.locator("[data-transcript-viewport]").getByText("The rebuilt client is running.", { exact: true })).toBeVisible();
       }
     });
   }
