@@ -58,6 +58,7 @@ export interface VideoMentionPlan {
 interface MdNode {
   type: string;
   url?: string;
+  identifier?: string;
   children?: MdNode[];
   data?: { hName?: string; hProperties?: Record<string, string> };
 }
@@ -68,21 +69,64 @@ interface MdNode {
  */
 export type VideoPathOf = (raw: string) => string | undefined;
 
+/**
+ * A `cadreFilePath` made from a link carries the link's *destination*, which is percent-encoded
+ * (`[clip](out/my%20clip.mp4)`), while one made from prose or a code span carries the words. Only
+ * the first is decoded - with `decodeURI`, as `chatImagePath` decodes an embed, so `%2F` stays.
+ */
+function mentionText(node: MdNode): string {
+  const raw = node.data?.hProperties?.["data-cadre-path"] ?? "";
+  if (node.data?.hProperties?.["data-cadre-from"] !== "link") return raw;
+  try {
+    return decodeURI(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** Every `[label]: url` in the tree, by identifier, so `![a][clip]` counts as the embed it renders. */
+function definitions(tree: MdNode): Map<string, string> {
+  const found = new Map<string, string>();
+  const walk = (node: MdNode): void => {
+    for (const child of node.children ?? []) {
+      if (child.type === "definition" && child.identifier !== undefined && typeof child.url === "string") {
+        if (!found.has(child.identifier)) found.set(child.identifier, child.url);
+      }
+      walk(child);
+    }
+  };
+  walk(tree);
+  return found;
+}
+
 /** Collect a block's mentions and embeds, in order. */
-function collect(node: MdNode, pathOf: VideoPathOf, mentions: string[], embeds: string[]): void {
+function collect(
+  node: MdNode,
+  pathOf: VideoPathOf,
+  defs: ReadonlyMap<string, string>,
+  mentions: string[] | undefined,
+  embeds: string[],
+): void {
   for (const child of node.children ?? []) {
     if (child.type === "cadreFilePath") {
-      const raw = child.data?.hProperties?.["data-cadre-path"] ?? "";
-      const path = pathOf(raw);
-      if (path !== undefined) mentions.push(path);
-      // Its children are the label - a code span, or a link's text. Nothing in there is a mention.
+      const path = mentions === undefined ? undefined : pathOf(mentionText(child));
+      if (path !== undefined) mentions!.push(path);
+      // Its children are the label - a code span, or a link's text. Nothing in there is a mention,
+      // but a link's label can hold an embed (`[![a](x.mp4)](notes.md)`), which still plays.
+      collect(child, pathOf, defs, undefined, embeds);
       continue;
     }
-    if (child.type === "image" && typeof child.url === "string" && videoMimeType(child.url) !== undefined) {
-      embeds.push(child.url);
+    const url =
+      child.type === "image"
+        ? child.url
+        : child.type === "imageReference" && child.identifier !== undefined
+          ? defs.get(child.identifier)
+          : undefined;
+    if (url !== undefined) {
+      if (videoMimeType(url) !== undefined) embeds.push(url);
       continue;
     }
-    collect(child, pathOf, mentions, embeds);
+    collect(child, pathOf, defs, mentions, embeds);
   }
 }
 
@@ -97,9 +141,10 @@ export const remarkVideoMentions =
     const blocks = tree.children ?? [];
     const mentions: { block: number; path: string }[] = [];
     const embeds: string[] = [];
+    const defs = definitions(tree);
     blocks.forEach((block, index) => {
       const found: string[] = [];
-      collect({ type: "root", children: [block] }, pathOf, found, embeds);
+      collect({ type: "root", children: [block] }, pathOf, defs, found, embeds);
       for (const path of found) mentions.push({ block: index, path });
     });
     if (mentions.length === 0) return;
@@ -153,13 +198,14 @@ export interface MentionedVideo {
 }
 
 /**
- * A message's mentions, deduplicated and with its embeds taken out, in document order.
+ * A message's mentions in document order, each with every place it may be, and the message's embeds
+ * resolved to absolute paths.
  *
  * `resolve` is the session's own resolution (`resolveCandidates`), and `resolveEmbed` the embed's
- * (`chatImagePath` then `resolveFilePath`), so a mention and an embed of one file meet at one key
- * however each was spelled: `out/x.mp4`, `./out/x.mp4` and `/srv/work/out/x.mp4` under a cwd of
- * `/srv/work` are one file. A mention that resolves nowhere is dropped - there is nothing to ask the
- * machine about.
+ * (`chatImagePath` then `resolveFilePath`). Only mentions with an identical candidate list are folded
+ * here; the dedupe that matters - one player per file, none for an embedded file - is against where
+ * the machine *found* each one, in {@link allocateVideos}. A mention that resolves nowhere is dropped:
+ * there is nothing to ask the machine about.
  */
 export function orderMentions(
   plan: VideoMentionPlan,
@@ -172,8 +218,14 @@ export function orderMentions(
   for (const mention of plan.mentions) {
     const candidates = resolve(mention.path);
     const key = candidates[0];
-    if (key === undefined || embedded.has(key) || seen.has(key)) continue;
-    seen.add(key);
+    if (key === undefined) continue;
+    // Only an *identical* list is a repeat. Two spellings that share a first candidate can still
+    // differ in their fallbacks (`/cwd/x.mp4` vs `x.mp4`, which may also be under a project root),
+    // and the file may be at the fallback - so the real dedupe, and the embed check, wait for the
+    // machine to say where each one is (`allocateVideos`).
+    const list = candidates.join("\u0000");
+    if (seen.has(list)) continue;
+    seen.add(list);
     videos.push({ key, block: mention.block, path: mention.path, candidates });
   }
   return { videos, embedded };
@@ -205,14 +257,14 @@ export interface BlockVideos {
 export function allocateVideos(
   videos: readonly MentionedVideo[],
   embedded: ReadonlySet<string>,
-  confirmed: (key: string) => string | null | undefined,
+  confirmed: (video: MentionedVideo) => string | null | undefined,
   block: number,
   cap = VIDEO_MENTION_CAP,
 ): BlockVideos {
   const seen = new Set<string>();
   const ready: { block: number; video: ConfirmedVideo }[] = [];
   for (const video of videos) {
-    const absolute = confirmed(video.key);
+    const absolute = confirmed(video);
     if (typeof absolute !== "string" || seen.has(absolute) || embedded.has(absolute)) continue;
     seen.add(absolute);
     ready.push({ block: video.block, video: { absolute, path: video.path } });

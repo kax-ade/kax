@@ -483,7 +483,8 @@ export const remarkFilePaths =
           if (match(url).some((span) => span.start === 0 && span.end === url.length)) {
             children[index] = {
               type: "cadreFilePath",
-              data: { hName: FILE_PATH_TAG, hProperties: { [FILE_PATH_ATTRIBUTE]: url } },
+              // `data-cadre-from` tells a reader the path is a (percent-encoded) destination, not words.
+              data: { hName: FILE_PATH_TAG, hProperties: { [FILE_PATH_ATTRIBUTE]: url, "data-cadre-from": "link" } },
               children: child.children ?? [],
             };
           }
