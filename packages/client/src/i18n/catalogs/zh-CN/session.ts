@@ -962,6 +962,8 @@ export const session = {
     videoFailed: "无法加载这个视频",
     video: "视频：{{name}}",
     loop: "循环播放",
+    moreVideos_one: "还有 {{count}} 个视频",
+    moreVideos_other: "还有 {{count}} 个视频",
     play: "播放",
     pause: "暂停",
     seek: "进度",

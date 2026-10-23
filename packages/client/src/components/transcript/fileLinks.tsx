@@ -451,6 +451,26 @@ function verify(host: FileLinkHost, key: string, candidates: readonly string[]):
 }
 
 /**
+ * Where a path is, asked the way {@link FileLink} asks - same key, same caches, same in-flight
+ * probe - so a surface that needs the answer without drawing a link (a video an answer names,
+ * `MentionedVideos.tsx`) never stats a file the link beside it is already asking about.
+ *
+ * The confirmed absolute path, `null` when the machine said nothing is there, or `undefined` when
+ * it could not say.
+ */
+export async function confirmFile(host: FileLinkHost, candidates: readonly string[]): Promise<string | null | undefined> {
+  if (candidates.length === 0) return undefined;
+  const key = `${host.machineId}\u0000${candidates.join("\u0000")}`;
+  const seen = answerFor(key);
+  if (seen !== undefined) return seen.path;
+  const result = await verify(host, key, candidates);
+  return result.kind === "found" ? result.path : result.kind === "missing" ? null : undefined;
+}
+
+/** How long a "not there" is believed - the interval a surface re-asks on. */
+export const MISSING_RECHECK_MS = MISSING_TTL_MS;
+
+/**
  * One path, as a link - or as plain text when this machine does not have it.
  *
  * **Existence decides whether there is a link at all**, which is the rule that used to be the other
