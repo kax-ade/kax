@@ -283,6 +283,30 @@ impl Supervisor {
         secret: Option<String>,
         blob: Vec<u8>,
     ) -> StudioResult<ServiceReply> {
+        self.call_cancellable(
+            generation, op, workspace, can_write, body, secret, blob, None,
+        )
+        .await
+    }
+
+    /// [`Self::call`], stoppable: when `cancel` is notified while the answer is awaited, a cancel
+    /// frame (`{ cancel: <id> }`) goes to the child on the stdin this call already holds, and the
+    /// call goes on reading **that request's one answer** -- `CANCELLED`, or the result if it won
+    /// the race. Reading on rather than abandoning the read is what keeps the pipe in step: a frame
+    /// left half-read would be the next call's answer. Only for a service whose manifest declares
+    /// `cancellable`; an older helper answers an unknown frame with a stray reply.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn call_cancellable(
+        &self,
+        generation: u64,
+        op: &str,
+        workspace: &str,
+        can_write: bool,
+        body: serde_json::Value,
+        secret: Option<String>,
+        blob: Vec<u8>,
+        cancel: Option<Arc<tokio::sync::Notify>>,
+    ) -> StudioResult<ServiceReply> {
         if !self.admits(generation) {
             return Err(disabled());
         }
@@ -327,7 +351,19 @@ impl Supervisor {
             std::time::Duration::from_millis(REQUEST_TIMEOUT_MS),
             async {
                 write_frame(&mut run.stdin, &frame).await?;
-                read_frame(&mut run.stdout).await
+                let Some(cancel) = cancel else {
+                    return read_frame(&mut run.stdout).await;
+                };
+                let reading = read_frame(&mut run.stdout);
+                tokio::pin!(reading);
+                tokio::select! {
+                    answer = &mut reading => answer,
+                    () = cancel.notified() => {
+                        let stop = Frame::encode(&serde_json::json!({ "cancel": id }), Vec::new())?;
+                        write_frame(&mut run.stdin, &stop).await?;
+                        reading.await
+                    }
+                }
             },
         )
         .await;
@@ -420,6 +456,13 @@ pub(crate) mod tests {
     /// A stand-in service: echoes the request, or misbehaves on demand (`fail`, `garbage`, `hang`).
     const ECHO_SERVICE: &str = r#"
 let buf = Buffer.alloc(0);
+// What a pending request still owes, by id: sent when its cancel frame arrives.
+const pending = new Map();
+const frameOf = (head) => {
+  const json = Buffer.from(JSON.stringify(head));
+  const h = Buffer.alloc(8); h.writeUInt32BE(json.length, 0); h.writeUInt32BE(0, 4);
+  return Buffer.concat([h, json]);
+};
 process.stdin.on("data", (chunk) => {
   buf = Buffer.concat([buf, chunk]);
   for (;;) {
@@ -429,7 +472,24 @@ process.stdin.on("data", (chunk) => {
     const req = JSON.parse(buf.subarray(8, 8 + j).toString());
     const blob = buf.subarray(8 + j, 8 + j + b);
     buf = buf.subarray(8 + j + b);
-    if (req.op === "hang") continue;
+    // A cancel frame finishes the pending request it names, as `serve` does; a cancel for an id
+    // that is not pending is ignored, and nothing replies to the frame itself.
+    if (req.op === undefined && req.cancel !== undefined) {
+      const owed = pending.get(req.cancel);
+      if (owed !== undefined) { pending.delete(req.cancel); process.stdout.write(owed); }
+      continue;
+    }
+    if (req.op === "hang") {
+      pending.set(req.id, frameOf({ id: req.id, err: { code: "CANCELLED", message: "The call was cancelled.", recoverable: true } }));
+      continue;
+    }
+    // An answer cut after its header and four bytes of JSON; the rest is written on the cancel.
+    if (req.op === "partial") {
+      const whole = frameOf({ id: req.id, ok: { value: { op: "partial" } } });
+      process.stdout.write(whole.subarray(0, 12));
+      pending.set(req.id, whole.subarray(12));
+      continue;
+    }
     if (req.op === "garbage") { process.stdout.write(Buffer.from([0, 0, 0, 2, 0, 0, 0, 0, 0x7b, 0x7b])); continue; }
     const head = req.op === "fail"
       ? { id: req.id, err: { code: "BOOM", message: "no", recoverable: true } }
@@ -473,6 +533,109 @@ process.stdin.on("data", (chunk) => {
 
     pub(crate) fn echo_supervisor() -> Arc<Supervisor> {
         Arc::new(Supervisor::new(Arc::new(EchoLauncher)))
+    }
+
+    /// Notifies the returned signal after `ms`, while the call is waiting on its answer.
+    fn cancel_after(ms: u64) -> Arc<tokio::sync::Notify> {
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        let notifier = Arc::clone(&cancel);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            notifier.notify_one();
+        });
+        cancel
+    }
+
+    /// One plain call, so the child is running and its epoch is the one a cancel must keep.
+    async fn warm(supervisor: &Supervisor, generation: u64) -> u64 {
+        supervisor
+            .call(
+                generation,
+                "echo",
+                "/w",
+                false,
+                serde_json::json!({}),
+                None,
+                Vec::new(),
+            )
+            .await
+            .expect("the warm-up call answers");
+        supervisor.epoch()
+    }
+
+    /// The call after a cancelled one, on the child `epoch` names: its own answer, nothing stray.
+    async fn next_call_answers_on(supervisor: &Supervisor, generation: u64, epoch: u64) {
+        assert_eq!(supervisor.epoch(), epoch, "cancelling kept the child");
+        let next = supervisor
+            .call(
+                generation,
+                "echo",
+                "/w",
+                false,
+                serde_json::json!({ "n": 2 }),
+                None,
+                Vec::new(),
+            )
+            .await
+            .expect("the next call answers");
+        assert_eq!(next.value["op"], "echo");
+        assert_eq!(next.value["body"]["n"], 2);
+        assert_eq!(supervisor.epoch(), epoch, "the same child served it");
+    }
+
+    /// A call the caller gave up on is stopped: the cancel frame reaches the service, the call
+    /// returns its `CANCELLED` answer at once, and the next call on the **same child** gets its own
+    /// answer -- the pipe stayed in step.
+    #[tokio::test]
+    async fn a_cancelled_call_returns_and_the_next_call_on_the_same_child_answers() {
+        let supervisor = echo_supervisor();
+        let generation = supervisor.generation();
+        let epoch = warm(&supervisor, generation).await;
+        let started = std::time::Instant::now();
+        let hung = supervisor
+            .call_cancellable(
+                generation,
+                "hang",
+                "/w",
+                false,
+                serde_json::json!({}),
+                None,
+                Vec::new(),
+                Some(cancel_after(300)),
+            )
+            .await;
+        let error = hung.expect_err("a cancelled call answers with an error");
+        assert_eq!(error.code, "CANCELLED");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "returned on the cancel, not the timeout"
+        );
+        next_call_answers_on(&supervisor, generation, epoch).await;
+    }
+
+    /// The cancel lands with the answer **half read**. The call reads on and returns the answer that
+    /// won the race; a read dropped and restarted after the cancel would take the rest of that
+    /// frame for a header, and the pipe would be out of step for good.
+    #[tokio::test]
+    async fn a_cancel_landing_mid_answer_reads_that_answer_to_its_end() {
+        let supervisor = echo_supervisor();
+        let generation = supervisor.generation();
+        let epoch = warm(&supervisor, generation).await;
+        let answer = supervisor
+            .call_cancellable(
+                generation,
+                "partial",
+                "/w",
+                false,
+                serde_json::json!({}),
+                None,
+                Vec::new(),
+                Some(cancel_after(300)),
+            )
+            .await
+            .expect("the answer that won the race");
+        assert_eq!(answer.value["op"], "partial");
+        next_call_answers_on(&supervisor, generation, epoch).await;
     }
 
     #[test]

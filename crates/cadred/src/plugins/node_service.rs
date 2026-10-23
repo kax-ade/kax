@@ -50,6 +50,9 @@ pub struct ServiceSpec {
     /// The manifest declares a `godotPath` text setting, so a call with none configured is handed
     /// the Godot this machine has installed (#1384). See [`with_detected_godot`].
     pub detects_godot: bool,
+    /// The service's IPC helper understands a cancel frame (`cancellable` in the manifest), so a
+    /// call the caller stopped waiting for may be stopped. Off, no cancel frame is ever sent.
+    pub cancellable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +127,7 @@ impl ServiceSpec {
             contribution_ids,
             methods,
             detects_godot,
+            cancellable: service.cancellable.unwrap_or(false),
         })
     }
 
@@ -324,9 +328,31 @@ impl Router {
         ctx: Arc<dyn ReplyContext>,
         generation: u64,
     ) {
+        self.answer(call, ctx, generation, None).await;
+    }
+
+    /// The same, stoppable through `cancel` when the manifest declares the service `cancellable`.
+    pub async fn handle_cancellable(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn ReplyContext>,
+        generation: u64,
+        cancel: Arc<tokio::sync::Notify>,
+    ) {
+        let cancel = self.inner.spec.cancellable.then_some(cancel);
+        self.answer(call, ctx, generation, cancel).await;
+    }
+
+    async fn answer(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn ReplyContext>,
+        generation: u64,
+        cancel: Option<Arc<tokio::sync::Notify>>,
+    ) {
         self.ensure_sweeper();
         let outcome = match self.resolve(&call, ctx.as_ref(), generation).await {
-            Ok(caller) => self.dispatch(&call, &caller).await,
+            Ok(caller) => self.dispatch(&call, &caller, cancel).await,
             Err(denied) => Err(denied),
         };
         reply(ctx.as_ref(), &call, outcome);
@@ -373,6 +399,7 @@ impl Router {
         &self,
         call: &PluginCall,
         caller: &Caller,
+        cancel: Option<Arc<tokio::sync::Notify>>,
     ) -> StudioResult<serde_json::Value> {
         let spec = &self.inner.spec;
         let Some(method) = spec.method(&call.method) else {
@@ -424,7 +451,7 @@ impl Router {
         let answered = self
             .inner
             .supervisor
-            .call(
+            .call_cancellable(
                 caller.generation,
                 &method.name,
                 &caller.workspace.root,
@@ -432,6 +459,7 @@ impl Router {
                 body,
                 secret,
                 Vec::new(),
+                cancel,
             )
             .await?;
         Ok(answered.value)
@@ -521,6 +549,7 @@ mod tests {
             })
             .collect(),
             detects_godot: true,
+            cancellable: false,
         }
     }
 

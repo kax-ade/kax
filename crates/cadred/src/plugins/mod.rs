@@ -747,6 +747,19 @@ pub trait ServicePlugin: Send + Sync {
         generation: u64,
     ) -> futures::future::BoxFuture<'static, ()>;
 
+    /// [`Self::handle_authorized`], with a signal the caller notifies when it stops waiting (a
+    /// timeout). A router that can stop the work it started does; the default ignores the signal,
+    /// which is what every router that predates cancellation does.
+    fn handle_cancellable(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn cadre_fs::ReplyContext>,
+        generation: u64,
+        _cancel: Arc<tokio::sync::Notify>,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        self.handle_authorized(call, ctx, generation)
+    }
+
     /// The `plugin.error` a call gets when it is not routed at all -- the plugin is off, or the call
     /// named another machine. Per plugin because each router builds its own envelope.
     fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str);
@@ -811,6 +824,21 @@ impl ServicePlugin for node_service::Router {
     ) -> futures::future::BoxFuture<'static, ()> {
         let router = self.clone();
         Box::pin(async move { router.handle_authorized(call, ctx, generation).await })
+    }
+
+    fn handle_cancellable(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn cadre_fs::ReplyContext>,
+        generation: u64,
+        cancel: Arc<tokio::sync::Notify>,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        let router = self.clone();
+        Box::pin(async move {
+            router
+                .handle_cancellable(call, ctx, generation, cancel)
+                .await
+        })
     }
 
     fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str) {
