@@ -274,12 +274,18 @@ test.describe("transcript rounds", () => {
     const before = await viewport(page).evaluate((el) => el.scrollTop);
     expect(before).toBe(0);
 
+    // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+
+    await rail.locator("[data-round-dot]").last().focus();
+
     await rail.locator("[data-round-dot]").last().click();
     await page.waitForTimeout(600);
     const after = await viewport(page).evaluate((el) => el.scrollTop);
     expect(after).toBeGreaterThan(200);
 
     // And back up again, so this is a claim about *navigating* rather than about one direction.
+    // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+    await rail.locator("[data-round-dot]").first().focus();
     await rail.locator("[data-round-dot]").first().click();
     await page.waitForTimeout(600);
     expect(await viewport(page).evaluate((el) => el.scrollTop)).toBeLessThan(after);

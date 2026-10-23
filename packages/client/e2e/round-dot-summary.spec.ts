@@ -13,6 +13,8 @@ for (const scenario of ["session-rounds", "session-rounds-lazy"]) {
     await gotoScenario(page, scenario);
     const dot = page.locator("[data-round-nav] button").first();
     await expect(dot).toBeVisible();
+    // Focus slides an off-screen dot into the rail; the hover then rests on it.
+    await dot.focus();
     await dot.hover();
     const panel = page.locator("[data-round-summary]");
     await expect(panel).toBeVisible();
@@ -31,6 +33,7 @@ for (const scenario of ["session-rounds", "session-rounds-lazy"]) {
       await expect(panel.locator("[data-round-summary-answer]")).toHaveText(/…$/);
     }
     await page.screenshot({ path: `screenshots/${scenario}-dot-summary.png`, fullPage: false });
+    await dot.blur();
     await page.mouse.move(640, 400);
     await expect(panel).toHaveCount(0);
   });
