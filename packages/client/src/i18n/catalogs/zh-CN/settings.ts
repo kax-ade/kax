@@ -244,6 +244,15 @@ export const settings = {
     noticesLoading: "正在加载…",
     noticesFailed: "无法加载第三方声明。",
     noticesAria: "第三方声明",
+    whatsNew: "更新内容",
+  },
+  whatsNew: {
+    titleSince: "{{version}} 的更新内容",
+    titleFull: "更新日志",
+    viewFull: "查看完整更新日志",
+    close: "关闭",
+    loading: "正在加载…",
+    failed: "无法加载更新日志。",
   },
   keybindings: {
     navBack: "后退",

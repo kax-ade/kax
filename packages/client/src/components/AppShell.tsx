@@ -16,6 +16,7 @@ import { RelayAuthRequired } from "./RelayAuthRequired.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
 import { AppUpdateNotice } from "./AppUpdateNotice.js";
+import { WhatsNewOnLaunch } from "../changelog/WhatsNewOnLaunch.js";
 import { DaemonStoppedNotice } from "./DaemonStoppedNotice.js";
 import { DaemonUpdateNotice } from "./DaemonUpdateNotice.js";
 import { StaleEngineNotice } from "./StaleEngineNotice.js";
@@ -99,6 +100,10 @@ export function AppShell() {
   const [setup, setSetup] = useState<QuickSetupIntent>();
   const [setupReady, setSetupReady] = useState(false);
   const [setupDecisionMade, setSetupDecisionMade] = useState(false);
+  // Open: What's new waits for it. Not `pending` as well: closing setup moves it to `deferred`, and a
+  // pending user the auto-setup decision skipped (a chat open at boot, a remote workspace) would
+  // otherwise never see the notes until they ran setup by hand.
+  const quickSetupHolds = useSessionState((s) => s.quickSetupActive);
   const setupReturn = useRef<ActiveScope | undefined>(undefined);
   const setupEntry = useRef<Promise<void>>(Promise.resolve());
   const setupOwned = useRef(false);
@@ -881,6 +886,7 @@ export function AppShell() {
               rather than in Settings for `StaleEngineNotice`'s reason — the reader who needs them
               is not the reader who opens Settings. */}
           <AppUpdateNotice />
+          <WhatsNewOnLaunch held={!setupDecisionMade || setup !== undefined || quickSetupHolds} />
           <DaemonUpdateNotice />
           {/* The third thing the engine can need: to exist. In a relay workspace a stopped local
               engine used to show nothing anywhere — every machine row drew, and the first sign was

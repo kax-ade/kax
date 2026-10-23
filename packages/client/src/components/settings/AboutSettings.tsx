@@ -13,13 +13,18 @@ import { Button } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { LegalLinks } from "../signin/LegalLinks.js";
 import { loadThirdPartyNotices } from "./thirdPartyNotices.js";
+import type { ChangelogEntry } from "../../../scripts/changelog.mjs";
+import { loadChangelog } from "../../changelog/changelog.js";
+import { WhatsNewDialog } from "../../changelog/WhatsNewDialog.js";
 
 type Notices = { status: "hidden" } | { status: "loading" } | { status: "shown"; text: string } | { status: "failed" };
 
 export function AboutSettings({
   officialRelayUrl,
   loadNotices = loadThirdPartyNotices,
+  loadChangelog: loadChangelogProp = loadChangelog,
 }: {
+  loadChangelog?: () => Promise<ChangelogEntry[]>;
   /** The build's official relay by default (under `vite dev`, its own proxied origin); tests pin one. */
   officialRelayUrl?: string;
   loadNotices?: () => Promise<string>;
@@ -28,6 +33,7 @@ export function AboutSettings({
   const platform = usePlatform();
   const [version, setVersion] = useState("dev");
   const [notices, setNotices] = useState<Notices>({ status: "hidden" });
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const connection = useSessionState((s) => s.connection);
   const transportMode = useSessionState((s) => s.transportMode);
   const servers = useSessionState((s) => s.servers);
@@ -68,9 +74,15 @@ export function AboutSettings({
           {t("settings.about.tagline")}
         </div>
       </div>
-      <div className="text-xs text-muted-foreground">
-        {t("settings.about.version")} <span className="font-mono text-foreground">{version}</span>
+      <div className="flex items-center gap-3 text-xs text-muted-foreground">
+        <span>{t("settings.about.version")} <span className="font-mono text-foreground">{version}</span></span>
+        <Button type="button" variant="outline" size="sm" onClick={() => setWhatsNewOpen(true)}>
+          {t("settings.about.whatsNew")}
+        </Button>
       </div>
+      {whatsNewOpen ? (
+        <WhatsNewDialog open load={loadChangelogProp} onClose={() => setWhatsNewOpen(false)} />
+      ) : null}
       <div className="text-xs text-muted-foreground">
         {t("settings.about.connection")} <span className="text-foreground">{connection}</span>
         {transportMode ? <> <Dot className="inline h-4 w-4 align-middle" aria-hidden /> {transportMode.mode}</> : null}

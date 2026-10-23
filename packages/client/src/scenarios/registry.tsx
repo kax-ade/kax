@@ -115,6 +115,9 @@ import {
 } from "../components/composer-chrome.js";
 import { PermissionsSection } from "../components/machine/PermissionsSection.js";
 import { SettingsModal } from "../components/SettingsModal.js";
+import { WhatsNewDialog } from "../changelog/WhatsNewDialog.js";
+import { loadChangelog } from "../changelog/changelog.js";
+import type { ChangelogEntry } from "../../scripts/changelog.mjs";
 import { MachineSettingsDialog } from "../components/machine/MachineSettingsDialog.js";
 import { openMachineSettingsDialog } from "../components/machine/machineSettingsDialogStore.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
@@ -639,6 +642,14 @@ const LOCAL_WORKTREE: WorktreeInfo = {
  * reading the OS the page is rendered on (#33). The relay-mode roster covers the other half, where
  * the machine did say.
  */
+/** The since-mode dialog over the real bundled changelog: the two newest entries, as after skipping one update. */
+function WhatsNewSinceFixture() {
+  const [entries, setEntries] = useState<ChangelogEntry[] | null>(null);
+  useEffect(() => { void loadChangelog().then((all) => setEntries(all.slice(0, 2))); }, []);
+  if (entries === null) return null;
+  return <WhatsNewDialog open onClose={() => {}} version={entries[0].version} entries={entries} />;
+}
+
 function seedLocalMode(store: StoreApi<SessionState>): void {
   seedMachines(store, [LOCAL_MACHINE]);
   store.getState().setTransportMode({ mode: "direct" });
@@ -15571,6 +15582,30 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       return (
         <AutoClickText text="Show third-party notices">
+          {renderComponent(store, controller, <SettingsModal open initialSection="about" onClose={() => {}} />)}
+        </AutoClickText>
+      );
+    },
+  },
+  {
+    id: "whats-new-since",
+    title: "What's new - after an update",
+    description:
+      "The first launch of a newer build: the notes of every version since the last one seen, from "
+      + "the bundled CHANGELOG.md, with a button to the full history.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return renderComponent(store, controller, <WhatsNewSinceFixture />);
+    },
+  },
+  {
+    id: "whats-new-full",
+    title: "What's new - from Settings > About",
+    description: "Settings › About with the changelog opened from its What's new button.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return (
+        <AutoClickText text="What's new">
           {renderComponent(store, controller, <SettingsModal open initialSection="about" onClose={() => {}} />)}
         </AutoClickText>
       );

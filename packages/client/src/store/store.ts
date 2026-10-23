@@ -118,6 +118,7 @@ import {
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
 import type { CredentialStore, ResolvedCredentials } from "./credentials.js";
 import { SETTINGS_DOC, type ConfigStore } from "./configStore.js";
+import { isVersion } from "../../scripts/changelog.mjs";
 
 export type { ConnectionState } from "./context.js";
 
@@ -811,6 +812,13 @@ export interface SessionState {
    */
   autoInstallUpdates: boolean;
   /**
+   * The version whose "What's new" was last shown, so the next launch on a newer build shows what
+   * changed since (`WhatsNewOnLaunch`). `undefined` when this launch found no settings document -
+   * a fresh install, which is recorded without showing anything; `null` when a document exists that
+   * predates the field - an existing user upgrading, who is shown the current version's notes.
+   */
+  lastSeenVersion: string | null | undefined;
+  /**
    * The language agents are asked to reply in, restated with every message (#1383). `off` sends
    * nothing. See `replyLanguage.ts` for why it is restated and why it is the app's setting.
    */
@@ -1274,6 +1282,8 @@ export interface SessionState {
   setLongContext(on: boolean): void;
   /** See {@link SessionState.autoInstallUpdates}. Set from the update banner's third option. */
   setAutoInstallUpdates(on: boolean): void;
+  /** See {@link SessionState.lastSeenVersion}. Set when "What's new" closes, or silently on a fresh install. */
+  setLastSeenVersion(version: string): void;
   /** See {@link SessionState.replyLanguage}. Set from Settings › Appearance. */
   setReplyLanguage(setting: ReplyLanguageSetting): void;
   /** See {@link SessionState.autoRegisterFolders}. Set from the quick setup's import step or the home page; marks it {@link SessionState.autoRegisterChosen}. */
@@ -1528,6 +1538,8 @@ interface PersistedSettings {
   locale: LocaleSetting;
   longContext: boolean;
   autoInstallUpdates: boolean;
+  /** See {@link SessionState.lastSeenVersion}. Absent in a fresh install's defaults. */
+  lastSeenVersion?: string | null;
   /** Absent in every document written before #1383, which reads as `off`. */
   replyLanguage?: ReplyLanguageSetting;
   autoRegisterFolders: boolean;
@@ -1932,7 +1944,7 @@ function parseSettings(raw: string | null | undefined): {
     It has nothing in it to recover, so the moment is written like any upgrade's.
   */
   if (raw.trim() === "") {
-    return { settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString(), autoRegisterFolders: false }, upgraded: false, keptBeforeSet: true };
+    return { settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString(), autoRegisterFolders: false, lastSeenVersion: null }, upgraded: false, keptBeforeSet: true };
   }
   try {
     const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "servers" | "pinnedWorkspaces">> & {
@@ -2180,6 +2192,9 @@ function parseSettings(raw: string | null | undefined): {
       // Same strictness, and it matters more here: anything that is not literally `true` must read
       // as *off*, because the failure direction is installing software nobody agreed to.
       autoInstallUpdates: persistedFields.autoInstallUpdates === true,
+      // An existing document without the field is a user upgrading to the first build that has it:
+      // `null`, which shows the current notes once. Never `undefined` here - that means fresh install.
+      lastSeenVersion: typeof persistedFields.lastSeenVersion === "string" && isVersion(persistedFields.lastSeenVersion) ? persistedFields.lastSeenVersion : null,
       // Validated like the locale: a hand-edited value this build does not offer is `off`, never a
       // string handed to the daemon as a language.
       replyLanguage: isReplyLanguageSetting(persistedFields.replyLanguage) ? persistedFields.replyLanguage : DEFAULT_REPLY_LANGUAGE,
@@ -2711,6 +2726,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     longContext: s.longContext,
     logLevel: s.logLevel,
     autoInstallUpdates: s.autoInstallUpdates,
+    lastSeenVersion: s.lastSeenVersion,
     replyLanguage: s.replyLanguage,
     autoRegisterFolders: s.autoRegisterFolders,
     autoRegisteredFolders: [...s.autoRegisteredFolders],
@@ -3188,6 +3204,7 @@ export function createSessionStore(options: {
     longContext: initial.longContext,
     logLevel: initial.logLevel,
     autoInstallUpdates: initial.autoInstallUpdates,
+    lastSeenVersion: initial.lastSeenVersion,
     replyLanguage: initial.replyLanguage ?? DEFAULT_REPLY_LANGUAGE,
     autoRegisterFolders: initial.autoRegisterFolders,
     autoRegisteredFolders: initial.autoRegisteredFolders ?? [],
@@ -4317,6 +4334,7 @@ export function createSessionStore(options: {
     setLongContext: (on) => { set({ longContext: on }); saveSettings(currentSettings(get)); },
     setLogLevel: (level) => { set({ logLevel: level }); saveSettings(currentSettings(get)); },
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
+    setLastSeenVersion: (version) => { set({ lastSeenVersion: version }); saveSettings(currentSettings(get)); },
     setReplyLanguage: (setting) => { set({ replyLanguage: setting }); saveSettings(currentSettings(get)); },
     setAutoRegisterFolders: (on) => { set({ autoRegisterFolders: on, autoRegisterChosen: true }); saveSettings(currentSettings(get)); },
     markAutoRegistered: (keys) => {
