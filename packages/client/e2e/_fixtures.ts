@@ -42,6 +42,7 @@
  * refuses a CDP session degrades to a warning.
  */
 import { test as base, expect, type Browser, type CDPSession } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { freemem, totalmem } from "node:os";
 
 /** One renderer death, as Chromium describes it. */
@@ -168,6 +169,47 @@ async function watchCrashes(
   }
 }
 
+/**
+ * The version `src-tauri/tauri.conf.json` names, which is what the built bundle reports as its own
+ * (`BUILD_VERSION`, via `vite.config.ts`'s `define`).
+ */
+const APP_VERSION: string = (
+  JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")) as { version: string }
+).version;
+
+/**
+ * Runs in the page before any script: a `cadre.settings` document **read** without a
+ * `lastSeenVersion` key comes back with this build's version, so the launch counts its release notes
+ * as seen.
+ *
+ * Specs seed `cadre.settings` to set up their scenario, and a settings document with no
+ * `lastSeenVersion` is how the app recognises a user from before release notes existed - who is
+ * shown the current version's notes (`decideWhatsNew`). Since a release gave this version an entry,
+ * that "What's new" dialog opened over every seeded boot and hid the view each spec waits for.
+ *
+ * The read is patched rather than the write because Playwright does not define the order in which
+ * init scripts run, so a spec's own seeding script may run before this one; the app reads its
+ * settings only after all of them have. Documents that already carry the key - including the app's
+ * own, where it is `null` for exactly that user - are returned as stored, and `whats-new.spec.ts`,
+ * which tests the dialog, does not use this fixture.
+ */
+function markReleaseNotesSeen(version: string): void {
+  const getItem = Storage.prototype.getItem;
+  Storage.prototype.getItem = function (key: string): string | null {
+    const value = getItem.call(this, key);
+    if (key !== "cadre.settings" || value === null) return value;
+    try {
+      const doc: unknown = JSON.parse(value);
+      if (doc !== null && typeof doc === "object" && !Array.isArray(doc) && !("lastSeenVersion" in doc)) {
+        return JSON.stringify({ ...doc, lastSeenVersion: version });
+      }
+    } catch {
+      // Not JSON: not a settings document this can reason about, so hand it back as stored.
+    }
+    return value;
+  };
+}
+
 interface WorkerFixtures {
   /** Every renderer death this worker's browser has reported, oldest first. */
   browserCrashes: BrowserCrash[];
@@ -180,6 +222,13 @@ interface TestFixtures {
 }
 
 export const test = base.extend<TestFixtures, WorkerFixtures>({
+  // `provide`, not `use`: the hooks lint reads a `use(...)` call inside a function named `context`
+  // as a React hook. Playwright does not care what the parameter is called.
+  context: async ({ context }, provide) => {
+    await context.addInitScript(markReleaseNotesSeen, APP_VERSION);
+    await provide(context);
+  },
+
   memoryTimeline: [
     // eslint-disable-next-line no-empty-pattern -- Playwright reads a fixture's first parameter as a destructuring pattern; `{}` means "needs no other fixture"
     async ({}, use) => {

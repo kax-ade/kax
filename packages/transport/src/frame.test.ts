@@ -8,7 +8,7 @@ describe("frame codec", () => {
     // fixture is compared against the *decoded* value, so it has to be the decoded shape.
     const cmd: ClientCommandMsg = {
       type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1",
-      mentions: [], queueWhenBusy: false,
+      mentions: [], queueWhenBusy: false, steer: false,
     };
     const decoded = decodeClientFrame(encodeFrame(cmd));
     expect(decoded).toEqual(cmd);
