@@ -32,10 +32,9 @@ between the previous published build's source commit and its own:
 - 0.2.x source commits are read from each `gear-cadre-releases` release run's checkout log
   (`HEAD is now at <sha>`); 0.1.x from the old in-repo `release.yml` runs' `headSha`
   (runs 14 – 20 → 0.1.14 – 0.1.20).
-- The 0.2.1 – 0.2.15 summary table is replaced by entries. Builds from identical source
-  (0.2.1 – 0.2.5) share one entry headed by the range's first version with the others listed;
-  the parser treats each listed version as present. Unpublished numbers (0.2.6, 0.2.14) are noted
-  in one line under the nearest entry.
+- The 0.2.1 – 0.2.15 summary table is replaced by entries. Every published version has its own
+  entry; builds from identical source (0.2.2 – 0.2.5 repeat 0.2.1's source) get a one-line entry
+  saying so. Unpublished numbers (0.2.6, 0.2.14) are noted in one line in the next entry.
 - Existing entries (0.2.16 – 0.2.19, 0.2.22) are kept and checked against their commit ranges;
   0.2.19's date is corrected to 2026-10-12; 0.2.20 and 0.2.21 are written.
 - Missing source tags `v0.1.14` – `v0.1.20` are created in this repository at those commits, so
@@ -46,9 +45,9 @@ between the previous published build's source commit and its own:
 One dependency-free ES module, `packages/client/scripts/changelog.mjs` (with a `.d.ts`), used by
 the release workflow, the site builder, a CI check and the app:
 
-- `parseChangelog(text) → Entry[]` where `Entry = { version, versions, date, markdown }`
-  (`versions` lists every version a shared entry covers; `markdown` is the body below the heading).
-- `entryFor(entries, version)` → the entry covering `version`, or `undefined`.
+- `parseChangelog(text) → Entry[]` where `Entry = { version, date, markdown }` (`markdown` is the
+  body below the heading).
+- `entryFor(entries, version)` → the entry for `version`, or `undefined`.
 - `entriesBetween(entries, afterExclusive, upToInclusive)` → newest first.
 - `compareVersions(a, b)` numeric `MAJOR.MINOR.PATCH` comparison.
 - CLI: `node changelog.mjs notes <version> [--file CHANGELOG.md]` prints the entry body (exit 1
@@ -140,7 +139,7 @@ the `en` and `zh-CN` catalogs.
 
 ## 5. Testing
 
-- Parser: unit tests against fixtures (shared entries, `Unreleased`, malformed headings, ordering)
+- Parser: unit tests against fixtures (`Unreleased`, malformed headings, ordering)
   and against the real `CHANGELOG.md` (it parses, every published version from 0.1.14 has an
   entry). Mutation-checked: break the heading regex and watch it go red.
 - `decideWhatsNew`: every row of the table above, plus a skipped-update range.
