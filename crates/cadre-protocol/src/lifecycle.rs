@@ -439,6 +439,29 @@ pub const INTERRUPTED_TURN_SUPERSEDED: &str = "superseded";
 /// what ends the turn.
 pub const INTERRUPTED_TURN_STOPPED: &str = "stopped";
 
+/// What became of a message handed to a running turn as a **steer** (#1443).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteerOutcome {
+    /// The agent has it in its running turn already (Codex `turn/steer`): log it now.
+    Delivered,
+    /// The agent accepted it and will read it at its next tool-call gap (Claude). The adapter says
+    /// when with a [`STEER_DELIVERED_PHASE`] status; until then it can still be withdrawn.
+    Pending,
+    /// There was no turn to steer — it ended first, or this agent cannot. The message waits for the
+    /// turn boundary exactly as an ordinary queued message does.
+    NoTurn,
+}
+
+/// The `status` phase an adapter emits when the agent **reads** a [`SteerOutcome::Pending`] steer.
+///
+/// Never reaches the wire: the daemon consumes it in stream order and logs the steer's
+/// `user_message` in its place, which is what puts the message where it actually landed — between
+/// the tool calls it fell between.
+pub const STEER_DELIVERED_PHASE: &str = "steer_delivered";
+
+/// The id the daemon handed `steer`, on a [`STEER_DELIVERED_PHASE`] status.
+pub const STEER_ID_KEY: &str = "steerId";
+
 /// The most characters of a subagent's brief a `subagent` event carries — `SUBAGENT_PROMPT_LIMIT`
 /// in `packages/protocol/src/events.ts`, which is the source; the full brief is the spawning
 /// `tool_call`'s `input.prompt`.
@@ -665,6 +688,11 @@ impl Lifecycle {
             {
                 (Trigger::Ignore, None)
             }
+            // **A steer is read inside a turn that is already running** (#1443): it starts nothing,
+            // and must not be mistaken for the next turn's prompt.
+            EventKind::UserMessage if data.get("steer").and_then(Value::as_bool) == Some(true) => {
+                (Trigger::Ignore, None)
+            }
             // Everything the agent produced. `user_message` is here too, and it earns its place on
             // the `pty` path: the transcript tail is the *only* witness that a typed turn was
             // submitted, so without it a human-driven turn would never start the machine.
@@ -887,6 +915,26 @@ mod tests {
 
     fn operation(operation: Operation<'_>) -> LifecycleInput<'_> {
         LifecycleInput::Operation(operation)
+    }
+
+    /// **A steer starts nothing** (#1443). It is read inside a turn already running, so from idle —
+    /// the steered turn ended just as it landed — it must not put the session back to `running`
+    /// for a turn nobody started, while an ordinary `user_message` still does.
+    #[test]
+    fn a_steer_user_message_does_not_start_a_turn() {
+        let mut machine = Lifecycle::new();
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::UserMessage,
+                &json!({ "text": "only Source", "steer": true }),
+            )),
+            None
+        );
+        assert_eq!(machine.state(), &SessionActivityState::Idle);
+        assert!(machine
+            .apply(observed(EventKind::UserMessage, &json!({ "text": "go" })))
+            .is_some());
+        assert_eq!(machine.state(), &SessionActivityState::Running);
     }
 
     /// Drive a machine into `state`, using inputs the table itself sanctions.
