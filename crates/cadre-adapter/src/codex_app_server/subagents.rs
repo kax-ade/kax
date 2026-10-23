@@ -255,6 +255,22 @@ impl CodexSubagents {
         open
     }
 
+    /// Every child that is working: a turn in flight, or reported running before its first turn
+    /// was seen — a child just spawned has started but not yet said so. Leaving no-approval mode
+    /// waits for these (#1417).
+    pub fn working(&self) -> Vec<String> {
+        let mut working: Vec<String> = self
+            .children
+            .iter()
+            .filter(|(_, c)| {
+                !c.closed && (c.active_turn.is_some() || c.data.status == SubagentStatus::Running)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        working.sort();
+        working
+    }
+
     /// Every child with a turn in flight, for the session-level Stop.
     pub fn active_turns(&self) -> Vec<(String, String)> {
         self.children

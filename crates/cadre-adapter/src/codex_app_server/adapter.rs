@@ -555,6 +555,7 @@ impl AgentAdapter for CodexAppServerAdapter {
             effort: Mutex::new(opts.arg_str("reasoningEffort").map(|effort| json!(effort))),
             policy: Mutex::default(),
             cwd: opts.cwd.clone(),
+            started_turn: Mutex::default(),
         };
         /*
           **A failed or hung handshake closes the server it started.** The process and its read pump
@@ -834,10 +835,20 @@ pub struct CodexAppServerSession {
     policy: Mutex<super::policy::ThreadPolicy>,
     /// The working directory, for `config/read`: trust is per project.
     cwd: String,
+    /// The last turn `send` started, as its `turn/start` answer named it. A turn is running until
+    /// `turns` has seen it complete, even when the answer was not what marked it active: a late
+    /// `turn/completed` from an earlier turn makes `send` leave `active` to the notification, which
+    /// may not have arrived yet. Leaving no-approval mode checks both. (Raised by an independent
+    /// review.)
+    started_turn: Mutex<Option<(String, String)>>,
 }
 
 /// The notification codex sends as each MCP server moves through startup.
 const MCP_STARTUP_STATUS: &str = "mcpServer/startupStatus/updated";
+
+/// How many passes [`CodexAppServerSession::unload_subagents`] makes before giving up on a Codex
+/// that keeps spawning while it unloads.
+const UNLOAD_SWEEPS: usize = 4;
 
 /// How long `config/read` may take before "Ask me" falls back to the read-only sandbox.
 const CONFIG_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1122,8 +1133,12 @@ impl CodexAppServerSession {
             .thread_id
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
-        self.policy()
-            .record_thread(&answer, opts.bypass_approvals, approval);
+        self.policy().record_thread(
+            &answer,
+            opts.bypass_approvals,
+            approval,
+            method == "thread/start",
+        );
         let mut metadata = serde_json::Map::new();
         metadata.insert("phase".into(), json!("session_metadata"));
         for (source, target) in [
@@ -1206,45 +1221,86 @@ impl CodexAppServerSession {
     /// Unload every subagent this session's Codex has loaded, so each is reloaded on its next use
     /// under the parent's policy rather than the one it was spawned with. See
     /// [`super::policy`] for the measurement. `Err` names a child that may still be loaded.
+    ///
+    /// **Swept until nothing new appears**, and refused if a child starts working meanwhile. The
+    /// children run on their own while this waits on Codex, so one could spawn a grandchild under
+    /// the bypass after the list was taken; a single pass would miss it and still report success.
+    /// (Raised by an independent review.)
     async fn unload_subagents(&self) -> Result<(), AdapterError> {
-        let children = self
-            .subagents
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .open_children();
-        for child in children {
-            let archived = tokio::time::timeout(
-                SUBAGENT_STOP_BOUND,
-                self.client
-                    .request("thread/archive", json!({ "threadId": child })),
-            )
-            .await;
-            match archived {
-                Ok(Ok(_)) => {}
-                Ok(Err(err)) => {
-                    return Err(AdapterError::Other(format!(
-                        "subagent {child}, started while approvals were off, could not be unloaded \
-                         ({err}), so it might still run without asking. Restart the agent to turn \
-                         approvals back on."
-                    )))
-                }
-                Err(_) => {
-                    return Err(AdapterError::Other(format!(
-                        "subagent {child}, started while approvals were off, did not answer being \
-                         unloaded, so it might still run without asking. Restart the agent to turn \
-                         approvals back on."
-                    )))
-                }
+        let mut unloaded = BTreeSet::new();
+        for _ in 0..UNLOAD_SWEEPS {
+            let (fresh, working) = {
+                let tracker = self
+                    .subagents
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let fresh: Vec<String> = tracker
+                    .open_children()
+                    .into_iter()
+                    .filter(|child| !unloaded.contains(child))
+                    .collect();
+                (fresh, tracker.working().len())
+            };
+            if working > 0 {
+                return Err(AdapterError::Other(format!(
+                    "{working} Codex subagent(s) started working while approvals were being turned \
+                     back on. Wait for them to finish or press Stop, then choose Ask me again."
+                )));
             }
-            // Back in the person's thread list. A failure here loses no safety — the child is
-            // unloaded — only its place in Codex's own history, so it is said and survived.
-            if let Err(err) = self
-                .client
-                .request("thread/unarchive", json!({ "threadId": child }))
-                .await
-            {
-                eprintln!("[cadre] codex subagent {child} stays archived: {err}");
+            if fresh.is_empty() {
+                return Ok(());
             }
+            for child in fresh {
+                self.unload_subagent(&child).await?;
+                unloaded.insert(child);
+            }
+        }
+        Err(AdapterError::Other(
+            "Codex kept starting subagents while approvals were being turned back on. Wait for it \
+             to settle or press Stop, then choose Ask me again."
+                .into(),
+        ))
+    }
+
+    /// One child, out of memory and back into the person's thread list.
+    async fn unload_subagent(&self, child: &str) -> Result<(), AdapterError> {
+        let archived = tokio::time::timeout(
+            SUBAGENT_STOP_BOUND,
+            self.client
+                .request("thread/archive", json!({ "threadId": child })),
+        )
+        .await;
+        match archived {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                return Err(AdapterError::Other(format!(
+                    "subagent {child}, started while approvals were off, could not be unloaded \
+                     ({err}), so it might still run without asking. Restart the agent to turn \
+                     approvals back on."
+                )))
+            }
+            Err(_) => {
+                return Err(AdapterError::Other(format!(
+                    "subagent {child}, started while approvals were off, did not answer being \
+                     unloaded, so it might still run without asking. Restart the agent to turn \
+                     approvals back on."
+                )))
+            }
+        }
+        // Back in the person's thread list. A failure here loses no safety — the child is
+        // unloaded — only its place in Codex's own history, so it is said and survived. Bounded
+        // all the same: this runs under `turn_operation`, and an answer that never comes would
+        // hold every later message. (Raised by an independent review.)
+        match tokio::time::timeout(
+            SUBAGENT_STOP_BOUND,
+            self.client
+                .request("thread/unarchive", json!({ "threadId": child })),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => eprintln!("[cadre] codex subagent {child} stays archived: {err}"),
+            Err(_) => eprintln!("[cadre] codex subagent {child} may stay archived: no answer"),
         }
         Ok(())
     }
@@ -1323,7 +1379,16 @@ impl AgentSession for CodexAppServerSession {
         if !self.policy().bypass() {
             return Ok(());
         }
-        if self.turns.borrow().active.is_some() {
+        let running = {
+            let turns = self.turns.borrow();
+            let started = self
+                .started_turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            turns.active.is_some() || started.is_some_and(|t| turns.completed.as_ref() != Some(&t))
+        };
+        if running {
             return Err(AdapterError::Other(
                 "Codex is still replying with approvals off, and a running Codex turn cannot be \
                  changed. Wait for the reply to finish or press Stop, then choose Ask me again."
@@ -1334,7 +1399,7 @@ impl AgentSession for CodexAppServerSession {
             .subagents
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active_turns()
+            .working()
             .len();
         if working > 0 {
             return Err(AdapterError::Other(format!(
@@ -1382,18 +1447,29 @@ impl AgentSession for CodexAppServerSession {
         if let Some((approval, sandbox)) = &policy {
             params["approvalPolicy"] = approval.clone();
             params["sandboxPolicy"] = sandbox.clone();
+            self.policy().dispatching();
         }
         let response = self
             .client
             .request("turn/start", params)
             .await
             .map_err(AdapterError::Other)?;
-        // Only once accepted: a refused `turn/start` started nothing, so the next one says it again.
+        // Only once accepted. Until then `dispatching` left the thread taken as possibly
+        // unsandboxed, so a refused or abandoned `turn/start` has its override sent again.
         if let Some((approval, sandbox)) = policy {
             self.policy().applied(approval, sandbox);
         }
         if let Some(id) = response["turn"]["id"].as_str() {
             let target = (thread_id, id.to_string());
+            if !matches!(
+                response["turn"]["status"].as_str(),
+                Some("completed" | "failed" | "interrupted")
+            ) {
+                *self
+                    .started_turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target.clone());
+            }
             // The reply may precede turn/started. Conversely, a complete short turn may have
             // arrived before the reply: never resurrect it or overwrite a newer notification.
             self.turns.send_if_modified(|state| {
@@ -4169,6 +4245,19 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     }
 
+    /// A subagent that was spawned, ran its first turn and is now idle.
+    async fn idle_child(transport: &ScriptedTransport, child: &str) {
+        transport.feed(json!({ "method": "thread/started",
+            "params": { "thread": { "id": child, "parentThreadId": "t-1" } } }));
+        transport.feed(json!({ "method": "turn/started",
+            "params": { "threadId": child, "turn": { "id": format!("{child}-turn") } } }));
+        transport.feed(
+            json!({ "method": "turn/completed", "params": { "threadId": child,
+            "turn": { "id": format!("{child}-turn"), "status": "completed" } } }),
+        );
+        settle().await;
+    }
+
     fn bypassing(cwd: &str) -> SpawnOptions {
         let mut opts = SpawnOptions::new(cwd);
         opts.bypass_approvals = true;
@@ -4383,9 +4472,7 @@ mod tests {
             ),
         )
         .await;
-        transport.feed(json!({ "method": "thread/started",
-            "params": { "thread": { "id": "c-1", "parentThreadId": "t-1" } } }));
-        settle().await;
+        idle_child(&transport, "c-1").await;
         let refused = session.set_approvals_bypassed(false).await.unwrap_err();
         assert!(
             refused.to_string().contains("could not be unloaded"),
@@ -4464,5 +4551,127 @@ mod tests {
                 json!({ "type": "readOnly", "networkAccess": false })
             )
         );
+    }
+
+    /// **A child that has started but not yet reported a turn is working**: one spawned at the very
+    /// end of the parent's turn would otherwise be unloaded mid-start and could spawn under the
+    /// bypass after the sweep. (Raised by an independent review.)
+    #[tokio::test]
+    async fn a_subagent_starting_up_refuses_the_switch() {
+        let (transport, session, _events, _codex) = started_against(
+            bypassing("/repo"),
+            codex(
+                answer("never", json!({ "type": "dangerFullAccess" })),
+                Some(json!({ "sandbox_mode": "read-only" })),
+                false,
+            ),
+        )
+        .await;
+        transport.feed(json!({ "method": "thread/started",
+            "params": { "thread": { "id": "c-1", "parentThreadId": "t-1" } } }));
+        settle().await;
+        let refused = session.set_approvals_bypassed(false).await.unwrap_err();
+        assert!(refused.to_string().contains("subagent"), "{refused}");
+        assert!(frames(&transport, "thread/archive").is_empty());
+    }
+
+    /// **The turn `send` started is running until it is seen to complete**, even when a late
+    /// `turn/completed` from an earlier turn kept the answer from marking it active and its own
+    /// `turn/started` has not arrived. (Raised by an independent review.)
+    #[tokio::test]
+    async fn a_started_turn_not_yet_announced_still_refuses_the_switch() {
+        let transport = ScriptedTransport::new(None);
+        let feeder = Arc::clone(&transport);
+        let inner = codex(
+            answer("never", json!({ "type": "dangerFullAccess" })),
+            Some(json!({ "sandbox_mode": "read-only" })),
+            false,
+        );
+        let _codex = respond_by_method(&transport, move |method, params| {
+            if method == "turn/start" {
+                // An earlier turn's completion lands first, then the answer for this one.
+                feeder.feed(
+                    json!({ "method": "turn/completed", "params": { "threadId": "t-1",
+                    "turn": { "id": "turn-old", "status": "completed" } } }),
+                );
+                return Some(Ok(
+                    json!({ "turn": { "id": "turn-new", "status": "inProgress" } }),
+                ));
+            }
+            inner(method, params)
+        });
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let (session, _events) = adapter
+            .start(bypassing("/repo"))
+            .await
+            .expect("the handshake");
+        session.send("go").await.expect("the turn to start");
+        settle().await;
+        let refused = session.set_approvals_bypassed(false).await.unwrap_err();
+        assert!(refused.to_string().contains("still replying"), "{refused}");
+
+        transport.feed(
+            json!({ "method": "turn/completed", "params": { "threadId": "t-1",
+            "turn": { "id": "turn-new", "status": "completed" } } }),
+        );
+        settle().await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
+    }
+
+    /// **An override whose answer never came is sent again.** A `turn/start` can fail, or its
+    /// `send` be dropped, after Codex took the override; the way out must not depend on having read
+    /// the answer. (Raised by an independent review.)
+    #[tokio::test]
+    async fn a_bypass_turn_that_failed_still_gets_the_way_out() {
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let inner = codex(answer("on-request", workspace_write()), None, false);
+        let (transport, session, _events, _codex) =
+            started_against(SpawnOptions::new("/repo"), move |method, params| {
+                if method == "turn/start" && !failed.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Some(Err("the turn did not start".to_string()));
+                }
+                inner(method, params)
+            })
+            .await;
+        session.set_approvals_bypassed(true).await.expect("always");
+        assert!(session.send("go").await.is_err(), "the first turn fails");
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (json!("on-request"), workspace_write())
+        );
+    }
+
+    /// **An `unarchive` that never answers does not hold the session**: the child is already
+    /// unloaded, so the switch completes once the bound passes, and later messages are not stuck
+    /// behind it. (Raised by an independent review.)
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_unarchive_does_not_hold_the_switch() {
+        let inner = codex(
+            answer("never", json!({ "type": "dangerFullAccess" })),
+            Some(json!({ "sandbox_mode": "read-only" })),
+            false,
+        );
+        let (transport, session, _events, _codex) =
+            started_against(bypassing("/repo"), move |method, params| {
+                (method != "thread/unarchive").then(|| inner(method, params))?
+            })
+            .await;
+        idle_child(&transport, "c-1").await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            session.set_approvals_bypassed(false),
+        )
+        .await
+        .expect("the switch to finish within the bound")
+        .expect("an unarchive failure is survived");
+        assert_eq!(frames(&transport, "thread/unarchive").len(), 1);
     }
 }

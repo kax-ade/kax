@@ -80,7 +80,18 @@ impl ThreadPolicy {
     /// direction: the cost is one redundant override on the way out, where under-assuming it would
     /// send nothing and leave Codex unsandboxed under "Ask me". (#1428 took the same line for a
     /// Claude host that does not report its launch mode.)
-    pub fn record_thread(&mut self, answer: &Value, bypass: bool, sent_approval: &str) {
+    ///
+    /// `fresh` is a `thread/start`. A resume or a fork carries history, which may include a
+    /// no-approval run Codex persisted, so one whose answer names no usable sandbox is taken as full
+    /// access too. A fresh "Ask me" thread cannot have been given one, and an answer that says
+    /// nothing about it is left alone, as before #1417. (Raised by an independent review.)
+    pub fn record_thread(
+        &mut self,
+        answer: &Value,
+        bypass: bool,
+        sent_approval: &str,
+        fresh: bool,
+    ) {
         let approval = answer
             .get("approvalPolicy")
             .filter(|v| !v.is_null())
@@ -88,9 +99,15 @@ impl ThreadPolicy {
             .unwrap_or_else(|| json!(sent_approval));
         let sandbox = answer
             .get("sandbox")
-            .filter(|v| v.is_object())
+            .filter(|v| is_sandbox(v))
             .cloned()
-            .unwrap_or_else(|| if bypass { full_access() } else { Value::Null });
+            .unwrap_or_else(|| {
+                if bypass || !fresh {
+                    full_access()
+                } else {
+                    Value::Null
+                }
+            });
         self.bypass = bypass;
         /*
           **An "Ask me" thread's own sandbox is the one to come back to** — the configured one on a
@@ -100,7 +117,7 @@ impl ThreadPolicy {
           answer leaves the question open for `sandbox_from_config`, which tells the person's own
           `danger-full-access` (#1436) apart from CADRE's.
         */
-        if !bypass && !is_full_access(&sandbox) && sandbox.is_object() {
+        if !bypass && !is_full_access(&sandbox) && is_sandbox(&sandbox) {
             self.ask_sandbox = Some(sandbox.clone());
         }
         self.applied = (approval, sandbox);
@@ -156,10 +173,24 @@ impl ThreadPolicy {
         self.applied = (approval, sandbox);
     }
 
+    /// A `turn/start` carrying an override is about to be written, and its outcome may never be
+    /// read: the request can fail, or the `send` be dropped, after Codex took it. Until
+    /// [`Self::applied`] says otherwise the thread is taken as possibly unsandboxed, so whichever
+    /// mode comes next sends its override again — a redundant override costs nothing, a missing
+    /// one leaves full access. (Raised by an independent review.)
+    pub fn dispatching(&mut self) {
+        self.applied = (Value::Null, full_access());
+    }
+
     /// The thread may currently skip asking: `never`, or a full-access sandbox.
     fn may_skip_asking(&self) -> bool {
         self.applied.0 != json!(ASK) || is_full_access(&self.applied.1)
     }
+}
+
+/// A sandbox policy this can reason about: an object naming its `type`.
+fn is_sandbox(sandbox: &Value) -> bool {
+    sandbox.get("type").and_then(Value::as_str).is_some()
 }
 
 fn is_full_access(sandbox: &Value) -> bool {
@@ -224,6 +255,7 @@ mod tests {
             &json!({ "approvalPolicy": "on-request", "sandbox": sandbox }),
             false,
             ASK,
+            true,
         );
         policy
     }
@@ -251,6 +283,7 @@ mod tests {
             &json!({ "approvalPolicy": "never", "sandbox": full_access() }),
             true,
             NEVER,
+            true,
         );
         assert_eq!(policy.next(), Next::Nothing);
         policy.set_bypass(false);
@@ -306,10 +339,50 @@ mod tests {
             &json!({ "approvalPolicy": "on-request", "sandbox": full_access() }),
             false,
             ASK,
+            false,
         );
         assert_eq!(policy.next(), Next::NeedAskSandbox);
         policy.know_ask_sandbox(workspace());
         assert!(matches!(policy.next(), Next::Send { .. }));
+    }
+
+    /// **A resume or fork that does not say which sandbox it has is taken as full access**, and so
+    /// is a sandbox with no `type`: its history may hold a persisted no-approval run, and taking
+    /// silence as "asking" would leave it there. A fresh start has no such history.
+    #[test]
+    fn a_resume_that_does_not_name_its_sandbox_is_taken_as_full_access() {
+        for sandbox in [None, Some(json!({})), Some(json!(null))] {
+            let mut answer = json!({ "approvalPolicy": "on-request" });
+            if let Some(sandbox) = sandbox.clone() {
+                answer["sandbox"] = sandbox;
+            }
+            let mut resumed = ThreadPolicy::default();
+            resumed.record_thread(&answer, false, ASK, false);
+            assert_eq!(resumed.next(), Next::NeedAskSandbox, "{sandbox:?}");
+
+            let mut fresh = ThreadPolicy::default();
+            fresh.record_thread(&answer, false, ASK, true);
+            assert_eq!(fresh.next(), Next::Nothing, "{sandbox:?}");
+        }
+    }
+
+    /// **An override whose outcome was never read is assumed to have landed**, in the direction
+    /// that resends: after a lost "into no-approval" turn, the way out is still sent.
+    #[test]
+    fn an_override_whose_answer_was_lost_is_sent_again() {
+        let mut policy = ask_start(workspace());
+        policy.set_bypass(true);
+        assert!(matches!(policy.next(), Next::Send { .. }));
+        policy.dispatching();
+        // The answer never came. Back to asking:
+        policy.set_bypass(false);
+        assert_eq!(
+            policy.next(),
+            Next::Send {
+                approval: json!(ASK),
+                sandbox: workspace()
+            }
+        );
     }
 
     /// An answer that does not report its policy is taken at what was asked for — and a requested
@@ -317,13 +390,13 @@ mod tests {
     #[test]
     fn an_answer_that_does_not_say_is_taken_at_the_request() {
         let mut policy = ThreadPolicy::default();
-        policy.record_thread(&json!({ "thread": { "id": "t" } }), true, NEVER);
+        policy.record_thread(&json!({ "thread": { "id": "t" } }), true, NEVER, true);
         assert_eq!(policy.next(), Next::Nothing);
         policy.set_bypass(false);
         assert_eq!(policy.next(), Next::NeedAskSandbox);
 
         let mut asking = ThreadPolicy::default();
-        asking.record_thread(&json!({ "thread": { "id": "t" } }), false, ASK);
+        asking.record_thread(&json!({ "thread": { "id": "t" } }), false, ASK, true);
         assert_eq!(
             asking.next(),
             Next::Nothing,
