@@ -16,6 +16,7 @@ import { RelayAuthRequired } from "./RelayAuthRequired.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
 import { AppUpdateNotice } from "./AppUpdateNotice.js";
+import { WhatsNewOnLaunch } from "../changelog/WhatsNewOnLaunch.js";
 import { DaemonStoppedNotice } from "./DaemonStoppedNotice.js";
 import { DaemonUpdateNotice } from "./DaemonUpdateNotice.js";
 import { StaleEngineNotice } from "./StaleEngineNotice.js";
@@ -881,6 +882,7 @@ export function AppShell() {
               rather than in Settings for `StaleEngineNotice`'s reason — the reader who needs them
               is not the reader who opens Settings. */}
           <AppUpdateNotice />
+          <WhatsNewOnLaunch />
           <DaemonUpdateNotice />
           {/* The third thing the engine can need: to exist. In a relay workspace a stopped local
               engine used to show nothing anywhere — every machine row drew, and the first sign was
