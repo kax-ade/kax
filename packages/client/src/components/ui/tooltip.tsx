@@ -53,6 +53,8 @@ const MAX_WIDTH_PX = 288;
 
 export function Tooltip({
   label,
+  render,
+  maxWidth = MAX_WIDTH_PX,
   side = "top",
   className,
   anchorClassName,
@@ -60,6 +62,15 @@ export function Tooltip({
 }: {
   /** The visible text. Callers pass an existing catalog value; this adds no strings of its own. */
   label: string;
+  /**
+   * A richer body instead of `label`, called **only while the tooltip is open**, so a caller with
+   * many triggers (the transcript's round rail) pays for one body, not one per trigger per render.
+   * It is still a restatement for the eye, with the same `pointer-events-none` trade the header
+   * argues; `label` stays the trigger's own words.
+   */
+  render?: () => React.ReactNode;
+  /** The widest the box grows, if the window has room. */
+  maxWidth?: number;
   side?: "top" | "right" | "bottom" | "left";
   className?: string;
   /**
@@ -102,7 +113,7 @@ export function Tooltip({
       size({
         padding: EDGE_PX,
         apply({ availableWidth, elements }) {
-          elements.floating.style.maxWidth = `${Math.max(0, Math.min(MAX_WIDTH_PX, availableWidth))}px`;
+          elements.floating.style.maxWidth = `${Math.max(0, Math.min(maxWidth, availableWidth))}px`;
         },
       }),
     ],
@@ -238,7 +249,7 @@ export function Tooltip({
                 className,
               )}
             >
-              {label}
+              {render === undefined ? label : render()}
             </div>,
             document.body,
           )
