@@ -45,10 +45,14 @@ fn scratch_home(root: &Path, workspace: &Path) -> PathBuf {
     let home = root.join("codex-home");
     std::fs::create_dir_all(&home).expect("scratch CODEX_HOME");
     let mut text = kept.join("\n");
-    for spelling in [
-        workspace.to_path_buf(),
-        std::fs::canonicalize(workspace).expect("workspace"),
-    ] {
+    let mut spellings = vec![workspace.to_path_buf()];
+    let canonical = std::fs::canonicalize(workspace).expect("workspace");
+    // One table per path: a workspace that is already canonical (Linux `/tmp`) would otherwise
+    // be written twice, which TOML refuses. (Raised by an independent review.)
+    if canonical != spellings[0] {
+        spellings.push(canonical);
+    }
+    for spelling in spellings {
         text.push_str(&format!(
             "\n[projects.{:?}]\ntrust_level = \"trusted\"\n",
             spelling.to_string_lossy()
