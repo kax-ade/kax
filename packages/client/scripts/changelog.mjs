@@ -23,7 +23,7 @@ function fenceAfter(line, open) {
   return m[1] === open ? null : open;
 }
 
-const normalize = (text) => text.replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+const normalize = (text) => text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 
 /** @returns {{ version: string, date: string, markdown: string }[]} newest first, as written */
 export function parseChangelog(text) {
