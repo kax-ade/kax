@@ -776,6 +776,14 @@ export const UserMessageData = z.object({
    * have no plugin to name.
    */
   pluginOrigin: PluginTurnOrigin.optional(),
+  /**
+   * This message **steered a running turn** rather than starting one (#1443).
+   *
+   * Logged where the agent actually read it — at a tool-call gap inside the turn — so it sits
+   * between that turn's tool calls rather than opening a new round. A renderer labels it 引导 /
+   * "Steer" and must not start a new round on it. Absent for every ordinary turn.
+   */
+  steer: z.boolean().optional(),
 });
 export type UserMessageData = z.infer<typeof UserMessageData>;
 
@@ -1690,6 +1698,14 @@ export const QueueEntry = z.object({
    * report and not something the daemon verified — see `SessionInput.pluginOrigin`.
    */
   pluginOrigin: PluginTurnOrigin.optional(),
+  /**
+   * Already handed to the agent as a steer, which has not read it yet (#1443).
+   *
+   * The agent reads it at its next tool-call gap, at which point it leaves the queue and is logged
+   * as a `user_message` with `steer: true`. Until then it can still be removed or deferred to the
+   * turn's end ({@link SessionQueueDefer}). Absent means it waits for the turn boundary.
+   */
+  steering: z.boolean().optional(),
 });
 export type QueueEntry = z.infer<typeof QueueEntry>;
 
@@ -1812,6 +1828,14 @@ export const SessionCommands = z.object({
   type: z.literal("session.commands"),
   sessionId: SessionId,
   commands: z.array(SlashCommand),
+  /**
+   * Whether this session's running agent can take a message mid-turn as a **steer** (#1443).
+   *
+   * Asked of the live agent, like `commands`, so a rebind onto a vendor that cannot steer withdraws
+   * it. Absent — every daemon built before this field, and every agent that cannot — means a message
+   * sent mid-turn waits for the turn boundary, and a client offers only the queue.
+   */
+  canSteer: z.boolean().optional(),
 });
 export type SessionCommandsMsg = z.infer<typeof SessionCommands>;
 

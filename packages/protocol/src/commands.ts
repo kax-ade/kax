@@ -291,6 +291,22 @@ export const SessionInput = z.object({
    */
   queueWhenBusy: z.boolean().default(false),
   /**
+   * Whether a message sent into a running turn should **steer** it rather than wait for its end
+   * (#1443).
+   *
+   * Only meaningful beside `queueWhenBusy: true`. When the session's agent can steer
+   * ({@link SessionCommands.canSteer}), the daemon hands the message to the agent at once and the
+   * agent reads it at its next tool-call gap, without the turn being interrupted. Until the agent
+   * reports reading it, the message stays in {@link QueueState} marked `steering`, so a person can
+   * still take it back or defer it to the turn's end; once read, it is logged as a `user_message`
+   * with {@link UserMessageData.steer} where it actually landed.
+   *
+   * When the agent cannot steer — an older CLI, a vendor without the capability — this is ignored
+   * and the message queues exactly as `queueWhenBusy` alone would. Defaulted, so every client built
+   * before this field keeps meaning what it meant.
+   */
+  steer: z.boolean().default(false),
+  /**
    * **The plugin that asked for this turn, when one did.**
    *
    * A plugin acts over the signed-in person's own connection, so at the daemon this command is
@@ -385,6 +401,38 @@ export const SessionQueueFlush = z.object({
   userId: UserId,
 });
 export type SessionQueueFlushMsg = z.infer<typeof SessionQueueFlush>;
+
+/**
+ * Steer the running turn with one waiting message **now**, without interrupting it (#1443).
+ *
+ * The 立即引导 button. The message is handed to the agent, which reads it at its next tool-call gap;
+ * it stays in {@link QueueState} marked `steering` until it has been read. Own messages only, like
+ * {@link SessionQueueRemove}. Refused when the agent cannot steer; silent when the id is unknown —
+ * the turn may have ended and the queue flushed meanwhile.
+ */
+export const SessionQueueSteer = z.object({
+  type: z.literal("session.queue.steer"),
+  sessionId: SessionId,
+  userId: UserId,
+  queuedId: QueuedMessageId,
+});
+export type SessionQueueSteerMsg = z.infer<typeof SessionQueueSteer>;
+
+/**
+ * Take a steering message back and send it **after this turn ends** instead (#1443).
+ *
+ * The 等这一轮结束再发 button. If the agent has not read the message yet it is withdrawn from the
+ * agent and waits in the queue for the turn boundary. If the agent read it first, the steer has
+ * already happened and the daemon says so with an `error` reply naming the message — it cannot be
+ * un-said. Own messages only; silent when the id is unknown.
+ */
+export const SessionQueueDefer = z.object({
+  type: z.literal("session.queue.defer"),
+  sessionId: SessionId,
+  userId: UserId,
+  queuedId: QueuedMessageId,
+});
+export type SessionQueueDeferMsg = z.infer<typeof SessionQueueDefer>;
 
 export const PermissionDecision = z.object({
   type: z.literal("permission.decision"),
@@ -1254,6 +1302,10 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionQueueRemove,
   SessionQueueClear,
   SessionQueueFlush,
+  // Additive (#1443): a daemon that predates them drops what it cannot parse, and never advertised
+  // `canSteer`, so a client has no reason to send them.
+  SessionQueueSteer,
+  SessionQueueDefer,
   PermissionDecision,
   // Additive: a daemon that predates it drops what it cannot parse, and a client whose answer is
   // never acknowledged by a `question_answered` learns this machine cannot answer questions —
