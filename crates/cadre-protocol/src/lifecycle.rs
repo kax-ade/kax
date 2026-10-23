@@ -540,6 +540,13 @@ impl Lifecycle {
         &self.state
     }
 
+    /// Why the session last settled, while it is idle. What decides whether a message a failed steer
+    /// put back may be flushed: only after a clean `end_turn`, as the queue's own rule says.
+    #[must_use]
+    pub fn idle_reason(&self) -> Option<&StopReason> {
+        self.idle_reason.as_ref()
+    }
+
     /// How many outstanding questions there are. Zero is what `Unblock` needs to reach.
     #[must_use]
     pub fn pending(&self) -> usize {
