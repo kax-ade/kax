@@ -122,6 +122,14 @@ pub struct RecordedDecision {
 #[derive(Default)]
 struct FakeState {
     sent: Vec<String>,
+    /// Every `steer` as `(steer id, text)`, in order (#1443).
+    steers: Vec<(String, String)>,
+    /// Every `unsteer` id, in order.
+    unsteers: Vec<String>,
+    /// What `steer` answers; `None` is `Pending`, Claude's shape.
+    steer_outcome: Option<cadre_protocol::lifecycle::SteerOutcome>,
+    /// Set once the agent has "read" a steer, so `unsteer` answers `false` as a real CLI does.
+    unsteer_refused: bool,
     decisions: Vec<RecordedDecision>,
     stops: usize,
     /// Every model this session was asked to switch to in place, in order. A T0 rebind's whole
@@ -174,6 +182,8 @@ pub struct FakeSession {
     can_set_model: bool,
     /// Whether this session can be asked for its MCP roster again — `false` leaves the trait's own
     /// refusal in place, which is the claude case.
+    /// Whether this session can steer a running turn (#1443).
+    can_steer: bool,
     can_refresh_mcp: bool,
     /// The agent's own slash commands, and how many times it has advertised them.
     ///
@@ -247,6 +257,28 @@ impl FakeSession {
     #[must_use]
     pub fn models(&self) -> Vec<String> {
         self.state.lock().unwrap().models.clone()
+    }
+
+    /// Every steer handed to this agent, as `(steer id, text)` (#1443).
+    #[must_use]
+    pub fn steers(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().steers.clone()
+    }
+
+    /// Every steer withdrawn from this agent, by id.
+    #[must_use]
+    pub fn unsteers(&self) -> Vec<String> {
+        self.state.lock().unwrap().unsteers.clone()
+    }
+
+    /// What the next `steer` answers.
+    pub fn set_steer_outcome(&self, outcome: cadre_protocol::lifecycle::SteerOutcome) {
+        self.state.lock().unwrap().steer_outcome = Some(outcome);
+    }
+
+    /// Make `unsteer` answer `false`, as a CLI that already read the message does.
+    pub fn refuse_unsteer(&self) {
+        self.state.lock().unwrap().unsteer_refused = true;
     }
 
     pub fn efforts(&self) -> Vec<String> {
@@ -482,6 +514,30 @@ impl AgentSession for FakeSession {
         Ok(())
     }
 
+    fn can_steer(&self) -> bool {
+        self.can_steer
+    }
+
+    /// Recorded, then answered with the configured outcome (`Pending` by default — Claude's shape,
+    /// where the agent reads it later and the test pushes the delivery itself).
+    async fn steer(
+        &self,
+        steer_id: &str,
+        text: &str,
+    ) -> Result<cadre_protocol::lifecycle::SteerOutcome, AgentError> {
+        let mut state = self.state.lock().unwrap();
+        state.steers.push((steer_id.to_string(), text.to_string()));
+        Ok(state
+            .steer_outcome
+            .unwrap_or(cadre_protocol::lifecycle::SteerOutcome::Pending))
+    }
+
+    async fn unsteer(&self, steer_id: &str) -> Result<bool, AgentError> {
+        let mut state = self.state.lock().unwrap();
+        state.unsteers.push(steer_id.to_string());
+        Ok(!state.unsteer_refused)
+    }
+
     async fn set_effort(&self, effort: &str) -> Result<(), AgentError> {
         let (error, gate) = {
             let mut state = self.state.lock().unwrap();
@@ -645,6 +701,9 @@ pub struct FakeAdapterOptions {
     /// Whether the sessions this adapter starts can be asked for their MCP roster again — the codex
     /// capability. Defaults to `false`, matching the trait, so a double never claims it by accident.
     pub can_refresh_mcp: bool,
+    /// Whether the sessions this adapter starts can steer a running turn (#1443). `false` by
+    /// default, matching the trait, so a double never claims it by accident.
+    pub can_steer: bool,
     /// Every `set_permission_mode` on a session this adapter starts fails with this message —
     /// a `claude` build that does not know the control request.
     pub permission_mode_error: Option<String>,
@@ -846,6 +905,7 @@ impl AgentAdapter for FakeAdapter {
             keep_open: self.options.keep_open,
             can_set_model: self.options.can_set_model,
             can_refresh_mcp: self.options.can_refresh_mcp,
+            can_steer: self.options.can_steer,
             // Its **own** memo, as every real session has. Seeded only when a test said so before
             // the session existed; otherwise empty, which is what a real agent has not yet answered.
             vendor_commands: {

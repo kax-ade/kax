@@ -222,6 +222,8 @@ pub struct HarnessOptions {
     /// Whether the sessions this adapter starts can be asked for their MCP roster again — codex
     /// can, claude cannot, and the difference is what `session.mcp.refresh` reports.
     pub can_refresh_mcp: bool,
+    /// Whether the fake agent can steer a running turn (#1443).
+    pub can_steer: bool,
     /// Every `set_permission_mode` fails with this message — a `claude` too old to know the control
     /// request, which the daemon has to report rather than leave a picker lying.
     pub permission_mode_error: Option<String>,
@@ -264,6 +266,7 @@ impl Default for HarnessOptions {
             max_live_mirrors: 8,
             can_set_model: false,
             can_refresh_mcp: false,
+            can_steer: false,
             permission_mode_error: None,
             approvals_bypassed_error: None,
             session_meta_store: None,
@@ -295,6 +298,7 @@ impl Harness {
             stall: options.stall.clone(),
             can_set_model: options.can_set_model,
             can_refresh_mcp: options.can_refresh_mcp,
+            can_steer: options.can_steer,
             permission_mode_error: options.permission_mode_error.clone(),
             approvals_bypassed_error: options.approvals_bypassed_error.clone(),
             ..FakeAdapterOptions::default()
