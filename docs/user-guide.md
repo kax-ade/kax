@@ -480,11 +480,25 @@ To start one inside a project instead, press the **+** on that project's heading
 
 A Claude chat started in **No approvals** runs in Claude's own no-approval mode, so no approval
 request is made and the chat shows only the tool calls and their results. Questions the agent asks you still appear. A
-chat switched to **No approvals** after it started, a Codex chat, or a Claude chat whose machine
-runs the engine as root (where Claude refuses its own no-approval mode) still asks behind the
-scenes and CADRE approves each request in the name of whoever turned approvals off. Those
-automatic approvals are kept out of the chat at the default detail level; set **Settings >
-Appearance > Transcript detail** to **Debug** to see each one.
+Claude chat switched to **No approvals** after it started, or one whose machine runs the engine as
+root (where Claude refuses its own no-approval mode), still asks behind the scenes and CADRE
+approves each request in the name of whoever turned approvals off. Those automatic approvals are
+kept out of the chat at the default detail level; set **Settings > Appearance > Transcript
+detail** to **Debug** to see each one.
+
+A Codex chat in **No approvals** runs Codex's own equivalent: approval policy `never` with the
+`danger-full-access` sandbox, so Codex asks nobody and runs without a sandbox, including network
+access and `git commit`. Codex can change this only when a new reply starts, so in a running chat:
+
+- **Switching to No approvals during a reply** takes Codex's own mode from the next reply. Until
+  then CADRE approves what the current reply asks for, as above.
+- **Switching back to Ask me during a reply is refused**, with a message in the chat, because the
+  running reply keeps the sandbox it started with. Wait for it to finish or press **Stop**, then
+  choose **Ask me** again. The same applies while a Codex subagent is still working.
+- **Switching back to Ask me between replies** restores, from the next reply, the sandbox the chat
+  had in **Ask me**: the one your own Codex configuration gives (see
+  [§7](#7-when-you-are-not-actually-asked-what-approvals-cover)). Subagents started while
+  approvals were off are unloaded first, so they come back under the same rule when next used.
 
 **Plan only** uses Claude's own plan mode; Codex and Gemini have none, so for them the row is
 greyed out and says why. It is the strict way to have the agent propose before it builds, and the
@@ -1447,10 +1461,13 @@ CADRE's reach. A **managed policy** installed by an administrator is read by the
 flags it is given. When the CLI reports that it is answering permissions itself, CADRE shows an
 error in the session naming the mode. You are told, not left with silence.
 
-**Codex.** CADRE starts every Codex thread with the approval policy `on-request`, so Codex asks
-before doing anything its **sandbox** does not allow. Commands inside the sandbox run without
-asking, and the sandbox comes from your own Codex configuration. A permissive sandbox therefore
-means fewer prompts, and CADRE does not detect or report that.
+**Codex.** In **Ask me**, CADRE starts every Codex thread with the approval policy `on-request`,
+so Codex asks before doing anything its **sandbox** does not allow. Commands inside the sandbox run
+without asking, and the sandbox comes from your own Codex configuration. A permissive sandbox
+therefore means fewer prompts, and CADRE does not detect or report that: with `sandbox_mode =
+"danger-full-access"` in your `~/.codex/config.toml`, **Ask me** never asks
+([#1436](https://github.com/AlayaGear/gear-cadre/issues/1436)). **No approvals** is Codex's own
+`never` + `danger-full-access`, whatever your configuration says.
 
 **Gemini.** Experimental; CADRE reads none of its configuration and detects nothing.
 

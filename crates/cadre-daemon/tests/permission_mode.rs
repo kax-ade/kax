@@ -66,6 +66,16 @@ fn resolutions(h: &Harness) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The mode the latest `session.lifecycle` summary reports -- what every picker draws.
+fn reported_mode(h: &Harness) -> Option<serde_json::Value> {
+    h.out.events().into_iter().rev().find_map(|e| match e {
+        cadre_protocol::generated::DaemonEvent::SessionLifecycle(l) => {
+            serde_json::to_value(l.summary.permission_mode).ok()
+        }
+        _ => None,
+    })
+}
+
 fn requests_seen(h: &Harness) -> usize {
     h.out.session_events(EventKind::PermissionRequest).len()
 }
@@ -613,6 +623,60 @@ async fn a_bypass_the_driver_cannot_leave_refuses_the_switch() {
     // Still bypass, so the gate still answers -- the mode and the vendor agree.
     ask(&h, "r-1", "Bash").await;
     assert_eq!(resolutions(&h).len(), 1);
+}
+
+/// **A driver that can leave its bypass only between turns** (Codex, #1417): the switch back to
+/// asking is refused mid-turn with the driver's reason, the session stays in no-approval mode with
+/// the gate still answering, and the same switch at rest goes through and makes the next request
+/// wait for a person.
+#[tokio::test]
+async fn a_switch_back_to_asking_refused_mid_turn_goes_through_at_rest() {
+    let h = live().await;
+    let session = h.adapter.sessions().pop().expect("a started session");
+    let replies = Sink::new();
+    let owner = ctx("c-owner", Some(OWNER), &replies);
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
+
+    session.refuse_leaving_bypass(Some("Codex is still replying with approvals off"));
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Ask), &owner)
+        .await;
+    h.settle().await;
+    assert!(
+        replies
+            .error_text()
+            .contains("Codex is still replying with approvals off"),
+        "the reason reaches the person who asked: {}",
+        replies.error_text()
+    );
+    assert_eq!(
+        reported_mode(&h),
+        Some(json!("bypass")),
+        "the picker stays on what is true"
+    );
+    ask(&h, "r-1", "Bash").await;
+    assert_eq!(
+        resolutions(&h).len(),
+        1,
+        "still answered for the running turn"
+    );
+
+    // The turn ended.
+    session.refuse_leaving_bypass(None);
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Ask), &owner)
+        .await;
+    h.settle().await;
+    assert_eq!(reported_mode(&h), Some(json!("ask")));
+    assert_eq!(
+        session.approvals_bypassed(),
+        vec![(true, 0), (false, 0)],
+        "the refused attempt told the driver nothing it kept"
+    );
+    ask(&h, "r-2", "Write").await;
+    assert_eq!(resolutions(&h).len(), 1, "r-2 waits for a person");
 }
 
 /// The mode a session is in reaches **every** viewer, on the summary.
