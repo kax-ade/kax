@@ -138,14 +138,20 @@ impl PluginVcsStatus {
             request_id,
             answer: Mutex::new(Some(tx)),
         });
-        tokio::spawn(service.handle_authorized(call, ctx, generation));
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        tokio::spawn(service.handle_cancellable(call, ctx, generation, Arc::clone(&cancel)));
         match tokio::time::timeout(STATUS_TIMEOUT, rx).await {
             Ok(Ok(event)) => answer_of(event, plugin_name),
             Ok(Err(_)) => Some(Err(format!("{plugin_name} did not answer."))),
-            Err(_) => Some(Err(format!(
-                "{plugin_name} did not answer within {} seconds.",
-                STATUS_TIMEOUT.as_secs()
-            ))),
+            // Given up on: tell the service to stop the `git` or `p4` it is running. `notify_one`
+            // keeps the permit if the call has not reached its read yet.
+            Err(_) => {
+                cancel.notify_one();
+                Some(Err(format!(
+                    "{plugin_name} did not answer within {} seconds.",
+                    STATUS_TIMEOUT.as_secs()
+                )))
+            }
         }
     }
 }
