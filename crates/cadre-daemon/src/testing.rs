@@ -130,6 +130,8 @@ struct FakeState {
     steer_outcome: Option<cadre_protocol::lifecycle::SteerOutcome>,
     /// Set once the agent has "read" a steer, so `unsteer` answers `false` as a real CLI does.
     unsteer_refused: bool,
+    /// Set to make `unsteer` fail, as a wedged host does.
+    unsteer_error: Option<String>,
     decisions: Vec<RecordedDecision>,
     stops: usize,
     /// Every model this session was asked to switch to in place, in order. A T0 rebind's whole
@@ -274,6 +276,11 @@ impl FakeSession {
     /// What the next `steer` answers.
     pub fn set_steer_outcome(&self, outcome: cadre_protocol::lifecycle::SteerOutcome) {
         self.state.lock().unwrap().steer_outcome = Some(outcome);
+    }
+
+    /// Make `unsteer` fail.
+    pub fn fail_unsteer(&self, message: &str) {
+        self.state.lock().unwrap().unsteer_error = Some(message.to_string());
     }
 
     /// Make `unsteer` answer `false`, as a CLI that already read the message does.
@@ -535,6 +542,9 @@ impl AgentSession for FakeSession {
     async fn unsteer(&self, steer_id: &str) -> Result<bool, AgentError> {
         let mut state = self.state.lock().unwrap();
         state.unsteers.push(steer_id.to_string());
+        if let Some(message) = state.unsteer_error.clone() {
+            return Err(AgentError::new(message));
+        }
         Ok(!state.unsteer_refused)
     }
 

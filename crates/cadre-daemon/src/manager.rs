@@ -1088,7 +1088,7 @@ impl SessionManager {
             }
             ClientCommand::SessionMcpRefresh(cmd) => self.refresh_mcp(cmd, ctx).await,
             ClientCommand::SessionQueueRemove(cmd) => self.queue_remove(cmd, ctx).await,
-            ClientCommand::SessionQueueClear(cmd) => self.queue_clear(cmd, ctx),
+            ClientCommand::SessionQueueClear(cmd) => self.queue_clear(cmd, ctx).await,
             ClientCommand::SessionQueueFlush(cmd) => self.queue_flush(cmd, ctx).await,
             ClientCommand::SessionQueueSteer(cmd) => self.queue_steer(cmd, ctx).await,
             ClientCommand::SessionQueueDefer(cmd) => self.queue_defer(cmd, ctx).await,
