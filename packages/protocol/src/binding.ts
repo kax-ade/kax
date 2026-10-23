@@ -78,7 +78,13 @@ export type SessionMode = z.infer<typeof SessionMode>;
  * `ask`**. Preserve it for display, never for permission. `permissionModeGrantsAll` is that rule
  * written once so no reader has to remember it.
  */
-export const PERMISSION_MODES = ["ask", "bypass", "plan"] as const;
+/*
+ * `auto` ("Approve for me", owner 2026-10-24) hands each approval to the vendor's own reviewer -
+ * Codex's `approvalsReviewer: "auto_review"`, Claude's `auto` permission mode - which approves what
+ * it judges safe and leaves the rest for a person. Listed in the order the picker draws them, from
+ * most asking to least, with the vendor-only `plan` last.
+ */
+export const PERMISSION_MODES = ["ask", "auto", "bypass", "plan"] as const;
 export const PermissionMode = openEnum(PERMISSION_MODES);
 export type PermissionMode = OpenEnum<(typeof PERMISSION_MODES)[number]>;
 
@@ -113,16 +119,27 @@ export function permissionModeGrantsAll(mode: PermissionMode | undefined): boole
 export function permissionModeSupported(vendor: Vendor, mode: PermissionMode): boolean {
   if (mode === "ask" || mode === "bypass") return true;
   if (mode === "plan") return PROVIDERS[vendor].capabilities.planMode;
+  if (mode === "auto") return PROVIDERS[vendor].capabilities.autoApproval;
   return false;
+}
+
+/**
+ * Does choosing this mode take a person out of some approvals? `bypass` (nobody asked) and `auto`
+ * (the vendor's reviewer decides first). Only a conversation's owner may choose one of these, which
+ * is the daemon's rule; a client uses this to say so on the row before the click.
+ */
+export function permissionModeOwnerOnly(mode: PermissionMode | undefined): boolean {
+  return mode === "bypass" || mode === "auto";
 }
 
 /** Why {@link permissionModeSupported} said no, as a key a catalog translates. */
 export function permissionModeRefusal(
   vendor: Vendor,
   mode: PermissionMode,
-): "plan.unsupported" | "mode.unknown" | undefined {
+): "plan.unsupported" | "auto.unsupported" | "mode.unknown" | undefined {
   if (permissionModeSupported(vendor, mode)) return undefined;
-  return mode === "plan" ? "plan.unsupported" : "mode.unknown";
+  if (mode === "plan") return "plan.unsupported";
+  return mode === "auto" ? "auto.unsupported" : "mode.unknown";
 }
 
 /**

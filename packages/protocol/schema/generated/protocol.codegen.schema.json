@@ -7277,6 +7277,7 @@
       "minLength": 1,
       "x-open-enum": [
         "ask",
+        "auto",
         "bypass",
         "plan"
       ]
@@ -9708,6 +9709,9 @@
           "type": "boolean"
         },
         "planMode": {
+          "type": "boolean"
+        },
+        "autoApproval": {
           "type": "boolean"
         },
         "branching": {

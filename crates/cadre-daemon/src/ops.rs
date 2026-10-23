@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use cadre_protocol::binding::{
-    endpoint_env, mcp_names, permission_mode_grants_all, permission_mode_refusal,
-    reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg, reserved_spawn_arg_refusal,
-    vendor_spawn_permission_mode,
+    endpoint_env, mcp_names, permission_mode_grants_all, permission_mode_owner_only,
+    permission_mode_refusal, reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg,
+    reserved_spawn_arg_refusal, vendor_spawn_permission_mode,
 };
 use cadre_protocol::generated::{
     BindingSpec, EventKind, InjectedSpanKind, McpServerConfig, PermissionDecision,
@@ -4420,7 +4420,9 @@ impl SessionManager {
             if state.refuse_observer(ctx, &command.session_id, &who.user_id, None) {
                 return true;
             }
-            if permission_mode_grants_all(Some(&command.mode))
+            // `Auto` as well as `Bypass`: both take a person out of approvals (the vendor's reviewer
+            // decides first), and only the owner may make that choice for everybody.
+            if permission_mode_owner_only(&command.mode)
                 && state.effective_role(&command.session_id, &who.user_id) != Role::Owner
             {
                 state.reply_error(

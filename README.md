@@ -52,7 +52,7 @@ Then:
    reopen the tutorial with the setup button in **Settings → This machine → General**.
    Set your local display name under **Settings → Account → Local workspace**.
 3. **Start a chat.** Press **New chat**. Pick the **Folder** and **Provider** (Claude or Codex),
-   type what you want, and send. With the default **Ask me** approval mode, every tool call
+   type what you want, and send. With the default **Ask for approval** approval mode, every tool call
    waits for you to allow it. No account and no CADRE server are involved yet. The only
    network traffic is the agent's own, to Anthropic or OpenAI, exactly as when you run it in a
    terminal.

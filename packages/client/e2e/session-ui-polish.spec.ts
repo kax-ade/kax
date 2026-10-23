@@ -56,7 +56,7 @@ for (const width of [390, 1280]) {
     }
     await expect(page.getByTestId("composer-provider")).toContainText("claude");
     await expect(page.getByTestId("composer-model")).not.toHaveText(/^Model$/);
-    await expect(page.getByTestId("composer-permission-mode")).toContainText("No approvals");
+    await expect(page.getByTestId("composer-permission-mode")).toContainText("Full access");
     await expect(page.getByRole("textbox", { name: "Message" })).toBeDisabled();
   });
 }

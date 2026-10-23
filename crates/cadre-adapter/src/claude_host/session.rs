@@ -172,7 +172,11 @@ const UNGATED_PERMISSION_MODES: &[&str] = &["bypassPermissions", "acceptEdits", 
 /// every turn's `system/init`. Reporting that as a security error would put a red row on every turn
 /// of exactly the sessions whose noise #1417 removed. `cadre_bypassed` is [`VendorBypass::active`]:
 /// the warning stays for a bypass CADRE did not ask for — and for `acceptEdits` / `auto` always.
-fn gate_disabled_report(message: &Value, cadre_bypassed: bool) -> Option<NormalizedEvent> {
+fn gate_disabled_report(
+    message: &Value,
+    cadre_bypassed: bool,
+    cadre_auto: bool,
+) -> Option<NormalizedEvent> {
     /*
       **The discriminator is checked first, and it is not belt-and-braces.** This runs on every
       relayed message, not only on `system/init`, so without it any frame that happened to carry a
@@ -186,7 +190,12 @@ fn gate_disabled_report(message: &Value, cadre_bypassed: bool) -> Option<Normali
         return None;
     }
     let mode = message.get("permissionMode").and_then(Value::as_str)?;
-    if !UNGATED_PERMISSION_MODES.contains(&mode) || (cadre_bypassed && mode == BYPASS) {
+    // "Approve for me" asks for `auto` on purpose (owner, 2026-10-24), as no-approval mode asks for
+    // the bypass: reporting it would put a red row on every turn of the mode the person chose.
+    if !UNGATED_PERMISSION_MODES.contains(&mode)
+        || (cadre_bypassed && mode == BYPASS)
+        || (cadre_auto && mode == AUTO)
+    {
         return None;
     }
     Some(NormalizedEvent::new(
@@ -415,6 +424,8 @@ fn mark_interrupted_turn(mut event: NormalizedEvent, mark: &str) -> NormalizedEv
 
 /// The CLI's own name for "approve every tool call without asking".
 pub(super) const BYPASS: &str = "bypassPermissions";
+/// The CLI's own reviewer mode, which CADRE's "Approve for me" asks for.
+pub(super) const AUTO: &str = "auto";
 
 /// Whether the CLI, rather than CADRE's gate, is skipping approvals for this session (#1417).
 ///
@@ -428,6 +439,8 @@ pub struct VendorBypass {
     available: AtomicBool,
     /// The CLI was last told `bypassPermissions` and has not been told otherwise since.
     active: AtomicBool,
+    /// CADRE asked for the CLI's `auto` mode ("Approve for me"): launched in it, or last told it.
+    auto: AtomicBool,
 }
 
 impl VendorBypass {
@@ -447,6 +460,15 @@ impl VendorBypass {
         let bypass = mode == Some(BYPASS);
         self.available.store(bypass, Ordering::SeqCst);
         self.active.store(bypass, Ordering::SeqCst);
+        // What CADRE *asked* for, which is what the report below has to tell apart from a mode the
+        // CLI resolved on its own.
+        self.auto.store(requested == Some(AUTO), Ordering::SeqCst);
+    }
+
+    /// CADRE put this session in the CLI's `auto` mode.
+    #[must_use]
+    pub fn auto(&self) -> bool {
+        self.auto.load(Ordering::SeqCst)
     }
 
     #[must_use]
@@ -552,7 +574,9 @@ impl ClaudeHostSession {
                           before them so a reader scrolling the session meets the warning where the
                           session starts rather than after its first turn.
                         */
-                        if let Some(report) = gate_disabled_report(message, on_init.active()) {
+                        if let Some(report) =
+                            gate_disabled_report(message, on_init.active(), on_init.auto())
+                        {
                             push(report);
                         }
                         let mut tracker = subagents
@@ -858,6 +882,7 @@ impl AgentSession for ClaudeHostSession {
         if mode != BYPASS {
             self.bypass.active.store(false, Ordering::SeqCst);
         }
+        self.bypass.auto.store(mode == AUTO, Ordering::SeqCst);
         Ok(())
     }
 
@@ -937,6 +962,29 @@ impl AgentSession for ClaudeHostSession {
 }
 
 #[cfg(test)]
+mod auto_report_tests {
+    use super::*;
+
+    #[test]
+    fn auto_is_reported_unless_cadre_asked_for_it() {
+        let init = json!({ "type": "system", "subtype": "init", "permissionMode": "auto" });
+        assert!(
+            gate_disabled_report(&init, false, false).is_some(),
+            "an auto CADRE did not ask for"
+        );
+        assert!(
+            gate_disabled_report(&init, false, true).is_none(),
+            "Approve for me"
+        );
+        let bypass = json!({ "type": "system", "subtype": "init", "permissionMode": BYPASS });
+        assert!(
+            gate_disabled_report(&bypass, false, true).is_some(),
+            "asking for auto excuses only auto"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -952,7 +1000,7 @@ mod tests {
     #[test]
     fn a_self_answering_mode_is_reported() {
         for mode in ["bypassPermissions", "acceptEdits", "auto"] {
-            let report = gate_disabled_report(&init(mode), false)
+            let report = gate_disabled_report(&init(mode), false, false)
                 .unwrap_or_else(|| panic!("{mode} must be reported"));
             assert_eq!(report.kind, EventKind::Error, "{mode}");
             let message = report.data["message"].as_str().unwrap_or_default();
@@ -972,7 +1020,7 @@ mod tests {
     /// security message that overstates is one readers learn to discount.
     #[test]
     fn accept_edits_reports_a_partial_bypass() {
-        let message = gate_disabled_report(&init("acceptEdits"), false).expect("reported");
+        let message = gate_disabled_report(&init("acceptEdits"), false, false).expect("reported");
         let text = message.data["message"].as_str().unwrap_or_default();
         assert!(
             text.contains("file edits"),
@@ -995,7 +1043,7 @@ mod tests {
     fn a_mode_that_asks_cadre_is_not_reported() {
         for mode in ["default", "plan", "dontAsk", "manual"] {
             assert!(
-                gate_disabled_report(&init(mode), false).is_none(),
+                gate_disabled_report(&init(mode), false, false).is_none(),
                 "{mode} does not approve on the CLI's own behalf, so nothing should be reported"
             );
         }
@@ -1006,7 +1054,7 @@ mod tests {
     /// to skip, and `UNGATED_PERMISSION_MODES` is closed for exactly this reason.
     #[test]
     fn a_mode_this_build_does_not_know_is_not_reported() {
-        assert!(gate_disabled_report(&init("someModeFromAFutureBuild"), false).is_none());
+        assert!(gate_disabled_report(&init("someModeFromAFutureBuild"), false, false).is_none());
     }
 
     /// The discriminator, not just the field. This runs on every relayed message, so a frame that
@@ -1018,10 +1066,10 @@ mod tests {
             "permissionMode": "bypassPermissions",
             "message": { "content": [] },
         });
-        assert!(gate_disabled_report(&assistant, false).is_none());
+        assert!(gate_disabled_report(&assistant, false, false).is_none());
 
         let other_system = json!({ "type": "system", "subtype": "task_started", "permissionMode": "bypassPermissions" });
-        assert!(gate_disabled_report(&other_system, false).is_none());
+        assert!(gate_disabled_report(&other_system, false, false).is_none());
     }
 
     /// A session over a host that reads every frame and answers none.
@@ -1989,8 +2037,11 @@ mod tests {
     /// inventing a warning from an absent field would make every such session shout.
     #[test]
     fn a_frame_with_no_mode_is_not_reported() {
-        assert!(
-            gate_disabled_report(&json!({ "type": "system", "subtype": "init" }), false).is_none()
-        );
+        assert!(gate_disabled_report(
+            &json!({ "type": "system", "subtype": "init" }),
+            false,
+            false
+        )
+        .is_none());
     }
 }
