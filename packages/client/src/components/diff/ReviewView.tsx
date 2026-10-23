@@ -224,8 +224,13 @@ export function ReviewView({ sessionId }: { sessionId: string }) {
                   onClick={toggle}
                   aria-expanded={!isCollapsed}
                   title={file.path}
+                  /*
+                    The hover tint is **layered over** `bg-background`, not swapped for it: `--accent`
+                    is translucent, so `hover:bg-accent` made this sticky header see-through and the
+                    diff scrolling under it showed through the file name.
+                  */
                   className={cn(
-                    "sticky top-0 z-20 flex w-full items-center gap-1.5 bg-background px-3 py-1.5 text-left text-xs hover:bg-accent",
+                    "sticky top-0 z-20 flex w-full items-center gap-1.5 bg-background px-3 py-1.5 text-left text-xs hover:bg-[linear-gradient(var(--accent),var(--accent))]",
                     FOCUS_RING_INSET,
                   )}
                 >
