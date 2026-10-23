@@ -63,6 +63,25 @@ test.describe("a long history rail", () => {
     await page.screenshot({ path: "screenshots/round-rail-centred.png" });
   });
 
+  // Codex review, P1: a clicked dot kept focus and pinned the rail, so the wheel moved the transcript
+  // and the rail stayed put on the old dot.
+  test("after a click, the wheel over the rail still moves the marker and the rail with it", async ({ page }) => {
+    const count = await dots(page).count();
+    const clicked = dots(page).nth(count - 2);
+    const key = await clicked.getAttribute("data-round-dot");
+    await clicked.click();
+    await expect(page.locator(`[data-round-dot="${key}"][data-round-dot-active]`)).toHaveCount(1);
+    const box = (await rail(page).boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let i = 0; i < 6; i += 1) await page.mouse.wheel(0, -1500);
+    await expect.poll(() => page.locator("[data-round-dot-active]").getAttribute("data-round-dot")).not.toBe(key);
+    const active = page.locator("[data-round-dot-active]");
+    await expect.poll(async () => {
+      const dot = (await active.boundingBox())!;
+      return dot.y >= box.y && dot.y + dot.height <= box.y + box.height;
+    }).toBe(true);
+  });
+
   test("a hovered dot changes colour", async ({ page }) => {
     // One already on screen: the rail opens at its newest end. Not focused, so only the hover can change it.
     const dot = dots(page).nth((await dots(page).count()) - 3);
