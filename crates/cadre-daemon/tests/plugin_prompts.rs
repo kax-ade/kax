@@ -70,6 +70,7 @@ fn input(text: &str) -> ClientCommand {
         client_msg_id: "m-1".to_string(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
         reply_language: None,

@@ -33,6 +33,7 @@ fn queued(text: &str) -> ClientCommand {
         client_msg_id: format!("m-{}", text.len()),
         mentions: vec![],
         queue_when_busy: true,
+        steer: false,
         plugin_origin: None,
         effort: None,
         reply_language: None,
