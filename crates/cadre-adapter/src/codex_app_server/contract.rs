@@ -38,8 +38,9 @@
 //!
 //! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
 //!    `codex-cli 0.162.1`, re-recorded for `thread/attachmentOwner/list` and
-//!    `thread/prediction/updated`, two methods CADRE does not model (#1217), and again for the
-//!    policy fields and methods no-approval mode uses (#1417), all of which that build has.
+//!    `thread/prediction/updated`, two methods CADRE does not model (#1217), again for the
+//!    policy fields and methods no-approval mode uses (#1417), and for `turn/steer`'s
+//!    params (#1443).
 //!    **CI obtains no `codex` at all.**
 //!    The Codex npm package supplies the platform-specific binary, so this is a choice
 //!    and not a limitation: pinning the
@@ -668,6 +669,21 @@ pub const CONTRACT: &[MethodSpec] = &[
                schema at all and is refused rather than invented, so no claim here corresponds to \
                one. `scope` reaches its enum through the `allOf: [{$ref}] + default` idiom, which \
                is why the walker has to treat `allOf` as a conjunction rather than a branch.",
+    },
+    MethodSpec {
+        method: "turn/steer",
+        role: Role::ClientRequest,
+        provenance: Provenance::Inferred,
+        claims: &[
+            Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::steer"),
+            Claim::writes(At::Params, "expectedTurnId", Shape::Text, "adapter.rs::steer"),
+            Claim::writes(At::Params, "input", Shape::Array, "adapter.rs::steer"),
+        ],
+        note: "A message sent into the running turn (#1443). From the schema codex-cli 0.163.0 \
+               generates (`TurnSteerParams`), and exercised live against that build: accepted \
+               mid-turn, logged as a `userMessage` item, and the turn neither interrupted nor \
+               restarted. With no active turn it answers JSON-RPC -32600 `no active turn to steer`, \
+               which the adapter reads as NoTurn. The result (`turnId`) is not read.",
     },
     MethodSpec {
         method: "turn/interrupt",
