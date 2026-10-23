@@ -89,3 +89,86 @@ export function lintChangelog(text) {
   });
   return problems;
 }
+
+// ---------------------------------------------------------------------------------------------
+// The download site's renderer.
+//
+// A subset, because the file is ours and the alternative is a dependency the release workflow
+// cannot install: headings, paragraphs, nested `-`/`*` lists with continuation lines, fenced code,
+// and inline `code`, **bold**, _em_/*em*, [links](https://...). Everything is HTML-escaped first,
+// so markup in an entry is shown, never run. A link that is not http(s) keeps its text and loses
+// its target: repo-relative links point into a private repository, and `javascript:` is not a link.
+// ---------------------------------------------------------------------------------------------
+
+const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+function inline(text) {
+  return text
+    .split(/(`[^`]*`)/)
+    .map((part, i) => {
+      if (i % 2 === 1) return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
+      return escapeHtml(part)
+        .replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, url) =>
+          /^https?:\/\//i.test(url) ? `<a href="${url}" rel="noopener">${label}</a>` : label)
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/(^|[^\w*])[*_]([^*_\s][^*_]*?)[*_](?=[^\w*]|$)/g, "$1<em>$2</em>");
+    })
+    .join("");
+}
+
+const ITEM = /^(\s*)[-*] (.*)$/;
+
+export function renderMarkdownSubset(markdown) {
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim() === "") { i++; continue; }
+    if (FENCE.test(line)) {
+      const body = [];
+      i++;
+      while (i < lines.length && !FENCE.test(lines[i])) body.push(lines[i++]);
+      i++;
+      out.push(`<pre><code>${escapeHtml(body.join("\n"))}</code></pre>`);
+      continue;
+    }
+    const heading = /^(#{1,6}) (.*)$/.exec(line);
+    if (heading) {
+      out.push(`<h${heading[1].length}>${inline(heading[2])}</h${heading[1].length}>`);
+      i++;
+      continue;
+    }
+    if (ITEM.test(line)) {
+      const items = [];
+      while (i < lines.length && lines[i].trim() !== "" && !FENCE.test(lines[i])) {
+        const m = ITEM.exec(lines[i]);
+        if (m) items.push({ indent: m[1].length, text: m[2] });
+        else items[items.length - 1].text += ` ${lines[i].trim()}`;
+        i++;
+      }
+      out.push(renderList(items, 0, items.length));
+      continue;
+    }
+    const para = [];
+    while (i < lines.length && lines[i].trim() !== "" && !FENCE.test(lines[i]) && !ITEM.test(lines[i]) && !/^#{1,6} /.test(lines[i])) {
+      para.push(lines[i++].trim());
+    }
+    out.push(`<p>${inline(para.join(" "))}</p>`);
+  }
+  return out.join("\n");
+}
+
+/** `items[from, to)` as one `<ul>`, nesting every deeper-indented run under the item above it. */
+function renderList(items, from, to) {
+  const indent = items[from].indent;
+  let html = "<ul>";
+  let i = from;
+  while (i < to) {
+    let j = i + 1;
+    while (j < to && items[j].indent > indent) j++;
+    html += `<li>${inline(items[i].text)}${j > i + 1 ? renderList(items, i + 1, j) : ""}</li>`;
+    i = j;
+  }
+  return `${html}</ul>`;
+}

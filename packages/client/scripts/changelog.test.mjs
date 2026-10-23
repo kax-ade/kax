@@ -78,3 +78,40 @@ test("lint accepts the sample and names each kind of problem", () => {
   assert.match(problems.join("\n"), /0\.2\.5 .* not older than 0\.2\.4/);
   assert.match(problems.join("\n"), /2026-02-30 is not a date/);
 });
+
+import { renderMarkdownSubset } from "./changelog.mjs";
+
+test("renders the subset the changelog uses", () => {
+  const html = renderMarkdownSubset([
+    "Summary with **bold**, _em_, `code` and a [link](https://example.com/a?b=1&c=2).",
+    "Continued line.",
+    "",
+    "### Fixed",
+    "",
+    "- **One.** first",
+    "  continued",
+    "  - nested",
+    "- two",
+    "",
+    "```sh",
+    "echo <hi>",
+    "```",
+  ].join("\n"));
+  assert.equal(html, [
+    "<p>Summary with <strong>bold</strong>, <em>em</em>, <code>code</code> and a <a href=\"https://example.com/a?b=1&amp;c=2\" rel=\"noopener\">link</a>. Continued line.</p>",
+    "<h3>Fixed</h3>",
+    "<ul><li><strong>One.</strong> first continued<ul><li>nested</li></ul></li><li>two</li></ul>",
+    "<pre><code>echo &lt;hi&gt;</code></pre>",
+  ].join("\n"));
+});
+
+test("escapes raw HTML and drops links that are not http(s)", () => {
+  assert.equal(
+    renderMarkdownSubset("<script>x</script> [docs](docs/install.md) [js](javascript:alert(1))"),
+    "<p>&lt;script&gt;x&lt;/script&gt; docs js</p>",
+  );
+});
+
+test("does not format inside code spans", () => {
+  assert.equal(renderMarkdownSubset("`**not bold**`"), "<p><code>**not bold**</code></p>");
+});
