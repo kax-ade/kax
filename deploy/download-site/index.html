@@ -314,6 +314,15 @@
   }
 
   .state { padding: 2.5rem 0.9rem; color: var(--muted); font-size: 13px; }
+
+  /* --- what's new: the current release's notes, pre-rendered into downloads.json ------------- */
+  .notes { margin-top: 3rem; max-width: 70ch; }
+  .notes[hidden] { display: none; }
+  .notes h2 { font-family: var(--serif); font-weight: 500; font-size: 1.6rem; margin: 0 0 0.75rem; }
+  .notes h3 { color: var(--signal); font-size: 0.85rem; letter-spacing: 0.08em; text-transform: uppercase; margin: 1.25rem 0 0.5rem; }
+  .notes li { margin: 0.35rem 0; }
+  .notes code { background: var(--signal-dim); padding: 0 0.25em; }
+  .notes a { color: var(--signal); }
 </style>
 </head>
 
@@ -338,6 +347,12 @@
 
     <section class="rows rise" id="rows" style="animation-delay: 0.33s" aria-label="Downloads">
       <p class="state" id="state">Loading the current release…</p>
+    </section>
+
+    <section class="notes rise" id="notes" style="animation-delay: 0.36s" aria-label="What's new" hidden>
+      <h2>What's new</h2>
+      <div id="notes-body"></div>
+      <p><a href="./changelog.html">Full changelog →</a></p>
     </section>
 
     <footer class="rise" style="animation-delay: 0.4s">
@@ -425,6 +440,13 @@
 
       a.append(os, meta, get);
       rows.appendChild(a);
+    }
+
+    // Pre-rendered and escaped by build-download-site.mjs (changelog.mjs); a site built without
+    // --changelog has no field and the section stays hidden.
+    if (typeof data.notesHtml === "string") {
+      document.getElementById("notes-body").innerHTML = data.notesHtml;
+      document.getElementById("notes").hidden = false;
     }
   };
 

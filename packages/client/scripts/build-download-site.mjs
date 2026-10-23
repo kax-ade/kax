@@ -5,7 +5,8 @@
 // Usage:
 //   node build-download-site.mjs --version 0.1.14 --dir artifacts --out site \
 //     --template deploy/download-site \
-//     --site-base https://host --github-base https://github.com/o/r/releases/download/v0.1.14
+//     --site-base https://host --github-base https://github.com/o/r/releases/download/v0.1.14 \
+//     --changelog CHANGELOG.md
 //
 // # Why a mirror at all
 //
@@ -33,6 +34,7 @@
 
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { entryFor, parseChangelog, renderMarkdownSubset } from "./changelog.mjs";
 
 function arg(name, required = true) {
   const at = process.argv.indexOf(`--${name}`);
@@ -81,6 +83,13 @@ const MAX_MIRRORED_BYTES = 25 * 1000 * 1000;
  * stays empty, every URL resolves to `--github-base`, and the site is just the page.
  */
 const noMirror = process.argv.includes("--no-mirror");
+
+/**
+ * `CHANGELOG.md`, when the caller has it. Optional so an older `release.yml` that never passes it
+ * keeps building the page it always built; when given, the version being published **must** have an
+ * entry, because a page announcing a release under the previous one's notes is worse than none.
+ */
+const changelogPath = arg("changelog", false);
 
 /**
  * What a **human** downloads, which is not what the updater downloads.
@@ -133,8 +142,25 @@ function findFiles(root) {
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
+// `changelog.html` is a template with a slot, not a finished page: copying it as-is would publish a
+// page with an empty changelog, so it is left out here and written below only once it is filled.
 for (const file of readdirSync(template)) {
+  if (file === "changelog.html") continue;
   copyFileSync(join(template, file), join(out, file));
+}
+
+let notesHtml;
+if (changelogPath !== undefined) {
+  const entries = parseChangelog(readFileSync(changelogPath, "utf8"));
+  const current = entryFor(entries, version);
+  if (!current) throw new Error(`${changelogPath} has no entry for ${version}`);
+  notesHtml = renderMarkdownSubset(current.markdown);
+  const body = entries
+    .map((e) => `<article class="entry" id="v${e.version}">\n<h2><a href="#v${e.version}">${e.version}</a> <time datetime="${e.date}">${e.date}</time></h2>\n${renderMarkdownSubset(e.markdown)}\n</article>`)
+    .join("\n");
+  const page = readFileSync(join(template, "changelog.html"), "utf8");
+  if (!page.includes("<!-- CHANGELOG -->")) throw new Error("changelog.html template has no <!-- CHANGELOG --> slot");
+  writeFileSync(join(out, "changelog.html"), page.replace("<!-- CHANGELOG -->", () => body));
 }
 
 // Every artifact, oversized ones included, so the decision below is made on measurements rather
@@ -218,10 +244,11 @@ if (platforms.length === 0) {
 
 writeFileSync(
   join(out, "downloads.json"),
-  `${JSON.stringify({ version, published: new Date().toISOString(), platforms }, null, 2)}\n`,
+  `${JSON.stringify({ version, published: new Date().toISOString(), platforms, ...(notesHtml === undefined ? {} : { notesHtml }) }, null, 2)}\n`,
 );
 
 console.log(`download site: v${version}, ${platforms.length} platform(s) on the page`);
+if (notesHtml !== undefined) console.log("  changelog: front-page notes and changelog.html written");
 if (noMirror) {
   console.log("  --no-mirror: every artifact is linked to GitHub Releases, none copied into the site");
 } else {
