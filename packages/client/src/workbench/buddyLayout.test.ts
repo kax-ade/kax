@@ -1121,10 +1121,19 @@ describe("stacking on a narrow editor area", () => {
     expect(buddyStacked(0)).toBe(false);
   });
 
+  const isSession = (group: string) => group === "session";
+
   it("reads a stacked pair bottom-up, so the session is still first for the planner", () => {
-    expect(logicalGroupOrder(["reference", "session"], true)).toEqual(["session", "reference"]);
-    expect(logicalGroupOrder(["session", "reference"], false)).toEqual(["session", "reference"]);
+    expect(logicalGroupOrder(["reference", "session"], true, isSession)).toEqual(["session", "reference"]);
+    expect(logicalGroupOrder(["session", "reference"], false, isSession)).toEqual(["session", "reference"]);
     // Only a pair is ever stacked by buddy mode.
-    expect(logicalGroupOrder(["only"], true)).toEqual(["only"]);
+    expect(logicalGroupOrder(["only"], true, isSession)).toEqual(["only"]);
+  });
+
+  // Codex review, P1: orientation alone reversed a vertical pair with the chat already on top, and
+  // the planner then moved the chat into the reference group.
+  it("leaves a vertical pair with the chat on top, or with no chat at all, in grid order", () => {
+    expect(logicalGroupOrder(["session", "reference"], true, isSession)).toEqual(["session", "reference"]);
+    expect(logicalGroupOrder(["a", "b"], true, isSession)).toEqual(["a", "b"]);
   });
 });

@@ -58,11 +58,15 @@ export function buddyStacked(editorWidth: number): boolean {
  *
  * Stacked, the reference group is drawn **on top**, so grid order lists it first; the planner's
  * rules (`roles`, every move) read position 0 as the session's place, so the stacked pair is read
- * bottom-up. Only a vertical pair that buddy mode stacked is reversed: anything else is already in
- * the order the rules expect.
+ * bottom-up. Decided by **content**, not by orientation alone: only a vertical pair whose bottom
+ * group holds the chat and whose top one does not is reversed. A vertical pair with the chat on top
+ * - one the user dragged, or one mid-rearrangement - is already in the planner's order.
  */
-export function logicalGroupOrder<G>(gridOrder: readonly G[], stackedVertically: boolean): G[] {
-  return stackedVertically && gridOrder.length === 2 ? [gridOrder[1]!, gridOrder[0]!] : [...gridOrder];
+export function logicalGroupOrder<G>(gridOrder: readonly G[], vertical: boolean, holdsSession: (group: G) => boolean): G[] {
+  if (vertical && gridOrder.length === 2 && !holdsSession(gridOrder[0]!) && holdsSession(gridOrder[1]!)) {
+    return [gridOrder[1]!, gridOrder[0]!];
+  }
+  return [...gridOrder];
 }
 
 /** One editor, as much of it as the rules need. */

@@ -152,19 +152,27 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
    */
   const byKey = new Map<string, { group: GroupLike; editor: EditorLike }>();
 
-  /** Whether the editor area is narrow enough that the reference group goes on top of the chat. */
-  function wantStacked(): boolean {
-    return buddyStacked(groupsService.mainPart.contentDimension.width);
+  /** The editor area's width, `0` until it has been laid out. */
+  function editorWidth(): number {
+    return groupsService.mainPart.contentDimension.width;
   }
 
-  /** A pair laid out top-to-bottom, which is only ever buddy mode's own stacking. */
+  /** Whether the editor area is narrow enough that the reference group goes on top of the chat. */
+  function wantStacked(): boolean {
+    return buddyStacked(editorWidth());
+  }
+
+  const holdsSession = (group: GroupLike): boolean =>
+    group.editors.some((editor) => sessionIdOf(editor) !== undefined);
+
+  /** A pair laid out top-to-bottom - buddy mode's stacking, or a pair the user arranged that way. */
   function vertical(): boolean {
     return groupsService.count === 2 && groupsService.orientation === GroupOrientation.VERTICAL;
   }
 
   /** Session first, reference second, however they are drawn - see {@link logicalGroupOrder}. */
   function orderedGroups(): GroupLike[] {
-    return logicalGroupOrder(groupsService.getGroups(GroupsOrder.GRID_APPEARANCE) as unknown as GroupLike[], vertical());
+    return logicalGroupOrder(groupsService.getGroups(GroupsOrder.GRID_APPEARANCE) as unknown as GroupLike[], vertical(), holdsSession);
   }
 
   /** Where a new reference group goes from the session group: above it when stacked, else beside it. */
@@ -183,11 +191,12 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     // A maximized pane is the reader's choice of view; moving groups under it would undo it. The
     // restore lays the part out again, which brings this back.
     if (groupsService.mainPart.hasMaximizedGroup()) return;
+    // Not laid out yet: no width is not "wide". The first layout event brings this back.
+    if (editorWidth() <= 0) return;
     const stacked = wantStacked();
     const isVertical = groupsService.orientation === GroupOrientation.VERTICAL;
     // The chat's group is the one holding a session; before the loop has placed one, the planner's.
-    const session = groups.find((group) => group.editors.some((editor) => sessionIdOf(editor) !== undefined))
-      ?? logicalGroupOrder(groups, isVertical)[0]!;
+    const session = groups.find(holdsSession) ?? logicalGroupOrder(groups, isVertical, holdsSession)[0]!;
     const reference = groups.find((group) => group !== session)!;
     if (stacked && isVertical && groups[0] === reference) return;
     if (!stacked && !isVertical && groups[0] === session) return;
@@ -197,13 +206,14 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     On a fresh task, never inside the event: a layout pass or a group being added is not a moment to
     move groups in, and the enforcement loop defers its own corrections for the same reason.
   */
-  let arrangeQueued = false;
+  let arrangeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set when buddy mode stops: a move queued before then is the user's layout now, not ours. */
+  let arrangeStopped = false;
   function arrangeSoon(): void {
-    if (arrangeQueued) return;
-    arrangeQueued = true;
-    setTimeout(() => {
-      arrangeQueued = false;
-      arrange();
+    if (arrangeStopped || arrangeTimer !== undefined) return;
+    arrangeTimer = setTimeout(() => {
+      arrangeTimer = undefined;
+      if (!arrangeStopped) arrange();
     }, 0);
   }
 
@@ -385,6 +395,9 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     report: deps.report,
     onStopped() {
       // The layout is the user's again: no more stacking on their behalf.
+      arrangeStopped = true;
+      clearTimeout(arrangeTimer);
+      arrangeTimer = undefined;
       for (const disposable of unarrange.splice(0)) disposable.dispose();
       undirect?.();
       undirect = undefined;
