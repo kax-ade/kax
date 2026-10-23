@@ -118,6 +118,7 @@ import {
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
 import type { CredentialStore, ResolvedCredentials } from "./credentials.js";
 import { SETTINGS_DOC, type ConfigStore } from "./configStore.js";
+import { isVersion } from "../../scripts/changelog.mjs";
 
 export type { ConnectionState } from "./context.js";
 
@@ -2193,7 +2194,7 @@ function parseSettings(raw: string | null | undefined): {
       autoInstallUpdates: persistedFields.autoInstallUpdates === true,
       // An existing document without the field is a user upgrading to the first build that has it:
       // `null`, which shows the current notes once. Never `undefined` here - that means fresh install.
-      lastSeenVersion: typeof persistedFields.lastSeenVersion === "string" ? persistedFields.lastSeenVersion : null,
+      lastSeenVersion: typeof persistedFields.lastSeenVersion === "string" && isVersion(persistedFields.lastSeenVersion) ? persistedFields.lastSeenVersion : null,
       // Validated like the locale: a hand-edited value this build does not offer is `off`, never a
       // string handed to the daemon as a language.
       replyLanguage: isReplyLanguageSetting(persistedFields.replyLanguage) ? persistedFields.replyLanguage : DEFAULT_REPLY_LANGUAGE,

@@ -20,9 +20,13 @@ describe("decideWhatsNew", () => {
     expect(decideWhatsNew("0.2.23", "0.2.23", ENTRIES)).toEqual({ kind: "none" });
     expect(decideWhatsNew("0.2.23", "0.2.22", ENTRIES)).toEqual({ kind: "none" });
   });
-  it("records rather than shows an empty dialog when the running version has no notes", () => {
-    expect(decideWhatsNew("0.2.22", "0.2.24", [e("0.2.22")])).toEqual({ kind: "record" });
-    expect(decideWhatsNew(null, "0.2.24", ENTRIES)).toEqual({ kind: "record" });
+  it("does nothing, keeping the unseen range for a later build, when the running version has no notes", () => {
+    expect(decideWhatsNew("0.2.22", "0.2.24", [e("0.2.22")])).toEqual({ kind: "none" });
+    expect(decideWhatsNew(null, "0.2.24", ENTRIES)).toEqual({ kind: "none" });
+  });
+  it("shows a skipped range that has gaps", () => {
+    const entries = [e("0.2.23"), e("0.2.21")];
+    expect(decideWhatsNew("0.2.20", "0.2.23", entries)).toEqual({ kind: "show", entries });
   });
   it("does nothing for a build that is not a release version", () => {
     expect(decideWhatsNew("0.2.22", "dev", ENTRIES)).toEqual({ kind: "none" });
@@ -32,7 +36,7 @@ describe("decideWhatsNew", () => {
 describe("loadChangelog", () => {
   it("bundles the repository's CHANGELOG.md with the current version in it", async () => {
     const entries = await loadChangelog();
-    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.length).toBeGreaterThan(20);
     expect(entries.some((x) => x.version === "0.2.22")).toBe(true);
   });
 });

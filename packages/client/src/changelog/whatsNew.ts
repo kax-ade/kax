@@ -18,7 +18,8 @@ export function decideWhatsNew(lastSeen: string | null | undefined, current: str
     ? [entryFor(entries, current)].filter((x): x is ChangelogEntry => x !== undefined)
     : entriesBetween(entries, lastSeen, current);
   // A build with no entry of its own (a source build between releases) would open on older notes
-  // under a title naming this version; record it instead and say nothing.
-  if (!entryFor(shown, current)) return { kind: "record" };
+  // under a title naming this version. Do nothing, and do not record: the unseen range stays unseen
+  // so a later build that does have notes still shows it.
+  if (!entryFor(shown, current)) return { kind: "none" };
   return { kind: "show", entries: shown };
 }

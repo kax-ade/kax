@@ -9,6 +9,13 @@ describe("lastSeenVersion", () => {
     expect(settingsFromDocument(JSON.stringify({ lastSeenVersion: 7 })).lastSeenVersion).toBeNull();
   });
 
+  it("reads a value that is not a release version as null, and an empty document as null", () => {
+    for (const bad of ["garbage", "v0.2.22", "0.2.22-beta", ""]) {
+      expect(settingsFromDocument(JSON.stringify({ lastSeenVersion: bad })).lastSeenVersion).toBeNull();
+    }
+    expect(settingsFromDocument("").lastSeenVersion).toBeNull();
+  });
+
   it("round-trips through the setter into the persisted document", () => {
     const store = createSessionStore({ settings: settingsFromDocument(JSON.stringify({})) });
     expect(store.getState().lastSeenVersion).toBeNull();
