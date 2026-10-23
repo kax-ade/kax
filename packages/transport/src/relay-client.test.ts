@@ -390,7 +390,7 @@ describe("RelayTransportClient", () => {
   /** And nothing else falls back: a command that is not an attach is still held for its own key. */
   it("does not fall back to the machine key for any other session command", async () => {
     await client.connect();
-    client.send({ type: "session.input", sessionId: "s-9", text: "hi", userId: "u-1", clientMsgId: "u-1-0", mentions: [], queueWhenBusy: false });
+    client.send({ type: "session.input", sessionId: "s-9", text: "hi", userId: "u-1", clientMsgId: "u-1-0", mentions: [], queueWhenBusy: false, steer: false });
 
     // Nothing went out, and the client asked for grants instead - the pre-existing behaviour.
     await vi.waitFor(() => expect(keysFetches).toBeGreaterThan(1));
@@ -405,7 +405,7 @@ describe("RelayTransportClient", () => {
    */
   describe("a session command sent before its key arrives", () => {
     const input = (sessionId: string, text: string): ClientCommandMsg => ({
-      type: "session.input", sessionId, text, userId: "u-1", clientMsgId: `u-1-${text}`, mentions: [], queueWhenBusy: false,
+      type: "session.input", sessionId, text, userId: "u-1", clientMsgId: `u-1-${text}`, mentions: [], queueWhenBusy: false, steer: false,
     });
     const textsUnder = (key: string): string[] => uplink.frames.flatMap((raw) => {
       const frame = raw as { nonce: string; ciphertext: string };
@@ -548,7 +548,7 @@ describe("RelayTransportClient", () => {
       expect(events).toHaveLength(0);
       // And nothing the client sends is sealed to the planted key either — it has no key at all.
       uplink.frames.length = 0;
-      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "secret", clientMsgId: "m-1", mentions: [], queueWhenBusy: false });
+      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "secret", clientMsgId: "m-1", mentions: [], queueWhenBusy: false, steer: false });
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(uplink.frames).toHaveLength(0);
       expect(logged.join(" ")).toContain("not pinned");
@@ -592,7 +592,7 @@ describe("RelayTransportClient", () => {
     await vi.waitFor(() => expect(events.length).toBe(before + 1));
 
     uplink.frames.length = 0;
-    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-1", mentions: [], queueWhenBusy: false });
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-1", mentions: [], queueWhenBusy: false, steer: false });
     await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
     const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
     expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
@@ -658,7 +658,7 @@ describe("RelayTransportClient", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     uplink.frames.length = 0;
-    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-2", mentions: [], queueWhenBusy: false });
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-2", mentions: [], queueWhenBusy: false, steer: false });
     await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
     const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
     expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
@@ -686,7 +686,7 @@ describe("RelayTransportClient", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     uplink.frames.length = 0;
-    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-3", mentions: [], queueWhenBusy: false });
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-3", mentions: [], queueWhenBusy: false, steer: false });
     await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
     const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
     expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
@@ -819,7 +819,7 @@ describe("RelayTransportClient", () => {
       // neither the machine key (the grant that asked the store) nor the session key.
       uplink.frames.length = 0;
       client.send({ type: "session.list" });
-      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-9", mentions: [], queueWhenBusy: false });
+      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-9", mentions: [], queueWhenBusy: false, steer: false });
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(uplink.frames).toHaveLength(0);
     });
@@ -1252,7 +1252,7 @@ describe("RelayTransportClient", () => {
   describe("oversized text frames", () => {
     const bigInput = (bytes: number): ClientCommandMsg => ({
       type: "session.input", sessionId: "s-1", userId: "u-1", clientMsgId: "c-1",
-      text: "p".repeat(bytes), mentions: [], queueWhenBusy: false,
+      text: "p".repeat(bytes), mentions: [], queueWhenBusy: false, steer: false,
     });
 
     /**
