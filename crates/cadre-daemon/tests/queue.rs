@@ -26,6 +26,7 @@ fn input_as(user: (&str, &str), text: &str, queue_when_busy: bool) -> ClientComm
         client_msg_id: format!("m-{}-{}", user.0, text.len()),
         mentions: vec![],
         queue_when_busy,
+        steer: false,
         plugin_origin: None,
         effort: None,
         reply_language: None,

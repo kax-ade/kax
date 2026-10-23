@@ -2487,6 +2487,7 @@ impl State {
                     text: message.text.clone(),
                     at: message.at.clone(),
                     plugin_origin: message.plugin_origin.clone(),
+                    steering: None,
                 })
                 .collect(),
         })
@@ -2585,6 +2586,7 @@ impl State {
                     prompts,
                     vendor,
                 ),
+                can_steer: None,
             },
             revision,
         ))

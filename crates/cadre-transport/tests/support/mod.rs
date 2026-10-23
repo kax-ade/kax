@@ -152,6 +152,7 @@ pub fn input() -> ClientCommand {
         client_msg_id: "c-1".to_owned(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
         reply_language: None,

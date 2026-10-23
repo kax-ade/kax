@@ -639,6 +639,7 @@ impl SessionManager {
                 client_msg_id: first_message.to_owned(),
                 mentions: Vec::new(),
                 queue_when_busy: false,
+                steer: false,
                 session_id: session_id.to_owned(),
                 text: branch.follow_up.unwrap_or_default(),
                 r#type: SessionInput::TYPE.to_owned(),
