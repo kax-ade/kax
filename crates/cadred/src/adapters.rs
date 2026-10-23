@@ -670,6 +670,27 @@ impl dm::AgentSession for BridgedSession {
         self.inner.interrupt().await.map_err(|e| agent_error(&e))
     }
 
+    /// Forwarded: both traits default to "cannot steer", so omitting these would compile and
+    /// silently keep every vendor on the queue.
+    fn can_steer(&self) -> bool {
+        self.inner.can_steer()
+    }
+
+    async fn steer(
+        &self,
+        steer_id: &str,
+        text: &str,
+    ) -> Result<cadre_protocol::lifecycle::SteerOutcome, dm::AgentError> {
+        self.inner
+            .steer(steer_id, text)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
+    async fn unsteer(&self, steer_id: &str) -> Result<bool, dm::AgentError> {
+        self.inner.unsteer(steer_id).await.map_err(|e| agent_error(&e))
+    }
+
     async fn stop_all_subagents(&self) -> Result<usize, dm::AgentError> {
         self.inner
             .stop_all_subagents()
