@@ -323,6 +323,9 @@
   .notes li { margin: 0.35rem 0; }
   .notes code { background: var(--signal-dim); padding: 0 0.25em; }
   .notes a { color: var(--signal); }
+  /* body clips horizontal overflow, so wide code must scroll inside its own box. */
+  .entry pre, .notes pre { overflow-x: auto; max-width: 100%; }
+  .entry, .notes { overflow-wrap: anywhere; }
 </style>
 </head>
 

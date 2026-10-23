@@ -39,8 +39,14 @@ import { entryFor, parseChangelog, renderMarkdownSubset } from "./changelog.mjs"
 function arg(name, required = true) {
   const at = process.argv.indexOf(`--${name}`);
   const value = at === -1 ? undefined : process.argv[at + 1];
-  if (required && (value === undefined || value.startsWith("--"))) {
+  const unusable = value === undefined || value.startsWith("--");
+  if (required && unusable) {
     throw new Error(`missing --${name}`);
+  }
+  // An optional flag that is present but has no value is a typo, not an absence: building without it
+  // would silently publish a site with no notes, and the next flag would be read as its path.
+  if (!required && at !== -1 && unusable) {
+    throw new Error(`missing value for --${name}`);
   }
   return value;
 }
@@ -139,17 +145,10 @@ function findFiles(root) {
   return found;
 }
 
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-
-// `changelog.html` is a template with a slot, not a finished page: copying it as-is would publish a
-// page with an empty changelog, so it is left out here and written below only once it is filled.
-for (const file of readdirSync(template)) {
-  if (file === "changelog.html") continue;
-  copyFileSync(join(template, file), join(out, file));
-}
-
+// Parsed and checked **before** `out` is wiped, so a missing entry fails without leaving a
+// half-written site behind.
 let notesHtml;
+let changelogPage;
 if (changelogPath !== undefined) {
   const entries = parseChangelog(readFileSync(changelogPath, "utf8"));
   const current = entryFor(entries, version);
@@ -160,7 +159,22 @@ if (changelogPath !== undefined) {
     .join("\n");
   const page = readFileSync(join(template, "changelog.html"), "utf8");
   if (!page.includes("<!-- CHANGELOG -->")) throw new Error("changelog.html template has no <!-- CHANGELOG --> slot");
-  writeFileSync(join(out, "changelog.html"), page.replace("<!-- CHANGELOG -->", () => body));
+  // A replacer function, not a string: changelog text may contain `$&` or `$1`.
+  changelogPage = page.replace("<!-- CHANGELOG -->", () => body);
+}
+
+rmSync(out, { recursive: true, force: true });
+mkdirSync(out, { recursive: true });
+
+// `changelog.html` is a template with a slot, not a finished page: copying it as-is would publish a
+// page with an empty changelog, so it is left out here and written below only once it is filled.
+for (const file of readdirSync(template)) {
+  if (file === "changelog.html") continue;
+  copyFileSync(join(template, file), join(out, file));
+}
+
+if (changelogPage !== undefined) {
+  writeFileSync(join(out, "changelog.html"), changelogPage);
 }
 
 // Every artifact, oversized ones included, so the decision below is made on measurements rather
