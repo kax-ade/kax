@@ -1,0 +1,80 @@
+// The changelog parser's contract. Runs under plain `node --test` because the release workflow runs
+// this module the same way: no bundler, no node_modules.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { compareVersions, entriesBetween, entryFor, lintChangelog, parseChangelog } from "./changelog.mjs";
+
+const SAMPLE = [
+  "# Changelog",
+  "",
+  "Preamble with a [link](docs/install.md).",
+  "",
+  "## [Unreleased] — 0.3.0",
+  "",
+  "- not an entry",
+  "",
+  "## [0.2.10] — 2026-09-05",
+  "",
+  "Summary ten.",
+  "",
+  "### Fixed",
+  "",
+  "- a fix (#1)",
+  "",
+  "## [0.2.9] — 2026-09-05",
+  "",
+  "Summary nine.",
+  "",
+  "```sh",
+  "## [9.9.9] — 2026-01-01 inside a fence is not a heading",
+  "```",
+  "",
+  "## [0.1.14] — 2026-09-01",
+  "",
+  "Summary fourteen.",
+  "",
+].join("\r\n");
+
+test("parses version entries, skipping the preamble, Unreleased and fenced lines", () => {
+  const entries = parseChangelog(SAMPLE);
+  assert.deepEqual(entries.map((e) => [e.version, e.date]), [
+    ["0.2.10", "2026-09-05"],
+    ["0.2.9", "2026-09-05"],
+    ["0.1.14", "2026-09-01"],
+  ]);
+  assert.equal(entries[0].markdown, "Summary ten.\n\n### Fixed\n\n- a fix (#1)");
+  assert.match(entries[1].markdown, /inside a fence/);
+});
+
+test("compares versions numerically, not as strings", () => {
+  assert.equal(compareVersions("0.2.10", "0.2.9") > 0, true);
+  assert.equal(compareVersions("0.2.9", "0.2.10") < 0, true);
+  assert.equal(compareVersions("1.0.0", "0.99.99") > 0, true);
+  assert.equal(compareVersions("0.2.9", "0.2.9"), 0);
+});
+
+test("entryFor finds one version; entriesBetween is (after, upTo], newest first", () => {
+  const entries = parseChangelog(SAMPLE);
+  assert.equal(entryFor(entries, "0.2.9")?.markdown.startsWith("Summary nine."), true);
+  assert.equal(entryFor(entries, "0.2.8"), undefined);
+  assert.deepEqual(entriesBetween(entries, "0.1.14", "0.2.10").map((e) => e.version), ["0.2.10", "0.2.9"]);
+  assert.deepEqual(entriesBetween(entries, "0.2.9", "0.2.9").map((e) => e.version), []);
+  assert.deepEqual(entriesBetween(entries, null, "0.2.9").map((e) => e.version), ["0.2.9", "0.1.14"]);
+});
+
+test("lint accepts the sample and names each kind of problem", () => {
+  assert.deepEqual(lintChangelog(SAMPLE), []);
+  const bad = [
+    "## [0.2.3] - 2026-09-02", // hyphen, not an em dash
+    "## [0.2.4] — 2026-09-02",
+    "## [0.2.4] — 2026-09-02", // duplicate
+    "## [0.2.5] — 2026-09-02", // not descending
+    "## [0.2.1] — 2026-02-30", // impossible date
+  ].join("\n");
+  const problems = lintChangelog(bad);
+  assert.equal(problems.length, 4, problems.join("\n"));
+  assert.match(problems[0], /line 1: .*## \[MAJOR\.MINOR\.PATCH\] — YYYY-MM-DD/);
+  assert.match(problems.join("\n"), /0\.2\.4 appears twice/);
+  assert.match(problems.join("\n"), /0\.2\.5 .* not older than 0\.2\.4/);
+  assert.match(problems.join("\n"), /2026-02-30 is not a date/);
+});
