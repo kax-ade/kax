@@ -1447,6 +1447,10 @@ pub enum ClientCommand {
     SessionQueueClear(SessionQueueClear),
     /// `type`: `session.queue.flush`
     SessionQueueFlush(SessionQueueFlush),
+    /// `type`: `session.queue.steer`
+    SessionQueueSteer(SessionQueueSteer),
+    /// `type`: `session.queue.defer`
+    SessionQueueDefer(SessionQueueDefer),
     /// `type`: `permission.decision`
     PermissionDecision(PermissionDecision),
     /// `type`: `question.answer`
@@ -1704,6 +1708,12 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.queue.flush") => serde_json::from_value(value)
                 .map(Self::SessionQueueFlush)
+                .map_err(D::Error::custom),
+            Some("session.queue.steer") => serde_json::from_value(value)
+                .map(Self::SessionQueueSteer)
+                .map_err(D::Error::custom),
+            Some("session.queue.defer") => serde_json::from_value(value)
+                .map(Self::SessionQueueDefer)
                 .map_err(D::Error::custom),
             Some("permission.decision") => serde_json::from_value(value)
                 .map(Self::PermissionDecision)
@@ -9871,6 +9881,8 @@ pub struct QueueEntry {
     pub name: DisplayName,
     #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub plugin_origin: Option<PluginTurnOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub steering: Option<bool>,
     pub text: String,
     #[serde(rename = "userId")]
     pub user_id: UserId,
@@ -10969,6 +10981,8 @@ pub struct SessionBranchOrigin {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionCommands {
+    #[serde(rename = "canSteer", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub can_steer: Option<bool>,
     pub commands: Vec<SlashCommand>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
@@ -11194,6 +11208,8 @@ pub struct SessionInput {
     pub reply_language: Option<String>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
+    #[serde(default = "default_session_input_steer")]
+    pub steer: bool,
     pub text: String,
     pub r#type: String,
     #[serde(rename = "userId")]
@@ -11442,6 +11458,25 @@ impl SessionQueueClear {
     pub const TYPE: &'static str = "session.queue.clear";
 }
 
+/// `#/$defs/SessionQueueDefer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionQueueDefer {
+    #[serde(rename = "queuedId")]
+    pub queued_id: QueuedMessageId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionQueueDefer {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.queue.defer";
+}
+
 /// `#/$defs/SessionQueueFlush`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -11476,6 +11511,25 @@ pub struct SessionQueueRemove {
 impl SessionQueueRemove {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.queue.remove";
+}
+
+/// `#/$defs/SessionQueueSteer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionQueueSteer {
+    #[serde(rename = "queuedId")]
+    pub queued_id: QueuedMessageId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionQueueSteer {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.queue.steer";
 }
 
 /// `#/$defs/SessionRebind`
@@ -13608,6 +13662,8 @@ pub struct UserMessageData {
     pub origin: Option<AutomationOrigin>,
     #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub plugin_origin: Option<PluginTurnOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub steer: Option<bool>,
     pub text: String,
     #[serde(rename = "userId")]
     pub user_id: UserId,
@@ -14508,6 +14564,11 @@ fn default_session_input_queue_when_busy() -> bool {
     serde_json::from_str("false").expect("artifact default parses as its own field type")
 }
 
+/// `SessionInput.steer`'s `default` in the artifact: `false`.
+fn default_session_input_steer() -> bool {
+    serde_json::from_str("false").expect("artifact default parses as its own field type")
+}
+
 /// `SessionRebind.acceptTier`'s `default` in the artifact: `"T0"`.
 fn default_session_rebind_accept_tier() -> RebindTier {
     serde_json::from_str("\"T0\"").expect("artifact default parses as its own field type")
@@ -14584,6 +14645,7 @@ mod default_selfcheck {
         let _ = super::default_session_attach_from_seq();
         let _ = super::default_session_input_mentions();
         let _ = super::default_session_input_queue_when_busy();
+        let _ = super::default_session_input_steer();
         let _ = super::default_session_rebind_accept_tier();
         let _ = super::default_session_rebind_interrupt();
         let _ = super::default_session_spawn_args();
