@@ -651,3 +651,31 @@ describe("normalizeClaudeTranscriptLine", () => {
     }
   });
 });
+
+// Newer Claude Code writes a background task's end only as a queued attachment; dropped with every
+// other attachment, the shell it ends stayed "running" on the board for good. Mirrors the Rust tests.
+describe("queued task-notification attachments", () => {
+  const notice = "<task-notification>\n<task-id>b01h2smj6</task-id>\n<tool-use-id>toolu_019f</tool-use-id>\n<output-file>/tmp/b01h2smj6.output</output-file>\n<status>completed</status>\n<summary>Background command \"Install\" completed (exit code 0)</summary>\n</task-notification>";
+  it("become the task's end, as a task-notification user turn does", () => {
+    const events = normalizeClaudeTranscriptLine(
+      JSON.stringify({ type: "attachment", attachment: { type: "queued_command", commandMode: "task-notification", prompt: notice } }),
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]!.kind).toBe("status");
+    expect(events[0]!.data).toMatchObject({
+      phase: "task_notification",
+      task: { taskId: "b01h2smj6", toolUseId: "toolu_019f", status: "completed" },
+    });
+  });
+
+  it("leave every other attachment dropped, a queued prompt included", () => {
+    for (const attachment of [
+      { type: "queued_command", commandMode: "prompt", prompt: "do the thing" },
+      { type: "queued_command", prompt: "<task-notification>x</task-notification>" },
+      { type: "queued_command", commandMode: "task-notification" },
+      { type: "hook_output", content: "<task-notification>x</task-notification>" },
+    ]) {
+      expect(normalizeClaudeTranscriptLine(JSON.stringify({ type: "attachment", attachment }))).toEqual([]);
+    }
+  });
+});

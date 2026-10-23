@@ -36,7 +36,9 @@ export type { TranscriptNormalizeOptions };
  *   assistant                 -> assistant_text / tool_call / status(thinking)
  *   user                      -> user_message / tool_result (see userRecord)
  *   system                    -> status, or error when `level: "error"`
- *   attachment                -> dropped: context injected into the model's prompt
+ *   attachment                -> dropped: context injected into the model's prompt -- except a
+ *                                queued `task-notification`, a background task's end
+ *                                (see `queuedTaskNotification`)
  *                                (system-reminders, hook output, skill/agent
  *                                listings), not conversation the human sees
  *   last-prompt               -> dropped: duplicate of the user turn, for resume UI
@@ -108,6 +110,8 @@ function classifyRecord(
     // one used to be *in* that set.
     case "pr-link":
       return prLinkRecord(rec);
+    case "attachment":
+      return queuedTaskNotification(rec);
     case "permission-mode":
       return typeof rec.permissionMode === "string" && rec.permissionMode.trim()
         ? [{ kind: "status", data: { phase: "session_metadata", permissionMode: rec.permissionMode } }] : [];
@@ -115,6 +119,21 @@ function classifyRecord(
       if (typeof rec.type === "string" && DROPPED_TYPES.has(rec.type)) return [];
       return unclassified(line, String(rec.type), opts, rec);
   }
+}
+
+/**
+ * An `attachment` that is a background task's **end notice**, as the same `status` aside a
+ * `<task-notification>` user turn becomes; every other attachment is dropped. Newer Claude Code
+ * writes the notice as a `queued_command` attachment with `commandMode: "task-notification"` and
+ * no user turn, and dropping it left the shell "running" forever. A queued `prompt` stays dropped:
+ * it is replayed as a real user turn when dequeued. Mirrors `queued_task_notification` in
+ * `crates/cadre-adapter/src/claude_tail/normalize.rs`.
+ */
+function queuedTaskNotification(rec: Record<string, any>): NormalizedEvent[] {
+  const attachment = rec.attachment;
+  if (typeof attachment !== "object" || attachment === null) return [];
+  if (attachment.type !== "queued_command" || attachment.commandMode !== "task-notification") return [];
+  return typeof attachment.prompt === "string" ? userMessage(attachment.prompt) : [];
 }
 
 /**
