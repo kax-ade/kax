@@ -2,7 +2,20 @@
 // this module the same way: no bundler, no node_modules.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compareVersions, entriesBetween, entryFor, lintChangelog, parseChangelog } from "./changelog.mjs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  compareVersions,
+  entriesBetween,
+  entryFor,
+  isVersion,
+  lintChangelog,
+  parseChangelog,
+  renderMarkdownSubset,
+} from "./changelog.mjs";
 
 const SAMPLE = [
   "# Changelog",
@@ -79,8 +92,6 @@ test("lint accepts the sample and names each kind of problem", () => {
   assert.match(problems.join("\n"), /2026-02-30 is not a date/);
 });
 
-import { renderMarkdownSubset } from "./changelog.mjs";
-
 test("renders the subset the changelog uses", () => {
   const html = renderMarkdownSubset([
     "Summary with **bold**, _em_, `code` and a [link](https://example.com/a?b=1&c=2).",
@@ -116,12 +127,6 @@ test("does not format inside code spans", () => {
   assert.equal(renderMarkdownSubset("`**not bold**`"), "<p><code>**not bold**</code></p>");
 });
 
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-
 const CLI = fileURLToPath(new URL("./changelog-cli.mjs", import.meta.url));
 const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
 const sampleFile = () => {
@@ -151,4 +156,114 @@ test("cli check passes a clean file and fails a malformed one", () => {
   const r = cli("check", "0.2.9", "--file", file);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /not "## \[MAJOR/);
+});
+
+test("cli accepts --file=path, and reports a missing value or file in one line", () => {
+  const ok = cli("notes", "0.2.9", `--file=${sampleFile()}`);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /^Summary nine\./);
+
+  const noValue = cli("check", "0.2.9", "--file");
+  assert.equal(noValue.status, 1);
+  assert.match(noValue.stderr, /usage/);
+
+  const missing = cli("check", "0.2.9", "--file", join(tmpdir(), "cadre-changelog-does-not-exist.md"));
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /^cannot read .*does-not-exist\.md/);
+  assert.equal(missing.stderr.trim().split("\n").length, 1, missing.stderr);
+});
+
+test("cli notes without a version prints usage instead of guessing", () => {
+  const r = cli("notes", "--file", sampleFile());
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /usage/);
+});
+
+// ---- link integrity -------------------------------------------------------------------------
+
+test("a link's URL is inserted untouched; only its label is formatted", () => {
+  assert.equal(
+    renderMarkdownSubset("[x](https://a.com/_b_)"),
+    '<p><a href="https://a.com/_b_" rel="noopener">x</a></p>',
+  );
+  assert.equal(
+    renderMarkdownSubset("[x](https://a.com/**b**)"),
+    '<p><a href="https://a.com/**b**" rel="noopener">x</a></p>',
+  );
+  assert.equal(
+    renderMarkdownSubset("[a](https://a.com/_x_) and [b](https://b.com/_y_)"),
+    '<p><a href="https://a.com/_x_" rel="noopener">a</a> and <a href="https://b.com/_y_" rel="noopener">b</a></p>',
+  );
+  assert.equal(
+    renderMarkdownSubset("**[x](https://a.com/**)**"),
+    '<p>**<a href="https://a.com/**" rel="noopener">x</a>**</p>',
+  );
+  assert.equal(
+    renderMarkdownSubset("[**bold** label](https://a.com)"),
+    '<p><a href="https://a.com" rel="noopener"><strong>bold</strong> label</a></p>',
+  );
+});
+
+test("snake_case and dunder names stay unformatted", () => {
+  assert.equal(renderMarkdownSubset("snake_case_name and __init__"), "<p>snake_case_name and __init__</p>");
+});
+
+test("a double quote inside a URL is escaped", () => {
+  assert.equal(
+    renderMarkdownSubset('[x](https://a.com/a"b)'),
+    '<p><a href="https://a.com/a&quot;b" rel="noopener">x</a></p>',
+  );
+});
+
+test("a link URL may hold one balanced pair of parentheses", () => {
+  assert.equal(
+    renderMarkdownSubset("[w](https://en.wikipedia.org/wiki/Foo_(bar))"),
+    '<p><a href="https://en.wikipedia.org/wiki/Foo_(bar)" rel="noopener">w</a></p>',
+  );
+});
+
+// ---- fences ---------------------------------------------------------------------------------
+
+test("lint reports a code fence that is never closed", () => {
+  const problems = lintChangelog("## [1.0.0] — 2026-01-01\n\ntext\n\n```sh\nnever closed\n\n## [0.9.0] — 2026-01-01\n");
+  assert.equal(problems.length, 1, problems.join("\n"));
+  assert.match(problems[0], /line 5: code fence opened here is never closed/);
+});
+
+test("a fence closes only with its own marker; indented-by-4 lines are not fences", () => {
+  const mixed = "```\n~~~\n## [1.0.0] — 2026-01-01\n```\n## [0.9.0] — 2026-01-01\nx";
+  assert.deepEqual(parseChangelog(mixed).map((e) => e.version), ["0.9.0"]);
+  assert.deepEqual(lintChangelog(mixed), []);
+
+  const indented = "    ```\n## [1.0.0] — 2026-01-01\nbody";
+  assert.deepEqual(parseChangelog(indented).map((e) => e.version), ["1.0.0"]);
+  assert.deepEqual(lintChangelog(indented), []);
+
+  assert.equal(renderMarkdownSubset("~~~\na\n```\nb\n~~~\n\nafter"), "<pre><code>a\n```\nb</code></pre>\n<p>after</p>");
+});
+
+// ---- headings -------------------------------------------------------------------------------
+
+test("lint flags headings that look like versions but do not parse", () => {
+  for (const heading of ["## 0.2.23 — 2026-10-23", "##  [0.1.0] — 2026-10-23", "## [0.02.1] — 2026-01-01"]) {
+    const problems = lintChangelog(heading);
+    assert.equal(problems.length, 1, `${heading}: ${problems.join("\n")}`);
+    assert.match(problems[0], /not "## \[MAJOR\.MINOR\.PATCH\]/);
+  }
+});
+
+test("a leading BOM does not hide the first entry", () => {
+  const text = "﻿## [1.0.0] — 2026-01-01\nbody";
+  assert.deepEqual(parseChangelog(text).map((e) => e.version), ["1.0.0"]);
+  assert.deepEqual(lintChangelog(text), []);
+});
+
+test("versions with leading zeros or a fourth part are not versions", () => {
+  assert.equal(isVersion("0.2.9"), true);
+  assert.equal(isVersion("0.02.1"), false);
+  assert.equal(isVersion("0.2.9.1"), false);
+  assert.deepEqual(parseChangelog("## [0.02.1] — 2026-01-01\nx"), []);
+  const entries = parseChangelog(SAMPLE);
+  assert.equal(entryFor(entries, "0.2.9.1"), undefined);
+  assert.equal(compareVersions("0.2.9.1", "0.2.9") > 0, true);
 });

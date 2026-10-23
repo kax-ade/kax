@@ -8,17 +8,32 @@
 // `## [MAJOR.MINOR.PATCH] — YYYY-MM-DD` (an em dash), newest first. Any other `##` heading -- the
 // `[Unreleased]` section, prose sections -- ends the entry above it and is not one itself.
 
-const ENTRY = /^## \[(\d+)\.(\d+)\.(\d+)\] — (\d{4}-\d{2}-\d{2})\s*$/;
-const FENCE = /^\s*(```|~~~)/;
+const PART = "(0|[1-9]\\d*)";
+const ENTRY = new RegExp(`^## \\[${PART}\\.${PART}\\.${PART}\\] — (\\d{4}-\\d{2}-\\d{2})\\s*$`);
+// Looks like a version heading, whether or not it is a well-formed one.
+const VERSIONISH = /^##\s*\[?\d+\.\d+\.\d+/;
+// A fence is at most 3 spaces of indent, then ``` or ~~~; it closes only with the marker that opened it.
+const FENCE = /^ {0,3}(```|~~~)/;
+
+/** The marker of the fence open after `line` (`null` = none), given the one open before it. */
+function fenceAfter(line, open) {
+  const m = FENCE.exec(line);
+  if (!m) return open;
+  if (open === null) return m[1];
+  return m[1] === open ? null : open;
+}
+
+const normalize = (text) => text.replace(/^﻿/, "").replace(/\r\n?/g, "\n");
 
 /** @returns {{ version: string, date: string, markdown: string }[]} newest first, as written */
 export function parseChangelog(text) {
   const entries = [];
   let current = null;
-  let fenced = false;
-  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
-    if (FENCE.test(line)) fenced = !fenced;
-    if (!fenced && line.startsWith("## ")) {
+  let open = null;
+  for (const line of normalize(text).split("\n")) {
+    const inFence = open !== null;
+    open = fenceAfter(line, open);
+    if (!inFence && open === null && line.startsWith("## ")) {
       if (current) entries.push(finish(current));
       const m = ENTRY.exec(line);
       current = m ? { version: `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}`, date: m[4], lines: [] } : null;
@@ -38,7 +53,7 @@ function finish({ version, date, lines }) {
 export function compareVersions(a, b) {
   const pa = String(a).split(".").map((n) => Number.parseInt(n, 10) || 0);
   const pb = String(b).split(".").map((n) => Number.parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
     const d = (pa[i] ?? 0) - (pb[i] ?? 0);
     if (d !== 0) return d;
   }
@@ -46,7 +61,7 @@ export function compareVersions(a, b) {
 }
 
 export function isVersion(value) {
-  return typeof value === "string" && /^\d+\.\d+\.\d+$/.test(value);
+  return typeof value === "string" && new RegExp(`^${PART}\\.${PART}\\.${PART}$`).test(value);
 }
 
 export function entryFor(entries, version) {
@@ -65,10 +80,15 @@ export function lintChangelog(text) {
   const problems = [];
   const seen = new Set();
   let previous = null;
-  let fenced = false;
-  text.replace(/\r\n?/g, "\n").split("\n").forEach((line, index) => {
-    if (FENCE.test(line)) fenced = !fenced;
-    if (fenced || !line.startsWith("## [") || line.startsWith("## [Unreleased]")) return;
+  let open = null;
+  let openedAt = 0;
+  normalize(text).split("\n").forEach((line, index) => {
+    const inFence = open !== null;
+    open = fenceAfter(line, open);
+    if (!inFence && open !== null) openedAt = index + 1;
+    if (inFence || open !== null) return;
+    const bracketed = line.startsWith("## [") && !line.startsWith("## [Unreleased]");
+    if (!bracketed && !VERSIONISH.test(line)) return;
     const m = ENTRY.exec(line);
     if (!m) {
       problems.push(`line ${index + 1}: "${line}" is not "## [MAJOR.MINOR.PATCH] — YYYY-MM-DD"`);
@@ -87,6 +107,7 @@ export function lintChangelog(text) {
     seen.add(version);
     previous = version;
   });
+  if (open !== null) problems.push(`line ${openedAt}: code fence opened here is never closed`);
   return problems;
 }
 
@@ -102,16 +123,30 @@ export function lintChangelog(text) {
 
 const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/** Bold and em over already-escaped text that holds no link and no code span. */
+function emphasis(escaped) {
+  return escaped
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^\w*])[*_]([^*_\s][^*_]*?)[*_](?=[^\w*]|$)/g, "$1<em>$2</em>");
+}
+
+const LINK = /\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
+
+/** Links are split out like code spans: the label is formatted, the URL is inserted untouched. */
 function inline(text) {
   return text
     .split(/(`[^`]*`)/)
     .map((part, i) => {
       if (i % 2 === 1) return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
-      return escapeHtml(part)
-        .replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, url) =>
-          /^https?:\/\//i.test(url) ? `<a href="${url}" rel="noopener">${label}</a>` : label)
-        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/(^|[^\w*])[*_]([^*_\s][^*_]*?)[*_](?=[^\w*]|$)/g, "$1<em>$2</em>");
+      const escaped = escapeHtml(part);
+      let html = "";
+      let last = 0;
+      for (const m of escaped.matchAll(LINK)) {
+        html += emphasis(escaped.slice(last, m.index));
+        html += /^https?:\/\//i.test(m[2]) ? `<a href="${m[2]}" rel="noopener">${emphasis(m[1])}</a>` : emphasis(m[1]);
+        last = m.index + m[0].length;
+      }
+      return html + emphasis(escaped.slice(last));
     })
     .join("");
 }
@@ -125,10 +160,11 @@ export function renderMarkdownSubset(markdown) {
   while (i < lines.length) {
     const line = lines[i];
     if (line.trim() === "") { i++; continue; }
-    if (FENCE.test(line)) {
+    const opener = FENCE.exec(line);
+    if (opener) {
       const body = [];
       i++;
-      while (i < lines.length && !FENCE.test(lines[i])) body.push(lines[i++]);
+      while (i < lines.length && fenceAfter(lines[i], opener[1]) !== null) body.push(lines[i++]);
       i++;
       out.push(`<pre><code>${escapeHtml(body.join("\n"))}</code></pre>`);
       continue;
