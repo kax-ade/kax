@@ -828,6 +828,8 @@ export function SessionPanel({
    * `QueueStrip` a new `[]` per render and defeat its memo.
    */
   const queued = useSessionState((s) => s.queues.get(sessionId)) ?? NO_QUEUE;
+  // #1443: whether this session's agent can take a message mid-turn as a steer.
+  const steerable = useSessionState((s) => s.steerable.has(sessionId));
   /**
    * Can a terminal exist for this session at all — which is not a state of the session and not a
    * question this pane used to ask.
@@ -2202,6 +2204,9 @@ export function SessionPanel({
             onRemove={(queuedId) => controller.removeQueued(sessionId, queuedId)}
             onClear={() => controller.clearQueued(sessionId)}
             onFlush={() => { controller.flushQueued(sessionId); setQueueFlushes((n) => n + 1); }}
+            canSteer={steerable}
+            onSteer={(queuedId) => controller.steerQueued(sessionId, queuedId)}
+            onDefer={(queuedId) => controller.deferQueued(sessionId, queuedId)}
           />
           {/*
             The composer's disabled state used to be conveyed by `disabled:opacity-50` and nothing

@@ -1966,6 +1966,12 @@ export const session = {
      * alternative is a person watching a message sit there and wondering whether it is stuck.
      */
     explain: "These are sent together when the agent finishes its turn.",
+    /** #1443: a steer is handed to the running turn and read at the agent's next tool call. */
+    steerNow: "Steer now",
+    defer: "Send after this turn",
+    /** On an entry the agent holds but has not read yet. */
+    steering: "Steering",
+    explainSteer: "Steering messages reach the agent at its next tool call, without stopping the turn.",
   },
   /**
    * The composer's **Enhance prompt** action (#1001). It rewrites the draft on the chat's machine and
