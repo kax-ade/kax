@@ -1761,7 +1761,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-1", "userId": "u",
-                "text": "hello", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
+                "text": "hello", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false, "steer": false,
             }))
         );
 
@@ -1816,7 +1816,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-9", "userId": "u",
-                "text": "early", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
+                "text": "early", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false, "steer": false,
             }))
         );
         harness.end().await;
@@ -1852,7 +1852,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-existing", "userId": "u",
-                "text": "hello", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
+                "text": "hello", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false, "steer": false,
             }))
         );
 
@@ -2710,7 +2710,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-remote", "userId": "u",
-                "text": "the first thing the user types", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
+                "text": "the first thing the user types", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false, "steer": false,
             })),
             "and the line it buffered must reach the session"
         );
@@ -3169,7 +3169,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-remote", "userId": "u",
-                "text": "the only thing the user piped in", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
+                "text": "the only thing the user piped in", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false, "steer": false,
             })),
             "the piped line must reach the session the spawn created"
         );
