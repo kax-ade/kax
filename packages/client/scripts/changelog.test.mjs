@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -266,4 +266,29 @@ test("versions with leading zeros or a fourth part are not versions", () => {
   const entries = parseChangelog(SAMPLE);
   assert.equal(entryFor(entries, "0.2.9.1"), undefined);
   assert.equal(compareVersions("0.2.9.1", "0.2.9") > 0, true);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The real file. What the release workflow, the download site and the app all read.
+// ---------------------------------------------------------------------------------------------
+
+const REAL = readFileSync(fileURLToPath(new URL("../../../CHANGELOG.md", import.meta.url)), "utf8");
+/** Every version ever published to gear-cadre-releases, from `gh release list`. 0.2.6 and 0.2.14 never were. */
+const PUBLISHED = [
+  ...Array.from({ length: 7 }, (_, i) => `0.1.${14 + i}`),
+  ...Array.from({ length: 22 }, (_, i) => `0.2.${i + 1}`).filter((v) => v !== "0.2.6" && v !== "0.2.14"),
+];
+
+test("the real CHANGELOG.md lints clean and has an entry for every published version", () => {
+  assert.deepEqual(lintChangelog(REAL), []);
+  const entries = parseChangelog(REAL);
+  for (const v of PUBLISHED) assert.ok(entryFor(entries, v), `no entry for ${v}`);
+  for (const e of entries) assert.ok(e.markdown.length > 0, `${e.version} is empty`);
+});
+
+test("the real CHANGELOG.md renders without leaking markup", () => {
+  for (const e of parseChangelog(REAL)) {
+    const html = renderMarkdownSubset(e.markdown);
+    assert.doesNotMatch(html, /<(?!\/?(p|h[1-6]|ul|li|strong|em|code|pre|a)[ >])/, e.version);
+  }
 });
