@@ -1684,11 +1684,26 @@ mod tests {
     #[tokio::test]
     async fn a_cli_without_the_capability_cannot_steer() {
         let (session, transport, mut events) = relaying_session(&[]);
-        relayed(&transport, &mut events, init_with(&["mcp_read_resource_v1"])).await;
+        relayed(
+            &transport,
+            &mut events,
+            init_with(&["mcp_read_resource_v1"]),
+        )
+        .await;
         accepted_send(&session, &transport).await;
         assert!(!session.can_steer());
-        assert_eq!(session.steer("q1", "only Source").await.unwrap(), SteerOutcome::NoTurn);
-        assert_eq!(transport.sent().iter().filter(|f| f["method"] == INPUT).count(), 1);
+        assert_eq!(
+            session.steer("q1", "only Source").await.unwrap(),
+            SteerOutcome::NoTurn
+        );
+        assert_eq!(
+            transport
+                .sent()
+                .iter()
+                .filter(|f| f["method"] == INPUT)
+                .count(),
+            1
+        );
     }
 
     /// With the capability but no turn running, a steer would start a new turn: refused as `NoTurn`.
@@ -1697,7 +1712,10 @@ mod tests {
         let (session, transport, mut events) = relaying_session(&[]);
         relayed(&transport, &mut events, init_with(&[STEER_CAPABILITY])).await;
         assert!(session.can_steer());
-        assert_eq!(session.steer("q1", "only Source").await.unwrap(), SteerOutcome::NoTurn);
+        assert_eq!(
+            session.steer("q1", "only Source").await.unwrap(),
+            SteerOutcome::NoTurn
+        );
         assert!(!transport.sent().iter().any(|f| f["method"] == INPUT));
     }
 
@@ -1711,10 +1729,16 @@ mod tests {
         accepted_send(&session, &transport).await;
         let prompt = input_uuid(&transport, 0);
         let out = relayed(&transport, &mut events, replay_of(&prompt, "next")).await;
-        assert!(out.is_empty(), "an ordinary replay is not conversation: {out:?}");
+        assert!(
+            out.is_empty(),
+            "an ordinary replay is not conversation: {out:?}"
+        );
 
         let answer = answer_next(&transport, json!({ "accepted": true }), None);
-        assert_eq!(session.steer("q1", "only Source").await.unwrap(), SteerOutcome::Pending);
+        assert_eq!(
+            session.steer("q1", "only Source").await.unwrap(),
+            SteerOutcome::Pending
+        );
         answer.await.unwrap();
         let steer = input_uuid(&transport, 1);
         assert_ne!(steer, prompt);
@@ -1725,7 +1749,11 @@ mod tests {
         assert_eq!(out[0].data[STEER_ID_KEY], "q1");
         assert_eq!(out[0].data[STEER_STARTED_TURN_KEY], false);
         // Read once: a second echo of the same uuid is not a second delivery.
-        assert!(relayed(&transport, &mut events, replay_of(&steer, "only Source")).await.is_empty());
+        assert!(
+            relayed(&transport, &mut events, replay_of(&steer, "only Source"))
+                .await
+                .is_empty()
+        );
 
         let mut result = result_of(&transport, 0, false);
         result["user_message_uuids"] = json!([prompt, steer]);
@@ -1752,7 +1780,9 @@ mod tests {
         let cancel = transport.sent().last().cloned().unwrap();
         assert_eq!(cancel["params"]["control"], "cancelAsyncMessage");
         assert_eq!(cancel["params"]["value"], steer);
-        assert!(relayed(&transport, &mut events, replay_of(&steer, "x")).await.is_empty());
+        assert!(relayed(&transport, &mut events, replay_of(&steer, "x"))
+            .await
+            .is_empty());
 
         let answer = answer_next(&transport, json!({ "accepted": true }), None);
         session.steer("q2", "only Docs").await.unwrap();
@@ -1761,7 +1791,11 @@ mod tests {
         relayed(&transport, &mut events, replay_of(&second, "only Docs")).await;
         let before = transport.sent().len();
         assert!(!session.unsteer("q2").await.unwrap());
-        assert_eq!(transport.sent().len(), before, "nothing to cancel once read");
+        assert_eq!(
+            transport.sent().len(),
+            before,
+            "nothing to cancel once read"
+        );
     }
 
     /// A steer the turn outran: read after the turn's `result`, as the next turn's prompt. The

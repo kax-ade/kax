@@ -9,8 +9,8 @@ mod common;
 
 use cadre_daemon::NormalizedEvent;
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, EventKind, QueueEntry, SessionAttach, SessionInput, SessionInterrupt,
-    SessionQueueDefer, SessionQueueRemove, SessionQueueSteer, SessionSetModel,
+    ClientCommand, DaemonEvent, EventKind, QueueEntry, SessionAttach, SessionInput,
+    SessionInterrupt, SessionQueueDefer, SessionQueueRemove, SessionQueueSteer, SessionSetModel,
 };
 use cadre_protocol::lifecycle::{
     SteerOutcome, STEER_DELIVERED_PHASE, STEER_ID_KEY, STEER_STARTED_TURN_KEY,
@@ -133,7 +133,11 @@ async fn busy(can_steer: bool) -> (Harness, cadre_daemon::testing::EventQueue) {
         json!({ "text": "working" }),
     ));
     h.settle().await;
-    assert_eq!(activity(&h).as_deref(), Some("running"), "fixture is mid-turn");
+    assert_eq!(
+        activity(&h).as_deref(),
+        Some("running"),
+        "fixture is mid-turn"
+    );
     (h, queue)
 }
 
@@ -172,10 +176,20 @@ async fn a_mid_turn_message_steers_the_running_turn_without_ending_it() {
     send(&h, input("改成只看 Source 目录", true)).await;
 
     let id = queue_now(&h)[0].id.clone();
-    assert_eq!(agent(&h).steers(), vec![(id.clone(), "改成只看 Source 目录".to_string())]);
+    assert_eq!(
+        agent(&h).steers(),
+        vec![(id.clone(), "改成只看 Source 目录".to_string())]
+    );
     assert!(agent(&h).sent().is_empty(), "a steer is not a new turn");
-    assert_eq!(queue_now(&h)[0].steering, Some(true), "visible while unread");
-    assert!(user_messages(&h).is_empty(), "not logged before the agent reads it");
+    assert_eq!(
+        queue_now(&h)[0].steering,
+        Some(true),
+        "visible while unread"
+    );
+    assert!(
+        user_messages(&h).is_empty(),
+        "not logged before the agent reads it"
+    );
 
     queue.push(NormalizedEvent::new(
         EventKind::ToolResult,
@@ -184,13 +198,23 @@ async fn a_mid_turn_message_steers_the_running_turn_without_ending_it() {
     h.settle().await;
     read(&h, &queue, &id, false).await;
 
-    assert_eq!(user_messages(&h), vec![("改成只看 Source 目录".to_string(), true)]);
+    assert_eq!(
+        user_messages(&h),
+        vec![("改成只看 Source 目录".to_string(), true)]
+    );
     assert!(queue_now(&h).is_empty(), "read, so no longer waiting");
-    assert_eq!(activity(&h).as_deref(), Some("running"), "the turn was not interrupted");
+    assert_eq!(
+        activity(&h).as_deref(),
+        Some("running"),
+        "the turn was not interrupted"
+    );
 
     end_turn(&h, &queue).await;
     assert_eq!(activity(&h).as_deref(), Some("idle"));
-    assert!(agent(&h).sent().is_empty(), "the turn's end flushes nothing more");
+    assert!(
+        agent(&h).sent().is_empty(),
+        "the turn's end flushes nothing more"
+    );
     h.manager.stop_all().await;
 }
 
@@ -275,7 +299,11 @@ async fn deferring_a_read_steer_is_refused_with_a_reason() {
     let id = queue_now(&h)[0].id.clone();
     agent(&h).refuse_unsteer();
     send(&h, defer(&id)).await;
-    assert!(h.out.error_text().contains("already read"), "{}", h.out.error_text());
+    assert!(
+        h.out.error_text().contains("already read"),
+        "{}",
+        h.out.error_text()
+    );
     h.manager.stop_all().await;
 }
 
@@ -306,7 +334,10 @@ async fn stop_takes_back_an_unread_steer_and_holds_it() {
     assert_eq!(agent(&h).unsteers(), vec![id]);
     assert_eq!(queue_now(&h)[0].steering, None, "waiting again");
     assert_eq!(activity(&h).as_deref(), Some("idle"));
-    assert!(agent(&h).sent().is_empty(), "a Stop does not release the queue");
+    assert!(
+        agent(&h).sent().is_empty(),
+        "a Stop does not release the queue"
+    );
     h.manager.stop_all().await;
 }
 
@@ -333,7 +364,10 @@ async fn a_steer_does_not_release_a_model_held_for_the_next_turn() {
     send(&h, input("only Source", true)).await;
     let id = queue_now(&h)[0].id.clone();
     read(&h, &queue, &id, false).await;
-    assert!(agent(&h).models().is_empty(), "the running turn keeps its model");
+    assert!(
+        agent(&h).models().is_empty(),
+        "the running turn keeps its model"
+    );
     end_turn(&h, &queue).await;
     assert_eq!(agent(&h).models(), vec!["claude-sonnet-5-5".to_string()]);
     h.manager.stop_all().await;

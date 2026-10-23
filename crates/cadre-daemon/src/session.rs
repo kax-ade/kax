@@ -674,8 +674,9 @@ impl Session {
 
     /// Take everything **waiting**, leaving only what the agent already holds as a steer (#1443).
     pub fn drain_queued(&mut self) -> Vec<QueuedMessage> {
-        let (steering, waiting): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.queued).into_iter().partition(|m| m.steering);
+        let (steering, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queued)
+            .into_iter()
+            .partition(|m| m.steering);
         self.queued = steering;
         self.queued_bytes = self.queued.iter().map(|m| m.text.len()).sum();
         waiting
