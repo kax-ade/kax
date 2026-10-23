@@ -544,6 +544,18 @@
         "string"
       ]
     },
+    "ClientRequest|thread/fork|params|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
     "ClientRequest|thread/fork|params|config": {
       "present": true,
       "stringValues": [],
@@ -607,6 +619,17 @@
         "string"
       ]
     },
+    "ClientRequest|thread/fork|result|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "string"
+      ]
+    },
     "ClientRequest|thread/fork|result|sandbox": {
       "present": true,
       "stringValues": [],
@@ -631,6 +654,18 @@
       "types": [
         "null",
         "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/resume|params|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "null",
         "string"
       ]
     },
@@ -689,6 +724,17 @@
         "string"
       ]
     },
+    "ClientRequest|thread/resume|result|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "string"
+      ]
+    },
     "ClientRequest|thread/resume|result|sandbox": {
       "present": true,
       "stringValues": [],
@@ -713,6 +759,18 @@
       "types": [
         "null",
         "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/start|params|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "null",
         "string"
       ]
     },
@@ -772,6 +830,17 @@
         "string"
       ]
     },
+    "ClientRequest|thread/start|result|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "string"
+      ]
+    },
     "ClientRequest|thread/start|result|sandbox": {
       "present": true,
       "stringValues": [],
@@ -817,6 +886,18 @@
       "types": [
         "null",
         "object",
+        "string"
+      ]
+    },
+    "ClientRequest|turn/start|params|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "null",
         "string"
       ]
     },

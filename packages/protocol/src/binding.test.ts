@@ -5,7 +5,7 @@ import {
   PROVIDER_AUTH_MODES, ProviderAuthMode, ProviderProfile, ProviderProfileInput, ProviderReference,
   BRANCH_ARG_KEYS, reservedBranchArg, reservedBranchArgRefusal,
   ModeRefusalReason, PERMISSION_MODES, PermissionMode, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS,
-  builtinModels, permissionModeGrantsAll, permissionModeRefusal, permissionModeSupported,
+  builtinModels, permissionModeGrantsAll, permissionModeOwnerOnly, permissionModeRefusal, permissionModeSupported,
   SpawnArgs, TERMINAL_CAPABLE_VENDORS, advertisesMode, endpointEnv, maxTier, mcpNames, modeRefusal,
   vendorCanRequeryMcp, vendorCanSetModel,
   rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg,
@@ -27,6 +27,8 @@ describe("permissionModeGrantsAll", () => {
     expect(permissionModeGrantsAll("bypass")).toBe(true);
     expect(permissionModeGrantsAll("ask")).toBe(false);
     expect(permissionModeGrantsAll("plan")).toBe(false);
+    // A reviewer decides first and the rest still reach a person: not blanket permission.
+    expect(permissionModeGrantsAll("auto")).toBe(false);
     // The two that matter. `undefined` is a daemon that predates the field; `"read"` is the mode
     // this enum is deliberately not shipping yet, and a reader that tested `mode !== "ask"` would
     // have taken either as blanket permission.
@@ -54,8 +56,20 @@ describe("permissionModeSupported", () => {
     expect(permissionModeRefusal("claude", "bypass")).toBeUndefined();
   });
 
-  it("names the three modes that ship, so adding one is a deliberate edit here too", () => {
-    expect([...PERMISSION_MODES]).toEqual(["ask", "bypass", "plan"]);
+  it("names the four modes that ship, so adding one is a deliberate edit here too", () => {
+    expect([...PERMISSION_MODES]).toEqual(["ask", "auto", "bypass", "plan"]);
+  });
+
+  it("offers Approve for me where the vendor has a reviewer, and only the owner may choose it", () => {
+    expect(permissionModeSupported("claude", "auto")).toBe(true);
+    expect(permissionModeSupported("codex", "auto")).toBe(true);
+    expect(permissionModeSupported("gemini", "auto")).toBe(false);
+    expect(permissionModeRefusal("gemini", "auto")).toBe("auto.unsupported");
+    expect(permissionModeOwnerOnly("auto")).toBe(true);
+    expect(permissionModeOwnerOnly("bypass")).toBe(true);
+    expect(permissionModeOwnerOnly("ask")).toBe(false);
+    expect(permissionModeOwnerOnly("plan")).toBe(false);
+    expect(permissionModeOwnerOnly(undefined)).toBe(false);
   });
 
   it("carries an unknown mode through the wire rather than rejecting the frame", () => {

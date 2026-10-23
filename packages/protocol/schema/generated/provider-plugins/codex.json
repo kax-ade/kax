@@ -42,6 +42,7 @@
           "setsModel": false,
           "requeriesMcp": true,
           "planMode": false,
+          "autoApproval": true,
           "branching": true,
           "forkNeedsSameFolder": false,
           "rewindCaveat": false,

@@ -22,10 +22,10 @@ describe("the approval mode pill", () => {
     );
     // Absent is `ask` — a daemon that predates the field asks about everything, which is the safe
     // reading and also the true one.
-    expect(label().getAttribute("aria-label")).toBe("Approvals for this conversation: Ask me");
+    expect(label().getAttribute("aria-label")).toBe("Approvals for this conversation: Ask for approval");
 
     rerender(<PermissionModePicker vendor="claude" mode="bypass" onChange={vi.fn()} />);
-    expect(label().getAttribute("aria-label")).toBe("Approvals for this conversation: No approvals");
+    expect(label().getAttribute("aria-label")).toBe("Approvals for this conversation: Full access");
   });
 
   /*
@@ -51,7 +51,7 @@ describe("the approval mode pill", () => {
     const onChange = vi.fn();
     render(<PermissionModePicker vendor="claude" mode="ask" onChange={onChange} />);
 
-    await pickOption(userEvent.setup(), label(), "No approvals");
+    await pickOption(userEvent.setup(), label(), "Full access");
 
     expect(onChange).toHaveBeenCalledWith("bypass");
   });
@@ -63,6 +63,29 @@ describe("the approval mode pill", () => {
    * reason: a control that is simply missing for a reason nobody states is indistinguishable from
    * one that is broken, and it is also how a reader never learns the mode exists.
    */
+  // Codex desktop's three postures for both vendors (owner, 2026-10-24): "Approve for me" is the
+  // vendor's own reviewer, offered where one exists, and drawn apart from both asking and Full access.
+  it("offers Approve for me where the vendor has a reviewer, and says on hover what it means", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const codex = render(<PermissionModePicker vendor="codex" mode="ask" onChange={onChange} />);
+    await pickOption(user, label(), "Approve for me");
+    expect(onChange).toHaveBeenCalledWith("auto");
+    codex.unmount();
+
+    const auto = render(<PermissionModePicker vendor="claude" mode="auto" onChange={vi.fn()} />);
+    expect(label().getAttribute("aria-label")).toBe("Approvals for this conversation: Approve for me");
+    expect(label().className).not.toContain("text-destructive");
+    expect(label().getAttribute("title")).toBe("A reviewer approves the requests it judges safe. Only the rest come to you.");
+    auto.unmount();
+
+    render(<PermissionModePicker vendor="gemini" mode="ask" onChange={vi.fn()} />);
+    await user.click(label());
+    const row = await screen.findByRole("option", { name: /Approve for me/ });
+    expect(row.getAttribute("data-disabled")).not.toBeNull();
+    expect(row.textContent).toContain("has no reviewer that can approve for you.");
+  });
+
   it("offers plan mode where the vendor has one and disables it, named, where it does not", async () => {
     const user = userEvent.setup();
     // Two renders rather than a `rerender`: the vendor decides the whole option set, and reusing
