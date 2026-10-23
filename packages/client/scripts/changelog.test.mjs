@@ -115,3 +115,40 @@ test("escapes raw HTML and drops links that are not http(s)", () => {
 test("does not format inside code spans", () => {
   assert.equal(renderMarkdownSubset("`**not bold**`"), "<p><code>**not bold**</code></p>");
 });
+
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const CLI = fileURLToPath(new URL("./changelog-cli.mjs", import.meta.url));
+const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+const sampleFile = () => {
+  const file = join(mkdtempSync(join(tmpdir(), "cadre-changelog-")), "CHANGELOG.md");
+  writeFileSync(file, SAMPLE);
+  return file;
+};
+
+test("cli notes prints one entry's body", () => {
+  const r = cli("notes", "0.2.10", "--file", sampleFile());
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "Summary ten.\n\n### Fixed\n\n- a fix (#1)\n");
+});
+
+test("cli notes and check refuse a version with no entry, naming the heading to write", () => {
+  for (const verb of ["notes", "check"]) {
+    const r = cli(verb, "0.2.11", "--file", sampleFile());
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /## \[0\.2\.11\] — YYYY-MM-DD/);
+  }
+});
+
+test("cli check passes a clean file and fails a malformed one", () => {
+  assert.equal(cli("check", "0.2.9", "--file", sampleFile()).status, 0);
+  const file = sampleFile();
+  writeFileSync(file, `${SAMPLE}\n## [0.0.1] - 2020-01-01\n`);
+  const r = cli("check", "0.2.9", "--file", file);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /not "## \[MAJOR/);
+});
