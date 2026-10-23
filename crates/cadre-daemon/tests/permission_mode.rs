@@ -222,6 +222,29 @@ async fn only_the_owner_may_switch_approvals_off_for_everybody() {
     );
 }
 
+/// "Approve for me" takes a person out of some approvals (a reviewer decides first), so it is the
+/// owner's to choose for everybody, as no-approval mode is (owner, 2026-10-24).
+#[tokio::test]
+async fn only_the_owner_may_hand_approvals_to_a_reviewer() {
+    let h = live().await;
+    let replies = Sink::new();
+    let mate = ctx("c-mate", Some(("u-mate", "Mate")), &replies);
+    let session = h.adapter.sessions().pop().expect("a started session");
+
+    h.manager
+        .handle(set_mode("u-mate", PermissionMode::Auto), &mate)
+        .await;
+    assert!(
+        replies.error_text().contains("owner"),
+        "got: {}",
+        replies.error_text()
+    );
+    assert!(
+        session.permission_modes().is_empty(),
+        "a refused switch must not reach the vendor"
+    );
+}
+
 /// A mode the vendor has no equivalent for is refused **with the reason**, not recorded.
 #[tokio::test]
 async fn a_vendor_with_no_plan_mode_is_told_so_rather_than_left_in_one() {
@@ -520,6 +543,34 @@ async fn plan_reaches_the_vendor_and_leaving_it_says_default() {
         session.permission_modes(),
         vec!["plan".to_string(), "default".to_string()],
         "ask/bypass must send the CLI nothing",
+    );
+}
+
+/// "Approve for me" is the vendor's reviewer, in both directions, like `plan`: entering says `auto`,
+/// leaving says `default`, and CADRE's gate keeps asking a person for whatever still reaches it.
+#[tokio::test]
+async fn approve_for_me_reaches_the_vendor_and_leaving_it_says_default() {
+    let h = live().await;
+    let owner = quiet_ctx("c-owner", Some(OWNER));
+    let session = h.adapter.sessions().pop().expect("a started session");
+
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Auto), &owner)
+        .await;
+    assert_eq!(session.permission_modes(), vec!["auto".to_string()]);
+    h.settle().await;
+    ask(&h, "r-auto", "Bash").await;
+    assert!(
+        resolutions(&h).is_empty(),
+        "a request the reviewer passed on still goes to a person"
+    );
+
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Ask), &owner)
+        .await;
+    assert_eq!(
+        session.permission_modes(),
+        vec!["auto".to_string(), "default".to_string()]
     );
 }
 

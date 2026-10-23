@@ -274,8 +274,21 @@ pub fn permission_mode_supported(vendor: Vendor, mode: &PermissionMode) -> bool 
     match mode {
         PermissionMode::Ask | PermissionMode::Bypass => true,
         PermissionMode::Plan => crate::providers::descriptor(vendor).capabilities.plan_mode,
+        PermissionMode::Auto => {
+            crate::providers::descriptor(vendor)
+                .capabilities
+                .auto_approval
+        }
         PermissionMode::Unknown(_) => false,
     }
+}
+
+/// Does choosing this mode take a person out of some approvals? `Bypass` (nobody is asked) and
+/// `Auto` (the vendor's reviewer decides first). See `binding.ts`'s `permissionModeOwnerOnly`: only
+/// a conversation's owner may switch a live session into one.
+#[must_use]
+pub fn permission_mode_owner_only(mode: &PermissionMode) -> bool {
+    matches!(mode, PermissionMode::Bypass | PermissionMode::Auto)
 }
 
 /// The vendor's own `--permission-mode` value a **spawn** should pass for this mode, if any.
@@ -289,6 +302,9 @@ pub fn permission_mode_supported(vendor: Vendor, mode: &PermissionMode) -> bool 
 pub fn vendor_spawn_permission_mode(mode: &PermissionMode) -> Option<&'static str> {
     match mode {
         PermissionMode::Plan => Some("plan"),
+        // "Approve for me": the vendor's reviewer. Claude's own mode of that name; the Codex driver
+        // reads it as `approvalsReviewer: "auto_review"`.
+        PermissionMode::Auto => Some("auto"),
         _ => None,
     }
 }
@@ -314,7 +330,9 @@ pub fn vendor_permission_mode_change(
     if let Some(entering) = vendor_spawn_permission_mode(to) {
         return Some(entering);
     }
-    matches!(from, Some(PermissionMode::Plan)).then_some("default")
+    // Leaving either vendor mode goes back to the vendor's default, or it goes on planning (or
+    // approving for itself) while the picker says otherwise.
+    matches!(from, Some(PermissionMode::Plan | PermissionMode::Auto)).then_some("default")
 }
 
 /// Why [`permission_mode_supported`] said no, as a sentence for the person who asked.
@@ -332,6 +350,10 @@ pub fn permission_mode_refusal(vendor: Vendor, mode: &PermissionMode) -> Option<
             "{name} has no plan mode, so this conversation cannot be put in one. Planning is the \
              agent's own behaviour rather than a permission CADRE can withhold, so no other \
              machine will do better — ask for a plan in the message instead."
+        ),
+        PermissionMode::Auto => format!(
+            "{name} has no reviewer of its own to approve requests, so this conversation cannot \
+             be put in Approve for me. Choose Ask for approval, or Full access."
         ),
         other => format!(
             "this daemon does not know the permission mode {other}, so it will not act on it. \
@@ -1407,6 +1429,7 @@ mod tests {
         assert!(permission_mode_grants_all(Some(&PermissionMode::Bypass)));
         assert!(!permission_mode_grants_all(Some(&PermissionMode::Ask)));
         assert!(!permission_mode_grants_all(Some(&PermissionMode::Plan)));
+        assert!(!permission_mode_grants_all(Some(&PermissionMode::Auto)));
         assert!(!permission_mode_grants_all(None));
         assert!(!permission_mode_grants_all(Some(&PermissionMode::from(
             "read".to_owned()
@@ -2167,5 +2190,48 @@ mod bare_probe_tests {
             with_cli_args(Vendor::Codex, &["--permission-prompt-tool"]),
             None
         );
+    }
+
+    /// "Approve for me" (owner, 2026-10-24): the vendor's reviewer, offered where one exists,
+    /// entered as `auto` and left as `default`, and the owner's to choose.
+    #[test]
+    fn approve_for_me_is_the_vendors_reviewer() {
+        assert!(permission_mode_supported(
+            Vendor::Claude,
+            &PermissionMode::Auto
+        ));
+        assert!(permission_mode_supported(
+            Vendor::Codex,
+            &PermissionMode::Auto
+        ));
+        assert!(!permission_mode_supported(
+            Vendor::Gemini,
+            &PermissionMode::Auto
+        ));
+        assert!(
+            permission_mode_refusal(Vendor::Gemini, &PermissionMode::Auto)
+                .expect("refused")
+                .contains("Approve for me")
+        );
+        assert_eq!(
+            vendor_spawn_permission_mode(&PermissionMode::Auto),
+            Some("auto")
+        );
+        assert_eq!(
+            vendor_permission_mode_change(Some(&PermissionMode::Ask), &PermissionMode::Auto),
+            Some("auto")
+        );
+        assert_eq!(
+            vendor_permission_mode_change(Some(&PermissionMode::Auto), &PermissionMode::Ask),
+            Some("default")
+        );
+        assert_eq!(
+            vendor_permission_mode_change(Some(&PermissionMode::Auto), &PermissionMode::Bypass),
+            Some("default"),
+            "leaving the reviewer for CADRE's bypass still takes the vendor out of it"
+        );
+        assert!(permission_mode_owner_only(&PermissionMode::Auto));
+        assert!(permission_mode_owner_only(&PermissionMode::Bypass));
+        assert!(!permission_mode_owner_only(&PermissionMode::Ask));
     }
 }

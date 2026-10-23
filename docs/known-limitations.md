@@ -497,10 +497,14 @@ CADRE routes a tool-call approval only when the agent CLI asks for one:
   an error in the session rather than staying silent.
 - **Codex**: asks only when a command needs more than its sandbox allows. The sandbox comes from
   your own Codex configuration, and CADRE does not report how permissive it is. With
-  `sandbox_mode = "danger-full-access"` configured, **Ask me** never asks
+  `sandbox_mode = "danger-full-access"` configured, **Ask for approval** never asks
   ([#1436](https://github.com/AlayaGear/gear-cadre/issues/1436)).
-- **Codex in No approvals** cannot go back to **Ask me** while a reply or a subagent is still
+- **Codex in Full access** cannot go back to **Ask for approval** while a reply or a subagent is still
   running: Codex keeps the sandbox a reply started with, so CADRE refuses the switch until it ends.
+  The same holds for leaving **Approve for me**: a running reply keeps Codex's reviewer.
+- **Approve for me** lets the agent's own reviewer (Claude's auto mode, Codex's automatic review)
+  approve what it judges safe. Those approvals are the vendor's, not CADRE's, so they do not appear
+  as approval requests in the chat.
 - **Gemini**: experimental, with no detection.
 
 **Do not rely on approval routing as a security control** without checking the agent's

@@ -107,6 +107,11 @@ export const ProviderCapabilities = z.object({
   requeriesMcp: z.boolean().optional(),
   /** The vendor has its own plan mode, so `PermissionMode` `plan` is offerable. */
   planMode: z.boolean().optional(),
+  /**
+   * The vendor can route approvals to a reviewer of its own (Codex's `auto_review`, Claude's `auto`
+   * mode), so `PermissionMode` `auto` ("Approve for me") is offerable.
+   */
+  autoApproval: z.boolean().optional(),
   /** A conversation can be branched (forked or seeded) from a point in its transcript. */
   branching: z.boolean().optional(),
   /**
@@ -235,6 +240,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       setsModel: true,
       requeriesMcp: false,
       planMode: true,
+      autoApproval: true,
       branching: true,
       forkNeedsSameFolder: true,
       rewindCaveat: true,
@@ -268,6 +274,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       setsModel: false,
       requeriesMcp: true,
       planMode: false,
+      autoApproval: true,
       branching: true,
       forkNeedsSameFolder: false,
       rewindCaveat: false,
@@ -295,6 +302,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       setsModel: false,
       requeriesMcp: false,
       planMode: false,
+      autoApproval: false,
       branching: false,
       forkNeedsSameFolder: false,
       rewindCaveat: false,

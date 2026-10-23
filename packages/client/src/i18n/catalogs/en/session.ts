@@ -1154,8 +1154,10 @@ export const session = {
   permissions: {
     aria: "Approvals for this conversation",
     /** The pill's own text: short, because it sits in a toolbar beside three other pills. */
-    ask: "Ask me",
-    bypass: "No approvals",
+    /* Codex desktop's names for the same three postures (owner, 2026-10-24), for both vendors. */
+    ask: "Ask for approval",
+    auto: "Approve for me",
+    bypass: "Full access",
     plan: "Plan only",
     /**
      * The menu row's second line — what the mode actually does, in the terms a person is deciding
@@ -1167,13 +1169,17 @@ export const session = {
      * what it will feel like at 2am, and that is the sentence worth reading before clicking.
      */
     askDetail: "Every tool call waits for a person to allow it. The default.",
+    autoDetail: "The agent's own reviewer approves what it judges safe. Only the rest comes to you.",
     bypassDetail: "Every tool call runs immediately. Nobody is asked, including you.",
     planDetail: "The agent writes a plan instead of acting on it.",
     /** Why a row is dead, said on the row rather than after the click. */
     planUnsupported: "{{vendor}} has no plan mode.",
+    autoUnsupported: "{{vendor}} has no reviewer that can approve for you.",
     ownerOnly: "Only this conversation's owner can switch approvals off.",
     /** The pill's tooltip while the gate is off, so the state has a sentence and not just a colour. */
     bypassWhy: "Approvals are off for this conversation. Every tool call runs without asking.",
+    /** The pill's tooltip under "Approve for me": some requests are approved without a person. */
+    autoWhy: "A reviewer approves the requests it judges safe. Only the rest come to you.",
     /** A mode a newer daemon reported that this build cannot name. Preserved rather than guessed. */
     unknown: "Unknown ({{mode}})",
     unknownDetail: "This session is in a mode this version of CADRE does not know about.",
