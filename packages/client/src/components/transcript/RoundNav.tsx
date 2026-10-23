@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { TFunction } from "i18next";
 import { useLocale, useT } from "../../i18n/index.js";
@@ -188,11 +188,40 @@ export function RoundNav({
     return () => clearTimeout(timer);
   }, [pending]);
 
+  /*
+    **The rail does not scroll; it slides** (owner, 2026-10-23). A long conversation's dots used to be
+    a scroll box of their own, which meant two scroll positions to keep track of, and the marker could
+    sit off screen while the transcript showed its round. Now the column is translated so the marked
+    dot - or the one keyboard focus is on - sits in the middle of the rail, clamped so the first few
+    dots stay at the top and the last few at the bottom rather than leaving an empty half-rail.
+  */
+  const railRef = useRef<HTMLElement | null>(null);
+  const columnRef = useRef<HTMLDivElement | null>(null);
+  const [focusedKey, setFocusedKey] = useState<string | undefined>(undefined);
+  const [offset, setOffset] = useState(0);
+  // Only while that dot is still on the rail: a round removed under keyboard focus emits no blur.
+  const focusedDot = focusedKey !== undefined && rounds.some((round) => round.key === focusedKey) ? focusedKey : undefined;
+  const centred = focusedDot ?? current;
+  const dotKeys = rounds.map((round) => round.key).join(",");
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    const column = columnRef.current;
+    if (rail === null || column === null) return undefined;
+    const measure = () => setOffset(railOffset(rail, column, centred));
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(rail);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [centred, dotKeys]);
+
   // Reserve the rail before history arrives so the transcript and composer never change width.
   if (rounds.length === 0) return <div aria-hidden data-round-nav-inline className="w-7 shrink-0" />;
 
   return (
     <nav
+      ref={railRef}
       aria-label={tr("session.round.navAria")}
       data-round-nav
       data-round-nav-inline
@@ -206,10 +235,42 @@ export function RoundNav({
         deliberately out of scope here: it needs a measure-and-reflow loop against a scroll box whose
         content changes size constantly, and the rail is useful without it.
       */
-      // Centred only while it fits: auto margins on the ends, not `justify-center`, so a long rail
-      // starts at its scroll origin instead of above it.
-      className="scrollbar-none flex w-7 shrink-0 flex-col items-center gap-1.5 overflow-y-auto py-3 [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
+      // `overflow-clip`, not `hidden`: a hidden box still scrolls when a dot inside it takes focus,
+      // which would add a scroll offset on top of the slide below. A clipped one cannot scroll at all.
+      className="flex w-7 shrink-0 flex-col overflow-clip"
+      // Keyboard focus only: a click focuses the button too, and pinning the rail to it would stop the
+      // rail following the transcript afterwards. A click's dot is marked by `jumped` instead.
+      onFocus={(event) => {
+        if (event.target.matches(":focus-visible")) setFocusedKey(event.target.getAttribute("data-round-dot") ?? undefined);
+      }}
+      /*
+        The wheel over the rail scrolls the **transcript**: the rail has no scroll of its own, and as
+        the reading position moves the marked dot does, and the rail slides to keep it centred. So
+        every dot is reachable by pointer without the rail becoming a second scroll box.
+      */
+      onWheel={(event) => {
+        // Ctrl+wheel (and a trackpad pinch, which arrives as one) is the browser's zoom, not a scroll.
+        if (event.ctrlKey) return;
+        const viewport = viewportOf(frameRef.current);
+        if (viewport === null || typeof viewport.scrollBy !== "function") return;
+        // The reader taking the wheel back, as the same gesture over the transcript is: neither a
+        // pressed dot nor a focused one may hold the marker against it.
+        setJumped(undefined);
+        setFocusedKey(undefined);
+        const unit = event.deltaMode === 1 ? WHEEL_LINE_PX : event.deltaMode === 2 ? viewport.clientHeight : 1;
+        viewport.scrollBy({ top: event.deltaY * unit });
+      }}
+      onBlur={(event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFocusedKey(undefined);
+      }}
     >
+      {/* Centred while it fits (`my-auto`); taller than the rail, it slides instead - see `railOffset`. */}
+      <div
+        ref={columnRef}
+        data-round-nav-column
+        className="relative my-auto flex shrink-0 flex-col items-center gap-1.5 py-3 transition-transform duration-200 motion-reduce:transition-none"
+        style={offset === 0 ? undefined : { transform: `translateY(${-offset}px)` }}
+      >
       {rounds.map((round) => {
         const running = round.key === runningKey;
         const active = round.key === current;
@@ -282,7 +343,7 @@ export function RoundNav({
               trackpad and unreachable with a finger, so the button is the full 28px of the rail and
               the visible mark is the span.
             */
-            className={`flex h-4 w-full shrink-0 items-center justify-center rounded-sm ${FOCUS_RING_ROW}`}
+            className={`group flex h-4 w-full shrink-0 items-center justify-center rounded-sm ${FOCUS_RING_ROW}`}
           >
             <span
               aria-hidden
@@ -296,15 +357,46 @@ export function RoundNav({
                     : active
                       ? "bg-foreground/70"
                       : "bg-muted-foreground/40",
+                // The dot under the pointer (or keyboard focus) says it is the one a click takes you to.
+                failed
+                  ? "group-hover:bg-destructive/70 group-focus-visible:bg-destructive/70"
+                  : "group-hover:bg-foreground group-focus-visible:bg-foreground",
               )}
             />
           </button>
           </Tooltip>
         );
       })}
+      </div>
     </nav>
   );
 }
+
+/**
+ * How far to slide the dot column up so the dot `key` names sits in the middle of the rail.
+ *
+ * Clamped to `[0, overflow]`: a dot among the first few stays where it is, at the top, and one among
+ * the last few lands at the bottom - centring those would leave the rail half empty. `0` while the
+ * column fits. With no dot to centre (the spy has not answered yet), the newest end is shown, which is
+ * where a transcript opens.
+ */
+export function railOffset(rail: HTMLElement, column: HTMLElement, key: string | undefined): number {
+  const overflow = column.offsetHeight - rail.clientHeight;
+  if (overflow <= 0) return 0;
+  let dot: HTMLElement | undefined;
+  if (key !== undefined) {
+    for (const element of column.querySelectorAll<HTMLElement>("[data-round-dot]")) {
+      if (element.getAttribute("data-round-dot") === key) { dot = element; break; }
+    }
+  }
+  if (dot === undefined) return overflow;
+  // `offsetTop` against the column, which is `relative` for exactly this read.
+  const centre = dot.offsetTop + dot.offsetHeight / 2;
+  return Math.min(Math.max(0, centre - rail.clientHeight / 2), overflow);
+}
+
+/** One wheel "line" in pixels, for a wheel that reports lines (`deltaMode` 1) rather than pixels. */
+const WHEEL_LINE_PX = 16;
 
 /** Wide enough for a few lines of an answer, narrow enough not to cover the transcript beside it. */
 const PANEL_MAX_WIDTH_PX = 320;
