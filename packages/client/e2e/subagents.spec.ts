@@ -16,6 +16,10 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 import { openSummaryCard } from "./_summary.js";
 
+// Wide enough that buddy mode splits the two groups side by side, which is what these cases assert:
+// below a 1448px editor area the right group stacks above the chat (`BUDDY_STACK_BELOW_PX`).
+test.use({ viewport: { width: 1920, height: 800 } });
+
 const CHILD = "agent-a1d1f8561a527f516";
 const FINISHED = "019ed048-1212-75e2-b6b0-7417d7c26b7f";
 
