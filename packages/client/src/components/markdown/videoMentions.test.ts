@@ -22,6 +22,7 @@ import {
   orderMentions,
   parseVideoMentionPlan,
   VIDEO_MENTION_CAP,
+  type MentionedVideo,
   type VideoMentionPlan,
 } from "./videoMentions.js";
 
@@ -118,20 +119,28 @@ function plan(markdown: string): VideoMentionPlan {
 
 describe("dedupe", () => {
   it("one player per file, at its first mention, however it was spelled", () => {
-    const { videos } = orderMentions(
+    const { videos, embedded } = orderMentions(
       plan("Saved out/a.mp4.\n\nAgain `./out/a.mp4` and /srv/work/out/a.mp4\n\nAlso out/b.mp4"),
       resolve,
       resolveEmbed,
     );
-    expect(videos.map((v) => [v.key, v.block])).toEqual([
-      ["/srv/work/out/a.mp4", 0],
-      ["/srv/work/out/b.mp4", 2],
-    ]);
+    // `out/a.mp4` and `./out/a.mp4` resolve to one candidate list and fold here; the absolute
+    // spelling has a different list (no project-root fallback), so it is kept until the machine
+    // says where each one is.
+    expect(videos.map((v) => v.path)).toEqual(["out/a.mp4", "/srv/work/out/a.mp4", "out/b.mp4"]);
+    // But when they all resolve to the same path, allocate draws one player.
+    const confirmed = (video: MentionedVideo) => (video.key.includes("a.mp4") ? "/srv/work/out/a.mp4" : video.key);
+    expect(allocateVideos(videos, embedded, confirmed, 0).shown.map((v) => v.absolute)).toEqual(["/srv/work/out/a.mp4"]);
+    expect(allocateVideos(videos, embedded, confirmed, 1).shown).toEqual([]);
+    expect(allocateVideos(videos, embedded, confirmed, 2).shown.map((v) => v.absolute)).toEqual(["/srv/work/out/b.mp4"]);
   });
 
   it("none for a file the message also embeds, before or after the mention", () => {
     for (const markdown of ["Saved out/a.mp4\n\n![a](out/a.mp4)", "![a](./out/a.mp4)\n\nThat is out/a.mp4"]) {
-      expect(orderMentions(plan(markdown), resolve, resolveEmbed).videos).toEqual([]);
+      const { videos, embedded } = orderMentions(plan(markdown), resolve, resolveEmbed);
+      expect(videos).toHaveLength(1);
+      const confirmed = (video: MentionedVideo) => video.key;
+      expect(allocateVideos(videos, embedded, confirmed, 0).shown).toEqual([]);
     }
   });
 
@@ -146,7 +155,7 @@ describe("dedupe", () => {
 
 describe("the cap", () => {
   const many = Array.from({ length: 6 }, (_, i) => `- out/clip${i}.mp4`).join("\n");
-  const all = (key: string) => key;
+  const all = (video: MentionedVideo) => video.key;
 
   it(`draws ${VIDEO_MENTION_CAP} and collapses the rest into one "more"`, () => {
     const { videos, embedded } = orderMentions(plan(many), resolve, resolveEmbed);
@@ -171,7 +180,8 @@ describe("the cap", () => {
 
   it("a path the machine has not confirmed takes no slot", () => {
     const { videos, embedded } = orderMentions(plan(many), resolve, resolveEmbed);
-    const real = (key: string) => (key.endsWith("clip5.mp4") ? key : key.endsWith("clip0.mp4") ? undefined : null);
+    const real = (video: MentionedVideo) =>
+      video.key.endsWith("clip5.mp4") ? video.key : video.key.endsWith("clip0.mp4") ? undefined : null;
     const { shown, more } = allocateVideos(videos, embedded, real, 0);
     expect(shown.map((v) => v.path)).toEqual(["out/clip5.mp4"]);
     expect(more).toEqual([]);

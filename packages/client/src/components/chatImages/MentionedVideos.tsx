@@ -34,42 +34,50 @@ import { FRAME } from "./ChatImages.js";
 import { ChatVideo } from "./ChatVideo.js";
 import type { GalleryImage } from "./source.js";
 
-/** What the machine said about each mention, by key: a path, `null` for "not there", or nothing yet. */
+/**
+ * What a machine said about one mention. Scoped by machine *and* the whole candidate list, so an
+ * answer from another machine, or for a list the session's folders have since changed, is never read.
+ */
+function answerKey(machineId: string, video: MentionedVideo): string {
+  return `${machineId}\u0001${video.candidates.join("\u0000")}`;
+}
+
+/** What the machine said about each mention: a path, `null` for "not there", or nothing yet. */
 function useConfirmed(host: FileLinkHost | undefined, videos: readonly MentionedVideo[]) {
   const [answers, setAnswers] = useState<ReadonlyMap<string, string | null>>(new Map());
+  const machineId = host?.machineId;
   // One string, so the effect re-runs when the *question* changes rather than on every render.
-  const question = videos.map((video) => `${video.key}\u0001${video.candidates.join("\u0000")}`).join("\u0002");
+  const question = videos.map((video) => answerKey(machineId ?? "", video)).join("\u0002");
   useEffect(() => {
     if (host === undefined || videos.length === 0) return;
     let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ask = (pending: readonly MentionedVideo[]): void => {
-      void Promise.all(pending.map(async (video) => [video, await confirmFile(host, video.candidates)] as const)).then(
-        (results) => {
-          if (!alive) return;
-          setAnswers((previous) => {
-            const next = new Map(previous);
-            for (const [video, answer] of results) {
-              // Unknown leaves what was known: a machine that could not answer is not a miss.
-              if (answer !== undefined) next.set(video.key, answer);
-            }
-            return next;
-          });
-          // Not there yet: ask again on the link's own clock, so a file written later appears.
-          const missing = results.filter(([, answer]) => typeof answer !== "string").map(([video]) => video);
-          if (missing.length > 0) timer = setTimeout(() => ask(missing), MISSING_RECHECK_MS);
-        },
-      );
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    // Each mention is asked and published on its own, so one slow or hypothetical path never holds
+    // back a recording that is already there.
+    const ask = (video: MentionedVideo): void => {
+      void confirmFile(host, video.candidates).then((answer) => {
+        if (!alive) return;
+        // Unknown leaves what was known: a machine that could not answer is not a miss.
+        if (answer !== undefined) setAnswers((previous) => new Map(previous).set(answerKey(host.machineId, video), answer));
+        // Not there yet: ask again on the link's own clock, so a file written later appears.
+        if (typeof answer !== "string") {
+          const timer = setTimeout(() => {
+            timers.delete(timer);
+            ask(video);
+          }, MISSING_RECHECK_MS);
+          timers.add(timer);
+        }
+      });
     };
-    ask(videos);
+    for (const video of videos) ask(video);
     return () => {
       alive = false;
-      if (timer !== undefined) clearTimeout(timer);
+      for (const timer of timers) clearTimeout(timer);
     };
     // `videos` is represented by `question`.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see the line above
   }, [host, question]);
-  return (key: string) => answers.get(key);
+  return (video: MentionedVideo) => (machineId === undefined ? undefined : answers.get(answerKey(machineId, video)));
 }
 
 /** Whether `element` has been on screen at least once. Without an `IntersectionObserver`, at once. */
