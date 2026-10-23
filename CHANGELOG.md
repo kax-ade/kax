@@ -29,6 +29,12 @@ by following the Gatekeeper / SmartScreen steps in [docs/install.md](docs/instal
 
 _Written by hand when 0.3.0 is cut._
 
+### Added
+
+- **Release notes in the app.** The first launch after an update shows what changed since the
+  version you last saw, and **Settings › About › What's new** shows every release. The download
+  page shows the current notes and links a full changelog.
+
 ### Breaking
 
 - The local daemon socket requires its token by default (from 0.2.16). A client that dials

@@ -232,6 +232,17 @@ Geologica text, 8px corners and comfortable controls.
 **Use theme fonts** applies its bundled Geologica heading and body fonts without changing your
 monospace choice. Selecting a theme alone preserves your font preferences; all fonts work offline.
 
+### What's new after an update
+
+The first time the desktop app starts after an update, it shows **What's new**: the release notes
+of every version since the one you last saw, so a skipped update is covered too. Close it and it
+stays closed until the next update. A new install shows nothing. If Quick Setup is open, the notes
+wait until it closes.
+
+To read them again, open **Settings › About › What's new** for the full history of every release.
+The same changelog is on the download page, under the download buttons and on its **Full
+changelog** page. The notes are in English.
+
 ### Resizing and hiding the session list
 
 Drag the right edge of the session list to make it wider or narrower (240 to 560 pixels). In a
