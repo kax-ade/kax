@@ -11,7 +11,7 @@
 const PART = "(0|[1-9]\\d*)";
 const ENTRY = new RegExp(`^## \\[${PART}\\.${PART}\\.${PART}\\] — (\\d{4}-\\d{2}-\\d{2})\\s*$`);
 // Looks like a version heading, whether or not it is a well-formed one.
-const VERSIONISH = /^##\s*\[?\d+\.\d+\.\d+/;
+const VERSIONISH = /^\s{0,3}#{1,6}\s*\[?v?\d+\.\d+\.\d+/;
 // A fence is at most 3 spaces of indent, then ``` or ~~~; it closes only with the marker that opened it.
 const FENCE = /^ {0,3}(```|~~~)/;
 
@@ -138,15 +138,14 @@ function inline(text) {
     .split(/(`[^`]*`)/)
     .map((part, i) => {
       if (i % 2 === 1) return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
-      const escaped = escapeHtml(part);
-      let html = "";
-      let last = 0;
-      for (const m of escaped.matchAll(LINK)) {
-        html += emphasis(escaped.slice(last, m.index));
-        html += /^https?:\/\//i.test(m[2]) ? `<a href="${m[2]}" rel="noopener">${emphasis(m[1])}</a>` : emphasis(m[1]);
-        last = m.index + m[0].length;
-      }
-      return html + emphasis(escaped.slice(last));
+      // Each link becomes an opaque token (private-use chars + index) so emphasis can span it but
+      // never see its href; the finished <a> is substituted back afterwards.
+      const done = [];
+      const escaped = escapeHtml(part.replace(/[]/g, "")).replace(LINK, (_, label, url) => {
+        done.push(/^https?:\/\//i.test(url) ? `<a href="${url}" rel="noopener">${emphasis(label)}</a>` : emphasis(label));
+        return `${done.length - 1}`;
+      });
+      return emphasis(escaped).replace(/(\d+)/g, (_, n) => done[Number(n)]);
     })
     .join("");
 }

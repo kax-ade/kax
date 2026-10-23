@@ -196,7 +196,7 @@ test("a link's URL is inserted untouched; only its label is formatted", () => {
   );
   assert.equal(
     renderMarkdownSubset("**[x](https://a.com/**)**"),
-    '<p>**<a href="https://a.com/**" rel="noopener">x</a>**</p>',
+    '<p><strong><a href="https://a.com/**" rel="noopener">x</a></strong></p>',
   );
   assert.equal(
     renderMarkdownSubset("[**bold** label](https://a.com)"),
@@ -250,6 +250,35 @@ test("lint flags headings that look like versions but do not parse", () => {
     assert.equal(problems.length, 1, `${heading}: ${problems.join("\n")}`);
     assert.match(problems[0], /not "## \[MAJOR\.MINOR\.PATCH\]/);
   }
+});
+
+test("lint flags stray version headings at any level or indent", () => {
+  const cases = [
+    "## [1.0.0] — 2026-01-01\na\n ## [0.9.0] — 2026-01-01\nb",
+    "## [1.0.0] — 2026-01-01\na\n### [0.9.0] — 2026-01-01\nb",
+    "## [1.0.0] — 2026-01-01\na\n# [0.9.0] — 2026-01-01\nb",
+    "## [1.0.0] — 2026-01-01\na\n## v0.9.0 — 2026-01-01\nb",
+  ];
+  for (const text of cases) {
+    const problems = lintChangelog(text);
+    assert.equal(problems.length, 1, `${JSON.stringify(text)}: ${problems.join("\n")}`);
+    assert.match(problems[0], /line 3: /);
+  }
+});
+
+test("emphasis around a whole link renders, and never reaches into the href", () => {
+  assert.equal(
+    renderMarkdownSubset("**[x](https://a.com)**"),
+    '<p><strong><a href="https://a.com" rel="noopener">x</a></strong></p>',
+  );
+  assert.equal(
+    renderMarkdownSubset("_see [x](https://a.com)_"),
+    '<p><em>see <a href="https://a.com" rel="noopener">x</a></em></p>',
+  );
+  assert.equal(
+    renderMarkdownSubset("_see [x](https://a.com/_b_)_ and _c_"),
+    '<p><em>see <a href="https://a.com/_b_" rel="noopener">x</a></em> and <em>c</em></p>',
+  );
 });
 
 test("a leading BOM does not hide the first entry", () => {
