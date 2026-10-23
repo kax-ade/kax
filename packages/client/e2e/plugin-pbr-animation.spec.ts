@@ -4,6 +4,10 @@ import { test, expect } from "./_fixtures.js";
 import { openPluginEditor } from "./_plugin-menu.js";
 import { gotoScenario } from "./_ready.js";
 
+// Wide enough that buddy mode splits the two groups side by side, which is what these cases assert:
+// below a 1448px editor area the right group stacks above the chat (`BUDDY_STACK_BELOW_PX`).
+test.use({ viewport: { width: 1920, height: 800 } });
+
 const EXAMPLES = [
   "assets/examples/01-orbital-engine.glb",
   "assets/examples/02-neon-bot.glb",
@@ -112,7 +116,7 @@ test.describe("PBR model animations", () => {
   });
 
   test("keeps the canvas aspect correct when its editor pane is resized", async ({ page }) => {
-    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.setViewportSize({ width: 1920, height: 900 });
     const viewer = await openViewer(page);
     const canvas = viewer.locator("canvas");
     const aspectError = () => canvas.evaluate((element: HTMLCanvasElement) => {
@@ -128,16 +132,18 @@ test.describe("PBR model animations", () => {
   });
 
   test("keeps wrapped environment and animation controls separate in a narrow editor", async ({ page }) => {
-    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.setViewportSize({ width: 1920, height: 900 });
     const viewer = await openViewer(page);
     const canvas = viewer.locator("canvas");
-    const width = (await canvas.boundingBox())!.width;
     const grip = (await page.locator(".monaco-workbench .part.editor .monaco-sash.vertical").first().boundingBox())!;
     const x = grip.x + grip.width / 2;
     const y = grip.y + grip.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(x + width - 200, y, { steps: 10 });
+    // To a right group of a fixed width, whatever width the window started it at: narrow enough to
+    // wrap the controls, wide enough that VS Code does not snap the group shut.
+    const editor = (await page.locator(".monaco-workbench .part.editor").boundingBox())!;
+    await page.mouse.move(editor.x + editor.width - 420, y, { steps: 10 });
     await page.mouse.up();
     await expect.poll(async () => (await canvas.boundingBox())!.width).toBeLessThan(220);
     // The renderer reserves space beside its canvas for wrapped controls.
@@ -166,7 +172,7 @@ test.describe("PBR model animations", () => {
 
   for (const model of EXAMPLES) {
     test(`plays and captures ${model.split("/").at(-1)}`, async ({ page }) => {
-      await page.setViewportSize({ width: 1600, height: 900 });
+      await page.setViewportSize({ width: 1920, height: 900 });
       const viewer = await openViewer(page);
       await widenViewer(page, viewer);
       if (model !== EXAMPLES[0]) await selectModel(page, viewer, model);

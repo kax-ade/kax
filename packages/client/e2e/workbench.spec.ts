@@ -1176,6 +1176,7 @@ test.describe("markdown editor", () => {
  * that a reload adopts whatever came back instead of reopening a half the user closed.
  */
 test.describe("markdown view modes", () => {
+  test.use({ viewport: { width: 1920, height: 800 } }); // side by side; see BUDDY_STACK_BELOW_PX
   const PREVIEW_TYPE = "cadre.markdownPreview";
   const pane = (page: Page) => page.locator("[data-cadre-markdown-pane] [data-markdown-pane]");
   const previewScrollTop = (page: Page) =>
@@ -1700,6 +1701,7 @@ test.describe("markdown view modes", () => {
  * an open, so "the file is open" is a turn earlier than "the file is where it belongs".
  */
 test.describe("buddy mode", () => {
+  test.use({ viewport: { width: 1920, height: 800 } }); // side by side; see BUDDY_STACK_BELOW_PX
   /**
    * The reported bug, at the control the user actually pressed.
    *
