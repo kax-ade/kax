@@ -17,8 +17,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
   BUDDY_DEGRADED,
   BUDDY_REFERENCE_CAP,
+  BUDDY_STACK_BELOW_PX,
   BUDDY_UNDIRECTED,
+  buddyStacked,
   capBuddyReferences,
+  logicalGroupOrder,
   createBuddyLayout,
   directBuddyOpens,
   isVsCodePreferredGroup,
@@ -1107,5 +1110,21 @@ describe("createBuddyLayout", () => {
 
     expect(workbench.layout()).toEqual([["session:s-1", "file:/a.ts"]]);
     expect(handle.enforcing()).toBe(false);
+  });
+});
+
+// A narrow editor area stacks the right group above the chat (owner, 2026-10-23).
+describe("stacking on a narrow editor area", () => {
+  it("stacks below the breakpoint, splits at and above it, and has no opinion before layout", () => {
+    expect(buddyStacked(BUDDY_STACK_BELOW_PX - 1)).toBe(true);
+    expect(buddyStacked(BUDDY_STACK_BELOW_PX)).toBe(false);
+    expect(buddyStacked(0)).toBe(false);
+  });
+
+  it("reads a stacked pair bottom-up, so the session is still first for the planner", () => {
+    expect(logicalGroupOrder(["reference", "session"], true)).toEqual(["session", "reference"]);
+    expect(logicalGroupOrder(["session", "reference"], false)).toEqual(["session", "reference"]);
+    // Only a pair is ever stacked by buddy mode.
+    expect(logicalGroupOrder(["only"], true)).toEqual(["only"]);
   });
 });

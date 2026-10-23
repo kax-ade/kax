@@ -208,6 +208,24 @@ export function SummaryCard(props: SummaryCardProps) {
   const t = useT();
   const { state, toggle, id } = props;
   const dismissedOutside = useRef(false);
+  const buddy = useSessionState((s) => s.layoutMode === "buddy");
+  /*
+    **In buddy mode the popover ends at the app's right edge**, not at the toggle (owner, 2026-10-23).
+    The toggle sits at the right of the *chat's* group, and on a narrow window that group is a thin
+    column with the reference group beside it: right-aligned to the toggle, the card hung off to the
+    left, over the sidebar. A virtual anchor at the toggle's height and the editor area's right edge
+    puts it where the reader looks for a side panel. A workbench split keeps the toggle, so a card
+    never opens over the other chat.
+  */
+  const edgeAnchor = useMemo(() => (buddy ? {
+    getBoundingClientRect() {
+      const at = toggle.current?.getBoundingClientRect();
+      const area = document.querySelector(".part.editor")?.getBoundingClientRect();
+      const right = (area?.right ?? document.documentElement.clientWidth) - EDGE_INSET_PX;
+      const width = at?.width ?? 0;
+      return new DOMRect(right - width, at?.y ?? 0, width, at?.height ?? 0);
+    },
+  } : undefined), [buddy, toggle]);
 
   if (state.mode === "wide") {
     if (!state.open) return null;
@@ -243,6 +261,7 @@ export function SummaryCard(props: SummaryCardProps) {
       align="end"
       sideOffset={6}
       collisionPadding={8}
+      {...(edgeAnchor === undefined ? {} : { anchor: edgeAnchor })}
       onOpenAutoFocus={(event) => {
         /*
           A popover the reader just opened takes focus, as a menu does; one that is open because they
@@ -274,6 +293,9 @@ export function SummaryCard(props: SummaryCardProps) {
     </PopoverContent>
   );
 }
+
+/** The narrow card's gap from the editor area's right edge in buddy mode. */
+const EDGE_INSET_PX = 8;
 
 /**
  * A raised surface, borderless, in the popover's colour: the quiet language the transcript's rows

@@ -22,6 +22,10 @@ import { test, expect } from "./_fixtures.js";
 import { expect as playwrightExpect, type Locator, type Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 
+// Wide enough that buddy mode splits the two groups side by side, which is what these cases assert:
+// below a 1448px editor area the right group stacks above the chat (`BUDDY_STACK_BELOW_PX`).
+test.use({ viewport: { width: 1920, height: 800 } });
+
 /** The previewer's tab bar - the second group's, the first being the chat's hidden one. */
 function previewTabBar(page: Page): Locator {
   return page.locator(".editor-group-container").nth(1).locator(".tabs-container");

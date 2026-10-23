@@ -38,6 +38,33 @@
  */
 export const BUDDY_REFERENCE_CAP = 12;
 
+/**
+ * Below this editor-area width the reference group is **stacked above** the chat rather than split
+ * beside it (owner, 2026-10-23): side by side, each half of a narrow area is too thin to read.
+ *
+ * The task panel's breakpoint, and measured on the **editor area** rather than on the chat, on
+ * purpose. Measured on the chat it would oscillate: stacking widens the chat, which would unstack
+ * it, which narrows it again. The area is the same width however its two groups are arranged.
+ */
+export const BUDDY_STACK_BELOW_PX = 1448;
+
+/** Whether an editor area this wide stacks its two groups. `0` is "not laid out yet": no opinion. */
+export function buddyStacked(editorWidth: number): boolean {
+  return editorWidth > 0 && editorWidth < BUDDY_STACK_BELOW_PX;
+}
+
+/**
+ * The groups in the planner's order - session first, reference second - from VS Code's grid order.
+ *
+ * Stacked, the reference group is drawn **on top**, so grid order lists it first; the planner's
+ * rules (`roles`, every move) read position 0 as the session's place, so the stacked pair is read
+ * bottom-up. Only a vertical pair that buddy mode stacked is reversed: anything else is already in
+ * the order the rules expect.
+ */
+export function logicalGroupOrder<G>(gridOrder: readonly G[], stackedVertically: boolean): G[] {
+  return stackedVertically && gridOrder.length === 2 ? [gridOrder[1]!, gridOrder[0]!] : [...gridOrder];
+}
+
 /** One editor, as much of it as the rules need. */
 export interface BuddyEditor {
   /**

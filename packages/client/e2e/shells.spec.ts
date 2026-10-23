@@ -14,6 +14,10 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 import { openSummaryCard } from "./_summary.js";
 
+// Wide enough that buddy mode splits the two groups side by side, which is what these cases assert:
+// below a 1448px editor area the right group stacks above the chat (`BUDDY_STACK_BELOW_PX`).
+test.use({ viewport: { width: 1920, height: 800 } });
+
 const RUNNING = "bn0zrmlgx";
 
 test.describe.serial("background shells in buddy mode", () => {

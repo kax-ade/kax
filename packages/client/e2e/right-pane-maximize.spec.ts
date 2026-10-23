@@ -2,6 +2,10 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
+// Wide enough that buddy mode splits the two groups side by side, which is what these cases assert:
+// below a 1448px editor area the right group stacks above the chat (`BUDDY_STACK_BELOW_PX`).
+test.use({ viewport: { width: 1920, height: 800 } });
+
 const groups = (page: Page) => page.locator(".monaco-workbench .part.editor .editor-group-container");
 const maximize = (page: Page) => page.getByRole("button", { name: /^Maximize Right Pane/ });
 const restore = (page: Page) => page.getByRole("button", { name: /^Unmaximize Group/ });
