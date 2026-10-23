@@ -44,6 +44,9 @@ export function QueueStrip({
   onRemove,
   onClear,
   onFlush,
+  canSteer = false,
+  onSteer,
+  onDefer,
 }: {
   entries: readonly QueueEntry[];
   /** Who is reading. Decides which entries offer a remove control. */
@@ -58,6 +61,15 @@ export function QueueStrip({
   onRemove: (queuedId: string) => void;
   onClear: () => void;
   onFlush: () => void;
+  /**
+   * Whether this session's agent can take a message mid-turn as a steer (#1443). Off — an older
+   * daemon, an agent that cannot — the strip offers only the queue, exactly as before.
+   */
+  canSteer?: boolean;
+  /** 立即引导: hand one of your own waiting messages to the running turn now. */
+  onSteer?: (queuedId: string) => void;
+  /** 等这一轮结束再发: take a steering message back to wait for the turn's end. */
+  onDefer?: (queuedId: string) => void;
 }): JSX.Element | null {
   const t = useT();
   const mine = useMemo(() => entries.some((entry) => entry.userId === userId), [entries, userId]);
@@ -124,6 +136,27 @@ export function QueueStrip({
             )}
             {/* Untrusted: somebody typed it. Rendered as text, collapsed and clipped. */}
             <span className="min-w-0 flex-1 truncate text-foreground">{clip(entry.text, PREVIEW_LIMIT)}</span>
+            {entry.steering === true ? (
+              <span className="shrink-0 rounded-sm border border-border px-1 text-2xs text-muted-foreground">
+                {t("session.queue.steering")}
+              </span>
+            ) : null}
+            {/*
+              **The two steer controls (#1443)**, on your own entries only, while a turn runs and the
+              agent can steer. A waiting message offers 立即引导; one the agent holds unread offers
+              等这一轮结束再发. Neither appears otherwise, so an agent that cannot steer shows the queue
+              as it always did.
+            */}
+            {writable && entry.userId === userId && busy && canSteer && entry.steering !== true && onSteer !== undefined ? (
+              <Button type="button" size="xs" variant="outline" className="shrink-0" onClick={() => onSteer(entry.id)}>
+                {t("session.queue.steerNow")}
+              </Button>
+            ) : null}
+            {writable && entry.userId === userId && entry.steering === true && onDefer !== undefined ? (
+              <Button type="button" size="xs" variant="ghost" className="shrink-0" onClick={() => onDefer(entry.id)}>
+                {t("session.queue.defer")}
+              </Button>
+            ) : null}
             {writable && entry.userId === userId ? (
               <button
                 type="button"
@@ -137,7 +170,9 @@ export function QueueStrip({
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-xs text-muted-foreground">{t("session.queue.explain")}</p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {entries.some((entry) => entry.steering === true) ? t("session.queue.explainSteer") : t("session.queue.explain")}
+      </p>
     </section>
   );
 }

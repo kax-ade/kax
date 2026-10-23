@@ -12,7 +12,7 @@
 //! capability, only forget to offer one — which is the safe direction, and the direction the
 //! TypeScript's optional-property model also errs in.
 
-use cadre_protocol::lifecycle::InterruptOutcome;
+use cadre_protocol::lifecycle::{InterruptOutcome, SteerOutcome};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -553,6 +553,29 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         Err(AdapterError::Other(
             "this session cannot interrupt a running turn".into(),
         ))
+    }
+
+    /// Whether a message can be handed to a **running** turn as a steer (#1443), read at the
+    /// agent's next tool-call gap without interrupting it. `false` by default, which keeps today's
+    /// queue: a message sent mid-turn waits for the turn boundary.
+    fn can_steer(&self) -> bool {
+        false
+    }
+
+    /// Hand `text` to the running turn as a steer, under the daemon's `steer_id`.
+    ///
+    /// [`SteerOutcome::NoTurn`] by default, and whenever there is no turn to steer: the daemon then
+    /// keeps the message queued for the turn boundary, so nothing is lost. A
+    /// [`SteerOutcome::Pending`] steer is followed by a `status` with
+    /// [`cadre_protocol::lifecycle::STEER_DELIVERED_PHASE`] when the agent reads it.
+    async fn steer(&self, _steer_id: &str, _text: &str) -> Result<SteerOutcome, AdapterError> {
+        Ok(SteerOutcome::NoTurn)
+    }
+
+    /// Withdraw a [`SteerOutcome::Pending`] steer the agent has not read yet. `Ok(true)` when it
+    /// was withdrawn and will never reach the agent; `Ok(false)` when the agent already read it.
+    async fn unsteer(&self, _steer_id: &str) -> Result<bool, AdapterError> {
+        Ok(false)
     }
 
     /// Stop every subagent and workflow the session is running, background ones included.

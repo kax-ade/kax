@@ -9812,6 +9812,52 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * #1443: steering a running turn. The agent can steer (`canSteer`), so the reader's own waiting
+     * message offers 立即引导, and one the agent already holds unread is labelled and offers
+     * 等这一轮结束再发. An earlier steer the agent read sits inside the running round as a 引导 row,
+     * between the tool calls it fell between, rather than opening a round of its own.
+     */
+    id: "session-steer-mid-turn",
+    title: "Session - steering a running turn",
+    description:
+      "One message is steering the running turn and waits to be read; another waits for the turn's "
+      + "end and can be steered now. A steer the agent already read is shown where it landed.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const events = roundsTranscriptSample();
+      events.splice(events.length - 1, 0, {
+        kind: "user_message",
+        data: { userId: store.getState().userId, name: "Ann", text: "改成只看 Source 目录", steer: true },
+        ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 0)).toISOString(),
+      }, {
+        kind: "state_update",
+        data: { state: "running" },
+        ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 2)).toISOString(),
+      });
+      const sessionId = seedActiveTranscript(store, "session-claude", events);
+      store.getState().setSteerable(sessionId, true);
+      store.getState().setQueue(sessionId, [
+        {
+          id: "q-1",
+          userId: store.getState().userId,
+          name: "Ann",
+          text: "skip the Docs folder too",
+          at: new Date(Date.UTC(2026, 7, 31, 9, 11, 20)).toISOString(),
+          steering: true,
+        },
+        {
+          id: "q-2",
+          userId: store.getState().userId,
+          name: "Ann",
+          text: "then write a short summary",
+          at: new Date(Date.UTC(2026, 7, 31, 9, 11, 34)).toISOString(),
+        },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
      * #1383: a conversation that fills most of the model's context suggests starting a new one.
      *
      * Driven by the session's own `usage_update`, the reading both engines now report after every

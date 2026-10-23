@@ -1831,6 +1831,12 @@
           "$ref": "#/$defs/SessionQueueFlush"
         },
         {
+          "$ref": "#/$defs/SessionQueueSteer"
+        },
+        {
+          "$ref": "#/$defs/SessionQueueDefer"
+        },
+        {
           "$ref": "#/$defs/PermissionDecision"
         },
         {
@@ -10425,6 +10431,9 @@
         },
         "pluginOrigin": {
           "$ref": "#/$defs/PluginTurnOrigin"
+        },
+        "steering": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -11560,6 +11569,9 @@
           "items": {
             "$ref": "#/$defs/SlashCommand"
           }
+        },
+        "canSteer": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -11884,6 +11896,10 @@
           "default": []
         },
         "queueWhenBusy": {
+          "type": "boolean",
+          "default": false
+        },
+        "steer": {
           "type": "boolean",
           "default": false
         },
@@ -12217,6 +12233,31 @@
       ],
       "additionalProperties": true
     },
+    "SessionQueueDefer": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.queue.defer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "queuedId": {
+          "$ref": "#/$defs/QueuedMessageId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId",
+        "queuedId"
+      ],
+      "additionalProperties": true
+    },
     "SessionQueueFlush": {
       "type": "object",
       "properties": {
@@ -12244,6 +12285,31 @@
         "type": {
           "type": "string",
           "const": "session.queue.remove"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "queuedId": {
+          "$ref": "#/$defs/QueuedMessageId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId",
+        "queuedId"
+      ],
+      "additionalProperties": true
+    },
+    "SessionQueueSteer": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.queue.steer"
         },
         "sessionId": {
           "$ref": "#/$defs/SessionId"
@@ -14430,6 +14496,9 @@
         },
         "pluginOrigin": {
           "$ref": "#/$defs/PluginTurnOrigin"
+        },
+        "steer": {
+          "type": "boolean"
         }
       },
       "required": [

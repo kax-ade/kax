@@ -185,6 +185,22 @@
         "turn"
       ]
     },
+    "ClientRequest|turn/steer|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "expectedTurnId",
+        "input",
+        "threadId"
+      ]
+    },
+    "ClientRequest|turn/steer|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "turnId"
+      ]
+    },
     "ServerNotification|error|params": {
       "alternatives": 1,
       "present": true,
@@ -841,6 +857,27 @@
         "inProgress",
         "interrupted"
       ],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|turn/steer|params|expectedTurnId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|turn/steer|params|input": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
+      ]
+    },
+    "ClientRequest|turn/steer|params|threadId": {
+      "present": true,
+      "stringValues": [],
       "types": [
         "string"
       ]

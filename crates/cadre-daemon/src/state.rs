@@ -1905,6 +1905,35 @@ impl State {
         event: crate::adapter::NormalizedEvent,
     ) {
         let now = self.now();
+        /*
+          **The agent read a steer (#1443).** Consumed here, in stream order, so the steer's
+          `user_message` is numbered exactly where it landed: after the tool result before it and
+          ahead of the tool call it changed. The status itself never reaches the wire.
+        */
+        if event.kind == EventKind::Status
+            && event.data.get("phase").and_then(Value::as_str)
+                == Some(cadre_protocol::lifecycle::STEER_DELIVERED_PHASE)
+        {
+            if self
+                .sessions
+                .get(session_id)
+                .is_some_and(|s| s.epoch == epoch)
+            {
+                let started_turn = event
+                    .data
+                    .get(cadre_protocol::lifecycle::STEER_STARTED_TURN_KEY)
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                if let Some(id) = event
+                    .data
+                    .get(cadre_protocol::lifecycle::STEER_ID_KEY)
+                    .and_then(Value::as_str)
+                {
+                    self.deliver_steer(session_id, id, started_turn);
+                }
+            }
+            return;
+        }
         // Before the session is borrowed: the check below needs it, and it is a read of `deps`.
         let prompts_revision = self.prompts_revision();
         let Some(session) = self.sessions.get_mut(session_id) else {
@@ -1990,6 +2019,8 @@ impl State {
                 .get("mentions")
                 .and_then(Value::as_array)
                 .is_none_or(Vec::is_empty)
+            // A steer opens no round (#1443).
+            && data.get("steer").and_then(Value::as_bool) != Some(true)
         {
             session.interrupted_turn = crate::session::InterruptedTurn::Replaced;
         }
@@ -2273,7 +2304,7 @@ impl State {
         // boundary of every session.
         if !self
             .stream_session_mut(session_id)
-            .is_some_and(|s| !s.interrupting && !s.queued().is_empty())
+            .is_some_and(|s| !s.interrupting && s.has_waiting())
         {
             return;
         }
@@ -2423,6 +2454,34 @@ impl State {
         joined
     }
 
+    /// The agent read the steer queued as `id`: take it out of the queue and log it (#1443).
+    ///
+    /// Logged with `steer: true`, which the lifecycle reads as starting nothing — the turn it
+    /// steered is still the one running, and its one `result` settles it. `started_turn` is the
+    /// agent telling us the turn had ended first and it took the message as the next turn's prompt;
+    /// that is an ordinary message, which opens a round like any other. Attribution travels as for
+    /// every turn this daemon writes (#1110). No-op for an id no longer queued.
+    pub fn deliver_steer(&mut self, session_id: &str, id: &str, started_turn: bool) {
+        let Some(message) = self
+            .sessions
+            .get_mut(session_id)
+            .and_then(|s| s.take_queued(id))
+        else {
+            return;
+        };
+        let mut data = crate::automation::user_message_author(
+            &message.user_id,
+            &message.name,
+            &message.text,
+            message.plugin_origin.as_ref(),
+        );
+        if !started_turn {
+            data["steer"] = json!(true);
+        }
+        self.emit_session_event(session_id, EventKind::UserMessage, data);
+        self.emit_queue_state(session_id);
+    }
+
     /// Publish this session's send queue. No-op when the session is gone.
     ///
     /// **Emitted on every change including when it empties**, which is what tells a client's strip
@@ -2487,6 +2546,7 @@ impl State {
                     text: message.text.clone(),
                     at: message.at.clone(),
                     plugin_origin: message.plugin_origin.clone(),
+                    steering: message.steering.then_some(true),
                 })
                 .collect(),
         })
@@ -2585,6 +2645,7 @@ impl State {
                     prompts,
                     vendor,
                 ),
+                can_steer: Some(session.agent.can_steer()),
             },
             revision,
         ))

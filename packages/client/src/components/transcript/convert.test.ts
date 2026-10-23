@@ -2336,3 +2336,32 @@ describe("media an archive carried", () => {
     expect(call.providerMetadata.cadre.attachments).toEqual([image]);
   });
 });
+
+describe("a steer (#1443)", () => {
+  const steerTurn = [
+    evt(0, "user_message", { userId: "u-1", name: "Ada", text: "list each folder" }, "2026-08-08T10:00:00Z"),
+    evt(1, "tool_call", { toolCallId: "t1", name: "Bash", input: { command: "ls Content" } }, "2026-08-08T10:01:00Z"),
+    evt(2, "tool_result", { toolCallId: "t1", output: "x", isError: false }, "2026-08-08T10:02:00Z"),
+    evt(3, "user_message", { userId: "u-1", name: "Ada", text: "改成只看 Source 目录", steer: true }, "2026-08-08T10:03:00Z"),
+    evt(4, "tool_call", { toolCallId: "t2", name: "Bash", input: { command: "ls Source" } }, "2026-08-08T10:04:00Z"),
+  ];
+
+  it("is drawn where it landed as a labelled row, not as a new user turn", () => {
+    const messages = eventsToMessages(steerTurn, SESSION) as AnyMessage[];
+    expect(messages.filter((m) => m.role === "user")).toHaveLength(1);
+    const row = messages
+      .flatMap((m) => parts(m as ConverterMessage))
+      .find((p) => p.type === DATA_PART.log && p.data?.lines?.[0]?.key === "session.transcript.log.steer");
+    expect(row, "a steer row").toBeDefined();
+    expect(row!.data.note).toBe("改成只看 Source 目录");
+    expect(row!.data.lines[0].values).toEqual({ name: "Ada" });
+  });
+
+  it("keeps the steered round open to its end rather than closing it", () => {
+    const messages = eventsToMessages(steerTurn, SESSION) as AnyMessage[];
+    const prompt = messages.find((m) => m.role === "user")!;
+    // Runs through the steer to the last call; a steer that opened a round would end it at 10:02.
+    expect(prompt.metadata.custom.round.endedAt).toBe("2026-08-08T10:04:00Z");
+    expect(prompt.metadata.custom.round.promptIndex).toBe(0);
+  });
+});

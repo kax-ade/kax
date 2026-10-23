@@ -16,7 +16,7 @@
 //! owned [`EventStream`] that is moved into exactly one pump task. Nothing observable changes; what
 //! it buys is that "who drains the events" is answered by the type rather than by convention.
 
-use cadre_protocol::lifecycle::InterruptOutcome;
+use cadre_protocol::lifecycle::{InterruptOutcome, SteerOutcome};
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -352,6 +352,21 @@ pub trait AgentSession: Send + Sync {
         Err(AgentError::new(
             "this session cannot interrupt a running turn",
         ))
+    }
+
+    /// See `cadre_adapter::AgentSession::can_steer`. `false` keeps today's queue.
+    fn can_steer(&self) -> bool {
+        false
+    }
+
+    /// See `cadre_adapter::AgentSession::steer`. `NoTurn` keeps the message queued.
+    async fn steer(&self, _steer_id: &str, _text: &str) -> Result<SteerOutcome, AgentError> {
+        Ok(SteerOutcome::NoTurn)
+    }
+
+    /// See `cadre_adapter::AgentSession::unsteer`. `Ok(true)` when withdrawn unread.
+    async fn unsteer(&self, _steer_id: &str) -> Result<bool, AgentError> {
+        Ok(false)
     }
 
     /// Stop every subagent and workflow, background ones included. The session-level Stop calls

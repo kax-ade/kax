@@ -241,6 +241,10 @@ pub(crate) struct QueuedMessage {
     /// The reply language its sender pinned (#1383), already sanitized. Waits with the message for
     /// the same reason the effort does — see `reply_language.rs`.
     pub reply_language: Option<String>,
+    /// Handed to the agent as a **steer** that it has not read yet (#1443). A flush skips it — the
+    /// agent already has it — and it leaves the queue only when the agent reports reading it, or
+    /// goes back to waiting when the steer fails or is withdrawn.
+    pub steering: bool,
 }
 
 /// What a message asked of the turn it starts, beside what it says: chosen per message, and held
@@ -640,7 +644,7 @@ impl Session {
         at: &str,
         plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
         choices: TurnChoices,
-    ) -> Result<(), QueueRefusal> {
+    ) -> Result<String, QueueRefusal> {
         if self.queued.len() >= QUEUE_LIMIT {
             return Err(QueueRefusal::TooMany);
         }
@@ -655,7 +659,7 @@ impl Session {
         let id = format!("{}-q{}", self.session_id, self.queued_counter);
         self.queued_bytes += text.len();
         self.queued.push(QueuedMessage {
-            id,
+            id: id.clone(),
             user_id: user_id.to_string(),
             name: name.to_string(),
             text: text.to_string(),
@@ -663,14 +667,59 @@ impl Session {
             plugin_origin,
             effort: choices.effort,
             reply_language: choices.reply_language,
+            steering: false,
         });
-        Ok(())
+        Ok(id)
     }
 
-    /// Take everything waiting, leaving the queue empty.
+    /// Take everything **waiting**, leaving only what the agent already holds as a steer (#1443).
     pub fn drain_queued(&mut self) -> Vec<QueuedMessage> {
-        self.queued_bytes = 0;
-        std::mem::take(&mut self.queued)
+        let (steering, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queued)
+            .into_iter()
+            .partition(|m| m.steering);
+        self.queued = steering;
+        self.queued_bytes = self.queued.iter().map(|m| m.text.len()).sum();
+        waiting
+    }
+
+    /// Whether anything waits for the turn boundary — a steer the agent holds does not.
+    pub fn has_waiting(&self) -> bool {
+        self.queued.iter().any(|m| !m.steering)
+    }
+
+    /// Mark or unmark one message as handed to the agent; `true` if it is still queued.
+    pub fn set_steering(&mut self, id: &str, steering: bool) -> bool {
+        match self.queued.iter_mut().find(|m| m.id == id) {
+            Some(message) => {
+                message.steering = steering;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// One queued message by id, if `user_id` may act on it (`None` means anyone).
+    pub fn queued_message(&self, id: &str, user_id: Option<&str>) -> Option<&QueuedMessage> {
+        self.queued
+            .iter()
+            .find(|m| m.id == id && user_id.is_none_or(|u| m.user_id == u))
+    }
+
+    /// Take one message out by id — the agent read it as a steer (#1443).
+    pub fn take_queued(&mut self, id: &str) -> Option<QueuedMessage> {
+        let at = self.queued.iter().position(|m| m.id == id)?;
+        let taken = self.queued.remove(at);
+        self.queued_bytes = self.queued_bytes.saturating_sub(taken.text.len());
+        Some(taken)
+    }
+
+    /// The ids of the steers the agent holds unread, for a Stop to take back.
+    pub fn steering_ids(&self) -> Vec<String> {
+        self.queued
+            .iter()
+            .filter(|m| m.steering)
+            .map(|m| m.id.clone())
+            .collect()
     }
 
     /// Put a drained batch back at the **front**, oldest first, because the delivery it was drained
@@ -714,10 +763,10 @@ impl Session {
         true
     }
 
-    /// Drop every message `user_id` queued; `true` if anything went.
-    pub fn clear_queued(&mut self, user_id: &str) -> bool {
+    /// Drop every message `user_id` queued **except** steers the agent holds; `true` if any went.
+    pub fn clear_waiting(&mut self, user_id: &str) -> bool {
         let before = self.queued.len();
-        self.queued.retain(|m| m.user_id != user_id);
+        self.queued.retain(|m| m.user_id != user_id || m.steering);
         if self.queued.len() == before {
             return false;
         }
