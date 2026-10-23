@@ -1,6 +1,6 @@
 //! The `codex-app-server` adapter: the handshake, the turn, and the two approval reply dialects.
 
-use cadre_protocol::lifecycle::{InterruptOutcome, SUBAGENT_ID_KEY};
+use cadre_protocol::lifecycle::{InterruptOutcome, SteerOutcome, SUBAGENT_ID_KEY};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -855,6 +855,15 @@ pub struct CodexAppServerSession {
     finished_turns: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
+/// Whether a refused `turn/steer` means "there was no turn to steer" rather than a fault.
+///
+/// `no active turn to steer` is the sentence codex-cli 0.163 answers with (measured: JSON-RPC
+/// `-32600`); a stale `expectedTurnId` is the same fact about a turn that ended and another began.
+fn is_no_turn_refusal(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("no active turn") || lower.contains("expectedturnid") || lower.contains("expected turn")
+}
+
 /// A turn `send` started and may still be running.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum StartedTurn {
@@ -1700,6 +1709,47 @@ impl AgentSession for CodexAppServerSession {
         }
     }
 
+    /// Codex has `turn/steer` (measured on codex-cli 0.163): input appended to the running turn,
+    /// read at its next step, the turn neither interrupted nor restarted.
+    fn can_steer(&self) -> bool {
+        true
+    }
+
+    /// `turn/steer` against the turn this session knows is running.
+    ///
+    /// **Under `turn_operation`**, like `send` and `interrupt`, so a steer cannot name a turn a
+    /// concurrent Stop is ending or slip between a `turn/start` and its answer. `expectedTurnId` is
+    /// the vendor's own precondition: a turn that ended meanwhile refuses the steer rather than
+    /// taking it as a new prompt. That refusal, and no turn known to be running, are
+    /// [`SteerOutcome::NoTurn`] — the daemon keeps the message for the turn boundary. Codex logs the
+    /// steer as a `userMessage` item at once, so it is [`SteerOutcome::Delivered`] on acceptance.
+    async fn steer(&self, _steer_id: &str, text: &str) -> Result<SteerOutcome, AdapterError> {
+        let _operation = self.turn_operation.lock().await;
+        let Some((thread_id, turn_id)) = self.turns.borrow().active.clone() else {
+            return Ok(SteerOutcome::NoTurn);
+        };
+        if self.turns.borrow().interruption.is_some() {
+            return Ok(SteerOutcome::NoTurn);
+        }
+        let params = json!({
+            "threadId": thread_id,
+            "expectedTurnId": turn_id,
+            "input": [{ "type": "text", "text": text, "text_elements": [] }],
+        });
+        match self.client.request("turn/steer", params).await {
+            Ok(_) => Ok(SteerOutcome::Delivered),
+            Err(message) => {
+                // The turn ended, or another took its place, between our read and Codex's.
+                let still = self.turns.borrow().active.as_ref().map(|(_, id)| id.clone());
+                if is_no_turn_refusal(&message) || still.as_deref() != Some(turn_id.as_str()) {
+                    Ok(SteerOutcome::NoTurn)
+                } else {
+                    Err(AdapterError::Other(message))
+                }
+            }
+        }
+    }
+
     async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
         // The RPC acknowledgement only accepts the request. Wait for the vendor's terminal
         // notification too; otherwise a hung tool still looks cancelled in Cadre (#646).
@@ -2159,6 +2209,80 @@ mod tests {
             "threadId": "t-1", "turn": { "id": turn, "status": "inProgress" }
         } }));
         while events.recv().await.unwrap().data["phase"] != "turn/started" {}
+    }
+
+    /// **A steer names the running turn** (#1443): `turn/steer` with `expectedTurnId`, accepted as
+    /// delivered, and nothing interrupted or started.
+    #[tokio::test]
+    async fn a_steer_is_sent_to_the_running_turn_and_delivered() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        assert!(session.can_steer());
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let session: Arc<dyn AgentSession> = Arc::from(session);
+        let steering = Arc::clone(&session);
+        let task = tokio::spawn(async move { steering.steer("q1", "only Source").await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/steer")
+        })
+        .await
+        .expect("the steer must reach Codex");
+        assert_eq!(
+            request["params"],
+            json!({
+                "threadId": "t-1",
+                "expectedTurnId": "turn-1",
+                "input": [{ "type": "text", "text": "only Source", "text_elements": [] }],
+            })
+        );
+        transport.feed(json!({ "id": request["id"], "result": { "turnId": "turn-1" } }));
+        assert_eq!(task.await.unwrap().unwrap(), SteerOutcome::Delivered);
+        assert!(
+            !transport
+                .sent()
+                .iter()
+                .any(|v| v["method"] == "turn/start" || v["method"] == "turn/interrupt"),
+            "a steer neither starts nor interrupts a turn"
+        );
+        session.stop().await.unwrap();
+    }
+
+    /// With no turn running there is nothing to steer, and nothing is sent: the daemon keeps it.
+    #[tokio::test]
+    async fn a_steer_with_no_running_turn_is_not_sent() {
+        let (transport, session, _events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        assert_eq!(
+            session.steer("q1", "only Source").await.unwrap(),
+            SteerOutcome::NoTurn
+        );
+        assert!(!transport.sent().iter().any(|v| v["method"] == "turn/steer"));
+        session.stop().await.unwrap();
+    }
+
+    /// **The turn ended first** — Codex's own refusal (`no active turn to steer`, measured on
+    /// codex-cli 0.163) is `NoTurn`, not an error, so the message falls back to the queue.
+    #[tokio::test]
+    async fn a_steer_refused_for_no_active_turn_falls_back_to_the_queue() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let session: Arc<dyn AgentSession> = Arc::from(session);
+        let steering = Arc::clone(&session);
+        let task = tokio::spawn(async move { steering.steer("q1", "only Source").await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/steer")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({ "id": request["id"], "error": {
+            "code": -32600, "message": "no active turn to steer"
+        } }));
+        assert_eq!(task.await.unwrap().unwrap(), SteerOutcome::NoTurn);
+        session.stop().await.unwrap();
     }
 
     #[tokio::test]
