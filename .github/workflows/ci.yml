@@ -417,6 +417,15 @@ jobs:
       # vendored tarballs under `plugins/*/vendor/` ship inside the desktop installer, so a licence
       # inventory that no longer matches what is bundled is the one form of this file that is worse
       # than having none. Regenerate with `node scripts/third-party-notices.mjs`.
+      #
+      # Its Rust inventory reads `cargo metadata --locked` for both Cargo workspaces, so this job
+      # needs `cargo` — pinned like every other Rust job here rather than left to whatever the
+      # agent happens to have on PATH. `cargo metadata` resolves and downloads crate sources but
+      # compiles nothing, so no target directory or rust-cache is involved.
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: '1.96.0'
+
       - name: THIRD_PARTY_NOTICES is current
         run: pnpm check:third-party-notices
 
