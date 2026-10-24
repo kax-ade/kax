@@ -37,10 +37,11 @@
 //! than left to the reader of the code.
 //!
 //! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
-//!    `codex-cli 0.162.1`, re-recorded for `thread/attachmentOwner/list` and
+//!    `codex-cli 0.164.0`. Recorded on 0.162.1 for `thread/attachmentOwner/list` and
 //!    `thread/prediction/updated`, two methods CADRE does not model (#1217), again for the
 //!    policy fields and methods no-approval mode uses (#1417), and for `turn/steer`'s
-//!    params (#1443).
+//!    params (#1443); re-recorded on 0.164.0 for `feedback/save` and
+//!    `thread/readState/changed`, two more it does not model (#1340).
 //!    **CI obtains no `codex` at all.**
 //!    The Codex npm package supplies the platform-specific binary, so this is a choice
 //!    and not a limitation: pinning the
@@ -137,7 +138,7 @@
 /// because it makes an old measurement look current. Same rule as
 /// [`crate::claude::wire::RECORDED_AGAINST`] — which, unlike this one, has nothing left to
 /// re-measure it.
-pub const RECORDED_AGAINST: &str = "codex-cli 0.162.1";
+pub const RECORDED_AGAINST: &str = "codex-cli 0.164.0";
 
 /// The exact command that produces the schema this crate is checked against.
 ///
@@ -1172,7 +1173,7 @@ mod tests {
         // machine report `Drift::Unknown` and the probe would quietly answer nothing.
         assert_eq!(
             crate::version::Version::find_in(RECORDED_AGAINST),
-            Some(crate::version::Version::new(0, 162, 1))
+            Some(crate::version::Version::new(0, 164, 0))
         );
     }
 }

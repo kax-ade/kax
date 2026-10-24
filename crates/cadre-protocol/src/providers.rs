@@ -193,7 +193,7 @@ const CODEX: BuiltinProvider = BuiltinProvider {
     },
     model_aliases: &[],
     long_context: &[],
-    cli_minimum: Some("0.162.1"),
+    cli_minimum: Some("0.164.0"),
     cli_update: &["update"],
 };
 

@@ -1412,7 +1412,7 @@
       ]
     }
   },
-  "recordedAgainst": "codex-cli 0.162.1",
+  "recordedAgainst": "codex-cli 0.164.0",
   "unionMethods": {
     "ClientNotification": [
       "initialized"
@@ -1509,6 +1509,7 @@
       "account/workspaceMessages/read",
       "account/sendAddCreditsNudgeEmail",
       "feedback/upload",
+      "feedback/save",
       "command/exec",
       "command/exec/write",
       "command/exec/terminate",
@@ -1528,6 +1529,7 @@
       "error",
       "thread/started",
       "thread/status/changed",
+      "thread/readState/changed",
       "thread/archived",
       "thread/deleted",
       "thread/unarchived",
