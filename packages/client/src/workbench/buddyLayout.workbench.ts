@@ -398,6 +398,10 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   live?.dispose();
   const unarrange = [
     groupsService.mainPart.onDidLayout(arrangeSoon),
+    // VS Code re-sets the split key from this setting when it changes; a fresh task puts ours back.
+    configuration.onDidChangeConfiguration((event: { affectsConfiguration(key: string): boolean }) => {
+      if (event.affectsConfiguration("workbench.editor.openSideBySideDirection")) arrangeSoon();
+    }),
     (groupsService as unknown as { onDidAddGroup(listener: () => void): Disposable }).onDidAddGroup(arrangeSoon),
   ];
   arrangeSoon();

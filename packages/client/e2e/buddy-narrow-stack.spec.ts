@@ -60,13 +60,22 @@ for (const [width, stacked] of [[1280, true], [1900, false]] as const) {
     await gotoScenario(page, "buddy-split");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     const bar = page.locator(".monaco-workbench .part.editor .editor-actions");
-    await expect.poll(() => bar.locator(".codicon-split-vertical").count()).toBeGreaterThan(stacked ? 0 : -1);
-    if (stacked) expect(await bar.locator(".codicon-split-horizontal").count()).toBe(0);
-    else {
-      expect(await bar.locator(".codicon-split-vertical").count()).toBe(0);
-      expect(await bar.locator(".codicon-split-horizontal").count()).toBeGreaterThan(0);
-    }
+    const [shown, hidden] = stacked ? ["split-vertical", "split-horizontal"] : ["split-horizontal", "split-vertical"];
+    await expect.poll(() => bar.locator(`.codicon-${shown}`).count()).toBeGreaterThan(0);
+    expect(await bar.locator(`.codicon-${hidden}`).count()).toBe(0);
     await expect(page.getByRole("button", { name: stacked ? /^Maximize Top Pane/ : /^Maximize Right Pane/ })).toHaveCount(1);
     if (stacked) await page.screenshot({ path: "screenshots/buddy-narrow-stack-icons.png" });
   });
 }
+
+// Codex review: VS Code re-sets the key when the split-direction setting changes; buddy mode's
+// layout must win back over a setting that disagrees with it.
+test("a split-direction setting changed mid-session does not flip the icon on a wide window", async ({ page }) => {
+  await page.setViewportSize({ width: 1900, height: 800 });
+  await gotoScenario(page, "buddy-split");
+  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__cadreWorkbench!.setSetting("workbench.editor.openSideBySideDirection", "down"));
+  const bar = page.locator(".monaco-workbench .part.editor .editor-actions");
+  await expect.poll(() => bar.locator(".codicon-split-horizontal").count()).toBeGreaterThan(0);
+  expect(await bar.locator(".codicon-split-vertical").count()).toBe(0);
+});
