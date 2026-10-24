@@ -361,7 +361,9 @@ mod platform {
     /// handle to it is open — its parent's `Child`, typically — so an `OpenProcess` probe alone
     /// read such a pid as alive. That made a dead daemon's stale lock look held (nightly Windows
     /// job, #1414: `stop_with_only_a_state_dir_whose_daemon_is_gone_stops_nothing`). If the code
-    /// cannot be read, the process is assumed alive, which is what this answered before.
+    /// cannot be read, the process is assumed alive, which is what this answered before. So is a
+    /// process that exited with code 259 itself, `GetExitCodeProcess`'s documented ambiguity and
+    /// libuv's too: no worse than before, and not a code anything CADRE watches exits with.
     pub(super) fn is_alive(pid: i64) -> bool {
         use windows_sys::Win32::System::Threading::GetExitCodeProcess;
         const STILL_ACTIVE: u32 = 259;

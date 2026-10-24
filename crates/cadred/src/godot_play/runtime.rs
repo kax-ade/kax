@@ -563,7 +563,8 @@ where
 /// The last test is Windows': there a reset is neither a pending socket error nor a failing
 /// `getpeername`, so a connection reset during the lookup passed the first two and was handed to
 /// the debugger bridge dead (nightly Windows job, #1414). A non-blocking `peek` asks the socket
-/// itself; "would block" is a live connection that has not spoken yet.
+/// itself; "would block" is a live connection that has not spoken yet, and end-of-stream with
+/// nothing to read is a peer that closed without ever speaking, on every platform.
 fn still_connected(stream: &TcpStream, peer: SocketAddr) -> bool {
     matches!(stream.take_error(), Ok(None))
         && stream.peer_addr().is_ok_and(|now| now == peer)
@@ -572,7 +573,7 @@ fn still_connected(stream: &TcpStream, peer: SocketAddr) -> bool {
 fn read_would_fail(stream: &TcpStream) -> bool {
     let mut byte = [std::mem::MaybeUninit::<u8>::uninit()];
     match socket2::SockRef::from(stream).peek(&mut byte) {
-        Ok(_) => false,
+        Ok(read) => read == 0,
         Err(error) => !matches!(
             error.kind(),
             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
@@ -861,6 +862,57 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(&greeting, b"godot");
+        let refusals = refusals.into_inner().unwrap();
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert!(refusals[0].contains("closed before"), "{refusals:?}");
+    }
+    /// The orderly twin of the reset above: a connection that closes without ever sending a byte
+    /// while its owner is looked up is refused too, rather than handed to the bridge at
+    /// end-of-stream, and the next live connection is accepted.
+    #[tokio::test]
+    async fn a_connection_closed_silently_during_the_lookup_is_refused_even_if_vouched_for() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let stranger = TcpStream::connect(address).await.unwrap();
+        let stranger = Arc::new(Mutex::new(Some(stranger.into_std().unwrap())));
+        let closing = Arc::clone(&stranger);
+        let lookup = move |_peer: SocketAddr, _listener: SocketAddr| {
+            if let Some(socket) = closing.lock().unwrap().take() {
+                drop(socket); // A FIN: no linger set, nothing written.
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(true)
+        };
+        let refusals = Mutex::new(Vec::new());
+        let accepting = accept_owned(
+            &listener,
+            |line| refusals.lock().unwrap().push(line.to_owned()),
+            lookup,
+        );
+        let connecting = async {
+            while stranger.lock().unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut godot = TcpStream::connect(address).await.unwrap();
+            godot.write_all(b"godot").await.unwrap();
+            godot
+        };
+        let (accepted, _godot) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(accepting, connecting)
+        })
+        .await
+        .expect("a live connection is accepted");
+        let mut greeting = [0u8; 5];
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            accepted.unwrap().read_exact(&mut greeting),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(&greeting, b"godot");
         let refusals = refusals.into_inner().unwrap();
         assert_eq!(refusals.len(), 1, "{refusals:?}");
