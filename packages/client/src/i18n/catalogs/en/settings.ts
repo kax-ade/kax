@@ -394,6 +394,7 @@ export const settings = {
     openSearch: "Search all chats",
     closeSession: "Close the open chat",
     toggleSidebar: "Hide or show the sidebar",
+    enhancePrompt: "Enhance the prompt",
     rejection: "That key types text. Add Ctrl, Alt or Meta - a bare key would be taken away from every text field.",
     listeningAria: "press the keys for {{label}}",
     rebindAria: "rebind {{label}}, currently {{combo}}",

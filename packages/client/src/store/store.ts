@@ -130,7 +130,7 @@ export type { ConnectionState } from "./context.js";
  * member would arrive as `undefined`, typed as a `string`, and `useKeybindings` would then compare
  * every keypress against it.
  */
-export interface KeyBindings { navBack: string; navForward: string; openSearch: string; closeSession: string; toggleSidebar: string }
+export interface KeyBindings { navBack: string; navForward: string; openSearch: string; closeSession: string; toggleSidebar: string; enhancePrompt: string }
 
 /**
  * A command of this session's that did not take effect.
@@ -221,6 +221,14 @@ export const DEFAULT_KEYBINDINGS: KeyBindings = {
     why `useKeybindings` claims it in the capture phase.
   */
   toggleSidebar: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+b" : "Ctrl+b",
+  /*
+    The composer's Enhance prompt (#1001): Cmd+Shift+E on macOS, Ctrl+Shift+E elsewhere. `E` in upper
+    case because Shift is held, which is what `eventToCombo` records. Answered by the composer the
+    reader is in rather than by `useKeybindings`, so a split editor's other pane does not hear it --
+    and while it is the default, either modifier still works, as the shortcut always has
+    (`matchesEnhanceShortcut`).
+  */
+  enhancePrompt: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+Shift+E" : "Ctrl+Shift+E",
 };
 
 /** How many past queries the recent list keeps. Long enough to be useful, short enough to scan. */
@@ -1807,6 +1815,7 @@ function loadKeybindings(value: unknown, fallback: KeyBindings): KeyBindings {
     openSearch: pick("openSearch"),
     closeSession: pick("closeSession"),
     toggleSidebar: pick("toggleSidebar"),
+    enhancePrompt: pick("enhancePrompt"),
   };
 }
 

@@ -42,6 +42,8 @@
 import { pluginLevelOf, type PluginAnchors, type PluginScopeLevel } from "@cadre/protocol/plugin-anchors";
 import { normalize } from "../fs/sandbox.js";
 import { liveActivity, liveSubagents, subagentsOf } from "../store/subagents.js";
+import { automationOf } from "../components/transcript/automation.js";
+import { joinHistory } from "../components/transcript/joinHistory.js";
 import type { SessionState } from "../store/store.js";
 import type { SessionHistorySlice } from "../store/context.js";
 import type {
@@ -624,6 +626,77 @@ export function pluginSessionPlan(source: PluginDataSource, anchors: PluginDataA
         ? "partial"
         : "unread";
   return { sessionId, ...(entries === undefined ? {} : { entries }), history };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Loop
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A session's loop, in the protocol's own `LoopData` shape.
+ *
+ * Rebuilt from {@link automationOf}'s coerced row rather than handed out as the raw event, so a
+ * plugin gets exactly what the host's Summary card draws: a malformed `loop` event is skipped and
+ * the last good one stands, and `prompt` is collapsed to one bounded line.
+ */
+export interface PluginLoop {
+  status: string;
+  /** `cadre` when CADRE's engine owns the loop; `vendor` (or anything else) is read-only. */
+  source: string;
+  schedule: { mode: string; everySeconds?: number; delaySeconds?: number };
+  prompt: string;
+  fires: number;
+  maxFires?: number;
+  nextFireAt?: string;
+  lastFireAt?: string;
+  setBy?: string;
+}
+
+/** A session's newest loop from what the client holds. */
+export interface PluginSessionLoop {
+  sessionId: string;
+  /** The newest loop. Absent when the client holds none for this session. */
+  loop?: PluginLoop;
+  /**
+   * Whether the client holds any of this session's live event stream, which is where the engine
+   * emits a loop (it is never written to the vendor's transcript file). `false` means an absent
+   * `loop` says nothing either way: this client has not attached to the session. `true` means the
+   * answer is what the Summary card shows, and no more than that: what is held may be from an earlier
+   * attach or the offline cache, and the daemon's replay ring is bounded, so a loop whose last event
+   * aged out of it before this client attached (a paused loop republishes nothing) is not held
+   * either. An absent `loop` with `held: true` is "none that this client holds", not proof of none.
+   */
+  held: boolean;
+}
+
+/**
+ * The session's loop as the host's own Summary card folds it, or `undefined` when the caller may not
+ * read the session.
+ *
+ * The fold runs over paged-in history joined to the live stream — the same `joinHistory(older,
+ * live)` `SessionPanel` folds — so the answer is the card's. In practice the loop comes from the live
+ * stream: `Automation::publish_loop` emits on the daemon's numbered stream only.
+ */
+export function pluginSessionLoop(source: PluginDataSource, anchors: PluginDataAnchors, sessionId: string): PluginSessionLoop | undefined {
+  if (pluginSession(source, anchors, sessionId) === undefined) return undefined;
+  const live = source.transcripts.get(sessionId);
+  const row = automationOf(joinHistory(source.history?.get(sessionId)?.events ?? EMPTY_EVENTS, live ?? EMPTY_EVENTS)).loop;
+  const loop: PluginLoop | undefined = row === undefined ? undefined : {
+    status: row.status,
+    source: row.source,
+    schedule: {
+      mode: row.mode,
+      ...(row.everySeconds === undefined ? {} : { everySeconds: row.everySeconds }),
+      ...(row.delaySeconds === undefined ? {} : { delaySeconds: row.delaySeconds }),
+    },
+    prompt: row.prompt,
+    fires: row.fires,
+    ...(row.maxFires === undefined ? {} : { maxFires: row.maxFires }),
+    ...(row.nextFireAt === undefined ? {} : { nextFireAt: row.nextFireAt }),
+    ...(row.lastFireAt === undefined ? {} : { lastFireAt: row.lastFireAt }),
+    ...(row.setBy === undefined ? {} : { setBy: row.setBy }),
+  };
+  return { sessionId, ...(loop === undefined ? {} : { loop }), held: live !== undefined };
 }
 
 // ---------------------------------------------------------------------------------------------

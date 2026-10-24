@@ -1484,7 +1484,9 @@ function scenarioVersionDocument(id: string, version: string): unknown {
       name: SCENARIO_CATALOG.find((entry) => entry.id === id)?.displayName ?? id,
       version,
       engines: { cadre: ">=0.2.0" },
-      permissions: ["storage"],
+      // A spread worth reading in the registry confirmation (#1103): a plain, a network and a data
+      // permission, drawn with the Store's own labels.
+      permissions: id === "acme.sprite-tools" ? ["storage", "network", "data:sessions"] : ["storage"],
       contributions: [
         { kind: "editor", id: `${id}.editor`, title: "Sprite Tools", entry: "frame/index.html", scope: { min: "project", max: "session" } },
       ],
@@ -1660,8 +1662,16 @@ function registryCatalogScenarios(): Scenario[] {
    * that lands a roster must do: without it nothing is offered anywhere and a spec reads the absence
    * as a product bug rather than as a fixture that stopped half way.
    */
-  function build(options: { plugins: readonly MachinePluginStateMsg[]; fetchImpl: typeof fetch }) {
-    const { store, controller } = createScenarioContext({ themeMode: "light" });
+  function build(options: {
+    plugins: readonly MachinePluginStateMsg[];
+    fetchImpl: typeof fetch;
+    /** Press *Get* on this catalog row once it renders, so the confirmation is what is captured. */
+    confirm?: string;
+    themeMode?: "light" | "dark";
+    locale?: "zh-CN";
+  }) {
+    const { store, controller } = createScenarioContext({ themeMode: options.themeMode ?? "light" });
+    if (options.locale !== undefined) store.getState().setLocale(options.locale);
     seedMachineSettings(store);
     seedPluginRoster(store, "machine-studio", options.plugins);
     store.getState().setRegistryUrl(SCENARIO_REGISTRY_URL);
@@ -1699,7 +1709,10 @@ function registryCatalogScenarios(): Scenario[] {
           return { plugins, broken: [], unreadable: [], installing: [], installed: { pluginId: source.pluginId, version: source.version } };
         },
       },
-      <PluginStorePage registryClientForTests={client} />,
+      <>
+        <PluginStorePage registryClientForTests={client} />
+        {options.confirm === undefined ? null : <ScenarioPressGet plugin={options.confirm} locale={options.locale ?? "en"} />}
+      </>,
     );
   }
 
@@ -1736,7 +1749,70 @@ function registryCatalogScenarios(): Scenario[] {
         fetchImpl: scenarioRegistryFetch(SCENARIO_CATALOG),
       }),
     },
+    {
+      id: "plugin-store-catalog-confirm",
+      title: "Plugin Store — confirming a registry install",
+      description:
+        "*Get* on Sprite Tools: the confirmation names the plugin, publisher, version and digest from the "
+        + "registry's version document — and the permissions its manifest declares, with the Store's own "
+        + "labels, attributed to the registry because the archive is not open yet (#1103).",
+      render: () => build({ plugins: enabledBundled, fetchImpl: scenarioRegistryFetch(SCENARIO_CATALOG), confirm: "Sprite Tools" }),
+    },
+    {
+      id: "plugin-store-catalog-confirm-dark",
+      title: "Plugin Store — confirming a registry install (dark)",
+      description: "The same confirmation in the dark theme; the permission chips are the part to check.",
+      render: () => build({
+        plugins: enabledBundled, fetchImpl: scenarioRegistryFetch(SCENARIO_CATALOG), confirm: "Sprite Tools", themeMode: "dark",
+      }),
+    },
+    {
+      id: "plugin-store-catalog-confirm-zh-CN",
+      title: "Plugin Store — confirming a registry install (zh-CN)",
+      description: "The same confirmation in Chinese: the permission labels and the note that says whose list it is.",
+      render: () => build({
+        plugins: enabledBundled, fetchImpl: scenarioRegistryFetch(SCENARIO_CATALOG), confirm: "Sprite Tools", locale: "zh-CN",
+      }),
+    },
   ];
+}
+
+/**
+ * Press a catalog row's *Get* once the catalog (and, for a translated capture, the locale) has landed.
+ *
+ * The button is found by its `aria-label` as the catalog spells it in this locale, for the reason
+ * {@link ScenarioPermissionChange} gives: an English selector waits forever on a Chinese page.
+ */
+function ScenarioPressGet({ plugin, locale }: { plugin: string; locale: "en" | "zh-CN" }) {
+  const [shown, setShown] = useState(false);
+  const pressed = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      if (locale !== "en" && document.documentElement.lang !== locale) {
+        requestAnimationFrame(poll);
+        return;
+      }
+      if (!pressed.current) {
+        const version = SCENARIO_CATALOG.find((entry) => entry.displayName === plugin)?.latest.version ?? "";
+        const label = t("workspace.pluginStore.catalogGetAria", { plugin, version });
+        const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+        if (button) {
+          pressed.current = true;
+          button.click();
+        }
+      } else if (document.querySelector("[data-testid='plugin-install-permissions']") !== null) {
+        // The confirmation is up with its permission list: release the capture.
+        setShown(true);
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    poll();
+    return () => { cancelled = true; };
+  }, [plugin, locale]);
+  return shown ? null : <span data-scenario-loading="the registry install confirmation" hidden />;
 }
 
 function ScenarioPermissionChange({ locale = "en" }: { locale?: "en" | "zh-CN" }) {

@@ -41,6 +41,7 @@ import {
   pluginPresence,
   pluginProjectWorktrees,
   pluginSession,
+  pluginSessionLoop,
   pluginSessionPlan,
   pluginSessionRounds,
   pluginSessionVcs,
@@ -69,6 +70,7 @@ export const PLUGIN_DATA_METHODS = {
   sessionsRounds: "plugin.data.sessions.rounds",
   sessionsEvents: "plugin.data.sessions.events",
   sessionsPlan: "plugin.data.sessions.plan",
+  sessionsLoop: "plugin.data.sessions.loop",
   presence: "plugin.data.presence",
   vcsStatus: "plugin.data.vcs.status",
   vcsSummary: "plugin.data.vcs.summary",
@@ -96,6 +98,7 @@ export const PLUGIN_DATA_SOURCES: Readonly<Record<PluginDataMethod, PluginDataSo
   [PLUGIN_DATA_METHODS.sessionsRounds]: "client",
   [PLUGIN_DATA_METHODS.sessionsEvents]: "daemon",
   [PLUGIN_DATA_METHODS.sessionsPlan]: "client",
+  [PLUGIN_DATA_METHODS.sessionsLoop]: "client",
   [PLUGIN_DATA_METHODS.presence]: "client",
   [PLUGIN_DATA_METHODS.vcsStatus]: "client",
   [PLUGIN_DATA_METHODS.vcsSummary]: "daemon",
@@ -275,6 +278,7 @@ const CLIENT_READERS: Readonly<Record<string, ClientReader>> = {
     const plan = pluginSessionPlan(source, anchors, id);
     return plan === undefined ? undefined : clampPlan(plan);
   }),
+  [PLUGIN_DATA_METHODS.sessionsLoop]: (source, anchors, params) => withSessionId(params, (id) => pluginSessionLoop(source, anchors, id)),
   [PLUGIN_DATA_METHODS.presence]: (source, anchors, params) => withSessionId(params, (id) => pluginPresence(source, anchors, id)),
   [PLUGIN_DATA_METHODS.vcsStatus]: (source, anchors, params) => {
     if (typeof params.projectId === "string") return pluginProjectWorktrees(source, anchors, params.projectId);
@@ -682,6 +686,9 @@ const PLUGIN_DATA_REDACTIONS: Readonly<Record<PluginDataMethod, (params: Record<
   [PLUGIN_DATA_METHODS.sessionsEvents]: () => ({ paths: false, prompts: false }),
   // A plan is the agent's own checklist: no path field and no prompt the reader typed.
   [PLUGIN_DATA_METHODS.sessionsPlan]: () => ({ paths: false, prompts: false }),
+  // A loop's `prompt` is text somebody (or the model) wrote, so it follows the session projections:
+  // kept unless the caller asks for `redactPrompts`. It carries no path field.
+  [PLUGIN_DATA_METHODS.sessionsLoop]: (params) => ({ paths: false, prompts: params.redactPrompts === true }),
   [PLUGIN_DATA_METHODS.presence]: () => ({ paths: true, prompts: false }),
   /*
     **The member `#1120` did not name and the same defect covered.** `vcs.status` is client-sourced,
@@ -780,6 +787,13 @@ function redactEntry(entry: unknown, redaction: PluginDataRedaction): unknown {
     */
   }
   if (redaction.prompts && typeof out.prompt === "string" && out.prompt.length > 0) out.prompt = "[redacted]";
+  // `sessions.loop`'s own nesting, named for the reason `repo` is above: the prompt sits one level
+  // down, under `loop`, where the shallow rule would not reach it.
+  const loop = out.loop;
+  if (redaction.prompts && loop !== null && typeof loop === "object") {
+    const nested = loop as Record<string, unknown>;
+    if (typeof nested.prompt === "string" && nested.prompt.length > 0) out.loop = { ...nested, prompt: "[redacted]" };
+  }
   return out;
 }
 

@@ -314,6 +314,8 @@ export const workspace = {
     catalogConfirmPublisher: "发布者",
     catalogConfirmVersion: "版本",
     catalogConfirmDigest: "sha256",
+    catalogConfirmPermissions: "权限",
+    catalogConfirmPermissionsNote: "此列表来自插件仓库。安装后，插件所在行会显示安装包自身声明的权限。",
     noMatches: "没有与“{{query}}”匹配的插件。",
     noMatchesKind: "没有此类型的插件。",
     clearFilters: "清除搜索和筛选",
