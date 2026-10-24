@@ -993,7 +993,23 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   display: flex;
   align-items: center;
   flex: none;
+  order: 1;
+}
+
+/* "..." (More Actions) is the last button of `.editor-actions`, and VS Code draws the layout
+   toolbar after it, so the maximize button sat to the right of "...". "..." belongs at the end of
+   the row (owner, 2026-10-24): the editor actions go after the layout toolbar, and take the gap to
+   the edge the layout toolbar used to keep. Flex `order`, so neither toolbar is moved in the DOM
+   VS Code owns. */
+.monaco-workbench [data-layout-mode="buddy"] .part.editor > .content
+  .editor-group-container > .title:has(.editor-layout-actions:not(.hidden) .action-item) .editor-actions {
+  order: 3;
   padding-right: 8px;
+}
+/* Still between the two toolbars, if VS Code ever draws it. */
+.monaco-workbench [data-layout-mode="buddy"] .part.editor > .content
+  .editor-group-container > .title:has(.editor-layout-actions:not(.hidden) .action-item) .editor-actions-separator {
+  order: 2;
 }
 
 .cadre-session-titlebar {

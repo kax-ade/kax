@@ -79,3 +79,29 @@ test("a split-direction setting changed mid-session does not flip the icon on a 
   await expect.poll(() => bar.locator(".codicon-split-horizontal").count()).toBeGreaterThan(0);
   expect(await bar.locator(".codicon-split-vertical").count()).toBe(0);
 });
+
+// "..." (More Actions) is the last button of every title bar, after Split and Maximize, in either
+// arrangement and while a pane is maximized (owner, 2026-10-24).
+for (const width of [1280, 1900]) {
+  test(`at ${width}px "..." is the rightmost title-bar button, maximized or not`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const rightmost = () => page.evaluate(() =>
+      [...document.querySelectorAll(".part.editor .editor-group-container")]
+        .filter((group) => group.getBoundingClientRect().width > 0)
+        .map((group) => {
+          const buttons = [...group.querySelectorAll(".title .action-item a.codicon")]
+            .filter((el) => el.getBoundingClientRect().width > 0 && !el.closest(".tabs-container"));
+          buttons.sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x);
+          return { count: buttons.length, last: buttons.at(-1)?.getAttribute("aria-label") ?? "" };
+        }));
+    // The reference pane carries all three: Split, Maximize and "...".
+    await expect.poll(async () => (await rightmost()).some((group) => group.count >= 3)).toBe(true);
+    for (const group of await rightmost()) expect(group.last).toMatch(/^More Actions/);
+    await page.getByRole("button", { name: /^Maximize (Top|Right) Pane/ }).click();
+    await expect(page.getByRole("button", { name: /^Unmaximize Group/ })).toHaveCount(1);
+    for (const group of await rightmost()) expect(group.last).toMatch(/^More Actions/);
+    if (width === 1280) await page.screenshot({ path: "screenshots/buddy-title-more-right.png" });
+  });
+}
