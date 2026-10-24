@@ -11,7 +11,7 @@
 //!   cargo test -p cadre-adapter --test live_codex_bypass -- --ignored --nocapture
 //!
 //! Codex runs under a copy of your `CODEX_HOME` (or `~/.codex`) with `sandbox_mode`,
-//! `approval_policy` and every `[projects]` entry replaced: **`sandbox_mode = "danger-full-access"`
+//! `approval_policy`, `[sandbox_workspace_write]` and every `[projects]` entry replaced: **`sandbox_mode = "danger-full-access"`
 //! and `approval_policy = "never"`**, the configuration under which "Ask me" used to never ask, and
 //! only the scratch folder trusted. So every machine runs the case #1436 was about, whatever its own
 //! configuration says.
@@ -36,14 +36,22 @@ fn scratch_home(root: &Path, workspace: &Path) -> PathBuf {
     );
     let config = std::fs::read_to_string(source.join("config.toml")).unwrap_or_default();
     let mut kept = Vec::new();
-    let mut in_projects = false;
+    // Dropped too: `[sandbox_workspace_write]`, whose `network_access` or `writable_roots` would
+    // let "Ask me" run the very commands these tests expect it to ask about. (Raised by an
+    // independent review.)
+    let mut dropping = false;
     for line in config.lines() {
         let trimmed = line.trim_start();
         if trimmed.starts_with('[') {
-            in_projects = trimmed.starts_with("[projects");
+            dropping =
+                trimmed.starts_with("[projects") || trimmed.starts_with("[sandbox_workspace_write");
         }
         let key = trimmed.split('=').next().unwrap_or("").trim();
-        if in_projects || key == "sandbox_mode" || key == "approval_policy" {
+        if dropping
+            || key == "sandbox_mode"
+            || key == "approval_policy"
+            || key.starts_with("sandbox_workspace_write")
+        {
             continue;
         }
         kept.push(line);
