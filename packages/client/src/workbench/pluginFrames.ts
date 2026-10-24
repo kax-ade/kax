@@ -60,7 +60,10 @@ import unrealFarmManifest from "../../../../plugins/unreal-farm/manifest.json" w
  * `pluginPane.tsx`). A `panelView` cannot take that path: it has no `frame` field (`#1121`), and
  * the pane reads `native` off an editor only.
  */
-export type PluginFrameContributionKind = "editor" | "widget" | "panelSection" | "panelView";
+export const PLUGIN_FRAME_CONTRIBUTION_KINDS = ["editor", "widget", "panelSection", "panelView"] as const;
+
+/** One of {@link PLUGIN_FRAME_CONTRIBUTION_KINDS}. */
+export type PluginFrameContributionKind = (typeof PLUGIN_FRAME_CONTRIBUTION_KINDS)[number];
 
 /** The document a frame is built from, as one frame-bearing contribution declares it. */
 export interface PluginFrameEntry {
@@ -176,6 +179,5 @@ export function pluginFrameEntry(plugin: MachinePluginStateMsg | undefined, cont
 export function isPluginFrameContribution(
   contribution: PluginManifestMsg["contributions"][number],
 ): contribution is Extract<PluginManifestMsg["contributions"][number], { entry: string }> & { kind: PluginFrameContributionKind } {
-  return contribution.kind === "editor" || contribution.kind === "widget"
-    || contribution.kind === "panelSection" || contribution.kind === "panelView";
+  return (PLUGIN_FRAME_CONTRIBUTION_KINDS as readonly string[]).includes(contribution.kind);
 }
