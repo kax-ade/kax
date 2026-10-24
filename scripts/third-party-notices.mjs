@@ -38,10 +38,23 @@
  * machine. It fails rather than writes when an exception names a crate no lockfile contains (a
  * stale exception) or a licence with no text under `licenses/`.
  *
- * It does **not** inventory the several hundred permissively licensed Rust crates. Their licences
- * (MIT, BSD, Apache-2.0 and the rest) still ask for their notices to travel with binary copies,
- * and nothing here reproduces them yet; that gap predates this section and is recorded in the
- * generated text rather than implied away.
+ * # Every other Rust crate: the permissive inventory
+ *
+ * The several hundred permissively licensed crates (MIT, BSD, Apache-2.0 and the rest) ask for
+ * their notices to travel with binary copies too, so they get a section of their own. That one
+ * comes from `cargo metadata --locked` for each workspace — which resolves the lockfile and reads
+ * each crate's `Cargo.toml` without compiling anything — walked from the workspace members along
+ * normal and build edges (dev-dependencies never ship), with **no** `--filter-platform`, so the set
+ * is the union over every target and the same on every host. Per crate it records the name, the
+ * version, the licence expression the crate declares, the licence it is listed under (the first
+ * alternative of an `OR` in `crates/deny.toml`'s `allow` order; every term of an `AND`), and the
+ * copyright lines from the licence files the crate itself ships, read from the unpacked crate
+ * source `cargo metadata` points at. Those files are the published `.crate` contents, checksummed by
+ * the lockfile, so they read the same everywhere. An Apache `NOTICE` file a crate carries is
+ * reproduced in full, because Apache-2.0 §4(d) requires that. The licence texts are reproduced
+ * **once per licence** from `licenses/`, not once per crate — the grouping the exception section
+ * already uses. It fails on a crate with no `license` field, a licence term outside the `allow`
+ * list, or a chosen licence with no text under `licenses/`, rather than writing an incomplete file.
  *
  * Because the file pins each exception crate's exact version, a lockfile bump of one of them
  * (Dependabot's included) turns `--check` red until someone runs this script and commits the
@@ -64,7 +77,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pluginsSubmoduleProblem } from "./check-plugins-submodule.mjs";
 
 const OUT = "THIRD_PARTY_NOTICES";
@@ -176,7 +189,7 @@ function render() {
     "vendored package shows up here as a diff.",
     "",
     "**Scope.** One entry per vendored tarball a plugin depends on, third-party source kept in",
-    "`plugins/`, `packages/assistant-ui-base/` and the REUI desktop components, the Claude Agent SDK the Claude host inlines, and every Rust crate admitted under a non-permissive licence (the last section).",
+    "`plugins/`, `packages/assistant-ui-base/` and the REUI desktop components, the Claude Agent SDK the Claude host inlines, every Rust crate admitted under a non-permissive licence, and every other Rust crate in either Cargo workspace (the last two sections).",
     "Transitive npm dependencies are **not enumerated here, but some of them do ship**: a",
     "plugin whose `Ships` line names `plugin-bundles/` is installed with its whole production",
     "dependency tree into that directory, native per-platform binaries included, and that tree is",
@@ -209,7 +222,7 @@ function render() {
     ...inTree.flatMap(({ path, text }) => [`### \`${path}\``, "", "```", text.trim(), "```", ""]),
   ].join("\n");
   return header + entries.map((e) => describe(e.tarball, e.id)).join("\n") + "\n" + inTreeText + "\n"
-    + claudeHostSection() + "\n" + rustExceptionSection();
+    + claudeHostSection() + "\n" + rustExceptionSection() + "\n" + rustPermissiveSection();
 }
 
 /**
@@ -250,8 +263,8 @@ function claudeHostSection() {
 
 /** The two Cargo workspaces, and what ships from each. */
 const CARGO_LOCKS = [
-  { lock: "crates/Cargo.lock", ships: "the `cadre` daemon/CLI binary (also bundled as the desktop app's sidecar)" },
-  { lock: "packages/client/src-tauri/Cargo.lock", ships: "the desktop app binary (the Tauri shell)" },
+  { lock: "crates/Cargo.lock", label: "`cadre`", ships: "the `cadre` daemon/CLI binary (also bundled as the desktop app's sidecar)" },
+  { lock: "packages/client/src-tauri/Cargo.lock", label: "the desktop app", ships: "the desktop app binary (the Tauri shell)" },
 ];
 
 /**
@@ -326,12 +339,237 @@ function rustExceptionSection() {
     "the build and is not itself linked in. The complete source of each, at that exact version, is the",
     "crates.io archive on its `Source` line; the licence it is distributed under follows the list.",
     "",
-    "**Not covered yet.** The permissively licensed Rust crates in the same binaries (MIT, BSD,",
-    "Apache-2.0 and similar) are not inventoried here, although their licences also ask for their",
-    "notices to accompany binary copies. That predates this section and is tracked in #738.",
+    "Every other third-party crate is in the next section.",
     "",
     ...entries,
     ...licences.flatMap((id) => [
+      `### ${id} licence text`,
+      "",
+      "```",
+      lf(readFileSync(join("licenses", `${id}.txt`), "utf8")).trim(),
+      "```",
+      "",
+    ]),
+  ].join("\n");
+}
+
+/** `[licenses] allow` in `crates/deny.toml`, in order: the preference for an `OR`'s alternatives. */
+function allowedLicences() {
+  const toml = lf(readFileSync("crates/deny.toml", "utf8"));
+  const block = toml.slice(toml.indexOf("\n[licenses]\n")).match(/^allow = \[\n([\s\S]*?)^\]/m);
+  if (!block) throw new Error("crates/deny.toml: no [licenses] allow list in the one-entry-per-line shape this script parses");
+  return block[1].split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((l) => {
+    const m = l.match(/^"([^"]+)",?$/);
+    if (!m) throw new Error(`crates/deny.toml: unparsed allow line: ${l}`);
+    return m[1];
+  });
+}
+
+/**
+ * The licence terms a crate is listed under, from its SPDX `license` expression. `/` is the old
+ * spelling of `OR`. An `OR` takes the alternative whose worst term comes earliest in `allow`; an
+ * `AND` needs every term. A term is an id or `id WITH exception`, kept whole.
+ */
+function chooseLicence(expression, allow) {
+  const tokens = expression.replace(/\//g, " OR ").match(/\(|\)|[^\s()]+/g) ?? [];
+  let i = 0;
+  const cost = (term) => (allow.includes(term) ? allow.indexOf(term) : Infinity);
+  const atom = () => {
+    if (tokens[i] === "(") {
+      i++;
+      const inner = or();
+      if (tokens[i++] !== ")") throw new Error(`unbalanced licence expression: ${expression}`);
+      return inner;
+    }
+    let term = tokens[i++];
+    if (!term || /^(AND|OR|WITH|\))$/.test(term)) throw new Error(`unparsed licence expression: ${expression}`);
+    if (tokens[i] === "WITH") { term = `${term} WITH ${tokens[i + 1]}`; i += 2; }
+    return { terms: [term], cost: cost(term) };
+  };
+  const and = () => {
+    let left = atom();
+    while (tokens[i] === "AND") {
+      i++;
+      const right = atom();
+      left = { terms: [...new Set([...left.terms, ...right.terms])], cost: Math.max(left.cost, right.cost) };
+    }
+    return left;
+  };
+  const or = () => {
+    let best = and();
+    while (tokens[i] === "OR") {
+      i++;
+      const next = and();
+      if (next.cost < best.cost) best = next;
+    }
+    return best;
+  };
+  const result = or();
+  if (i !== tokens.length) throw new Error(`unparsed licence expression: ${expression}`);
+  return result;
+}
+
+/** A licence term's texts under `licenses/`: `Apache-2.0 WITH LLVM-exception` is two files. */
+const licenceFiles = (term) => term.split(" WITH ");
+
+/** Lines in a licence template that are its placeholder, not anybody's copyright. */
+const PLACEHOLDER = /\[yyyy\]|\[name of copyright owner\]|<year>|<copyright holders?>|\{yyyy\}|\{name of copyright owner\}|<owner>|<organization>/i;
+
+/**
+ * The licence-ish files anywhere in a crate's source — `LICENSE-MIT`, `COPYING`, `NOTICE`,
+ * `src/unicode_tables/LICENSE-UNICODE` — as paths relative to its root, in code-point order (a
+ * directory listing's order is the filesystem's, not the same everywhere). Only text names count
+ * (no extension, `.txt`, `.md`), so `src/copying.rs` is code, not a licence, and `.github/` is CI.
+ */
+const LICENCE_NAME = /^(licen[cs]e|copying|copyright|notice|unlicense)[^.]*(\.(txt|md))?$/i;
+function licenceFilesOf(dir, rel = "") {
+  return readdirSync(join(dir, rel), { withFileTypes: true }).flatMap((e) => {
+    const path = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) return path === ".github" ? [] : licenceFilesOf(dir, path);
+    return e.isFile() && LICENCE_NAME.test(e.name) ? [path] : [];
+  }).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * A copyright notice, as opposed to licence prose that mentions copyright ("copyright notice",
+ * "COPYRIGHT HOLDERS BE LIABLE", "(c) You must retain"): `Copyright` or `©` followed by a year, a
+ * `(c)`, or a capitalised name, or a bare `(c)` followed by a year.
+ */
+const NOTICE_LINE = /^(?:(?:copyright|©)\s*(?:\(c\)|©)?\s*(?:\d{4}|[A-Z])|\(c\)\s*\d{4})/i;
+const NOT_A_NOTICE = /^(?:copyright|©)\s+(?:notice|licen[cs]e|holders?|owners?|and|statement|law|protection|claim)\b|^\(c\)\s+you\b/i;
+
+/** The copyright lines a crate's own licence files carry, deduplicated, in file order. */
+function copyrightLines(dir, files) {
+  const lines = [];
+  for (const name of files) {
+    for (const raw of lf(readFileSync(join(dir, name), "utf8")).split("\n")) {
+      // `// Copyright 2015 Brian Smith.` (untrusted) is a notice too: strip a comment leader first.
+      const line = raw.trim().replace(/^(?:\/\/+|#+|\/?\*+|;+|--)\s*/, "").replace(/\s+/g, " ");
+      if (NOTICE_LINE.test(line) && !NOT_A_NOTICE.test(line) && !PLACEHOLDER.test(line) && !lines.includes(line)) lines.push(line);
+    }
+  }
+  return lines;
+}
+
+/**
+ * Every registry crate reachable from a workspace's members along non-dev edges, from
+ * `cargo metadata`, each with `linked`: whether it is reachable along **normal** edges alone without
+ * passing through a proc-macro, i.e. compiled into the binary rather than only run during the build
+ * (a build-dependency such as `cc`, a proc-macro and everything below either). `--locked` makes a
+ * lockfile that no longer matches its manifests an error here, as it is in CI's cargo jobs, rather
+ * than a silent re-resolve.
+ */
+function shippedCrates(lock) {
+  const manifest = join(lock, "..", "Cargo.toml");
+  const meta = JSON.parse(execFileSync("cargo", ["metadata", "--format-version", "1", "--locked", "--manifest-path", manifest], {
+    encoding: "utf8", maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "inherit"],
+  }));
+  const byId = new Map(meta.packages.map((p) => [p.id, p]));
+  const nodes = new Map(meta.resolve.nodes.map((n) => [n.id, n]));
+  const procMacro = (id) => byId.get(id).targets.some((t) => t.kind.includes("proc-macro"));
+  const reach = (follow) => {
+    const seen = new Set();
+    const stack = [...meta.workspace_members];
+    while (stack.length) {
+      const id = stack.pop();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      for (const dep of nodes.get(id)?.deps ?? []) {
+        if (follow(dep)) stack.push(dep.pkg);
+      }
+    }
+    return seen;
+  };
+  const all = reach((dep) => dep.dep_kinds.some((k) => k.kind !== "dev"));
+  const linked = reach((dep) => dep.dep_kinds.some((k) => k.kind === null) && !procMacro(dep.pkg));
+  return [...all].map((id) => ({ p: byId.get(id), linked: linked.has(id) }))
+    .filter(({ p }) => p.source === "registry+https://github.com/rust-lang/crates.io-index");
+}
+
+function rustPermissiveSection() {
+  const allow = allowedLicences();
+  const excepted = new Set(licenceExceptions().map((e) => e.crate));
+  const crates = new Map();
+  for (const { lock, label } of CARGO_LOCKS) {
+    for (const { p, linked } of shippedCrates(lock)) {
+      if (excepted.has(p.name)) continue;
+      const key = `${p.name} ${p.version}`;
+      if (!crates.has(key)) crates.set(key, { p, in: [] });
+      crates.get(key).in.push(linked ? `in ${label}` : `build-time only for ${label}`);
+    }
+  }
+  const groups = new Map();
+  const notices = [];
+  for (const [key, { p, in: binaries }] of [...crates].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (!p.license) throw new Error(`${key} declares no \`license\` expression; decide on it and add it to this script deliberately`);
+    const chosen = chooseLicence(p.license, allow);
+    if (chosen.cost === Infinity) {
+      throw new Error(`${key}: no alternative of \`${p.license}\` is in crates/deny.toml's allow list`);
+    }
+    const dir = dirname(p.manifest_path);
+    const files = licenceFilesOf(dir);
+    const copyright = copyrightLines(dir, files);
+    // Reproduced whole: an Apache `NOTICE` (§4(d) requires it), and any licence file below the
+    // crate root, which covers a part of the crate (vendored tables or C sources) rather than the
+    // crate, so the crate-level licence chosen above does not stand in for it.
+    for (const name of files.filter((f) => f.includes("/") || /^notice/i.test(f))) {
+      notices.push({ key, name, text: lf(readFileSync(join(dir, name), "utf8")).trim() });
+    }
+    const who = copyright.length > 0
+      ? copyright.join("; ")
+      : `(${files.length > 0 ? "no copyright line in its licence files" : "no licence file in the crate"}; authors: ${p.authors?.join(", ") || "none listed"})`;
+    const group = chosen.terms.slice().sort().join(" AND ");
+    if (!groups.has(group)) groups.set(group, []);
+    const nested = files.filter((f) => f.includes("/"));
+    const also = nested.length > 0 ? ` Also carries ${nested.map((f) => `\`${f}\``).join(", ")}, reproduced below.` : "";
+    groups.get(group).push(`- **${p.name} ${p.version}** — \`${p.license}\`; ${binaries.join("; ")} — ${who}${also}`);
+  }
+  const used = [...new Set([...groups.keys()].flatMap((g) => g.split(" AND ")).flatMap(licenceFiles))].sort();
+  for (const id of used) {
+    if (!existsSync(join("licenses", `${id}.txt`))) {
+      throw new Error(`a Rust crate is listed under ${id}, but licenses/${id}.txt does not exist`);
+    }
+  }
+  return [
+    "## Permissively licensed Rust crates",
+    "",
+    "Every other third-party crate used to build a CADRE binary, from `cargo metadata --locked` for both",
+    "Cargo workspaces (`crates/` and `packages/client/src-tauri`), following normal and build",
+    "dependencies but not dev-dependencies, across every target platform — so a crate used only on",
+    "one platform is listed even though only that platform's binary contains it. `cadre` is the",
+    "daemon/CLI binary (also the desktop app's sidecar); `the desktop app` is the Tauri shell. A crate",
+    "marked `build-time only` (a build-dependency, a proc-macro, or something only they use) runs",
+    "during the build and is not itself linked into that binary; it is listed anyway, since what it",
+    "generates may be.",
+    "",
+    "Each crate is grouped under the licence it is distributed under here: where it offers a choice",
+    "(`OR`), the first alternative in `crates/deny.toml`'s `allow` order; where it requires several",
+    "(`AND`), all of them. The copyright notices are the lines the crate's own licence files carry; the",
+    "licence texts follow the list, once per licence, and apply to every crate grouped under it with",
+    "that crate's copyright notice in place of the template's.",
+    "",
+    ...[...groups].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).flatMap(([group, lines]) => [
+      `### Under ${group} (${lines.length} ${lines.length === 1 ? "crate" : "crates"})`,
+      "",
+      ...lines,
+      "",
+    ]),
+    "### NOTICE files and nested licence files of Rust crates",
+    "",
+    "Reproduced verbatim: every Apache-style `NOTICE` a crate carries, and every licence file below a",
+    "crate's root, which covers part of that crate (vendored tables or sources) rather than the whole.",
+    "Whether that part is compiled in depends on the crate's features; this file reproduces it rather",
+    "than judging.",
+    "",
+    ...(notices.length === 0 ? ["None of the crates above carries one.", ""] : notices.flatMap((n) => [
+      `#### ${n.key}: \`${n.name}\``,
+      "",
+      "```",
+      n.text,
+      "```",
+      "",
+    ])),
+    ...used.flatMap((id) => [
       `### ${id} licence text`,
       "",
       "```",
