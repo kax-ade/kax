@@ -54,6 +54,7 @@ pub mod owner_only;
 pub mod projects;
 pub mod session_meta;
 pub mod timing;
+pub mod turn_attribution;
 
 #[cfg(test)]
 mod testing;

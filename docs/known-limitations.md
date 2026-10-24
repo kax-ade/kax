@@ -164,7 +164,7 @@ These are either absent or switched off in this release:
 - **Self-paced loops.** `/loop` needs an interval (for example `/loop 10m <prompt>`). Without one,
   the composer asks for one and nothing is sent.
 - **Deleting a session.** There is no Delete. Use **Archive** to file a chat away.
-- **A plugin's turn is attributed on a best-effort basis, and three cases lose it.** When a plugin
+- **A plugin's turn is attributed on a best-effort basis, and two cases lose it.** When a plugin
   sends a message into a chat — typed text, or an image it staged into your workspace and sent with
   the prompt — the turn is stamped with the plugin's id and marked machine-authored: the transcript,
   and so every viewer, shows that a plugin composed it rather than a person. That
@@ -184,24 +184,25 @@ These are either absent or switched off in this release:
   does not, because a plugin's send is acknowledged when the app dispatches it rather than when the
   engine accepts it, and closing that gap is a change to the plugin API's contract rather than to
   attribution.
-  Three situations still lose the stamp. **Two of them are one fact** — the stamp lives on CADRE's
-  own record of the turn, so anywhere a turn is rebuilt from the vendor's file instead, it is gone —
-  and the third is different:
+  Rebuilding a chat from the vendor's file keeps the stamp. When CADRE has forgotten a chat — the
+  engine restarted and read the session back from the transcript — or when you scroll back further
+  than CADRE still remembers, the turns come back from the vendor's file, which has the words and not
+  who composed them. CADRE keeps a separate record of who composed each turn it delivered, so those
+  turns come back attributed as they were sent. Two situations still lose the stamp:
   - **An archive.** An archive is the vendor's own transcript file copied byte for byte, plus a
     portable CADRE transcript rebuilt from that same file when the session finishes. The vendor's
     format has nowhere to record who called CADRE's plugin API, so neither copy has it, and an
     archived session shows the turn as an ordinary one.
-  - **A turn read back out of the vendor's file.** When CADRE rebuilds a chat after it has forgotten
-    it — the engine restarted and the session read back from the transcript — the same thing
-    happens: the vendor's file has the words and not who composed them. This is about the daemon
-    having forgotten the session, not about the app being closed. **It also happens without a
-    restart**, when you scroll back further than CADRE still remembers: older history is read from
-    the same vendor-backed file, so a turn paged in from the very start of a long chat can come back
-    unattributed while the rest of it is still stamped. Making this survive means storing CADRE's own
-    events rather than re-deriving them, which is not built.
-  - **An older engine.** Different cause, same result: the stamp rides the message, so an engine
-    that predates the field drops it on live input and records an ordinary turn. This one needs both
-    ends updated, and it applies to a turn that was never on disk at all.
+  - **An older engine.** The stamp rides the message, so an engine that predates the field drops it
+    on live input and records an ordinary turn. This one needs both ends updated. A turn delivered
+    by an older engine was also never recorded, so it still reads back unattributed after an update.
+
+  The record has limits. It holds the most recent 16,384 turns the engine delivered, so the oldest
+  turns of a very long history fall back to what the vendor's file says. Queued messages from
+  different senders that go to the agent together are not recorded, because one turn in the
+  vendor's file then holds several authors. A turn is matched by its exact words and the time it was
+  sent, and each record matches one turn only, so a reworded copy is not matched, and neither is the
+  same text typed straight into the vendor's own tool later.
 
   Treat the label as a **report by the sending client**, not as provenance the engine verified: a
   plugin acts over your own signed-in connection, so nothing on the engine's side can check the

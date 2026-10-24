@@ -13,6 +13,7 @@ use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
 use cadre_daemon_support::mirror_entry::{MirrorEntryStore, DEFAULT_MIRROR_ENTRY_CAP};
 use cadre_daemon_support::mirror_title::{MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
 use cadre_daemon_support::session_meta::{SessionMetaStore, DEFAULT_SESSION_META_CAP};
+use cadre_daemon_support::turn_attribution::{TurnAttributionStore, DEFAULT_TURN_ATTRIBUTION_CAP};
 use cadre_protocol::generated::{
     ClientCommand, CommandsListResult, DaemonEvent, Presence, RebindTarget, RebindTier, Role,
     SessionEvent, SessionLifecycleChange, SessionListResult, SessionState, SessionStatus,
@@ -415,6 +416,13 @@ pub struct Deps {
     /// How many transcripts' `locate` results are remembered. See
     /// [`cadre_daemon_support::mirror_entry::DEFAULT_MIRROR_ENTRY_CAP`].
     pub mirror_entry_cap: usize,
+    /// Where each delivered turn's attribution is remembered, so a conversation rebuilt from the
+    /// vendor's transcript can say who composed it (#1133). The same `SqliteConversationStore`, a
+    /// fifth facet of the one `cadre.db`. See [`cadre_daemon_support::turn_attribution`].
+    pub turn_attribution_store: Option<Arc<dyn TurnAttributionStore>>,
+    /// How many delivered turns are remembered. See
+    /// [`cadre_daemon_support::turn_attribution::DEFAULT_TURN_ATTRIBUTION_CAP`].
+    pub turn_attribution_cap: usize,
 }
 
 /// Where a `session.spawn` `target` points.
@@ -482,6 +490,8 @@ impl Deps {
             vendor_home: cadre_daemon_support::home::home_dir(),
             mirror_entry_store: None,
             mirror_entry_cap: DEFAULT_MIRROR_ENTRY_CAP,
+            turn_attribution_store: None,
+            turn_attribution_cap: DEFAULT_TURN_ATTRIBUTION_CAP,
         }
     }
 }

@@ -1812,6 +1812,11 @@ impl SessionManager {
                     // A branch's carried conversation this send took (#1027), so a refusal puts
                     // back exactly this one — owned by the delivery, not by the session.
                     Option<String>,
+                    // What to remember about who composed this turn once it is delivered (#1133):
+                    // the words as typed, the attribution keys of its `user_message`, and when the
+                    // send began. `None` when the turn merges messages from different authors,
+                    // which one row cannot attribute.
+                    Option<(String, String, String)>,
                 ),
                 /// A message just queued that asked to steer the running turn (#1443).
                 Steer(Arc<dyn crate::adapter::AgentSession>, String),
@@ -2238,7 +2243,19 @@ impl SessionManager {
                     // No `user_message` was logged (R2, above), so a refusal has nothing on this
                     // session's stream to correct and must stay addressed to the sender — and the
                     // carried queue rides along so a refusal can put it back rather than lose it.
-                    return Next::Deliver(agent, false, to_send, queued, None);
+                    // Remembered for the tail's own `user_message` on a later rebuild, as the parked
+                    // author is remembered for the live one — but only when an inherited queue riding
+                    // the same line is this person's words too.
+                    let remember = cadre_daemon_support::turn_attribution::attribution_of(
+                        &json!({ "userId": who.user_id, "name": who.name }),
+                    )
+                    .filter(|attribution| {
+                        queued
+                            .iter()
+                            .all(|message| queued_attribution(message).as_ref() == Some(attribution))
+                    })
+                    .map(|attribution| (command.text.clone(), attribution, state.now()));
+                    return Next::Deliver(agent, false, to_send, queued, None, remember);
                 }
                 // **Read before the `user_message`, because the `user_message` is what changes
                 // it.** A refusal is only this session's news when *this* send is the turn the
@@ -2333,10 +2350,12 @@ impl SessionManager {
                   **Where the attribution is true.** A plugin acts over the signed-in person's own
                   socket, so at this point the command is indistinguishable from that person typing:
                   the claim can only come from the client that dispatched it, and it is carried into
-                  the event rather than kept client-side so it reaches *every* viewer. **Not
-                  "survives a restart"**: our event lives in the session's ring, so it survives a
-                  second viewer, a re-attach and a rebind, and a conversation rebuilt from the
-                  vendor's transcript loses it — see `state.rs::queue_state` and
+                  the event rather than kept client-side so it reaches *every* viewer. Our event
+                  lives in the session's ring, so it survives a second viewer, a re-attach and a
+                  rebind on its own; a conversation rebuilt from the vendor's transcript — a
+                  restart's rediscovery, a history page past the ring — gets it back from the row
+                  `remember_turn_attribution` writes once this turn is delivered (#1133, see
+                  `cadre_daemon_support::turn_attribution`). An archive still loses it — see
                   `docs/known-limitations.md`. That is the whole reason this is a protocol field
                   rather than a client-side decoration (see `SessionInput.plugin_origin`).
 
@@ -2360,6 +2379,15 @@ impl SessionManager {
                 // `None`: this message, logged next, is the last thing in the turn and carries the
                 // reply-language reminder itself.
                 let queued_text = state.emit_queued(&session_id, &queued, None);
+                // Every message this turn carries must say the same thing about who composed it,
+                // or no row can: the vendor records the batch as one turn (#1133).
+                let remember = cadre_daemon_support::turn_attribution::attribution_of(&data)
+                    .filter(|attribution| {
+                        queued
+                            .iter()
+                            .all(|message| queued_attribution(message).as_ref() == Some(attribution))
+                    })
+                    .map(|attribution| (command.text.clone(), attribution, state.now()));
                 state.emit_session_event(&session_id, EventKind::UserMessage, data);
                 /*
                   **The held carry stays at the very front, ahead of the queued batch**, so the send
@@ -2408,14 +2436,21 @@ impl SessionManager {
                 // (the agent refusing the turn) leaves it unarchived, which is the honest result --
                 // the person did try to continue it, and their message is on screen.
                 unfiled = state.unfile_on_write(&session_id);
-                Next::Deliver(agent, started_the_turn, to_send, Vec::new(), seed_taken)
+                Next::Deliver(agent, started_the_turn, to_send, Vec::new(), seed_taken, remember)
             });
             if unfiled {
                 self.persist_session_meta(&session_id).await;
             }
             match next {
                 Next::Done => {}
-                Next::Deliver(agent, started_the_turn, to_send, carried_queue, seed_taken) => {
+                Next::Deliver(
+                    agent,
+                    started_the_turn,
+                    to_send,
+                    carried_queue,
+                    seed_taken,
+                    remember,
+                ) => {
                     let marked = self.inner.with_state(|state| {
                         if seed_taken.is_none() {
                             return false;
@@ -2482,6 +2517,18 @@ impl SessionManager {
                         // corrected by the next settle, rather than invisibly wrong for ever.
                         Ok(()) => {
                             let cleared = self.inner.with_state(|state| {
+                                // After the send, not beside the `user_message`: a refused send
+                                // never reached the transcript, and a Codex thread id the key needs
+                                // is known only once the agent has accepted a turn.
+                                if let Some((typed, attribution, sent_at)) = &remember {
+                                    state.remember_turn_attribution(
+                                        &session_id,
+                                        typed,
+                                        &to_send,
+                                        attribution,
+                                        sent_at,
+                                    );
+                                }
                                 state.note_operation(&session_id, LifecycleOperation::Send);
                                 let now = state.now();
                                 seed_taken.is_some()
@@ -3574,13 +3621,21 @@ impl SessionManager {
                 .find_map(|message| message.reply_language.as_deref())
                 .and_then(crate::reply_language::suffix);
             let queued_text = state.emit_queued(session_id, &queued, reminder.as_deref());
+            // The batch is one vendor turn, so it is remembered only when every message in it says
+            // the same thing about who composed it (#1133).
+            let remember = queued.split_first().and_then(|(first, rest)| {
+                let attribution = queued_attribution(first)?;
+                rest.iter()
+                    .all(|message| queued_attribution(message).as_ref() == Some(&attribution))
+                    .then(|| (queued_text.clone(), attribution, state.now()))
+            });
             let to_send = match crate::mentions::carry_block(&carried, omitted) {
                 Some(carry) => format!("{carry}{queued_text}"),
                 None => queued_text,
             };
-            Some((agent, to_send, started_the_turn, effort))
+            Some((agent, to_send, started_the_turn, effort, remember))
         });
-        let Some((agent, to_send, started_the_turn, effort)) = next else {
+        let Some((agent, to_send, started_the_turn, effort, remember)) = next else {
             return;
         };
         let effort_turn = self.apply_effort(session_id, &agent, effort).await;
@@ -3588,6 +3643,15 @@ impl SessionManager {
         drop(effort_turn);
         match delivered {
             Ok(()) => self.inner.with_state(|state| {
+                if let Some((typed, attribution, sent_at)) = &remember {
+                    state.remember_turn_attribution(
+                        session_id,
+                        typed,
+                        &to_send,
+                        attribution,
+                        sent_at,
+                    );
+                }
                 state.note_operation(session_id, LifecycleOperation::Send);
             }),
             // Logged rather than replied, which is the one way this differs from `input`'s refusal
@@ -4346,6 +4410,71 @@ impl SessionManager {
                  be derived again from the transcripts"
             ),
         }
+    }
+
+    /// Read the remembered turn attributions into [`crate::state::State::turn_attributions`]. Once,
+    /// at boot, before discovery registers anything a tail could rebuild (#1133).
+    ///
+    /// A failed read is logged and survivable: an empty set rebuilds turns exactly as they were
+    /// rebuilt before the table existed, and writes are appends, so nothing it could not see is lost.
+    pub async fn hydrate_turn_attributions(&self) {
+        let Some(store) = self.inner.deps.turn_attribution_store.clone() else {
+            return;
+        };
+        let cap = self.inner.deps.turn_attribution_cap;
+        match store.load().await {
+            Ok(records) => self.inner.with_state(|state| {
+                state.turn_attributions =
+                    cadre_daemon_support::turn_attribution::TurnAttributionSet::from_records(
+                        records, cap,
+                    );
+            }),
+            Err(err) => eprintln!(
+                "[cadre] the remembered turn attributions could not be read ({err}) -- turns read \
+                 back from a transcript will not say who composed them"
+            ),
+        }
+    }
+
+    /// Wait until every remembered attribution handed to the writer has been written. A no-op when
+    /// nothing has been remembered, or there is nowhere to keep it.
+    pub async fn drain_turn_attributions(&self) {
+        let writer = self
+            .inner
+            .with_state(|state| state.attribution_writes.clone());
+        let Some(writer) = writer else {
+            return;
+        };
+        let (done, drained) = tokio::sync::oneshot::channel();
+        if writer
+            .send(crate::state::AttributionWrite::Drained(done))
+            .is_ok()
+        {
+            let _ = drained.await;
+        }
+    }
+
+    /// One session's remembered attributions, detached from the lock, for a reader that rebuilds
+    /// turns from the vendor's transcript on its own thread — a history page (#1133).
+    ///
+    /// `vendor` is the transcript's, which the reader already knows: a transcript discovery tracks
+    /// can be paged before its session is on the roster, and a mirror's session id is its native id,
+    /// so that pair is the key whenever the roster has nothing better.
+    #[must_use]
+    pub fn turn_attributions_for(
+        &self,
+        session_id: &str,
+        vendor: Vendor,
+    ) -> cadre_daemon_support::turn_attribution::SessionAttributions {
+        self.inner.with_state(|state| {
+            let (vendor, native) = state.attribution_key(session_id).unwrap_or_else(|| {
+                (
+                    cadre_daemon_support::mirror_entry::vendor_key(vendor).to_string(),
+                    state.native_id_of(session_id),
+                )
+            });
+            state.turn_attributions.for_session(&vendor, &native)
+        })
     }
 
     /// Read the remembered `locate` results into memory. Once, at boot.
@@ -5159,6 +5288,9 @@ impl SessionManager {
         for id in ids {
             self.stop(&id).await;
         }
+        // Every attribution remembered before shutdown reaches the table before the daemon lets go,
+        // or the next boot's one read misses it (#1133).
+        self.drain_turn_attributions().await;
         self.inner.with_state(|state| {
             state.summaries.clear();
             state.deferred_mirrors.clear();
@@ -5201,6 +5333,18 @@ fn default_id_hint(vendor: Vendor) -> &'static str {
 /// `user_message`, and is charged against the session's replay ring — one such turn evicts every
 /// other event a late attacher would have been replayed. Held to the Zod schema here, before
 /// anything is logged. The message never repeats the value: it is the attacker's choice of size.
+/// The attribution keys a queued message's `user_message` carries — the same payload
+/// `State::emit_queued` writes for it — as [`cadre_daemon_support::turn_attribution::attribution_of`]
+/// renders them.
+fn queued_attribution(message: &QueuedMessage) -> Option<String> {
+    cadre_daemon_support::turn_attribution::attribution_of(&crate::automation::user_message_author(
+        &message.user_id,
+        &message.name,
+        &message.text,
+        message.plugin_origin.as_ref(),
+    ))
+}
+
 fn plugin_origin_refusal(
     origin: &cadre_protocol::generated::PluginTurnOrigin,
 ) -> Option<&'static str> {

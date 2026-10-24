@@ -2,6 +2,7 @@ use cadre_adapter::history::{
     read_round_index_events, read_window, HistoryCursor, HistoryRequest, HISTORY_MAX_BYTES_MAX,
     HISTORY_MAX_LINES_MAX,
 };
+use cadre_daemon_support::turn_attribution::SessionAttributions;
 use cadre_protocol::generated::{
     EventKind, SessionHistoryEvent, SessionRoundSummary, SessionRoundSummaryOutcome,
     SessionRoundsCmd, SessionRoundsResult, Vendor,
@@ -18,12 +19,25 @@ pub struct IndexedRound {
     pub event_seqs: HashSet<i64>,
 }
 
+#[cfg(test)]
 pub fn build_index(
     path: &Path,
     vendor: Vendor,
     session: &str,
 ) -> Result<Vec<IndexedRound>, String> {
+    build_index_attributed(path, vendor, session, &SessionAttributions::default())
+}
+
+/// [`build_index`], with each turn's remembered attribution filled back in before its preview is
+/// cut (#1133) — after, the prompt's text may be truncated and no longer match the row's hash.
+pub fn build_index_attributed(
+    path: &Path,
+    vendor: Vendor,
+    session: &str,
+    attributions: &SessionAttributions,
+) -> Result<Vec<IndexedRound>, String> {
     let events = read_round_index_events(path, vendor).map_err(|error| error.to_string())?;
+    let mut consumed = cadre_daemon_support::turn_attribution::Consumed::default();
     let mut rounds: Vec<IndexedRound> = Vec::new();
     for indexed in events {
         let mut event = indexed.event;
@@ -37,6 +51,7 @@ pub fn build_index(
                 data.insert("_historyUndated".into(), serde_json::json!(true));
             }
         }
+        crate::history::recover_attribution(attributions, &mut event, &[], &mut consumed);
         let notice = event.event.kind == EventKind::Status
             && event
                 .event
@@ -281,7 +296,13 @@ fn preview(
             data.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    "text" | "userId" | "name" | "automation" | "pluginOrigin" | "_historyUndated"
+                    "text"
+                        | "userId"
+                        | "name"
+                        | "automation"
+                        | "origin"
+                        | "pluginOrigin"
+                        | "_historyUndated"
                 )
             });
         }

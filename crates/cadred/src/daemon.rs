@@ -520,6 +520,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // The fourth facet of the same `cadre.db`: what `locate` read out of each transcript, so the boot
     // sweep stats the vendor roots instead of re-reading every file under them.
     deps.mirror_entry_store = Some(Arc::clone(&conversations) as Arc<_>);
+    // The fifth: who composed each turn this daemon delivered, so a conversation rebuilt from the
+    // vendor's transcript -- after a restart, or paged in past the replay ring -- still says (#1133).
+    deps.turn_attribution_store = Some(Arc::clone(&conversations) as Arc<_>);
     let session_meta_cap = deps.session_meta_cap;
     // Taken **out of `Deps`** rather than constructed beside it, so a shell's coalescing window and
     // a session's terminal run on one clock. Two `TokioTimers` would work and would also be two
@@ -560,6 +563,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // decide which transcripts it has to open at all, so a hydrate landing after it would re-read the
     // whole corpus — the exact cost the table exists to remove.
     manager.hydrate_mirror_entries().await;
+    // Before discovery too: a mirror attached the moment it is registered has its tail rebuild the
+    // conversation from the transcript, and every turn it reads asks this set who composed it.
+    manager.hydrate_turn_attributions().await;
     // **Nothing is purged from it.** Issue #485 used to delete every hydrated title whose folder was
     // not registered; that pass is gone, because the table is now written for every conversation on
     // the machine rather than only the publishable ones. See `MirrorDiscovery::derive_titles` for

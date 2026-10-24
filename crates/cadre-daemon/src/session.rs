@@ -146,6 +146,10 @@ pub(crate) struct Session {
     buffer_limit: usize,
     buffer_bytes_limit: usize,
     pending_authors: Vec<PendingAuthor>,
+    /// The remembered delivery rows this session's tail has already matched to a rebuilt turn
+    /// (#1133), so one delivery attributes one transcript record. Per agent, like the tail it serves:
+    /// a fresh tail re-reads the transcript from the start and starts with none spent.
+    pub(crate) attributed_rows: cadre_daemon_support::turn_attribution::Consumed,
     /// Messages addressed to a colleague, waiting for somebody to address the agent (`mentions.rs`).
     held: Vec<HeldMessage>,
     /// `userId` -> mentions this person has not yet answered. Absent means zero; see
@@ -350,6 +354,7 @@ impl Session {
                 .buffer_bytes_limit
                 .unwrap_or(DEFAULT_BUFFER_BYTES_LIMIT),
             pending_authors: Vec::new(),
+            attributed_rows: cadre_daemon_support::turn_attribution::Consumed::default(),
             held: Vec::new(),
             pending: BTreeMap::new(),
             mentions_seeded: false,
