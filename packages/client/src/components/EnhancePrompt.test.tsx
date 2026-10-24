@@ -177,6 +177,38 @@ describe("what an enhancement does to the draft", () => {
     await waitFor(() => expect(draft()).toBe("Rewritten."));
   });
 
+  it("answers the default with either modifier, as it always has", async () => {
+    const user = userEvent.setup();
+    const controller = stubController();
+    const { store, draft } = setup({ controller });
+    store.getState().setMachinePromptEnhancement("m-1", READY);
+    await user.type(message(), "shortcut draft");
+    await screen.findByRole("button", { name: "enhance prompt" });
+    fireEvent.keyDown(message(), { key: "E", metaKey: true, shiftKey: true });
+    await waitFor(() => expect(draft()).toBe("Rewritten."));
+  });
+
+  /** #998: the shortcut is a keybinding, so Settings › Keybindings can move it. */
+  it("answers a rebound shortcut, and the old chord no longer", async () => {
+    const user = userEvent.setup();
+    const controller = stubController();
+    const { store, draft } = setup({ controller });
+    store.getState().setKeybindings({ ...store.getState().keybindings, enhancePrompt: "Alt+Shift+R" });
+    store.getState().setMachinePromptEnhancement("m-1", READY);
+    await user.type(message(), "shortcut draft");
+    const button = await screen.findByRole("button", { name: "enhance prompt" });
+    // The tooltip and the accessible shortcut follow the binding.
+    expect(button.getAttribute("title")).toContain("Alt+Shift+R");
+    expect(button.getAttribute("aria-keyshortcuts")).toBe("Alt+Shift+R");
+
+    fireEvent.keyDown(message(), { key: "E", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(message(), { key: "E", metaKey: true, shiftKey: true });
+    expect(controller.enhancePrompt).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(message(), { key: "R", altKey: true, shiftKey: true });
+    await waitFor(() => expect(draft()).toBe("Rewritten."));
+  });
+
   it("says why an enhancement failed and leaves the draft alone", async () => {
     const user = userEvent.setup();
     const controller = stubController({
