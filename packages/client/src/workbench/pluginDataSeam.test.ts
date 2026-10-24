@@ -547,7 +547,8 @@ describe("the three surfaces a session pane renders", () => {
       unheld.bridge.dispose();
       unheld.session.dispose();
     }
-    // A live stream with no loop on it: the session has none.
+    // A live stream with no loop on it: none that the client holds -- the Summary card's answer too.
+    // Not proof of none: the daemon's replay ring is bounded, so a loop event can age out of it.
     const held = await seam(deps({}, { transcripts: new Map([[SESSION, []]]) }));
     try {
       expect(await read(held.bridge, PLUGIN_DATA_METHODS.sessionsLoop, { sessionId: SESSION })).toEqual({ sessionId: SESSION, held: true });
