@@ -249,6 +249,9 @@ pub struct HarnessOptions {
     /// Where delivered turns' attributions are remembered (#1133). `None` keeps them in memory.
     pub turn_attribution_store:
         Option<Arc<dyn cadre_daemon_support::turn_attribution::TurnAttributionStore>>,
+    /// The vendor's own id every started session reports — a Codex thread id that differs from
+    /// CADRE's session id. `None`, as for a Claude session whose id is the CADRE one.
+    pub vendor_session_id: Option<String>,
 }
 
 impl Default for HarnessOptions {
@@ -279,6 +282,7 @@ impl Default for HarnessOptions {
             vendor_home: None,
             plugin_prompts: None,
             turn_attribution_store: None,
+            vendor_session_id: None,
         }
     }
 }
@@ -305,6 +309,7 @@ impl Harness {
             can_steer: options.can_steer,
             permission_mode_error: options.permission_mode_error.clone(),
             approvals_bypassed_error: options.approvals_bypassed_error.clone(),
+            vendor_session_id: options.vendor_session_id.clone(),
             ..FakeAdapterOptions::default()
         });
         let mut registry = AdapterRegistry::new();

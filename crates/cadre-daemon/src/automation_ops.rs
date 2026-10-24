@@ -193,7 +193,9 @@ impl Inner {
                     });
                     // A real `user_message`, which is what makes the turn open a transcript round
                     // and clear the sub-agent board. See `UserMessageData.origin`.
-                    let attribution = cadre_daemon_support::turn_attribution::attribution_of(&data);
+                    // Dated from before the send, as every remembered turn is (#1133).
+                    let attribution = cadre_daemon_support::turn_attribution::attribution_of(&data)
+                        .map(|attribution| (attribution, now.clone()));
                     state.emit_session_event(&session_id, EventKind::UserMessage, data);
                     Some((agent, text, attribution))
                 }
@@ -212,8 +214,14 @@ impl Inner {
         match agent.send(&text).await {
             Ok(()) => self.with_state(|state| {
                 // A loop's turn reads back from the transcript as a loop's, not a person's (#1133).
-                if let Some(attribution) = &attribution {
-                    state.remember_turn_attribution(&session_id, &text, &text, attribution);
+                if let Some((attribution, sent_at)) = &attribution {
+                    state.remember_turn_attribution(
+                        &session_id,
+                        &text,
+                        &text,
+                        attribution,
+                        sent_at,
+                    );
                 }
                 state.note_operation(&session_id, cadre_protocol::lifecycle::Operation::Send);
                 // Only now may a `maxFires`-exhausted loop clear itself: `cleared` is terminal and

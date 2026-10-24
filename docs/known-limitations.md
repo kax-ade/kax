@@ -198,11 +198,11 @@ These are either absent or switched off in this release:
     by an older engine was also never recorded, so it still reads back unattributed after an update.
 
   The record has limits. It holds the most recent 16,384 turns the engine delivered, so the oldest
-  turns of a very long history fall back to what the vendor's file says. A turn that carried other
-  people's queued messages in with it is not recorded, because one turn in the vendor's file then
-  holds several authors. A turn is matched by its exact words and the time it was sent, so a reworded
-  copy is not matched, and neither is the same text typed straight into the vendor's own tool much
-  later.
+  turns of a very long history fall back to what the vendor's file says. Queued messages from
+  different senders that go to the agent together are not recorded, because one turn in the
+  vendor's file then holds several authors. A turn is matched by its exact words and the time it was
+  sent, and each record matches one turn only, so a reworded copy is not matched, and neither is the
+  same text typed straight into the vendor's own tool later.
 
   Treat the label as a **report by the sending client**, not as provenance the engine verified: a
   plugin acts over your own signed-in connection, so nothing on the engine's side can check the

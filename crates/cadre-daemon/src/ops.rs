@@ -1813,10 +1813,10 @@ impl SessionManager {
                     // back exactly this one — owned by the delivery, not by the session.
                     Option<String>,
                     // What to remember about who composed this turn once it is delivered (#1133):
-                    // the words as typed and the attribution keys of its `user_message`. `None`
-                    // when the turn merges other people's queued messages, which one row cannot
-                    // attribute.
-                    Option<(String, String)>,
+                    // the words as typed, the attribution keys of its `user_message`, and when the
+                    // send began. `None` when the turn merges messages from different authors,
+                    // which one row cannot attribute.
+                    Option<(String, String, String)>,
                 ),
                 /// A message just queued that asked to steer the running turn (#1443).
                 Steer(Arc<dyn crate::adapter::AgentSession>, String),
@@ -2250,6 +2250,7 @@ impl SessionManager {
                         (
                             command.text.clone(),
                             json!({ "userId": who.user_id, "name": who.name }).to_string(),
+                            state.now(),
                         )
                     });
                     return Next::Deliver(agent, false, to_send, queued, None, remember);
@@ -2376,12 +2377,15 @@ impl SessionManager {
                 // `None`: this message, logged next, is the last thing in the turn and carries the
                 // reply-language reminder itself.
                 let queued_text = state.emit_queued(&session_id, &queued, None);
-                let remember = if queued_text.is_empty() {
-                    cadre_daemon_support::turn_attribution::attribution_of(&data)
-                        .map(|attribution| (command.text.clone(), attribution))
-                } else {
-                    None
-                };
+                // Every message this turn carries must say the same thing about who composed it,
+                // or no row can: the vendor records the batch as one turn (#1133).
+                let remember = cadre_daemon_support::turn_attribution::attribution_of(&data)
+                    .filter(|attribution| {
+                        queued
+                            .iter()
+                            .all(|message| queued_attribution(message).as_ref() == Some(attribution))
+                    })
+                    .map(|attribution| (command.text.clone(), attribution, state.now()));
                 state.emit_session_event(&session_id, EventKind::UserMessage, data);
                 /*
                   **The held carry stays at the very front, ahead of the queued batch**, so the send
@@ -2514,12 +2518,13 @@ impl SessionManager {
                                 // After the send, not beside the `user_message`: a refused send
                                 // never reached the transcript, and a Codex thread id the key needs
                                 // is known only once the agent has accepted a turn.
-                                if let Some((typed, attribution)) = &remember {
+                                if let Some((typed, attribution, sent_at)) = &remember {
                                     state.remember_turn_attribution(
                                         &session_id,
                                         typed,
                                         &to_send,
                                         attribution,
+                                        sent_at,
                                     );
                                 }
                                 state.note_operation(&session_id, LifecycleOperation::Send);
@@ -3614,20 +3619,14 @@ impl SessionManager {
                 .find_map(|message| message.reply_language.as_deref())
                 .and_then(crate::reply_language::suffix);
             let queued_text = state.emit_queued(session_id, &queued, reminder.as_deref());
-            // One message is one person's (or one plugin's) turn and is remembered as such (#1133);
-            // several are merged into one vendor turn that no single row can attribute.
-            let remember = match queued.as_slice() {
-                [only] => cadre_daemon_support::turn_attribution::attribution_of(
-                    &crate::automation::user_message_author(
-                        &only.user_id,
-                        &only.name,
-                        &only.text,
-                        only.plugin_origin.as_ref(),
-                    ),
-                )
-                .map(|attribution| (only.text.clone(), attribution)),
-                _ => None,
-            };
+            // The batch is one vendor turn, so it is remembered only when every message in it says
+            // the same thing about who composed it (#1133).
+            let remember = queued.split_first().and_then(|(first, rest)| {
+                let attribution = queued_attribution(first)?;
+                rest.iter()
+                    .all(|message| queued_attribution(message).as_ref() == Some(&attribution))
+                    .then(|| (queued_text.clone(), attribution, state.now()))
+            });
             let to_send = match crate::mentions::carry_block(&carried, omitted) {
                 Some(carry) => format!("{carry}{queued_text}"),
                 None => queued_text,
@@ -3642,8 +3641,14 @@ impl SessionManager {
         drop(effort_turn);
         match delivered {
             Ok(()) => self.inner.with_state(|state| {
-                if let Some((typed, attribution)) = &remember {
-                    state.remember_turn_attribution(session_id, typed, &to_send, attribution);
+                if let Some((typed, attribution, sent_at)) = &remember {
+                    state.remember_turn_attribution(
+                        session_id,
+                        typed,
+                        &to_send,
+                        attribution,
+                        sent_at,
+                    );
                 }
                 state.note_operation(session_id, LifecycleOperation::Send);
             }),
@@ -4426,6 +4431,24 @@ impl SessionManager {
                 "[cadre] the remembered turn attributions could not be read ({err}) -- turns read \
                  back from a transcript will not say who composed them"
             ),
+        }
+    }
+
+    /// Wait until every remembered attribution handed to the writer has been written. A no-op when
+    /// nothing has been remembered, or there is nowhere to keep it.
+    pub async fn drain_turn_attributions(&self) {
+        let writer = self
+            .inner
+            .with_state(|state| state.attribution_writes.clone());
+        let Some(writer) = writer else {
+            return;
+        };
+        let (done, drained) = tokio::sync::oneshot::channel();
+        if writer
+            .send(crate::state::AttributionWrite::Drained(done))
+            .is_ok()
+        {
+            let _ = drained.await;
         }
     }
 
@@ -5263,6 +5286,9 @@ impl SessionManager {
         for id in ids {
             self.stop(&id).await;
         }
+        // Every attribution remembered before shutdown reaches the table before the daemon lets go,
+        // or the next boot's one read misses it (#1133).
+        self.drain_turn_attributions().await;
         self.inner.with_state(|state| {
             state.summaries.clear();
             state.deferred_mirrors.clear();
@@ -5305,6 +5331,18 @@ fn default_id_hint(vendor: Vendor) -> &'static str {
 /// `user_message`, and is charged against the session's replay ring — one such turn evicts every
 /// other event a late attacher would have been replayed. Held to the Zod schema here, before
 /// anything is logged. The message never repeats the value: it is the attacker's choice of size.
+/// The attribution keys a queued message's `user_message` carries — the same payload
+/// `State::emit_queued` writes for it — as [`cadre_daemon_support::turn_attribution::attribution_of`]
+/// renders them.
+fn queued_attribution(message: &QueuedMessage) -> Option<String> {
+    cadre_daemon_support::turn_attribution::attribution_of(&crate::automation::user_message_author(
+        &message.user_id,
+        &message.name,
+        &message.text,
+        message.plugin_origin.as_ref(),
+    ))
+}
+
 fn plugin_origin_refusal(
     origin: &cadre_protocol::generated::PluginTurnOrigin,
 ) -> Option<&'static str> {
