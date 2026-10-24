@@ -72,6 +72,9 @@ test.describe("the plugin registry's catalog", () => {
     await expect(details).toContainText("acme");
     await expect(details).toContainText("1.2.0");
     await expect(details).toContainText("9f2c4e1b7a5d8036c1e4b9a27f0d3c68e5a1b4d79c0e2f8a36b5d1c7e9048af2");
+    // And what its manifest declares, by the Store's own labels, before anything is fetched (#1103).
+    await expect(details.getByTestId("plugin-install-permissions").getByRole("listitem"))
+      .toHaveText(["Storage", "Network", "Session data"]);
     await expect(dialog.getByText("https://registry.example", { exact: true })).toBeVisible();
 
     await dialog.getByRole("button", { name: "Add", exact: true }).click();

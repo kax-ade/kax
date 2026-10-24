@@ -33,7 +33,7 @@ describe("KeybindingsSettings", () => {
    */
   it("reads out the combo currently bound", () => {
     const store = createSessionStore();
-    store.getState().setKeybindings({ navBack: "Ctrl+9", navForward: "Ctrl+0", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" });
+    store.getState().setKeybindings({ navBack: "Ctrl+9", navForward: "Ctrl+0", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" });
     render(
       <AppProvider value={{ store, controller: noop() }}>
         <KeybindingsSettings />
@@ -86,9 +86,24 @@ describe("KeybindingsSettings", () => {
     expect(store.getState().keybindings.navBack).toBe("F7");
   });
 
+  /** #998: the composer's Enhance prompt is a row like the others, and keeps its default until moved. */
+  it("rebinds the Enhance prompt shortcut", () => {
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <KeybindingsSettings />
+      </AppProvider>,
+    );
+    const btn = screen.getByLabelText(/rebind Enhance the prompt, currently/);
+    expect(btn.textContent).toBe(DEFAULT_KEYBINDINGS.enhancePrompt);
+    fireEvent.click(btn);
+    fireEvent.keyDown(btn, { key: "R", altKey: true, shiftKey: true });
+    expect(store.getState().keybindings.enhancePrompt).toBe("Alt+Shift+R");
+  });
+
   it("resets to defaults", () => {
     const store = createSessionStore();
-    store.getState().setKeybindings({ navBack: "Ctrl+1", navForward: "Ctrl+2", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" });
+    store.getState().setKeybindings({ navBack: "Ctrl+1", navForward: "Ctrl+2", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" });
     render(
       <AppProvider value={{ store, controller: noop() }}>
         <KeybindingsSettings />

@@ -530,7 +530,8 @@ and answering a test message.
 ### Enhancing a prompt before you send it
 
 When a machine has **Prompt enhancement** switched on, the composer shows a sparkle button beside
-Send (shortcut **⌘⇧E** on macOS, **Ctrl+Shift+E** elsewhere). It rewrites your draft into a
+Send (shortcut **⌘⇧E** on macOS, **Ctrl+Shift+E** elsewhere; rebind it under **Settings ›
+Keybindings**). It rewrites your draft into a
 clearer, more complete prompt for the agent. It keeps your intent and your language, and copies
 code, file paths, line references and @-mentions exactly. It does not add requirements; if
 something important is unclear, it adds a line asking the agent to confirm rather than guessing.

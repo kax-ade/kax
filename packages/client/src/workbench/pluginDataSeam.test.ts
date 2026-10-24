@@ -312,8 +312,7 @@ describe("plugin.data.* across the host-frame seam", () => {
  * The contract cases above establish the *shape* of the boundary with `cadre.git-panel`'s reads. The
  * cases here are about what the data actually says for a session with an agent running and a plan on
  * the board, because that is the answer the pane's designer needs and the one that decides whether
- * the plugin can be built at all. What each is *for* is stated with it; where the answer is "there is
- * no route", the case pins that as the finding rather than leaving it to prose.
+ * the plugin can be built at all. What each is *for* is stated with it.
  */
 describe("the three surfaces a session pane renders", () => {
   const CHILD = "s-child";
@@ -487,29 +486,75 @@ describe("the three surfaces a session pane renders", () => {
     }
   });
 
-  it("has no loop member at all, which is the whole of the loop-status answer", async () => {
+  it("delivers the session's loop, folded the way the Summary card folds it (#1161)", async () => {
     /*
-      **The finding, as an assertion.** `cadre.core` is to render loop status, and there is nothing
-      to call: the family is a closed table (`PLUGIN_DATA_SOURCES`) of eleven members and none of
-      them is a loop. The app's own Summary card does show one — `components/transcript/automation.ts`
-      folds the newest `loop` event off the session's events — but that event is emitted on the
-      daemon's numbered live stream (`cadre-daemon/src/state.rs`'s `publish_loop` →
-      `emit_in_stream`) and is not written into the vendor transcript file that `session.history`
-      pages, so `sessions.events` is not a route to it either.
+      **The loop-status answer.** The engine emits a `loop` event on the daemon's numbered live
+      stream only (`cadre-daemon`'s `publish_loop` -> `emit_in_stream`), never into the vendor
+      transcript `sessions.events` pages, so the only place a client holds one is its live stream.
+      `sessions.loop` folds that with `automationOf` -- the Summary card's own fold -- and answers the
+      newest well-formed loop in the protocol's `LoopData` shape: `schedule` nested, as on the wire.
 
-      **What this case pins is the name, not the capability.** It fails if a member named exactly
-      `plugin.data.sessions.loop` is added, and stays green for any other spelling or shape a future
-      loop read might take — the upstream absence above is source inspection, and
-      `pluginDataFrame`-style mock injections cannot establish it. Written down so a later reader
-      does not mistake a green run here for a guarantee that no loop read exists.
+      Two loop events are on the stream, the older one superseded; a malformed third (an `interval`
+      with no period) must not replace the good one, which is the card's rule too.
     */
-    const { bridge, session } = await seam();
+    const loopEvent = (seq: number, data: unknown) => ({
+      type: "session.event", sessionId: SESSION, seq, ts: "2026-09-02T10:05:00Z", event: { kind: "loop", data },
+    } as unknown as SessionEventMsg);
+    const { bridge, session } = await seam(deps({}, {
+      transcripts: new Map([[SESSION, [
+        loopEvent(5, { status: "active", source: "cadre", schedule: { mode: "interval", everySeconds: 60 }, prompt: "old", fires: 0 }),
+        loopEvent(6, {
+          status: "active", source: "cadre", schedule: { mode: "interval", everySeconds: 300 }, prompt: "check the build",
+          fires: 2, maxFires: 10, nextFireAt: "2026-09-02T10:10:00Z", lastFireAt: "2026-09-02T10:05:00Z",
+        }),
+        loopEvent(7, { status: "active", source: "cadre", schedule: { mode: "interval" }, prompt: "broken", fires: 3 }),
+      ]]]),
+    }));
     try {
-      await expect(read(bridge, "plugin.data.sessions.loop", { sessionId: SESSION }))
-        .rejects.toThrow(/no handler registered/);
+      const answer = await read(bridge, PLUGIN_DATA_METHODS.sessionsLoop, { sessionId: SESSION });
+      expect(answer).toEqual({
+        sessionId: SESSION,
+        held: true,
+        loop: {
+          status: "active",
+          source: "cadre",
+          schedule: { mode: "interval", everySeconds: 300 },
+          prompt: "check the build",
+          fires: 2,
+          maxFires: 10,
+          nextFireAt: "2026-09-02T10:10:00Z",
+          lastFireAt: "2026-09-02T10:05:00Z",
+        },
+      });
+      // A prompt is the conversation, so it is withheld only on request -- as `sessions.summary`'s is.
+      const redacted = await read(bridge, PLUGIN_DATA_METHODS.sessionsLoop, { sessionId: SESSION, redactPrompts: true }) as { loop: { prompt: string } };
+      expect(redacted.loop.prompt).toBe("[redacted]");
+      // And behind the same scope as its siblings: a session outside the anchors is refused.
+      await expect(read(bridge, PLUGIN_DATA_METHODS.sessionsLoop, { sessionId: "s-other" }))
+        .rejects.toThrow(PLUGIN_BRIDGE_GENERIC_FAILURE);
     } finally {
       bridge.dispose();
       session.dispose();
+    }
+  });
+
+  it("says whether an absent loop means anything", async () => {
+    // No live stream held: this client never attached, so "no loop" is not an answer.
+    const unheld = await seam();
+    try {
+      expect(await read(unheld.bridge, PLUGIN_DATA_METHODS.sessionsLoop, { sessionId: SESSION })).toEqual({ sessionId: SESSION, held: false });
+    } finally {
+      unheld.bridge.dispose();
+      unheld.session.dispose();
+    }
+    // A live stream with no loop on it: none that the client holds -- the Summary card's answer too.
+    // Not proof of none: the daemon's replay ring is bounded, so a loop event can age out of it.
+    const held = await seam(deps({}, { transcripts: new Map([[SESSION, []]]) }));
+    try {
+      expect(await read(held.bridge, PLUGIN_DATA_METHODS.sessionsLoop, { sessionId: SESSION })).toEqual({ sessionId: SESSION, held: true });
+    } finally {
+      held.bridge.dispose();
+      held.session.dispose();
     }
   });
 });
