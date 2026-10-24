@@ -31,9 +31,13 @@ name: Tauri shell
 # No other crate depends on `cadre-desktop`, and its own `path =` dependencies are two crates of
 # the `crates/` workspace: `cadre-transport` and `cadre-protocol` (since #620). Those two
 # directories are in the filter, and so is `crates/Cargo.toml`, because both inherit their
-# version, edition and dependency pins from it. Nothing else in this repository's own tree is in
-# the build graph. Its `Cargo.lock` is here, not in `crates/`, so a dependency bump is a change
-# under `packages/client/src-tauri/**` like any other.
+# version, edition and dependency pins from it (a `paths.rs` test also `include_str!`s it). One
+# more file is compiled from outside: `examples/godot_embed_probe.rs` `#[path]`-includes
+# `crates/cadred/src/godot_play/codec.rs`, but only under `cfg(target_os = "macos")`, so this
+# Windows job never builds it and filtering on it would only start runs that cannot see the
+# change. Nothing else in this repository's own tree is in the build graph. Its `Cargo.lock` is
+# here, not in `crates/`, so a dependency bump is a change under `packages/client/src-tauri/**`
+# like any other.
 # The two repository-root files below are in the filter because Cargo and rustup read them from
 # *ancestor* directories: neither exists today, and adding one would change how this crate builds
 # from outside the directory that holds it.
