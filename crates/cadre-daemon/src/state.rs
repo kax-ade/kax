@@ -861,6 +861,7 @@ impl State {
         // Read before the literal moves `deps`: the `deps` field is initialised first, so reaching
         // through it below would be a use-after-move.
         let deps_meta_cap = deps.session_meta_cap;
+        let deps_attribution_cap = deps.turn_attribution_cap;
         Self {
             deps,
             me,
@@ -915,7 +916,8 @@ impl State {
             ),
             mirror_titles: cadre_daemon_support::mirror_title::MirrorTitleSet::default(),
             mirror_entries: cadre_daemon_support::mirror_entry::MirrorEntrySet::default(),
-            turn_attributions: cadre_daemon_support::turn_attribution::TurnAttributionSet::default(
+            turn_attributions: cadre_daemon_support::turn_attribution::TurnAttributionSet::with_cap(
+                deps_attribution_cap,
             ),
             meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             session_meta_writable: true,
