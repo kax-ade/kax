@@ -127,7 +127,7 @@ deny = [
   { crate = "primeorder@^0.13", wrappers = ["p256", "p384"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
   { crate = "p256@^0.13", wrappers = ["dtls"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
   { crate = "p384@^0.13", wrappers = ["dtls"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
-  { crate = "dtls@^0.17", wrappers = ["webrtc"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
+  { crate = "dtls", wrappers = ["webrtc"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
 ]
 
 [sources]
