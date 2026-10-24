@@ -45,6 +45,13 @@ type Machine struct {
 	OwnerUserID string
 	// WorkspaceID is NULL for a personal machine shared directly, which the lattice must not
 	// confuse with membership of a workspace named "".
+	//
+	// That NULL is a supported, first-class state, not a legacy shape awaiting migration (#139 §0,
+	// decided by the repo owner 2026-08-18). A workspace-less machine is the personal-machine case:
+	// what a solo user has before creating any workspace, and what sharing a laptop with a
+	// colleague directly means. Migrating it away would need an implicit personal workspace per
+	// user. While it is NULL, rolelattice's machine layer skips its workspace arm (unless the
+	// caller names a workspace), so ownership and the explicit share decide alone.
 	WorkspaceID sql.NullString
 	CreatedAt   time.Time
 	LastSeenAt  time.Time
@@ -64,10 +71,12 @@ type Machine struct {
 // the machine row, the workspace membership. One join supplies all of them for every machine at
 // once, and the caller collapses them with the lattice's own rules.
 //
-// The collapse is deliberately **not** done here. `EffectiveRole`'s ordering -- a share shadows
-// ownership, an unrecognised share role maps to `viewer` -- is authorization policy and belongs in
-// the one place that implements it (internal/relay/role.go), not in a second copy inside a store.
-// What this type promises is only that the policy needs no further reads.
+// The collapse is deliberately **not** done here. The lattice's ordering -- ownership is checked
+// before the share, a `denied` share short-circuits, an unrecognised share role maps to `viewer` --
+// is authorization policy and belongs in the one place that implements it (internal/rolelattice),
+// not in a second copy inside a store.
+// What this type promises is only that the ownership, share and membership inputs need no further
+// reads. The per-machine role grid the lattice also consults is not joined here.
 type MachineForUser struct {
 	Machine Machine
 	// Owned is `machine.ownerUserId === user.id`.

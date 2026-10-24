@@ -289,6 +289,49 @@ None pending. The last one, 0.2.18 for device-key proof (#871, #903), moved in-t
 never the switch alone. Otherwise older desktop builds get a failed sign-in instead of an
 "update" message.
 
+## Release order for plugin schema changes
+
+A change to the plugin manifest schema (a new contribution kind such as `panelSection` or
+`panelView`, a new permission, any new manifest field) ships in three places on three schedules:
+the desktop client, the daemon, and the hosted plugin registry. Two orders matter.
+
+### The registry before any plugin that uses the new schema
+
+Deploy the hosted registry first. Publish a plugin that relies on the new schema only after that.
+(#1103)
+
+The registry validates every published manifest against the schema embedded in its own binary
+(`services/api/internal/registry/manifest.schema.json`, loaded by `manifest_schema.go`). There is
+no runtime override, so the registry accepts a new kind or permission only once it is **rebuilt and
+redeployed** from a `main` that has the change. Like the relay, it is deployed by hand.
+
+Skip this step and the refusal surfaces in the wrong place. `cadre plugin pack`, the daemon's
+loader, the embedded schema on `main` and the plugin repository's own CI all accept the package.
+The only failure is the publish step in the plugin repository's CI, which reports
+`manifest is invalid at /contributions/0/kind: ...` under a generic exit code. That is how
+`cadre.git-panel@0.1.0` was refused on 2026-10-01. Nothing reports which commit a deployed registry
+was built from, so check the deploy record before you publish, not the job status after.
+
+### A new contribution kind waits until no supported pair can differ
+
+The daemon does **not** filter its roster by what the requesting client understands: option 1 of
+#1122, a daemon-side "present but unloadable" report, is not implemented. So the rule is a
+scheduling one, as the plugin panel design's §3.2 states it (option 2; #1122):
+
+- A new contribution kind must not ship in a release while any supported client/daemon pair can
+  differ. It lands only once the relay fleet and the desktop release have no older peer in the
+  support window.
+- The pair that actually breaks is a newer daemon's roster reaching an older client. An older daemon
+  has no new kind to send, so a newer client reading it parses as before. The rule is stated over
+  both directions anyway, and this page keeps the spec's wording.
+- The local daemon ships inside the desktop app, so a local pair always matches. The pairs that can
+  differ are a client driving a **remote** machine over the relay, and a self-hosted relay's users
+  on older builds.
+- What breaking the rule costs depends on the client. Desktop 0.2.19 and later (#1101) read a roster
+  per entry: an unknown kind drops that contribution, and an entry it cannot read is listed under
+  *Not loaded* in the Store. A client older than 0.2.19 fails to parse the whole roster, and its
+  Store goes empty with no message.
+
 ## Rollback
 
 The updater never downgrades. It installs only a strictly greater version. So "rolling back" is
