@@ -469,11 +469,12 @@ mod tests {
     ///
     /// The owner's decision was that a plugin's turn is attributed "for every viewer and after a
     /// restart". The stamp is a field on **CADRE's** event, so it survives everything that reads our
-    /// events — a second viewer, a re-attach, a rebind — and it does **not** survive a conversation
-    /// the daemon has forgotten and rebuilt from the **vendor's** transcript, because this normalizer
-    /// has nowhere to put it. The vendor's file records what was said, not who called CADRE's plugin
-    /// API; the same fact is what makes an archived session lose the stamp, and
-    /// `docs/known-limitations.md` records both as one limitation.
+    /// events — a second viewer, a re-attach, a rebind. A conversation the daemon has forgotten and
+    /// rebuilt from the **vendor's** transcript gets it from the daemon, not from here: the vendor's
+    /// file records what was said, not who called CADRE's plugin API, so this normalizer has nowhere
+    /// to put it, and the daemon fills it back in from the row it wrote when it delivered the turn
+    /// (#1133, `cadre_daemon_support::turn_attribution`). An archive is read by this normalizer with
+    /// no daemon in between, which is why it still loses the stamp (`docs/known-limitations.md`).
     ///
     /// No plugin-origin field is asserted for, because none could be: the property is that a
     /// normalized turn carries **neither** key, so a reader who sees the docs claim "after a
@@ -484,8 +485,8 @@ mod tests {
     /// an invented attribution — a person's turn coming out machine-composed — and also the milder
     /// `"origin": null` / orphaned `"pluginOrigin": null` a schema slip would produce, which
     /// `convert.ts` ignores and which therefore invents nothing. What it would *not* mean is that
-    /// the gap had closed: persisting CADRE's own events and reading those back instead would close
-    /// it without changing a line of this function.
+    /// the gap had closed or reopened: the daemon closes it without changing a line of this
+    /// function, which is exactly what #1133 did.
     #[test]
     fn a_normalized_turn_carries_no_plugin_attribution() {
         let line = json!({

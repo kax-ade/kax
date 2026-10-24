@@ -297,10 +297,14 @@ impl HistoryService {
         session_id: &str,
     ) -> Option<(Vec<cadre_protocol::generated::SessionHistoryEvent>, bool)> {
         let (path, vendor) = self.target(session_id).await?;
-        tokio::task::spawn_blocking(move || crate::session_commits::read_events(&path, vendor))
-            .await
-            .ok()
-            .flatten()
+        let attributions = self.manager.turn_attributions_for(session_id, vendor);
+        let (mut events, complete) =
+            tokio::task::spawn_blocking(move || crate::session_commits::read_events(&path, vendor))
+                .await
+                .ok()
+                .flatten()?;
+        recover_attributions(&attributions, &mut events);
+        Some((events, complete))
     }
 
     /// One diff (`vcs.diff`). See [`Self::vcs_summary`] for why the cwd comes from here.
@@ -345,6 +349,7 @@ impl HistoryService {
         };
         let caches = Arc::clone(&self.round_indexes);
         let request = cmd.clone();
+        let attributions = self.manager.turn_attributions_for(&cmd.session_id, vendor);
         let outcome = tokio::task::spawn_blocking(move || {
             let metadata = match std::fs::metadata(&path) {
                 Ok(metadata) => metadata,
@@ -368,20 +373,23 @@ impl HistoryService {
             let rounds = match current {
                 Some(rounds) => rounds,
                 None => {
-                    let rounds =
-                        match crate::round_history::build_index(&path, vendor, &request.session_id)
-                        {
-                            Ok(mut rounds) => {
-                                if let Some(previous) = &previous {
-                                    crate::round_history::carry_forward_revisions(
-                                        previous,
-                                        &mut rounds,
-                                    );
-                                }
-                                Arc::new(rounds)
+                    let rounds = match crate::round_history::build_index_attributed(
+                        &path,
+                        vendor,
+                        &request.session_id,
+                        &attributions,
+                    ) {
+                        Ok(mut rounds) => {
+                            if let Some(previous) = &previous {
+                                crate::round_history::carry_forward_revisions(
+                                    previous,
+                                    &mut rounds,
+                                );
                             }
-                            Err(error) => return crate::round_history::failure(&request, &error),
-                        };
+                            Arc::new(rounds)
+                        }
+                        Err(error) => return crate::round_history::failure(&request, &error),
+                    };
                     let bytes: usize = rounds
                         .iter()
                         .map(|round| {
@@ -419,7 +427,9 @@ impl HistoryService {
                     rounds
                 }
             };
-            crate::round_history::reply(&request, &path, vendor, &rounds)
+            let mut reply = crate::round_history::reply(&request, &path, vendor, &rounds);
+            recover_attributions(&attributions, &mut reply.events);
+            reply
         })
         .await;
         outcome.unwrap_or_else(|error| crate::round_history::failure(cmd, &error.to_string()))
@@ -460,9 +470,16 @@ impl HistoryService {
             ),
         };
 
+        // Read before the blocking hop, and detached from the lock: the window is resolved on its
+        // own thread, and every turn in it that this daemon delivered gets its attribution back.
+        let attributions = self.manager.turn_attributions_for(&cmd.session_id, vendor);
         let outcome = tokio::task::spawn_blocking(move || read_window(&path, vendor, &req)).await;
         match outcome {
-            Ok(Ok(window)) => into_result(cmd, &window),
+            Ok(Ok(window)) => {
+                let mut result = into_result(cmd, &window);
+                recover_attributions(&attributions, &mut result.events);
+                result
+            }
             Ok(Err(err)) => failed(cmd, &err.to_string()),
             Err(err) => {
                 // A panicking read is answered rather than dropped, for the reason every refusal on
@@ -608,6 +625,39 @@ fn clamp_usize(value: Option<i64>, max: usize, fallback: usize) -> usize {
     value
         .and_then(|v| usize::try_from(v).ok())
         .map_or(fallback, |v| v.clamp(1, max))
+}
+
+/// Give a turn read back out of the vendor's transcript the attribution it was delivered with
+/// (#1133). The page past the replay ring is the case a user reaches without doing anything unusual —
+/// scrolling far enough back — so a plugin's turn there must not come back drawn as the person's.
+///
+/// The vendor's own timestamp is what tells two sends of the same words apart; a line that had none
+/// (`_historyUndated`, or the file's mtime standing in for it) is matched only when every candidate
+/// agrees. See `cadre_daemon_support::turn_attribution` for the rule.
+pub(crate) fn recover_attribution(
+    attributions: &cadre_daemon_support::turn_attribution::SessionAttributions,
+    event: &mut cadre_protocol::generated::SessionHistoryEvent,
+) {
+    if attributions.is_empty()
+        || event.event.kind != cadre_protocol::generated::EventKind::UserMessage
+    {
+        return;
+    }
+    let Some(data) = event.event.data.as_mut() else {
+        return;
+    };
+    let undated = data.get("_historyUndated") == Some(&serde_json::Value::Bool(true));
+    let ts = (!undated).then_some(event.ts.as_str());
+    attributions.recover(data, ts);
+}
+
+fn recover_attributions(
+    attributions: &cadre_daemon_support::turn_attribution::SessionAttributions,
+    events: &mut [cadre_protocol::generated::SessionHistoryEvent],
+) {
+    for event in events {
+        recover_attribution(attributions, event);
+    }
 }
 
 fn into_result(cmd: &SessionHistoryCmd, window: &HistoryWindow) -> SessionHistoryResult {
@@ -2271,5 +2321,108 @@ mod tests {
         assert_eq!(reply.request_id, "r1");
         assert_eq!(reply.error, None, "{reply:?}");
         assert_eq!(reply.text, "from the socket\n");
+    }
+
+    /* -------------------------------------------------------------- *
+     * Attribution past the replay ring (#1133)
+     * -------------------------------------------------------------- */
+
+    struct SeededAttributions(Vec<cadre_daemon_support::turn_attribution::TurnAttributionRecord>);
+
+    #[async_trait::async_trait]
+    impl cadre_daemon_support::turn_attribution::TurnAttributionStore for SeededAttributions {
+        async fn load(
+            &self,
+        ) -> Result<
+            Vec<cadre_daemon_support::turn_attribution::TurnAttributionRecord>,
+            cadre_daemon_support::turn_attribution::TurnAttributionStoreError,
+        > {
+            Ok(self.0.clone())
+        }
+
+        async fn put(
+            &self,
+            _record: &cadre_daemon_support::turn_attribution::TurnAttributionRecord,
+            _cap: usize,
+        ) -> Result<(), cadre_daemon_support::turn_attribution::TurnAttributionStoreError> {
+            Ok(())
+        }
+    }
+
+    /// **The case a user reaches without doing anything unusual**: scrolling back past the ring,
+    /// with the daemon still running. Turn 3 of the transcript was a plugin's; the page that reads it
+    /// back from the vendor's file — and the round index's prompt preview — must say so, and the
+    /// person's turns around it must not gain the label.
+    #[tokio::test]
+    async fn a_paged_in_plugin_turn_is_still_the_plugins() {
+        use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
+        let dir = tempdir("attribution");
+        let path = claude_transcript(&dir, 6);
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        deps.turn_attribution_store =
+            Some(Arc::new(SeededAttributions(vec![TurnAttributionRecord {
+                vendor: "claude".into(),
+                native_session_id: "s-mirrored".into(),
+                text_hash: text_hash("message 3"),
+                sent_hash: text_hash("message 3"),
+                sent_at: "2026-08-20T10:00:01.000Z".into(),
+                attribution: serde_json::json!({
+                    "userId": "u-1", "name": "Ann", "origin": "plugin",
+                    "pluginOrigin": { "pluginId": "cadre.example", "name": "Example Plugin" },
+                })
+                .to_string(),
+            }])));
+        let manager = SessionManager::new(deps);
+        manager.hydrate_turn_attributions().await;
+        let service = service(&manager, path);
+
+        let mut command = cmd("s-mirrored");
+        command.max_bytes = Some(1_000_000);
+        let result = service.history(&command).await;
+        assert!(result.error.is_none(), "{result:?}");
+        let turns: Vec<&serde_json::Value> = result
+            .events
+            .iter()
+            .filter(|e| e.event.kind == EventKind::UserMessage)
+            .filter_map(|e| e.event.data.as_ref())
+            .collect();
+        assert_eq!(turns.len(), 6);
+        for (i, data) in turns.iter().enumerate() {
+            if i == 3 {
+                assert_eq!(data["origin"], serde_json::json!("plugin"), "{data}");
+                assert_eq!(
+                    data["pluginOrigin"]["pluginId"],
+                    serde_json::json!("cadre.example")
+                );
+            } else {
+                assert!(
+                    data.get("origin").is_none(),
+                    "turn {i} gained a label: {data}"
+                );
+            }
+        }
+
+        let rounds = service
+            .rounds(&cadre_protocol::generated::SessionRoundsCmd {
+                cursor: None,
+                machine_id: "m1".into(),
+                request_id: "r2".into(),
+                round_id: None,
+                session_id: "s-mirrored".into(),
+                r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+            })
+            .await;
+        assert!(rounds.error.is_none(), "{rounds:?}");
+        let prompt = rounds.rounds[3]
+            .prompt
+            .as_ref()
+            .and_then(|p| p.event.data.clone())
+            .expect("round 3's prompt");
+        assert_eq!(prompt["origin"], serde_json::json!("plugin"), "{prompt}");
+        assert_eq!(
+            prompt["pluginOrigin"]["pluginId"],
+            serde_json::json!("cadre.example")
+        );
     }
 }

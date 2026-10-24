@@ -1812,7 +1812,6 @@ impl SessionManager {
                     // A branch's carried conversation this send took (#1027), so a refusal puts
                     // back exactly this one — owned by the delivery, not by the session.
                     Option<String>,
-                
                     // What to remember about who composed this turn once it is delivered (#1133):
                     // the words as typed and the attribution keys of its `user_message`. `None`
                     // when the turn merges other people's queued messages, which one row cannot
@@ -2348,10 +2347,12 @@ impl SessionManager {
                   **Where the attribution is true.** A plugin acts over the signed-in person's own
                   socket, so at this point the command is indistinguishable from that person typing:
                   the claim can only come from the client that dispatched it, and it is carried into
-                  the event rather than kept client-side so it reaches *every* viewer. **Not
-                  "survives a restart"**: our event lives in the session's ring, so it survives a
-                  second viewer, a re-attach and a rebind, and a conversation rebuilt from the
-                  vendor's transcript loses it — see `state.rs::queue_state` and
+                  the event rather than kept client-side so it reaches *every* viewer. Our event
+                  lives in the session's ring, so it survives a second viewer, a re-attach and a
+                  rebind on its own; a conversation rebuilt from the vendor's transcript — a
+                  restart's rediscovery, a history page past the ring — gets it back from the row
+                  `remember_turn_attribution` writes once this turn is delivered (#1133, see
+                  `cadre_daemon_support::turn_attribution`). An archive still loses it — see
                   `docs/known-limitations.md`. That is the whole reason this is a protocol field
                   rather than a client-side decoration (see `SessionInput.plugin_origin`).
 
@@ -4430,14 +4431,24 @@ impl SessionManager {
 
     /// One session's remembered attributions, detached from the lock, for a reader that rebuilds
     /// turns from the vendor's transcript on its own thread — a history page (#1133).
+    ///
+    /// `vendor` is the transcript's, which the reader already knows: a transcript discovery tracks
+    /// can be paged before its session is on the roster, and a mirror's session id is its native id,
+    /// so that pair is the key whenever the roster has nothing better.
     #[must_use]
     pub fn turn_attributions_for(
         &self,
         session_id: &str,
+        vendor: Vendor,
     ) -> cadre_daemon_support::turn_attribution::SessionAttributions {
-        self.inner.with_state(|state| match state.attribution_key(session_id) {
-            Some((vendor, native)) => state.turn_attributions.for_session(&vendor, &native),
-            None => cadre_daemon_support::turn_attribution::SessionAttributions::default(),
+        self.inner.with_state(|state| {
+            let (vendor, native) = state.attribution_key(session_id).unwrap_or_else(|| {
+                (
+                    cadre_daemon_support::mirror_entry::vendor_key(vendor).to_string(),
+                    state.native_id_of(session_id),
+                )
+            });
+            state.turn_attributions.for_session(&vendor, &native)
         })
     }
 

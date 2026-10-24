@@ -193,8 +193,7 @@ impl Inner {
                     });
                     // A real `user_message`, which is what makes the turn open a transcript round
                     // and clear the sub-agent board. See `UserMessageData.origin`.
-                    let attribution =
-                        cadre_daemon_support::turn_attribution::attribution_of(&data);
+                    let attribution = cadre_daemon_support::turn_attribution::attribution_of(&data);
                     state.emit_session_event(&session_id, EventKind::UserMessage, data);
                     Some((agent, text, attribution))
                 }
