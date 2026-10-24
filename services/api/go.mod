@@ -59,7 +59,7 @@ go 1.26.0
 
 // Bump together with the `golang:1.xx-alpine` base in deploy/cadre-api.Dockerfile and
 // deploy/cadre-relay.Dockerfile (same major.minor; the image floats the patch).
-toolchain go1.26.9
+toolchain go1.26.10
 
 require (
 	github.com/coder/websocket v1.8.15
