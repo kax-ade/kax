@@ -150,3 +150,27 @@ fn github_is_enabled_once_wherever_git_was_and_a_later_disable_holds() {
     crate::paths::migrate_forge_split(fresh.path()).unwrap();
     assert!(!crate::paths::read_enabled_plugins(fresh.path()).contains("cadre.github"));
 }
+
+#[test]
+fn git_is_enabled_once_everywhere_with_github_only_where_git_was_off() {
+    // A machine that never wrote plugins.json: Git and GitHub both come on.
+    let fresh = tempfile::tempdir().unwrap();
+    crate::paths::migrate_forge_split(fresh.path()).unwrap();
+    crate::paths::migrate_git_default(fresh.path()).unwrap();
+    let enabled = crate::paths::read_enabled_plugins(fresh.path());
+    assert!(enabled.contains("cadre.git-panel"), "{enabled:?}");
+    assert!(enabled.contains("cadre.github"), "{enabled:?}");
+    // A later disable holds across the next start.
+    crate::paths::set_plugin_enabled(fresh.path(), "cadre.git-panel", false).unwrap();
+    crate::paths::migrate_git_default(fresh.path()).unwrap();
+    assert!(!crate::paths::read_enabled_plugins(fresh.path()).contains("cadre.git-panel"));
+    // A machine that already had Git on and turned GitHub off keeps GitHub off.
+    let had_git = tempfile::tempdir().unwrap();
+    crate::paths::set_plugin_enabled(had_git.path(), "cadre.git-panel", true).unwrap();
+    crate::paths::migrate_forge_split(had_git.path()).unwrap();
+    crate::paths::set_plugin_enabled(had_git.path(), "cadre.github", false).unwrap();
+    crate::paths::migrate_git_default(had_git.path()).unwrap();
+    let enabled = crate::paths::read_enabled_plugins(had_git.path());
+    assert!(enabled.contains("cadre.git-panel"), "{enabled:?}");
+    assert!(!enabled.contains("cadre.github"), "{enabled:?}");
+}
