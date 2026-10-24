@@ -126,8 +126,10 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   if (!isWorkbenchStarted()) {
     return { settled: async () => {}, enforcing: () => false, dispose: () => {} };
   }
-  const { getService, IEditorGroupsService, IEditorService, IFileService, GroupDirection, GroupOrientation, GroupsOrder } =
-    await import("@codingame/monaco-vscode-api");
+  const {
+    getService, IEditorGroupsService, IEditorService, IFileService, IContextKeyService, IConfigurationService,
+    GroupDirection, GroupOrientation, GroupsOrder,
+  } = await import("@codingame/monaco-vscode-api");
   const { URI: Uri } = await import("@codingame/monaco-vscode-api/vscode/vs/base/common/uri");
   const { CommandsRegistry } = await import(
     "@codingame/monaco-vscode-api/vscode/vs/platform/commands/common/commands"
@@ -139,6 +141,18 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   const groupsService = await getService(IEditorGroupsService);
   const editorService = await getService(IEditorService);
   const fileService = await getService(IFileService);
+  const contextKeys = await getService(IContextKeyService);
+  const configuration = await getService(IConfigurationService);
+  /*
+    **The Split Editor button's icon, and its menu's "Split Right/Down", follow this key** (VS Code
+    binds it to `workbench.editor.openSideBySideDirection`). Stacked, the previewer that button opens
+    goes *above* the chat, so a side-by-side icon would describe the wrong thing (owner,
+    2026-10-24). Buddy mode owns the layout, so it owns the key while it runs, and hands it back to
+    the setting when it stops.
+  */
+  const configuredVertically = (): boolean =>
+    configuration.getValue("workbench.editor.openSideBySideDirection") === "down";
+  const splitVertically = contextKeys.createKey<boolean>("splitEditorsVertically", configuredVertically());
   // The editor part restores its persisted layout during `initialize`; arranging
   // before that lands would move tabs the restore is about to bring back.
   await groupsService.mainPart.whenRestored;
@@ -213,7 +227,10 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     if (arrangeStopped || arrangeTimer !== undefined) return;
     arrangeTimer = setTimeout(() => {
       arrangeTimer = undefined;
-      if (!arrangeStopped) arrange();
+      if (arrangeStopped) return;
+      // With one group as well as two: the button is what opens the second one.
+      if (editorWidth() > 0) splitVertically.set(wantStacked());
+      arrange();
     }, 0);
   }
 
@@ -387,6 +404,7 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   let undirect: (() => void) | undefined;
   let unguard: (() => void) | undefined;
   let maximizeEntry: Disposable | undefined;
+  let maximizeStackedEntry: Disposable | undefined;
   const handle = createBuddyLayout({
     workbench,
     memory: deps.memory,
@@ -398,6 +416,7 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
       arrangeStopped = true;
       clearTimeout(arrangeTimer);
       arrangeTimer = undefined;
+      splitVertically.set(configuredVertically());
       for (const disposable of unarrange.splice(0)) disposable.dispose();
       undirect?.();
       undirect = undefined;
@@ -405,6 +424,8 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
       unguard = undefined;
       maximizeEntry?.dispose();
       maximizeEntry = undefined;
+      maximizeStackedEntry?.dispose();
+      maximizeStackedEntry = undefined;
       // The layout is the user's again, so a feature that needs a column of its own may offer
       // itself again. Here rather than in `AppShell`'s cleanup because **degrading** stops
       // enforcement too (§5), and a Side by side left hidden by an enforcer that gave up would be
@@ -438,6 +459,23 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
       ContextKeyExpr.has("editorPartMultipleEditorGroups"),
       ContextKeyExpr.not("editorPartMaximizedEditorGroup"),
       ContextKeyExpr.notEquals("activeEditor", SESSION_EDITOR_TYPE_ID),
+      ContextKeyExpr.not("splitEditorsVertically"),
+    ),
+  });
+  // The same button over a stacked pair, where the reference pane is the top one.
+  maximizeStackedEntry = MenuRegistry.appendMenuItem(MenuId.EditorTitleLayout, {
+    group: "navigation",
+    order: -1e4,
+    command: {
+      id: "workbench.action.toggleMaximizeEditorGroup",
+      title: "Maximize Top Pane",
+      icon: { id: "screen-full" },
+    },
+    when: ContextKeyExpr.and(
+      ContextKeyExpr.has("editorPartMultipleEditorGroups"),
+      ContextKeyExpr.not("editorPartMaximizedEditorGroup"),
+      ContextKeyExpr.notEquals("activeEditor", SESSION_EDITOR_TYPE_ID),
+      ContextKeyExpr.has("splitEditorsVertically"),
     ),
   });
 

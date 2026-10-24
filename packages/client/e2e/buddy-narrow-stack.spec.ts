@@ -51,3 +51,22 @@ for (const width of [1280, 1900]) {
     expect(appRight - (box.x + box.width)).toBeLessThanOrEqual(16);
   });
 }
+
+// The Split Editor button opens the previewer where the right panel goes: above the chat when
+// stacked, beside it otherwise - so its icon and the maximize button's name say which (owner, 2026-10-24).
+for (const [width, stacked] of [[1280, true], [1900, false]] as const) {
+  test(`at ${width}px the split and maximize buttons point ${stacked ? "up/down" : "left/right"}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const bar = page.locator(".monaco-workbench .part.editor .editor-actions");
+    await expect.poll(() => bar.locator(".codicon-split-vertical").count()).toBeGreaterThan(stacked ? 0 : -1);
+    if (stacked) expect(await bar.locator(".codicon-split-horizontal").count()).toBe(0);
+    else {
+      expect(await bar.locator(".codicon-split-vertical").count()).toBe(0);
+      expect(await bar.locator(".codicon-split-horizontal").count()).toBeGreaterThan(0);
+    }
+    await expect(page.getByRole("button", { name: stacked ? /^Maximize Top Pane/ : /^Maximize Right Pane/ })).toHaveCount(1);
+    if (stacked) await page.screenshot({ path: "screenshots/buddy-narrow-stack-icons.png" });
+  });
+}
