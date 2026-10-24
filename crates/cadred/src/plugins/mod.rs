@@ -455,6 +455,11 @@ fn migrate_roots(roots: &PackageRoots) {
                 "[cadre] the provider plugin migration failed; original settings retained: {error}"
             );
         }
+        if let Err(error) = crate::paths::migrate_git_default(&roots.state_dir) {
+            eprintln!(
+                "[cadre] the Git plugin default migration failed; original settings retained: {error}"
+            );
+        }
     }
 }
 
@@ -2485,6 +2490,29 @@ mod tests {
             .plugins
             .iter()
             .any(|state| state.manifest.id == "cadre.asset-studio"));
+    }
+
+    /// The Summary card has no built-in git section any more (#1226), so Git -- and GitHub, which
+    /// extends it -- must be on for a machine that never wrote `plugins.json`, or a default user
+    /// sees no git at all (#1157). Over the roots a real daemon discovers, which carry the
+    /// built-in providers and so run the one-time migrations.
+    #[test]
+    fn a_fresh_machine_with_the_real_roots_has_git_and_github_on() {
+        let (state, mut roots) = fixture("git-default");
+        roots.builtin = Some(crate::paths::builtin_plugins_dir(&state));
+        let store = PluginsStore::with_roots(roots);
+        let plugins = store.list().plugins;
+        for id in ["cadre.git-panel", "cadre.github"] {
+            assert!(
+                plugins
+                    .iter()
+                    .any(|item| item.manifest.id == id && item.enabled),
+                "{id} is on"
+            );
+        }
+        assert!(!plugins
+            .iter()
+            .any(|item| item.manifest.id == "cadre.asset-studio" && item.enabled));
     }
 
     fn config_read_cmd(plugin_id: &str) -> ClientCommand {
