@@ -428,7 +428,10 @@ impl Cleanup {
         let _ = session.stop().await;
         if vendor == Vendor::Claude {
             if let Some(name) = scratch.path().file_name().and_then(|n| n.to_str()) {
-                remove_empty_project_dirs(&crate::mirror::claude_projects_root(), name);
+                crate::mirror::remove_empty_project_dirs(
+                    &crate::mirror::claude_projects_root(),
+                    name,
+                );
             }
         }
         drop(scratch);
@@ -897,39 +900,6 @@ impl PromptEnhancer {
                     )
                 })
         })
-    }
-}
-
-/// Remove the project directory Claude creates for an enhancement's scratch cwd, **if it holds no
-/// file**.
-///
-/// Measured with Claude Code 2.1.280: `--no-session-persistence` writes no transcript, but the CLI
-/// still creates `~/.claude/projects/<sanitized cwd>/memory/`, empty. Nothing lists it as a chat
-/// (there is no `.jsonl`), but one empty directory per enhancement is litter in the user's Claude
-/// folder. Matched by the scratch directory's name, which ends in six random characters, and only
-/// removed when the whole tree is directories: a file in it would be the vendor's, and not ours to
-/// delete. Best effort; a failure here costs nothing but the litter.
-fn remove_empty_project_dirs(projects_root: &Path, scratch_name: &str) {
-    fn holds_a_file(dir: &Path) -> bool {
-        std::fs::read_dir(dir).map_or(true, |entries| {
-            entries.flatten().any(|entry| match entry.file_type() {
-                Ok(kind) if kind.is_dir() => holds_a_file(&entry.path()),
-                _ => true,
-            })
-        })
-    }
-    let Ok(entries) = std::fs::read_dir(projects_root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let ours = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(scratch_name));
-        if ours && path.is_dir() && !holds_a_file(&path) {
-            let _ = std::fs::remove_dir_all(&path);
-        }
     }
 }
 

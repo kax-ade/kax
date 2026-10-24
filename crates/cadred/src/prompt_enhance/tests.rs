@@ -506,7 +506,7 @@ fn only_an_empty_vendor_project_dir_for_this_scratch_is_removed() {
     let unrelated = root.path().join("-Users-me-project");
     std::fs::create_dir_all(unrelated.join("memory")).unwrap();
 
-    remove_empty_project_dirs(root.path(), name);
+    crate::mirror::remove_empty_project_dirs(root.path(), name);
     assert!(
         !empty.exists(),
         "the empty directory Claude made for the scratch cwd is removed"
