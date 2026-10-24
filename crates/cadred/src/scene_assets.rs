@@ -710,15 +710,13 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(unix)]
     fn cache_does_not_follow_an_external_cadre_directory() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(outside.path(), root.path().join(".cadre")).unwrap();
-            assert!(directory(root.path(), ".cadre/scene-assets").is_err());
-            assert!(!outside.path().join("scene-assets").exists());
-        }
+        std::os::unix::fs::symlink(outside.path(), root.path().join(".cadre")).unwrap();
+        assert!(directory(root.path(), ".cadre/scene-assets").is_err());
+        assert!(!outside.path().join("scene-assets").exists());
     }
     #[test]
     #[cfg(unix)]
