@@ -174,3 +174,36 @@ fn git_is_enabled_once_everywhere_with_github_only_where_git_was_off() {
     assert!(enabled.contains("cadre.git-panel"), "{enabled:?}");
     assert!(!enabled.contains("cadre.github"), "{enabled:?}");
 }
+
+#[test]
+fn git_default_leaves_a_plugin_awaiting_a_permission_answer_off() {
+    for (pending_id, git_on, github_on) in [
+        ("cadre.git-panel", false, false),
+        ("cadre.github", true, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        crate::paths::migrate_forge_split(dir.path()).unwrap();
+        let question = crate::paths::AwaitingAnswer {
+            id: "q-1".into(),
+            version: "9.9.9".into(),
+            permissions: vec!["network".into()],
+        };
+        crate::paths::mark_awaiting_permission_answer(dir.path(), pending_id, question).unwrap();
+        crate::paths::migrate_git_default(dir.path()).unwrap();
+        let enabled = crate::paths::read_enabled_plugins(dir.path());
+        assert_eq!(
+            enabled.contains("cadre.git-panel"),
+            git_on,
+            "{pending_id}: {enabled:?}"
+        );
+        assert_eq!(
+            enabled.contains("cadre.github"),
+            github_on,
+            "{pending_id}: {enabled:?}"
+        );
+        // Stamped all the same: the answer, when it comes, is the person's.
+        crate::paths::set_plugin_enabled(dir.path(), "cadre.git-panel", false).unwrap();
+        crate::paths::migrate_git_default(dir.path()).unwrap();
+        assert!(!crate::paths::read_enabled_plugins(dir.path()).contains("cadre.git-panel"));
+    }
+}

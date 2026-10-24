@@ -2923,13 +2923,18 @@ pub fn migrate_forge_split(state_dir: &Path) -> std::io::Result<()> {
 /// git from the card altogether (#1157, #1103's "flip the default"). The owner decided the plugin
 /// joins the enabled set (2026-10-01). GitHub follows the forge split's rule -- it is on wherever
 /// Git is -- but only where this turns Git on: a machine that already had Git and later turned
-/// GitHub off keeps it off. Guarded by its own version, so turning Git off afterwards holds.
+/// GitHub off keeps it off. Either one left waiting on a permission answer is not turned on.
+/// Guarded by its own version, so turning Git off afterwards holds.
 pub fn migrate_git_default(state_dir: &Path) -> std::io::Result<()> {
     update_enabled_plugins(state_dir, |stored| {
         if stored.git_default_version >= 1 {
             return Ok(false);
         }
-        if stored.enabled.insert("cadre.git-panel".into()) {
+        // A package holding an unanswered permission question stays off: §5.3 leaves that answer to
+        // the person, and a migration must not give it for them.
+        let pending = |id: &str| stored.awaiting_permission_answer.contains_key(id);
+        let (git, github) = (pending("cadre.git-panel"), pending("cadre.github"));
+        if !git && stored.enabled.insert("cadre.git-panel".into()) && !github {
             stored.enabled.insert("cadre.github".into());
         }
         stored.git_default_version = 1;
