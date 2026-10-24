@@ -139,7 +139,7 @@ import { INERT_LOCAL_DAEMON } from "../daemon/useLocalDaemon.js";
 import type { DaemonBinding, DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
 import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
-import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
+import { DEFAULT_KEYBINDINGS, createSessionStore, settingsFromDocument } from "../store/store.js";
 import { SESSION_SIDEBAR_DEFAULT_WIDTH } from "../store/sessionSidebar.js";
 import { folderKey } from "../store/localProjects.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
@@ -16683,6 +16683,38 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <PlatformProvider value={scenarioPlatform()}><SessionPanel sessionId={sessionId} /></PlatformProvider>);
     },
   })),
+  {
+    /*
+      **The upgrade #1157 is about.** The Summary card's git section is the Git plugin's alone since
+      #1226, and an install seeded before Git was a default had no git at all. This one goes through
+      the real paths rather than `enableGitPanel`: the app-wide installed set comes out of the
+      settings loader from a document written before the change (theme and pet only, no
+      `gitPanelDefaultVersion`), and the roster is what an upgraded daemon reports after
+      `migrate_git_default` -- Git and GitHub on, every studio plugin off. Without the loader's
+      one-time add, the card draws no Git section and the spec goes red.
+    */
+    id: "plugin-git-panel-upgraded-defaults",
+    title: "Plugin - Git on by default after an upgrade",
+    description:
+      "An existing install whose plugins were chosen before Git was a default, on a daemon that has "
+      + "turned Git on once: the Summary card has its Git section without anybody opening the Store.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", summaryCardTranscript(), { vendor: "claude", model: "claude-sonnet-4" });
+      answerVcs(mock, sessionId, { sessionCommits: 2, gh: "ok" });
+      answerPluginHistory(mock, sessionId, "claude");
+      const roster: MachinePluginStateMsg[] = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
+        ...plugin,
+        enabled: ["cadre.zero-theme", "cadre.desktop-pet", "cadre.git-panel", "cadre.github"].includes(plugin.manifest.id),
+      }));
+      store.getState().setMachinePlugins("machine-studio", roster);
+      mirrorMachinePlugins("machine-studio", roster);
+      const stored = settingsFromDocument(JSON.stringify({ installedPlugins: ["cadre.zero-theme", "cadre.desktop-pet"], zeroPluginsSplitVersion: 1 }));
+      store.setState({ installedPlugins: stored.installedPlugins });
+      installPluginGitData(store, controller);
+      return renderComponent(store, controller, <PlatformProvider value={scenarioPlatform()}><SessionPanel sessionId={sessionId} /></PlatformProvider>);
+    },
+  },
   {
     id: "plugin-git-panel-forges",
     title: "Plugin - the git panel extended by GitHub and GitLab plugins",
