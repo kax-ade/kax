@@ -97,6 +97,8 @@ struct RoundIndexCache {
     vendor: Vendor,
     size: u64,
     modified: Option<std::time::SystemTime>,
+    /// Which remembered attribution rows the index was built with. See `rounds`.
+    attributions: (usize, Option<(String, String, String)>),
     rounds: Arc<Vec<crate::round_history::IndexedRound>>,
 }
 
@@ -297,10 +299,18 @@ impl HistoryService {
         session_id: &str,
     ) -> Option<(Vec<cadre_protocol::generated::SessionHistoryEvent>, bool)> {
         let (path, vendor) = self.target(session_id).await?;
-        tokio::task::spawn_blocking(move || crate::session_commits::read_events(&path, vendor))
-            .await
-            .ok()
-            .flatten()
+        let attributions = self.manager.turn_attributions_for(session_id, vendor);
+        let (mut events, complete, undated) = tokio::task::spawn_blocking(move || {
+            let before = mtime_stamp(&path);
+            let read = crate::session_commits::read_events(&path, vendor);
+            let undated: Vec<String> = before.into_iter().chain(mtime_stamp(&path)).collect();
+            read.map(|(events, complete)| (events, complete, undated))
+        })
+        .await
+        .ok()
+        .flatten()?;
+        recover_attributions(&attributions, &mut events, &undated);
+        Some((events, complete))
     }
 
     /// One diff (`vcs.diff`). See [`Self::vcs_summary`] for why the cwd comes from here.
@@ -345,6 +355,7 @@ impl HistoryService {
         };
         let caches = Arc::clone(&self.round_indexes);
         let request = cmd.clone();
+        let attributions = self.manager.turn_attributions_for(&cmd.session_id, vendor);
         let outcome = tokio::task::spawn_blocking(move || {
             let metadata = match std::fs::metadata(&path) {
                 Ok(metadata) => metadata,
@@ -356,8 +367,11 @@ impl HistoryService {
             let previous = cache
                 .get(&path)
                 .filter(|entry| entry.session == request.session_id && entry.vendor == vendor);
+            // The remembered attributions are part of what the previews were built from: a turn
+            // delivered after the index was cut must not keep its unattributed prompt (#1133).
             let current = previous.filter(|entry| {
                 entry.size == metadata.len()
+                    && entry.attributions == attributions.revision()
                     && entry.modified == metadata.modified().ok()
                     && entry.session == request.session_id
                     && entry.vendor == vendor
@@ -368,20 +382,23 @@ impl HistoryService {
             let rounds = match current {
                 Some(rounds) => rounds,
                 None => {
-                    let rounds =
-                        match crate::round_history::build_index(&path, vendor, &request.session_id)
-                        {
-                            Ok(mut rounds) => {
-                                if let Some(previous) = &previous {
-                                    crate::round_history::carry_forward_revisions(
-                                        previous,
-                                        &mut rounds,
-                                    );
-                                }
-                                Arc::new(rounds)
+                    let rounds = match crate::round_history::build_index_attributed(
+                        &path,
+                        vendor,
+                        &request.session_id,
+                        &attributions,
+                    ) {
+                        Ok(mut rounds) => {
+                            if let Some(previous) = &previous {
+                                crate::round_history::carry_forward_revisions(
+                                    previous,
+                                    &mut rounds,
+                                );
                             }
-                            Err(error) => return crate::round_history::failure(&request, &error),
-                        };
+                            Arc::new(rounds)
+                        }
+                        Err(error) => return crate::round_history::failure(&request, &error),
+                    };
                     let bytes: usize = rounds
                         .iter()
                         .map(|round| {
@@ -413,13 +430,18 @@ impl HistoryService {
                             vendor,
                             size: metadata.len(),
                             modified: metadata.modified().ok(),
+                            attributions: attributions.revision(),
                             rounds: Arc::clone(&rounds),
                         },
                     );
                     rounds
                 }
             };
-            crate::round_history::reply(&request, &path, vendor, &rounds)
+            let before = mtime_stamp(&path);
+            let mut reply = crate::round_history::reply(&request, &path, vendor, &rounds);
+            let undated: Vec<String> = before.into_iter().chain(mtime_stamp(&path)).collect();
+            recover_attributions(&attributions, &mut reply.events, &undated);
+            reply
         })
         .await;
         outcome.unwrap_or_else(|error| crate::round_history::failure(cmd, &error.to_string()))
@@ -460,9 +482,22 @@ impl HistoryService {
             ),
         };
 
-        let outcome = tokio::task::spawn_blocking(move || read_window(&path, vendor, &req)).await;
+        // Read before the blocking hop, and detached from the lock: the window is resolved on its
+        // own thread, and every turn in it that this daemon delivered gets its attribution back.
+        let attributions = self.manager.turn_attributions_for(&cmd.session_id, vendor);
+        let outcome = tokio::task::spawn_blocking(move || {
+            let before = mtime_stamp(&path);
+            let window = read_window(&path, vendor, &req);
+            let undated: Vec<String> = before.into_iter().chain(mtime_stamp(&path)).collect();
+            window.map(|window| (window, undated))
+        })
+        .await;
         match outcome {
-            Ok(Ok(window)) => into_result(cmd, &window),
+            Ok(Ok((window, undated))) => {
+                let mut result = into_result(cmd, &window);
+                recover_attributions(&attributions, &mut result.events, &undated);
+                result
+            }
             Ok(Err(err)) => failed(cmd, &err.to_string()),
             Err(err) => {
                 // A panicking read is answered rather than dropped, for the reason every refusal on
@@ -608,6 +643,59 @@ fn clamp_usize(value: Option<i64>, max: usize, fallback: usize) -> usize {
     value
         .and_then(|v| usize::try_from(v).ok())
         .map_or(fallback, |v| v.clamp(1, max))
+}
+
+/// Give a turn read back out of the vendor's transcript the attribution it was delivered with
+/// (#1133). The page past the replay ring is the case a user reaches without doing anything unusual —
+/// scrolling far enough back — so a plugin's turn there must not come back drawn as the person's.
+///
+/// The vendor's own timestamp is what tells two sends of the same words apart. A line that had none
+/// is matched only when every candidate agrees, and there are two ways to know it had none: the
+/// round index marks it `_historyUndated`, and a history window stamps it with the file's mtime —
+/// `undated_ts` is that stamp, so a turn wearing it is not read as dated. `consumed` spans one reply:
+/// one delivery attributes one turn. See `cadre_daemon_support::turn_attribution` for the rule.
+pub(crate) fn recover_attribution(
+    attributions: &cadre_daemon_support::turn_attribution::SessionAttributions,
+    event: &mut cadre_protocol::generated::SessionHistoryEvent,
+    undated_ts: &[String],
+    consumed: &mut cadre_daemon_support::turn_attribution::Consumed,
+) {
+    if attributions.is_empty()
+        || event.event.kind != cadre_protocol::generated::EventKind::UserMessage
+    {
+        return;
+    }
+    let Some(data) = event.event.data.as_mut() else {
+        return;
+    };
+    let undated = data.get("_historyUndated") == Some(&serde_json::Value::Bool(true))
+        || undated_ts.contains(&event.ts);
+    let ts = (!undated).then_some(event.ts.as_str());
+    attributions.recover(data, ts, consumed);
+}
+
+fn recover_attributions(
+    attributions: &cadre_daemon_support::turn_attribution::SessionAttributions,
+    events: &mut [cadre_protocol::generated::SessionHistoryEvent],
+    undated_ts: &[String],
+) {
+    let mut consumed = cadre_daemon_support::turn_attribution::Consumed::default();
+    for event in events {
+        recover_attribution(attributions, event, undated_ts, &mut consumed);
+    }
+}
+
+/// The stamp a history window gives a record that carries none: the file's mtime, in the reader's
+/// own format (`cadre_adapter::history`'s `iso_of`). Read on both sides of the read, so a file that
+/// grew meanwhile yields both instants.
+fn mtime_stamp(path: &std::path::Path) -> Option<String> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let ms = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())?;
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 fn into_result(cmd: &SessionHistoryCmd, window: &HistoryWindow) -> SessionHistoryResult {
@@ -2271,5 +2359,234 @@ mod tests {
         assert_eq!(reply.request_id, "r1");
         assert_eq!(reply.error, None, "{reply:?}");
         assert_eq!(reply.text, "from the socket\n");
+    }
+
+    /* -------------------------------------------------------------- *
+     * Attribution past the replay ring (#1133)
+     * -------------------------------------------------------------- */
+
+    struct SeededAttributions(Vec<cadre_daemon_support::turn_attribution::TurnAttributionRecord>);
+
+    /// Rows a test can add to between two hydrations.
+    #[derive(Default)]
+    struct GrowingAttributions(
+        Mutex<Vec<cadre_daemon_support::turn_attribution::TurnAttributionRecord>>,
+    );
+
+    #[async_trait::async_trait]
+    impl cadre_daemon_support::turn_attribution::TurnAttributionStore for GrowingAttributions {
+        async fn load(
+            &self,
+        ) -> Result<
+            Vec<cadre_daemon_support::turn_attribution::TurnAttributionRecord>,
+            cadre_daemon_support::turn_attribution::TurnAttributionStoreError,
+        > {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        async fn put(
+            &self,
+            _record: &cadre_daemon_support::turn_attribution::TurnAttributionRecord,
+            _cap: usize,
+        ) -> Result<(), cadre_daemon_support::turn_attribution::TurnAttributionStoreError> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cadre_daemon_support::turn_attribution::TurnAttributionStore for SeededAttributions {
+        async fn load(
+            &self,
+        ) -> Result<
+            Vec<cadre_daemon_support::turn_attribution::TurnAttributionRecord>,
+            cadre_daemon_support::turn_attribution::TurnAttributionStoreError,
+        > {
+            Ok(self.0.clone())
+        }
+
+        async fn put(
+            &self,
+            _record: &cadre_daemon_support::turn_attribution::TurnAttributionRecord,
+            _cap: usize,
+        ) -> Result<(), cadre_daemon_support::turn_attribution::TurnAttributionStoreError> {
+            Ok(())
+        }
+    }
+
+    /// **The case a user reaches without doing anything unusual**: scrolling back past the ring,
+    /// with the daemon still running. Turn 3 of the transcript was a plugin's; the page that reads it
+    /// back from the vendor's file — and the round index's prompt preview — must say so, and the
+    /// person's turns around it must not gain the label.
+    #[tokio::test]
+    async fn a_paged_in_plugin_turn_is_still_the_plugins() {
+        use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
+        let dir = tempdir("attribution");
+        let path = claude_transcript(&dir, 6);
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        deps.turn_attribution_store =
+            Some(Arc::new(SeededAttributions(vec![TurnAttributionRecord {
+                vendor: "claude".into(),
+                native_session_id: "s-mirrored".into(),
+                text_hash: text_hash("message 3"),
+                sent_hash: text_hash("message 3"),
+                sent_at: "2026-08-20T10:00:01.000Z".into(),
+                attribution: serde_json::json!({
+                    "userId": "u-1", "name": "Ann", "origin": "plugin",
+                    "pluginOrigin": { "pluginId": "cadre.example", "name": "Example Plugin" },
+                })
+                .to_string(),
+            }])));
+        let manager = SessionManager::new(deps);
+        manager.hydrate_turn_attributions().await;
+        let service = service(&manager, path);
+
+        let mut command = cmd("s-mirrored");
+        command.max_bytes = Some(1_000_000);
+        let result = service.history(&command).await;
+        assert!(result.error.is_none(), "{result:?}");
+        let turns: Vec<&serde_json::Value> = result
+            .events
+            .iter()
+            .filter(|e| e.event.kind == EventKind::UserMessage)
+            .filter_map(|e| e.event.data.as_ref())
+            .collect();
+        assert_eq!(turns.len(), 6);
+        for (i, data) in turns.iter().enumerate() {
+            if i == 3 {
+                assert_eq!(data["origin"], serde_json::json!("plugin"), "{data}");
+                assert_eq!(
+                    data["pluginOrigin"]["pluginId"],
+                    serde_json::json!("cadre.example")
+                );
+            } else {
+                assert!(
+                    data.get("origin").is_none(),
+                    "turn {i} gained a label: {data}"
+                );
+            }
+        }
+
+        let rounds = service
+            .rounds(&cadre_protocol::generated::SessionRoundsCmd {
+                cursor: None,
+                machine_id: "m1".into(),
+                request_id: "r2".into(),
+                round_id: None,
+                session_id: "s-mirrored".into(),
+                r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+            })
+            .await;
+        assert!(rounds.error.is_none(), "{rounds:?}");
+        let prompt = rounds.rounds[3]
+            .prompt
+            .as_ref()
+            .and_then(|p| p.event.data.clone())
+            .expect("round 3's prompt");
+        assert_eq!(prompt["origin"], serde_json::json!("plugin"), "{prompt}");
+        assert_eq!(
+            prompt["pluginOrigin"]["pluginId"],
+            serde_json::json!("cadre.example")
+        );
+    }
+
+    /// A record with no timestamp is stamped with the file's mtime on the way out, and that stamp is
+    /// not evidence of when anybody sent anything: with two rows that disagree, an undated turn is
+    /// left as the transcript has it rather than handed to whichever row was sent nearest the mtime.
+    #[tokio::test]
+    async fn an_undated_turn_is_not_dated_by_the_files_mtime() {
+        use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
+        let dir = tempdir("attribution-undated");
+        let path = dir.join("session.jsonl");
+        let line = serde_json::json!({
+            "type": "user", "uuid": "u-0", "parentUuid": null,
+            "message": { "role": "user", "content": "go" },
+        });
+        std::fs::write(&path, format!("{line}\n")).expect("fixture");
+        let mtime = mtime_stamp(&path).expect("an mtime");
+        let ms = chrono::DateTime::parse_from_rfc3339(&mtime)
+            .unwrap()
+            .timestamp_millis();
+        let earlier = chrono::DateTime::from_timestamp_millis(ms - 9 * 60 * 1000)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let row = |sent_at: &str, attribution: serde_json::Value| TurnAttributionRecord {
+            vendor: "claude".into(),
+            native_session_id: "s-mirrored".into(),
+            text_hash: text_hash("go"),
+            sent_hash: text_hash("go"),
+            sent_at: sent_at.into(),
+            attribution: attribution.to_string(),
+        };
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        deps.turn_attribution_store = Some(Arc::new(SeededAttributions(vec![
+            row(
+                &earlier,
+                serde_json::json!({ "userId": "u-1", "name": "Ann" }),
+            ),
+            row(
+                &mtime,
+                serde_json::json!({ "userId": "u-1", "origin": "plugin",
+                    "pluginOrigin": { "pluginId": "cadre.example" } }),
+            ),
+        ])));
+        let manager = SessionManager::new(deps);
+        manager.hydrate_turn_attributions().await;
+        let service = service(&manager, path);
+        let result = service.history(&cmd("s-mirrored")).await;
+        let turn = result
+            .events
+            .iter()
+            .find(|e| e.event.kind == EventKind::UserMessage)
+            .and_then(|e| e.event.data.clone())
+            .expect("the turn");
+        assert_eq!(turn, serde_json::json!({ "text": "go" }), "{result:?}");
+    }
+
+    /// The round index is cached against the transcript, and a turn's row can land after the index
+    /// was cut from a file that has not changed since. The cache must not keep the unattributed
+    /// prompt for ever.
+    #[tokio::test]
+    async fn a_cached_round_index_picks_up_a_row_written_after_it() {
+        use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
+        let dir = tempdir("attribution-cache");
+        let path = claude_transcript(&dir, 3);
+        let store = Arc::new(GrowingAttributions::default());
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        deps.turn_attribution_store = Some(Arc::clone(&store) as Arc<_>);
+        let manager = SessionManager::new(deps);
+        let service = service(&manager, path);
+        let rounds = || cadre_protocol::generated::SessionRoundsCmd {
+            cursor: None,
+            machine_id: "m1".into(),
+            request_id: "r".into(),
+            round_id: None,
+            session_id: "s-mirrored".into(),
+            r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+        };
+        let origin_of = |result: &cadre_protocol::generated::SessionRoundsResult| {
+            result.rounds[1]
+                .prompt
+                .as_ref()
+                .and_then(|p| p.event.data.as_ref())
+                .and_then(|d| d.get("origin").cloned())
+        };
+        assert_eq!(origin_of(&service.rounds(&rounds()).await), None);
+
+        store.0.lock().unwrap().push(TurnAttributionRecord {
+            vendor: "claude".into(),
+            native_session_id: "s-mirrored".into(),
+            text_hash: text_hash("message 1"),
+            sent_hash: text_hash("message 1"),
+            sent_at: "2026-08-20T10:00:00.000Z".into(),
+            attribution: serde_json::json!({ "origin": "plugin" }).to_string(),
+        });
+        manager.hydrate_turn_attributions().await;
+        assert_eq!(
+            origin_of(&service.rounds(&rounds()).await),
+            Some(serde_json::json!("plugin"))
+        );
     }
 }

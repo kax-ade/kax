@@ -246,6 +246,12 @@ pub struct HarnessOptions {
     pub vendor_home: Option<std::path::PathBuf>,
     /// Plugin prompts for every session. `None`, as in a daemon with no plugins wired.
     pub plugin_prompts: Option<Arc<dyn cadre_daemon::PluginPrompts>>,
+    /// Where delivered turns' attributions are remembered (#1133). `None` keeps them in memory.
+    pub turn_attribution_store:
+        Option<Arc<dyn cadre_daemon_support::turn_attribution::TurnAttributionStore>>,
+    /// The vendor's own id every started session reports — a Codex thread id that differs from
+    /// CADRE's session id. `None`, as for a Claude session whose id is the CADRE one.
+    pub vendor_session_id: Option<String>,
 }
 
 impl Default for HarnessOptions {
@@ -275,6 +281,8 @@ impl Default for HarnessOptions {
             mirror_title_cap: None,
             vendor_home: None,
             plugin_prompts: None,
+            turn_attribution_store: None,
+            vendor_session_id: None,
         }
     }
 }
@@ -301,6 +309,7 @@ impl Harness {
             can_steer: options.can_steer,
             permission_mode_error: options.permission_mode_error.clone(),
             approvals_bypassed_error: options.approvals_bypassed_error.clone(),
+            vendor_session_id: options.vendor_session_id.clone(),
             ..FakeAdapterOptions::default()
         });
         let mut registry = AdapterRegistry::new();
@@ -317,6 +326,7 @@ impl Harness {
         deps.plugin_prompts = options.plugin_prompts.clone();
         deps.session_meta_store = options.session_meta_store.clone();
         deps.mirror_title_store = options.mirror_title_store.clone();
+        deps.turn_attribution_store = options.turn_attribution_store.clone();
         if let Some(cap) = options.session_meta_cap {
             deps.session_meta_cap = cap;
         }

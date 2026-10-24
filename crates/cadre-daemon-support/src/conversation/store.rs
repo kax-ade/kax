@@ -295,6 +295,19 @@ CREATE TABLE IF NOT EXISTS mirror_entry (
 -- `done.json`, the file `session_meta` replaced: the fold has to be idempotent across restarts even
 -- after the user has cleared every flag it carried over, so an empty table cannot be the question,
 -- and the file is deliberately left on disk rather than deleted.
+-- Who composed each turn this daemon delivered, so a conversation rebuilt from the vendor's
+-- transcript -- a restart's rediscovery, a history page past the replay ring -- can say so again
+-- (#1133). See `crate::turn_attribution`. Hashes of the text, never the text.
+CREATE TABLE IF NOT EXISTS turn_attribution (
+  vendor TEXT NOT NULL,
+  native_session_id TEXT NOT NULL,
+  text_hash TEXT NOT NULL,
+  sent_hash TEXT NOT NULL,
+  sent_at TEXT NOT NULL,
+  attribution TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS turn_attribution_by_session
+  ON turn_attribution (vendor, native_session_id);
 CREATE TABLE IF NOT EXISTS daemon_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -1076,6 +1089,71 @@ fn replace_session_meta(
         )?;
     }
     Ok(())
+}
+
+/// `turn_attribution`: who composed each delivered turn. See [`crate::turn_attribution`].
+#[async_trait::async_trait]
+impl crate::turn_attribution::TurnAttributionStore for SqliteConversationStore {
+    async fn load(
+        &self,
+    ) -> Result<
+        Vec<crate::turn_attribution::TurnAttributionRecord>,
+        crate::turn_attribution::TurnAttributionStoreError,
+    > {
+        self.with_db(move |db| {
+            let mut stmt = db.prepare(
+                "SELECT vendor, native_session_id, text_hash, sent_hash, sent_at, attribution
+                 FROM turn_attribution ORDER BY rowid",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(crate::turn_attribution::TurnAttributionRecord {
+                    vendor: row.get(0)?,
+                    native_session_id: row.get(1)?,
+                    text_hash: row.get(2)?,
+                    sent_hash: row.get(3)?,
+                    sent_at: row.get(4)?,
+                    attribution: row.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .map_err(|err| crate::turn_attribution::TurnAttributionStoreError::Store(err.to_string()))
+    }
+
+    async fn put(
+        &self,
+        record: &crate::turn_attribution::TurnAttributionRecord,
+        cap: usize,
+    ) -> Result<(), crate::turn_attribution::TurnAttributionStoreError> {
+        let record = record.clone();
+        self.with_db(move |db| {
+            db.execute(
+                "INSERT INTO turn_attribution
+                   (vendor, native_session_id, text_hash, sent_hash, sent_at, attribution)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                params![
+                    record.vendor,
+                    record.native_session_id,
+                    record.text_hash,
+                    record.sent_hash,
+                    record.sent_at,
+                    record.attribution
+                ],
+            )?;
+            // Append-only, so `rowid` is the insertion order and the oldest rows are the lowest.
+            // Under the cap the subquery finds no row and this deletes nothing.
+            db.execute(
+                "DELETE FROM turn_attribution WHERE rowid <= (
+                     SELECT rowid FROM turn_attribution ORDER BY rowid DESC LIMIT 1 OFFSET ?
+                 )",
+                params![i64::try_from(cap).unwrap_or(i64::MAX)],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|err| crate::turn_attribution::TurnAttributionStoreError::Store(err.to_string()))
+    }
 }
 
 /// `mirror_title`: what a transcript said it was about. See [`crate::mirror_title`].

@@ -193,8 +193,11 @@ impl Inner {
                     });
                     // A real `user_message`, which is what makes the turn open a transcript round
                     // and clear the sub-agent board. See `UserMessageData.origin`.
+                    // Dated from before the send, as every remembered turn is (#1133).
+                    let attribution = cadre_daemon_support::turn_attribution::attribution_of(&data)
+                        .map(|attribution| (attribution, now.clone()));
                     state.emit_session_event(&session_id, EventKind::UserMessage, data);
-                    Some((agent, text))
+                    Some((agent, text, attribution))
                 }
                 // Skipped because the session was busy — the engine recorded it as overdue and the
                 // next idle will arm at once. Nothing is published: the state a reader can see has
@@ -203,13 +206,23 @@ impl Inner {
             }
         });
 
-        let Some((agent, text)) = decision else {
+        let Some((agent, text, attribution)) = decision else {
             return;
         };
         // Outside the lock, exactly as `input` does it, and the failure is reported the same way: a
         // refused send never happened, so the lifecycle is not told a turn started.
         match agent.send(&text).await {
             Ok(()) => self.with_state(|state| {
+                // A loop's turn reads back from the transcript as a loop's, not a person's (#1133).
+                if let Some((attribution, sent_at)) = &attribution {
+                    state.remember_turn_attribution(
+                        &session_id,
+                        &text,
+                        &text,
+                        attribution,
+                        sent_at,
+                    );
+                }
                 state.note_operation(&session_id, cadre_protocol::lifecycle::Operation::Send);
                 // Only now may a `maxFires`-exhausted loop clear itself: `cleared` is terminal and
                 // unresumable, so a send that failed must not spend the last fire. See

@@ -53,6 +53,8 @@ chrono = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# `turn_attribution` keys a turn by a stable digest of its text (#1133). Already in the lockfile.
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
