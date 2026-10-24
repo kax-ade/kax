@@ -1173,7 +1173,7 @@ mod tests {
         // machine report `Drift::Unknown` and the probe would quietly answer nothing.
         assert_eq!(
             crate::version::Version::find_in(RECORDED_AGAINST),
-            Some(crate::version::Version::new(0, 162, 1))
+            Some(crate::version::Version::new(0, 164, 0))
         );
     }
 }
