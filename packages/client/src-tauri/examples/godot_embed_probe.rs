@@ -5,8 +5,11 @@
 #[path = "../../../../crates/cadred/src/godot_play/codec.rs"]
 #[allow(dead_code)]
 mod codec;
+// The app's own module, shared rather than copied. The probe drives a subset of it (no cursor
+// shapes, no mouse warps, not the packaged probe hook), so the rest reads as dead code here.
 #[cfg(target_os = "macos")]
 #[path = "../src/godot_play/mod.rs"]
+#[allow(dead_code, unused_imports)]
 mod godot_play;
 
 #[cfg(target_os = "macos")]

@@ -358,8 +358,11 @@ fn unrepresentable_in_win32(component: &std::path::Component<'_>) -> bool {
 mod tests {
     use super::{
         any_child_has_manifest, resolve_native_cli, resolve_plugin_bundle, state_dir_from,
-        without_verbatim_prefix, DEV_NATIVE_CLI_DIRS, NATIVE_CLI_STEM,
+        DEV_NATIVE_CLI_DIRS, NATIVE_CLI_STEM,
     };
+    // Only the `cfg(windows)` tests below call it: `\\?\` is a prefix on Windows alone.
+    #[cfg(windows)]
+    use super::without_verbatim_prefix;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -1180,7 +1183,7 @@ mod tests {
         );
         assert_eq!(
             asked.borrow().as_slice(),
-            &[root.clone()],
+            std::slice::from_ref(&root),
             "the predicate is asked of the bundle root"
         );
         assert_eq!(
