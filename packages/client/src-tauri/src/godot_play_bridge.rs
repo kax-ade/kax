@@ -74,10 +74,13 @@ mod native {
     }
     thread_local! {static VIEWS:RefCell<HashMap<String,View>>=RefCell::new(HashMap::new());}
 
+    /// Plugin calls awaiting the daemon's answer, keyed by request id.
+    type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>;
+
     struct Local {
         transport: TransportClient,
         identity: Identity,
-        pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>,
+        pending: Pending,
         _events: Subscription,
         _closed: Subscription,
     }
@@ -112,10 +115,7 @@ mod native {
                     connect_timeout_ms: 5000,
                 },
             );
-            let pending = Arc::new(Mutex::new(HashMap::<
-                String,
-                oneshot::Sender<Result<Value, String>>,
-            >::new()));
+            let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
             let answers = Arc::clone(&pending);
             let (info_tx, info_rx) = oneshot::channel();
             let info_tx = Arc::new(Mutex::new(Some(info_tx)));
