@@ -314,7 +314,9 @@ reading in full rather than skimming:
     `sessions.events` cannot reach one and `sessions.loop` knows only what this app has received
     live: its `held` field is `false` for a chat this app has not attached to, and then an absent
     `loop` means "unknown", not "none". When `held` is `true` the answer is what the Summary card
-    shows, which for a chat no longer open may be from an earlier visit rather than current. The loop's `prompt` is included unless the call passes
+    shows and no more: for a chat no longer open it may be from an earlier visit, and because the
+    engine keeps only a bounded window of recent events to replay, a loop that has not changed for
+    a long, busy stretch can be missing from both. The loop's `prompt` is included unless the call passes
     `redactPrompts: true`. There is **no goal member**: the `goal` event kind exists, but nothing in
     the engine emits it yet.
   - **`sessions.events` is a bounded window into the transcript, not a read of the session's current

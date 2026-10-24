@@ -209,6 +209,33 @@ describe("what an enhancement does to the draft", () => {
     await waitFor(() => expect(draft()).toBe("Rewritten."));
   });
 
+  /**
+   * A binding the composer's own field also answers -- Ctrl+Enter reaches the field's "Enter sends"
+   * -- must enhance and nothing else: a draft sent at the moment its rewrite was asked for is the one
+   * outcome the action promises never to cause. Found by an independent review.
+   */
+  it("claims a rebound shortcut the field would otherwise send on", async () => {
+    const user = userEvent.setup();
+    const controller = stubController();
+    const { store, draft } = setup({ controller });
+    store.getState().setKeybindings({ ...store.getState().keybindings, enhancePrompt: "Ctrl+Enter" });
+    store.getState().setMachinePromptEnhancement("m-1", READY);
+    await user.type(message(), "shortcut draft");
+    await screen.findByRole("button", { name: "enhance prompt" });
+    // React answers the field's `onKeyDown` from a listener at its root, above the composer card, so
+    // a keystroke that reaches the document reached the field's send handler too.
+    const heard = vi.fn();
+    document.addEventListener("keydown", heard);
+    try {
+      fireEvent.keyDown(message(), { key: "Enter", ctrlKey: true });
+    } finally {
+      document.removeEventListener("keydown", heard);
+    }
+    expect(heard).not.toHaveBeenCalled();
+    await waitFor(() => expect(draft()).toBe("Rewritten."));
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+  });
+
   it("says why an enhancement failed and leaves the draft alone", async () => {
     const user = userEvent.setup();
     const controller = stubController({

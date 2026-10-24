@@ -661,8 +661,10 @@ export interface PluginSessionLoop {
    * Whether the client holds any of this session's live event stream, which is where the engine
    * emits a loop (it is never written to the vendor's transcript file). `false` means an absent
    * `loop` says nothing either way: this client has not attached to the session. `true` means the
-   * answer is what the Summary card shows — though what is held may be from an earlier attach, or
-   * the offline cache, rather than current.
+   * answer is what the Summary card shows, and no more than that: what is held may be from an earlier
+   * attach or the offline cache, and the daemon's replay ring is bounded, so a loop whose last event
+   * aged out of it before this client attached (a paused loop republishes nothing) is not held
+   * either. An absent `loop` with `held: true` is "none that this client holds", not proof of none.
    */
   held: boolean;
 }

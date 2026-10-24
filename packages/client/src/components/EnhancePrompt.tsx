@@ -244,6 +244,13 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
     const onKey = (event: KeyboardEvent) => {
       if (!matchesEnhanceShortcut(event, shortcut)) return;
       event.preventDefault();
+      /*
+        **Claimed, not only prevented.** The binding is the reader's now, and one the field also
+        answers -- Ctrl+Enter reaches its "Enter sends" -- would otherwise both enhance and send the
+        draft, since React answers the field from a listener above this card and neither composer's
+        send reads `defaultPrevented`. Stopping here keeps the keystroke from every handler above.
+      */
+      event.stopPropagation();
       if (running) cancel();
       else if (!disabled && offered) void run();
     };
