@@ -1091,19 +1091,22 @@ impl CodexAppServerSession {
           CADRE's gate auto-approved each request, escalations included, so the sandbox already
           stopped nothing Codex asked to do; it only made each such command fail once first.
 
-          "Ask me" sends `on-request` and **no sandbox**, as it always has: the sandbox is whatever
-          the person's own Codex configuration gives (#1436). The answer says which, and
-          [`super::policy::ThreadPolicy`] keeps it for the way back out of no-approval mode.
+          **"Ask me" sends `on-request` with an explicit `workspace-write` sandbox (#1436)**, never
+          the person's own `sandbox_mode`. Left to the configuration, a `danger-full-access` there
+          gave Codex nothing to ask about, so "Ask me" never asked. Under `workspace-write`, a write
+          outside the workspace, a network command or a `.git` write is asked about (measured on
+          0.163.0); the person's `[sandbox_workspace_write]` table still applies. Sent on resume and
+          fork too, where it also replaces a full-access override persisted into the thread. The
+          answer says what Codex gave, and [`super::policy::ThreadPolicy`] keeps it for the way
+          back out of no-approval mode. "Approve for me" is "Ask me" with a reviewer: same sandbox.
         */
         let (approval, sandbox) = if opts.bypass_approvals {
-            ("never", Some("danger-full-access"))
+            (super::policy::NEVER, "danger-full-access")
         } else {
-            ("on-request", None)
+            (super::policy::ASK, super::policy::ASK_SANDBOX_MODE)
         };
         params.insert("approvalPolicy".into(), json!(approval));
-        if let Some(sandbox) = sandbox {
-            params.insert("sandbox".into(), json!(sandbox));
-        }
+        params.insert("sandbox".into(), json!(sandbox));
         /*
           "Approve for me" (owner, 2026-10-24): Codex's own reviewer decides each approval first.
           Sent as the user's reviewer on a resume or fork that is not in that mode, because the
@@ -1278,7 +1281,7 @@ impl CodexAppServerSession {
     }
 
     /// The `approvalPolicy` + `sandboxPolicy` the next `turn/start` carries, if any. Called under
-    /// `turn_operation`. Reads the configured sandbox the first time "Ask me" needs it.
+    /// `turn_operation`. Reads the "Ask me" sandbox's settings the first time it is needed.
     async fn turn_policy(&self) -> Option<(Value, Value)> {
         use super::policy::Next;
         let mut next = self.policy().next();
@@ -1294,10 +1297,11 @@ impl CodexAppServerSession {
         }
     }
 
-    /// The sandbox the person's own Codex configuration gives this folder, via `config/read`.
+    /// The "Ask me" sandbox for this folder: `workspace-write` with the person's own
+    /// `[sandbox_workspace_write]` settings, via `config/read` (#1436). Never full access.
     ///
-    /// **A failure is `read-only`, never full access.** "Ask me" may then ask more than the person's
-    /// configuration would; it never asks less, which is the direction #1417 cannot afford.
+    /// **A failure is `read-only`, never full access.** "Ask me" may then ask more than
+    /// `workspace-write` would; it never asks less, which is the direction #1417 cannot afford.
     async fn configured_sandbox(&self) -> Value {
         let asked = tokio::time::timeout(
             CONFIG_READ_TIMEOUT,
@@ -1306,10 +1310,9 @@ impl CodexAppServerSession {
         )
         .await;
         match asked {
-            Ok(Ok(answer)) => super::policy::sandbox_from_config(
-                answer.get("config").unwrap_or(&Value::Null),
-                &self.cwd,
-            ),
+            Ok(Ok(answer)) => {
+                super::policy::ask_sandbox_from_config(answer.get("config").unwrap_or(&Value::Null))
+            }
             Ok(Err(err)) => {
                 eprintln!(
                     "[cadre] codex config/read failed ({err}); \"Ask me\" restores the read-only sandbox"
@@ -1475,7 +1478,7 @@ impl AgentSession for CodexAppServerSession {
     /// turn — or a subagent's turn — that started with it. Refusing is the safe and simple choice:
     /// interrupting instead would throw away a person's running reply to honour a click on a
     /// picker. At rest it unloads the subagents (they keep the sandbox they were spawned with), and
-    /// the next turn carries `on-request` and the configured sandbox. Taken under `turn_operation`,
+    /// the next turn carries `on-request` and the "Ask me" sandbox. Taken under `turn_operation`,
     /// so a message being sent cannot start a turn between the check and the switch.
     async fn set_approvals_bypassed(&self, bypassed: bool) -> Result<(), AdapterError> {
         let _operation = self.turn_operation.lock().await;
@@ -4536,7 +4539,8 @@ mod tests {
     }
 
     /// **No-approval mode starts Codex in its own bypass**, on all three ways a thread begins, and
-    /// "Ask me" sends the request it always sent: `on-request`, and no sandbox of ours.
+    /// "Ask me" starts it with `on-request` and an explicit `workspace-write` (#1436): never the
+    /// person's own `sandbox_mode`, which may be full access.
     #[tokio::test]
     async fn no_approval_mode_starts_codex_with_never_and_full_access() {
         for (arg, method) in [
@@ -4558,7 +4562,7 @@ mod tests {
                     assert_eq!(params["sandbox"], "danger-full-access", "{method}");
                 } else {
                     assert_eq!(params["approvalPolicy"], "on-request", "{method}");
-                    assert!(params.get("sandbox").is_none(), "{method}: {params}");
+                    assert_eq!(params["sandbox"], "workspace-write", "{method}: {params}");
                 }
             }
         }
@@ -4597,6 +4601,7 @@ mod tests {
                 let (transport, _session, _events) = started(opts, "t-1").await;
                 let params = &frames(&transport, method)[0]["params"];
                 assert_eq!(params["approvalPolicy"], "on-request", "{method}");
+                assert_eq!(params["sandbox"], "workspace-write", "{method}: {params}");
                 match (auto, arg) {
                     (true, _) => assert_eq!(params["approvalsReviewer"], "auto_review", "{method}"),
                     (false, None) => assert!(params.get("approvalsReviewer").is_none(), "{params}"),
@@ -4862,24 +4867,63 @@ mod tests {
         );
     }
 
-    /// The person's own `danger-full-access` (#1436) is theirs: "Ask me" does not tighten it, so a
-    /// resume under it sends nothing extra.
+    /// **The person's own `danger-full-access` never reaches "Ask me"** (#1436). A thread that
+    /// reports full access under "Ask me" — a resume that was already loaded, or a Codex that did
+    /// not honour the `workspace-write` it was sent — is sandboxed on its next turn, with the
+    /// configuration's `[sandbox_workspace_write]` settings and not its `sandbox_mode`.
     #[tokio::test]
-    async fn a_configured_full_access_sandbox_is_left_alone() {
-        let mut opts = SpawnOptions::new("/repo");
-        opts.args.insert("resumeThreadId".into(), json!("t-1"));
+    async fn a_configured_full_access_sandbox_does_not_reach_ask_me() {
+        for resume in [false, true] {
+            let mut opts = SpawnOptions::new("/repo");
+            if resume {
+                opts.args.insert("resumeThreadId".into(), json!("t-1"));
+            }
+            let (transport, session, _events, _codex) = started_against(
+                opts,
+                codex(
+                    answer("on-request", json!({ "type": "dangerFullAccess" })),
+                    Some(json!({ "sandbox_mode": "danger-full-access",
+                                 "sandbox_workspace_write": { "network_access": true } })),
+                    false,
+                ),
+            )
+            .await;
+            let mut sandbox = workspace_write();
+            sandbox["networkAccess"] = json!(true);
+            assert_eq!(
+                next_turn_policy(&transport, session.as_ref()).await,
+                (json!("on-request"), sandbox),
+                "resume: {resume}"
+            );
+            assert_eq!(
+                next_turn_policy(&transport, session.as_ref()).await,
+                (Value::Null, Value::Null),
+                "sent once"
+            );
+        }
+    }
+
+    /// **Leaving no-approval mode under a configured `danger-full-access` restores
+    /// `workspace-write`, not full access** (#1436): "Ask me" asks after the switch on every
+    /// machine, whatever its configuration says.
+    #[tokio::test]
+    async fn leaving_no_approval_mode_never_restores_a_configured_full_access() {
         let (transport, session, _events, _codex) = started_against(
-            opts,
+            bypassing("/repo"),
             codex(
-                answer("on-request", json!({ "type": "dangerFullAccess" })),
+                answer("never", json!({ "type": "dangerFullAccess" })),
                 Some(json!({ "sandbox_mode": "danger-full-access" })),
                 false,
             ),
         )
         .await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
         assert_eq!(
             next_turn_policy(&transport, session.as_ref()).await,
-            (Value::Null, Value::Null)
+            (json!("on-request"), workspace_write())
         );
     }
 
