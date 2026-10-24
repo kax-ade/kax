@@ -1778,7 +1778,11 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().canonicalize().unwrap();
+        // Spelled as a client spells it: without the `\\?\` Windows' `canonicalize` adds, which
+        // `cadre-fs` refuses as a verbatim path.
+        let project = std::path::PathBuf::from(cadre_fs::paths::strip_verbatim(
+            &dir.path().canonicalize().unwrap().to_string_lossy(),
+        ));
         std::fs::write(project.join("art.png"), b"x").unwrap();
         let root = project.to_string_lossy().into_owned();
         let authorizer = Arc::new(cadre_fs::FsAuthorizer::new(
@@ -1838,7 +1842,11 @@ mod tests {
                 assert_eq!(denied.as_deref(), Some("not-local"));
             }
         }
-        assert_eq!(*launched.0.lock().unwrap(), vec![project.join("art.png")]);
+        // The canonical path is what is launched: on Windows, the verbatim spelling.
+        assert_eq!(
+            *launched.0.lock().unwrap(),
+            vec![project.join("art.png").canonicalize().unwrap()]
+        );
     }
 
     #[tokio::test]

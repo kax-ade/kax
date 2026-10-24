@@ -57,8 +57,12 @@ struct Tree {
 impl Tree {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        // Canonical up front: on macOS the temp dir is a link (`/var` -> `/private/var`).
-        let root = dir.path().canonicalize().unwrap();
+        // Canonical up front: on macOS the temp dir is a link (`/var` -> `/private/var`). Without
+        // the `\\?\` Windows' `canonicalize` adds, which `cadre-fs` refuses as a verbatim path: a
+        // client sends `C:\...`, and so do these tests.
+        let root = PathBuf::from(cadre_fs::paths::strip_verbatim(
+            &dir.path().canonicalize().unwrap().to_string_lossy(),
+        ));
         for sub in ["project/src", "project-evil", "outside", "session", "state"] {
             std::fs::create_dir_all(root.join(sub)).unwrap();
         }
@@ -139,11 +143,15 @@ async fn reveals_a_file_inside_a_project_by_its_canonical_path() {
     .await;
 
     let launched = launcher.0.lock().unwrap().clone();
+    // What is launched is the canonical path, which on Windows is the verbatim spelling.
     assert_eq!(
         launched,
         vec![(
             NativeAction::Reveal,
-            tree.root.join("project/src/walk_loop.gif")
+            tree.root
+                .join("project/src/walk_loop.gif")
+                .canonicalize()
+                .unwrap()
         )]
     );
     let replies = wire.replies.lock().unwrap();
