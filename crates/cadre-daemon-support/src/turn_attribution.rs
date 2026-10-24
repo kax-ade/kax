@@ -40,11 +40,17 @@
 //! attributes at most one turn per rebuild, and a tie between rows that disagree attributes none. Anything else is left as the transcript has it: an unattributed
 //! turn is the honest fallback, an invented attribution is not.
 //!
+//! **What this cannot see.** A row is spent per *rebuild* — one tail pass, one history page — because
+//! the vendor's record carries nothing CADRE can recognise it by. So the same words typed straight
+//! into the vendor's own tool within [`MATCH_WINDOW_MS`] of a delivery, and read on a different
+//! history page from that delivery, can borrow its row. Telling those apart needs CADRE's own events
+//! persisted (#169), which this is not.
+//!
 //! **Only an unattributed turn is filled in.** A rebuilt event that already names an author or an
 //! origin is never rewritten — the fill is a field supplied on the way past, as `attributed` does,
 //! not a rewrite of the log.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -71,7 +77,7 @@ pub const MATCH_WINDOW_MS: i64 = 10 * 60 * 1000;
 /// The row is stamped as the daemon starts the send, so the vendor's record of the turn is dated at
 /// or after it. The allowance is only for two clocks rounding differently; anything earlier is a
 /// turn somebody else wrote before this one was sent.
-pub const SKEW_BEFORE_MS: i64 = 5_000;
+pub const SKEW_BEFORE_MS: i64 = 1_000;
 
 /// The only keys a row may write into a rebuilt `user_message`. Everything else in the stored object
 /// is ignored, so a row cannot smuggle a `text` or a `mentions` into an event.
@@ -281,8 +287,11 @@ impl TurnAttributionSet {
 }
 
 /// The rows one rebuild has already matched. See [`TurnAttributionSet::recover`].
+///
+/// Counted per key rather than held as a set: two deliveries can be identical in every stored field,
+/// and spending one must leave the other available.
 #[derive(Clone, Debug, Default)]
-pub struct Consumed(HashSet<(String, String, String)>);
+pub struct Consumed(HashMap<(String, String, String), usize>);
 
 fn row_key(row: &TurnAttributionRecord) -> (String, String, String) {
     (
@@ -314,10 +323,17 @@ impl SessionAttributions {
         self.rows.is_empty()
     }
 
-    /// How many rows were detached — what a cache built from these rows is valid for.
+    /// How many rows were detached.
     #[must_use]
     pub fn len(&self) -> usize {
         self.rows.len()
+    }
+
+    /// What a cache built from these rows is valid for: the count and the newest row, so a row
+    /// added while the cap evicts another (same count) still reads as a change.
+    #[must_use]
+    pub fn revision(&self) -> (usize, Option<(String, String, String)>) {
+        (self.rows.len(), self.rows.last().map(row_key))
     }
 }
 
@@ -330,10 +346,6 @@ fn recover_from<'a>(
     let Some(object) = data.as_object_mut() else {
         return false;
     };
-    // Never a rewrite: an event that already says who wrote it, or what caused it, keeps saying so.
-    if object.contains_key("userId") || object.contains_key("origin") {
-        return false;
-    }
     let mut hashes: Vec<String> = Vec::with_capacity(2);
     for key in ["text", "fullText"] {
         if let Some(text) = object.get(key).and_then(Value::as_str) {
@@ -343,9 +355,17 @@ fn recover_from<'a>(
     if hashes.is_empty() {
         return false;
     }
+    // A row is still available while fewer of its identical twins have been spent than precede it.
+    let mut seen: HashMap<(String, String, String), usize> = HashMap::new();
     let candidates: Vec<&TurnAttributionRecord> = rows
         .filter(|row| hashes.contains(&row.text_hash) || hashes.contains(&row.sent_hash))
-        .filter(|row| !consumed.0.contains(&row_key(row)))
+        .filter(|row| {
+            let key = row_key(row);
+            let index = seen.entry(key.clone()).or_insert(0);
+            let available = *index >= consumed.0.get(&key).copied().unwrap_or(0);
+            *index += 1;
+            available
+        })
         .collect();
     let chosen = match occurred_at.and_then(parse_ms) {
         Some(at) => {
@@ -358,15 +378,15 @@ fn recover_from<'a>(
                 .map(|(after, row)| (after.abs(), row))
                 .collect();
             near.sort_by_key(|(distance, _)| *distance);
-            match near.as_slice() {
-                // A tie between rows that disagree is not evidence for either.
-                [(d0, first), (d1, second), ..]
-                    if d0 == d1 && first.attribution != second.attribution =>
-                {
-                    None
-                }
-                [(_, first), ..] => Some(*first),
-                [] => None,
+            match near.first() {
+                // Every row at the nearest distance has to agree: a tie between rows that disagree
+                // is not evidence for any of them.
+                Some((nearest, first)) => near
+                    .iter()
+                    .take_while(|(distance, _)| distance == nearest)
+                    .all(|(_, row)| row.attribution == first.attribution)
+                    .then_some(*first),
+                None => None,
             }
         }
         // No time to tell candidates apart by: attribute only when they agree.
@@ -380,10 +400,17 @@ fn recover_from<'a>(
     let Some(chosen) = chosen else {
         return false;
     };
+    // Spent either way: a turn that already names its author (a live terminal's parked one) is
+    // still the record this delivery produced, and leaving the row unspent would let the same words
+    // typed again later borrow it.
+    *consumed.0.entry(row_key(chosen)).or_insert(0) += 1;
+    // Never a rewrite: an event that already says who wrote it, or what caused it, keeps saying so.
+    if object.contains_key("userId") || object.contains_key("origin") {
+        return false;
+    }
     let Some(attribution) = chosen.attribution_object() else {
         return false;
     };
-    consumed.0.insert(row_key(chosen));
     for (key, value) in attribution {
         object.insert(key, value);
     }
@@ -626,6 +653,61 @@ mod tests {
             Some(T),
             &mut Consumed::default()
         ));
+    }
+
+    #[test]
+    fn every_row_at_the_nearest_distance_has_to_agree() {
+        let set = TurnAttributionSet::from_records(
+            vec![
+                row("go", "go", T, &plugin()),
+                row("go", "go", T, &plugin()),
+                row("go", "go", T, &person()),
+            ],
+            8,
+        );
+        let mut data = json!({ "text": "go" });
+        assert!(!set.recover(
+            "claude",
+            "s-1",
+            &mut data,
+            Some(T),
+            &mut Consumed::default()
+        ));
+    }
+
+    #[test]
+    fn two_identical_deliveries_attribute_two_turns() {
+        let set = TurnAttributionSet::from_records(
+            vec![row("go", "go", T, &plugin()), row("go", "go", T, &plugin())],
+            8,
+        );
+        let mut consumed = Consumed::default();
+        for n in 0..2 {
+            let mut data = json!({ "text": "go" });
+            assert!(
+                set.recover("claude", "s-1", &mut data, Some(T), &mut consumed),
+                "delivery {n}"
+            );
+        }
+        let mut third = json!({ "text": "go" });
+        assert!(!set.recover("claude", "s-1", &mut third, Some(T), &mut consumed));
+    }
+
+    #[test]
+    fn a_turn_that_already_names_its_author_still_spends_its_row() {
+        let set = TurnAttributionSet::from_records(vec![row("go", "go", T, &person())], 8);
+        let mut consumed = Consumed::default();
+        let mut parked = json!({ "text": "go", "userId": "u-1", "name": "Ann" });
+        assert!(!set.recover("claude", "s-1", &mut parked, Some(T), &mut consumed));
+        let mut typed_later = json!({ "text": "go" });
+        assert!(!set.recover(
+            "claude",
+            "s-1",
+            &mut typed_later,
+            Some("2026-10-24T10:01:00.000Z"),
+            &mut consumed
+        ));
+        assert_eq!(typed_later, json!({ "text": "go" }));
     }
 
     #[test]

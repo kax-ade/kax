@@ -97,8 +97,8 @@ struct RoundIndexCache {
     vendor: Vendor,
     size: u64,
     modified: Option<std::time::SystemTime>,
-    /// How many remembered attribution rows the index was built with. See `rounds`.
-    attributions: usize,
+    /// Which remembered attribution rows the index was built with. See `rounds`.
+    attributions: (usize, Option<(String, String, String)>),
     rounds: Arc<Vec<crate::round_history::IndexedRound>>,
 }
 
@@ -371,7 +371,7 @@ impl HistoryService {
             // delivered after the index was cut must not keep its unattributed prompt (#1133).
             let current = previous.filter(|entry| {
                 entry.size == metadata.len()
-                    && entry.attributions == attributions.len()
+                    && entry.attributions == attributions.revision()
                     && entry.modified == metadata.modified().ok()
                     && entry.session == request.session_id
                     && entry.vendor == vendor
@@ -430,7 +430,7 @@ impl HistoryService {
                             vendor,
                             size: metadata.len(),
                             modified: metadata.modified().ok(),
-                            attributions: attributions.len(),
+                            attributions: attributions.revision(),
                             rounds: Arc::clone(&rounds),
                         },
                     );

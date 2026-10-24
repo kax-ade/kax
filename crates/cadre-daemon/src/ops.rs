@@ -2244,15 +2244,17 @@ impl SessionManager {
                     // session's stream to correct and must stay addressed to the sender — and the
                     // carried queue rides along so a refusal can put it back rather than lose it.
                     // Remembered for the tail's own `user_message` on a later rebuild, as the parked
-                    // author is remembered for the live one — but only for a turn that is this
-                    // person's words alone: an inherited queue rides the same line.
-                    let remember = queued.is_empty().then(|| {
-                        (
-                            command.text.clone(),
-                            json!({ "userId": who.user_id, "name": who.name }).to_string(),
-                            state.now(),
-                        )
-                    });
+                    // author is remembered for the live one — but only when an inherited queue riding
+                    // the same line is this person's words too.
+                    let remember = cadre_daemon_support::turn_attribution::attribution_of(
+                        &json!({ "userId": who.user_id, "name": who.name }),
+                    )
+                    .filter(|attribution| {
+                        queued
+                            .iter()
+                            .all(|message| queued_attribution(message).as_ref() == Some(attribution))
+                    })
+                    .map(|attribution| (command.text.clone(), attribution, state.now()));
                     return Next::Deliver(agent, false, to_send, queued, None, remember);
                 }
                 // **Read before the `user_message`, because the `user_message` is what changes
