@@ -298,17 +298,21 @@ reading in full rather than skimming:
   the manifest is inside an archive nothing has opened yet. The list of what the plugin declares
   appears on the package's row in the Store once it is on the machine. So the order is: add, then
   read what you added, then disable it if you do not like the answer.
-- **The read API has no way to ask about a loop, and one way to be misled about a plan.** Two limits
-  a plugin author meets by writing against the family rather than by reading a changelog:
-  - **There is no loop member.** `plugin.data.*` answers `machine`, `sessions.list`, `sessions.summary`,
-    `sessions.rounds`, `sessions.subagents`, `sessions.events`, `sessions.plan`, `presence` and the
-    four `vcs.*` methods, and nothing else. A **loop** — a prompt a session re-sends on a schedule — is visible to
-    the host's own Summary card (`components/transcript/automation.ts` folds the newest `loop` event),
-    but the family exposes no method for it, and the one method that reads events cannot reach it
-    either: `sessions.events` is `session.history`, which pages the vendor's transcript file, and the
-    engine emits a loop on its own live stream rather than writing one into that file. So a plugin
-    that wants to show loop status has nothing to call. A **goal** is a related gap and a different
-    one: the event kind exists, but nothing in the engine emits it yet.
+- **The read API reads a loop only from the live stream, has no goal read, and has one way to be
+  misled about a plan.** Limits a plugin author meets by writing against the family rather than by
+  reading a changelog:
+  - **`sessions.loop` answers only for a chat this app is watching.** `plugin.data.*` answers
+    `machine`, `sessions.list`, `sessions.summary`, `sessions.rounds`, `sessions.subagents`,
+    `sessions.events`, `sessions.plan`, `sessions.loop`, `presence` and the four `vcs.*` methods,
+    and nothing else. `sessions.loop` answers the newest **loop** — a prompt a session re-sends on a
+    schedule — exactly as the app's own Summary card shows it, in the protocol's `LoopData` shape.
+    The engine emits a loop only on its live stream, never into the vendor's transcript file, so
+    `sessions.events` cannot reach one and `sessions.loop` knows only what this app has received
+    live: its `held` field is `false` for a chat this app has not attached to, and then an absent
+    `loop` means "unknown", not "none". When `held` is `true` the answer is what the Summary card
+    shows, which for a chat no longer open may be from an earlier visit rather than current. The loop's `prompt` is included unless the call passes
+    `redactPrompts: true`. There is **no goal member**: the `goal` event kind exists, but nothing in
+    the engine emits it yet.
   - **`sessions.events` is a bounded window into the transcript, not a read of the session's current
     state.** The page is byte-bounded, and a plan (`goal`, `loop` and `mcp_status` too) is a
     *replacement*: the newest event is the whole state. So an over-budget page places the window's
