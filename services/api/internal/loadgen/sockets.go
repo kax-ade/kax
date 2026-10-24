@@ -111,8 +111,16 @@ func (s SocketCapScenario) Validate() error {
 	if s.DialConcurrency < 1 {
 		problems = append(problems, "dial concurrency must be at least 1")
 	}
-	if s.WitnessRate <= 0 {
-		problems = append(problems, "witness rate must be positive")
+	// The bounds have to be distinguishable: at a shared value the relay checks the outer bound
+	// first, so the unauthenticated phase would be refused by the per-address one.
+	if limits.PendingPerClient >= limits.PerClient {
+		problems = append(problems, fmt.Sprintf("the unauthenticated cap (%d) must be below the per-address cap (%d), or the two bounds cannot be told apart",
+			limits.PendingPerClient, limits.PerClient))
+	}
+	// Bounded both ways: the full-node window is five witness intervals, and the ticker needs a
+	// positive interval.
+	if !(s.WitnessRate >= 1 && s.WitnessRate <= 1000) {
+		problems = append(problems, "witness rate must be between 1 and 1000 frames per second")
 	}
 	if len(problems) > 0 {
 		return errors.New("loadgen: " + strings.Join(problems, "; "))
@@ -201,8 +209,12 @@ type CapCheck struct {
 
 // WitnessResult is the authenticated traffic that ran alongside every phase.
 type WitnessResult struct {
-	Sent        uint64   `json:"sent"`
-	Delivered   uint64   `json:"delivered"`
+	Sent      uint64 `json:"sent"`
+	Delivered uint64 `json:"delivered"`
+	// Delivered counts distinct frames; Duplicates and Unknown are deliveries of a frame already
+	// received, or of one never sent.
+	Duplicates  uint64   `json:"duplicates"`
+	Unknown     uint64   `json:"unknown"`
 	SendErrors  uint64   `json:"sendErrors"`
 	Latency     Summary  `json:"latency"`
 	Disconnects int      `json:"disconnects"`
@@ -558,9 +570,6 @@ func SocketCapRun(ctx context.Context, target Target, identity *Identity, scenar
 	}
 	var everything []*heldSocket
 
-	// From the first flood to the release, some cap is binding the whole time.
-	capsBinding, witnessAtFlood := time.Now(), w.delivered.Load()
-
 	// ---- 1. unauthenticated sockets from one address ----
 	flood := nextAddress()
 	logf("unauthenticated: %d sockets from %s, cap %d", limits.PendingPerClient+scenario.Extra, flood, limits.PendingPerClient)
@@ -575,8 +584,17 @@ func SocketCapRun(ctx context.Context, target Target, identity *Identity, scenar
 		everything = append(everything, login)
 	}
 
+	// Measured from the oldest admission, not from now: the probes above already spent part of each
+	// socket's handshake lifetime.
+	oldest := time.Now()
+	for _, s := range floodSockets {
+		if s.opened.Before(oldest) {
+			oldest = s.opened
+		}
+	}
 	logf("holding %d unauthenticated sockets for %s", len(floodSockets), scenario.Hold)
-	if !sleepUntil(runCtx, time.Now().Add(scenario.Hold)) {
+	holdFrom := w.delivered.Load()
+	if !sleepUntil(runCtx, oldest.Add(scenario.Hold)) {
 		return nil, runCtx.Err()
 	}
 	stillOpen := 0
@@ -585,19 +603,31 @@ func SocketCapRun(ctx context.Context, target Target, identity *Identity, scenar
 			stillOpen++
 		}
 	}
-	result.check("unauthenticated per address: admitted sockets are held", stillOpen == len(floodSockets),
-		"%d of %d still open after %s", stillOpen, len(floodSockets), scenario.Hold)
+	checkedAt := time.Since(oldest)
+	if checkedAt >= scenario.handshakeTimeout() {
+		// The relay is entitled to have closed them by now; a shortfall would be the harness's.
+		result.check("unauthenticated per address: admitted sockets are held", false,
+			"the harness checked %s after the oldest admission, past the %s deadline; lower -hold", checkedAt.Round(time.Millisecond), scenario.handshakeTimeout())
+	} else {
+		result.check("unauthenticated per address: admitted sockets are held", stillOpen == len(floodSockets),
+			"%d of %d still open %s after the oldest was admitted", stillOpen, len(floodSockets), checkedAt.Round(time.Millisecond))
+	}
+	result.check("authenticated traffic is served while the unauthenticated cap is full", w.delivered.Load() > holdFrom,
+		"%d witness frames delivered during the hold", w.delivered.Load()-holdFrom)
 
 	// The relay reclaims them at its handshake deadline, with 4408, and the address can connect
 	// again.
 	deadline := scenario.handshakeTimeout() + relay.CloseDrainTimeout + 5*time.Second + 5*time.Second
 	logf("waiting up to %s for the relay to close them at its %s handshake deadline", deadline.Round(time.Second), scenario.handshakeTimeout())
 	reclaimed, early, wrongCode := 0, 0, 0
-	timeout := time.After(deadline)
+	// Closed rather than sent on, so that once it has expired every remaining socket sees it.
+	expired := make(chan struct{})
+	expiry := time.AfterFunc(deadline, func() { close(expired) })
+	defer expiry.Stop()
 	for _, s := range floodSockets {
 		select {
 		case <-s.done:
-		case <-timeout:
+		case <-expired:
 		case <-runCtx.Done():
 			return nil, runCtx.Err()
 		}
@@ -645,6 +675,15 @@ func SocketCapRun(ctx context.Context, target Target, identity *Identity, scenar
 	everything = append(everything, nodeFill...)
 	fresh := nextAddress()
 	h.expectOne(result, "all sockets on the node: an unauthenticated socket from a fresh address is refused", fresh, BoundNode, false)
+	// Hold the node full for several witness intervals, and require frames inside that window: a
+	// relay that stalled forwarding while full and caught up afterwards would pass the totals.
+	fullFor := max(time.Second, time.Duration(5*float64(time.Second)/scenario.WitnessRate))
+	fullFrom := w.delivered.Load()
+	if !sleepUntil(runCtx, time.Now().Add(fullFor)) {
+		return nil, runCtx.Err()
+	}
+	result.check("authenticated traffic is served while the node is full", w.delivered.Load() > fullFrom,
+		"%d witness frames delivered in %s with every node slot taken", w.delivered.Load()-fullFrom, fullFor)
 
 	// Everything admitted is still open: the relay did not make room by dropping anyone.
 	dropped := 0
@@ -656,13 +695,6 @@ func SocketCapRun(ctx context.Context, target Target, identity *Identity, scenar
 	result.check("authenticated sockets stay open at the caps", dropped == 0,
 		"%d of %d authenticated sockets closed by the relay", dropped, len(everything))
 
-	bindingFor, bindingFrames := time.Since(capsBinding), w.delivered.Load()-witnessAtFlood
-	// Every frame due in that window arriving is checked below, over the whole run; this is the
-	// narrower claim that frames were flowing *while* the caps bound, rather than only around it.
-	result.check("authenticated traffic is served while the caps bind", bindingFrames > 0,
-		"%d witness frames delivered in the %s from the first flood to the release",
-		bindingFrames, bindingFor.Round(time.Millisecond))
-
 	// ---- the gauge comes back down ----
 	logf("releasing %d authenticated sockets", len(everything))
 	h.release(everything)
@@ -672,17 +704,10 @@ func SocketCapRun(ctx context.Context, target Target, identity *Identity, scenar
 
 	result.Witness = w.stop()
 	result.check("authenticated traffic is served throughout", result.Witness.Sent > 0 && result.Witness.Delivered == result.Witness.Sent &&
-		result.Witness.SendErrors == 0 && result.Witness.Disconnects == 0,
-		"%d of %d witness frames delivered (p99 %s), %d send errors, %d disconnects %v",
-		result.Witness.Delivered, result.Witness.Sent, result.Witness.Latency.P99, result.Witness.SendErrors,
-		result.Witness.Disconnects, result.Witness.Samples)
-	for _, p := range result.Phases {
-		// A phase quicker than a few witness intervals can honestly see no frame.
-		if p.Duration > time.Duration(3*float64(time.Second)/scenario.WitnessRate) {
-			result.check(p.Name+": witness frames arrive while it runs", p.WitnessDelivered > 0,
-				"%d frames in %s", p.WitnessDelivered, p.Duration.Round(time.Millisecond))
-		}
-	}
+		result.Witness.Duplicates == 0 && result.Witness.Unknown == 0 && result.Witness.SendErrors == 0 && result.Witness.Disconnects == 0,
+		"%d of %d witness frames delivered (p99 %s), %d duplicates, %d never sent, %d send errors, %d disconnects %v",
+		result.Witness.Delivered, result.Witness.Sent, result.Witness.Latency.P99, result.Witness.Duplicates, result.Witness.Unknown,
+		result.Witness.SendErrors, result.Witness.Disconnects, result.Witness.Samples)
 
 	result.PeakSockets = int(h.peak.Load())
 	result.Duration = time.Since(result.StartedAt)
@@ -709,17 +734,23 @@ type witness struct {
 	viewerDone      chan struct{}
 	machineDone     chan struct{}
 
-	mu       sync.Mutex
-	latency  Histogram
-	stopping atomic.Bool
-	died     *sampleSet
-	deaths   atomic.Int64
+	halt chan struct{}
+
+	mu         sync.Mutex
+	latency    Histogram
+	sentAt     map[uint64]int64 // sequence -> send time, for frames not yet received
+	seen       map[uint64]bool
+	duplicates uint64
+	unknown    uint64
+	stopping   atomic.Bool
+	died       *sampleSet
+	deaths     atomic.Int64
 }
 
 func startWitness(ctx context.Context, h *capHarness, address string) (*witness, error) {
 	w := &witness{
 		senderDone: make(chan struct{}), viewerDone: make(chan struct{}), machineDone: make(chan struct{}),
-		died: newSampleSet(5),
+		halt: make(chan struct{}), died: newSampleSet(5), sentAt: map[uint64]int64{}, seen: map[uint64]bool{},
 	}
 	connect := func(kind peerKind, id string) (*websocket.Conn, error) {
 		out := h.dial(address)
@@ -743,6 +774,13 @@ func startWitness(ctx context.Context, h *capHarness, address string) (*witness,
 		_ = w.machine.CloseNow()
 		return nil, err
 	}
+	started := false
+	defer func() {
+		if !started {
+			_ = w.viewer.CloseNow()
+			_ = w.machine.CloseNow()
+		}
+	}()
 	joinCtx, joinCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer joinCancel()
 	if err := writeJSON(joinCtx, w.viewer, "room", "j", map[string]string{"type": relay.RoomSessionJoin, "sessionId": capSessionID}); err != nil {
@@ -765,6 +803,7 @@ func startWitness(ctx context.Context, h *capHarness, address string) (*witness,
 		break
 	}
 
+	started = true
 	runCtx, cancel := context.WithCancel(ctx)
 	w.cancel = cancel
 	go w.read(runCtx, w.viewer, w.viewerDone, true)
@@ -795,13 +834,26 @@ func (w *witness) read(ctx context.Context, socket *websocket.Conn, done chan st
 		if json.Unmarshal(raw, &frame) != nil {
 			continue
 		}
-		sentAt, err := strconv.ParseInt(frame.Data.Nonce, 10, 64)
+		seq, err := strconv.ParseUint(frame.Data.Nonce, 10, 64)
 		if err != nil {
+			w.mu.Lock()
+			w.unknown++
+			w.mu.Unlock()
 			continue
 		}
-		w.delivered.Add(1)
 		w.mu.Lock()
-		w.latency.Record(time.Since(epoch.Add(time.Duration(sentAt))))
+		sentAt, pending := w.sentAt[seq]
+		switch {
+		case pending:
+			delete(w.sentAt, seq)
+			w.seen[seq] = true
+			w.latency.Record(time.Since(epoch.Add(time.Duration(sentAt))))
+			w.delivered.Add(1)
+		case w.seen[seq]:
+			w.duplicates++
+		default:
+			w.unknown++
+		}
 		w.mu.Unlock()
 	}
 }
@@ -812,21 +864,27 @@ func (w *witness) send(ctx context.Context, rate float64) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	ciphertext := strings.Repeat("A", 344) // 256 bytes, base64'd
-	for {
+	for seq := uint64(0); ; seq++ {
 		select {
 		case <-ctx.Done():
 			return
+		case <-w.halt:
+			return
 		case <-ticker.C:
 		}
-		if w.stopping.Load() {
-			return
-		}
 		frame := fmt.Sprintf(`{"type":"frame","data":{"type":"relay.frame","scope":"session","machineId":%q,"sessionId":%q,"nonce":"%d","ciphertext":%q}}`,
-			capMachineID, capSessionID, sinceEpoch(time.Now()), ciphertext)
+			capMachineID, capSessionID, seq, ciphertext)
+		// Registered before the write, so a delivery racing the write's return is not "unknown".
+		w.mu.Lock()
+		w.sentAt[seq] = sinceEpoch(time.Now())
+		w.mu.Unlock()
 		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := w.machine.Write(writeCtx, websocket.MessageText, []byte(frame))
 		cancel()
 		if err != nil {
+			w.mu.Lock()
+			delete(w.sentAt, seq)
+			w.mu.Unlock()
 			if ctx.Err() == nil {
 				w.sendErrors.Add(1)
 			}
@@ -840,6 +898,7 @@ func (w *witness) send(ctx context.Context, rate float64) {
 // than reported lost, then the sockets.
 func (w *witness) stop() WitnessResult {
 	w.stopping.Store(true)
+	close(w.halt)
 	<-w.senderDone
 	drain := time.Now().Add(3 * time.Second)
 	for w.delivered.Load() < w.sent.Load() && time.Now().Before(drain) {
@@ -853,8 +912,9 @@ func (w *witness) stop() WitnessResult {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return WitnessResult{
-		Sent: w.sent.Load(), Delivered: w.delivered.Load(), SendErrors: w.sendErrors.Load(),
-		Latency: w.latency.Summarize(), Disconnects: int(w.deaths.Load()), Samples: w.died.list(),
+		Sent: w.sent.Load(), Delivered: w.delivered.Load(), Duplicates: w.duplicates, Unknown: w.unknown,
+		SendErrors: w.sendErrors.Load(),
+		Latency:    w.latency.Summarize(), Disconnects: int(w.deaths.Load()), Samples: w.died.list(),
 	}
 }
 
