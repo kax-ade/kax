@@ -23,15 +23,15 @@ unmaintained = "workspace"
 # Re-checked 2026-10-24: tauri-plugin-updater 2.14.0 and 3.0.0-alpha.3 still require `zip ^4`, and
 # no zip 4.x release carries the fix. Review again by 2027-01-31.
 #
-# RUSTSEC-2026-0387 (timing variability in crypto-bigint) is reachable, not unreachable: it is
-# time-boxed, not settled (#1457). crypto-bigint 0.5.5 arrives only through webrtc 0.17 > dtls 0.17
-# > p256/p384 0.13 > elliptic-curve 0.13, and the fix is crypto-bigint 0.7.6, which nothing in that
-# line can take: there is no patched 0.5.x, dtls 0.17.2 (newest) requires p256 ^0.13, and the
-# webrtc releases off RustCrypto ECDH (0.20+) are an API rewrite, a port of cadre-webrtc rather
-# than a bump. dtls uses p256/p384 only for ECDHE, with a fresh single-use secret per handshake
-# (signing is ring), and the data channel carries only E2E ciphertext (DESIGN.md §5, §10), so DTLS
-# is the second layer there. The `[bans]` entries for that chain keep anything else from pulling
-# it in. Expires 2027-01-31: port cadre-webrtc or re-justify this on #1457 by then.
+# RUSTSEC-2026-0387 (timing variability in crypto-bigint) is reachable, so this ignore is time-boxed
+# rather than permanent (#1457). crypto-bigint 0.5.5 arrives only through webrtc 0.17 > dtls 0.17 >
+# p256/p384 0.13 > elliptic-curve 0.13, and the fix is crypto-bigint 0.7.6, which nothing in that
+# line can take: there is no patched 0.5.x, dtls 0.17.2 (newest) requires p256 ^0.13, and the webrtc
+# releases off RustCrypto ECDH (0.20+) are an API rewrite, a port of cadre-webrtc rather than a
+# bump. dtls uses p256/p384 only for ECDHE, with a fresh single-use secret per handshake (signing is
+# ring), and the data channel carries only E2E ciphertext (DESIGN.md §5, §10), so DTLS is the second
+# layer there. The `[bans]` entries for that chain keep anything else from pulling it in. Expires
+# 2027-01-31: port cadre-webrtc or re-justify this on #1457 by then.
 ignore = [
   { id = "RUSTSEC-2026-0367", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
   { id = "RUSTSEC-2026-0368", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
@@ -104,15 +104,30 @@ deny = [
   { crate = "zip@^6", reason = "RUSTSEC-2026-0367/0368/0369" },
   { crate = "zip@^7", reason = "RUSTSEC-2026-0367/0368/0369" },
   { crate = "zip@^8", reason = "RUSTSEC-2026-0367/0368/0369" },
-  # crypto-bigint 0.5 carries RUSTSEC-2026-0387, ignored above for the webrtc DTLS chain only
-  # (#1457). Each link of that chain may only be reached from the link above it, so anything else
-  # that brings in crypto-bigint 0.5, or the RustCrypto 0.13 curves that pull it, fails here.
+  # RUSTSEC-2026-0387 is ignored above for one chain only: webrtc 0.17 > dtls 0.17 > p256/p384 0.13
+  # > elliptic-curve 0.13 > crypto-bigint 0.5 (#1457). The ignore is by advisory ID, so it would also
+  # hide every other affected crypto-bigint (< 0.7.6). These entries keep it narrow: every other
+  # affected version is banned outright, and each link of the chain may only be reached from the
+  # link above it, so anything else that brings in an affected crypto-bigint fails here. 0.7.0-0.7.5
+  # are listed one by one for the same `<` reason as zip above; `=` matches exactly (measured).
+  { crate = "crypto-bigint@^0.1", reason = "RUSTSEC-2026-0387" },
+  { crate = "crypto-bigint@^0.2", reason = "RUSTSEC-2026-0387" },
+  { crate = "crypto-bigint@^0.3", reason = "RUSTSEC-2026-0387" },
+  { crate = "crypto-bigint@^0.4", reason = "RUSTSEC-2026-0387" },
   { crate = "crypto-bigint@^0.5", wrappers = ["elliptic-curve"], reason = "RUSTSEC-2026-0387 (#1457)" },
+  { crate = "crypto-bigint@^0.6", reason = "RUSTSEC-2026-0387" },
+  { crate = "crypto-bigint@=0.7.0", reason = "RUSTSEC-2026-0387" },
+  { crate = "crypto-bigint@=0.7.1", reason = "RUSTSEC-2026-0387" },
+  { crate = "crypto-bigint@=0.7.2", reason = "RUSTSEC-2026-0387" },
+  { crate = "crypto-bigint@=0.7.3", reason = "RUSTSEC-2026-0387" },
+  { crate = "crypto-bigint@=0.7.4", reason = "RUSTSEC-2026-0387" },
+  { crate = "crypto-bigint@=0.7.5", reason = "RUSTSEC-2026-0387" },
   { crate = "elliptic-curve@^0.13", wrappers = ["ecdsa", "p256", "p384", "primeorder"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
   { crate = "ecdsa@^0.16", wrappers = ["p256", "p384"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
   { crate = "primeorder@^0.13", wrappers = ["p256", "p384"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
   { crate = "p256@^0.13", wrappers = ["dtls"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
   { crate = "p384@^0.13", wrappers = ["dtls"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
+  { crate = "dtls@^0.17", wrappers = ["webrtc"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
 ]
 
 [sources]
