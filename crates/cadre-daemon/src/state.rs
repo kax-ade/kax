@@ -810,6 +810,11 @@ pub(crate) struct State {
     /// that one it is never consulted while a summary is built — it is read during a sweep, to
     /// decide whether a file has to be opened. See [`cadre_daemon_support::mirror_entry`].
     pub mirror_entries: cadre_daemon_support::mirror_entry::MirrorEntrySet,
+    /// Who composed each turn this daemon delivered, loaded once at boot and appended to on every
+    /// delivery. Consulted under the lock whenever the tail hands in a `user_message` that names no
+    /// author, which is how a conversation rebuilt from the vendor's transcript gets its
+    /// attribution back (#1133). See [`cadre_daemon_support::turn_attribution`].
+    pub turn_attributions: cadre_daemon_support::turn_attribution::TurnAttributionSet,
 
     /// Serialises writes of the metadata table, so the **last command is the last write**.
     ///
@@ -910,6 +915,8 @@ impl State {
             ),
             mirror_titles: cadre_daemon_support::mirror_title::MirrorTitleSet::default(),
             mirror_entries: cadre_daemon_support::mirror_entry::MirrorEntrySet::default(),
+            turn_attributions:
+                cadre_daemon_support::turn_attribution::TurnAttributionSet::default(),
             meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             session_meta_writable: true,
             stopping_all: false,
@@ -1145,6 +1152,27 @@ impl State {
             .get(session_id)
             .cloned()
             .unwrap_or_else(|| session_id.to_string())
+    }
+
+    /// The key a session's delivered turns are remembered under: its vendor and the vendor's own id
+    /// for the conversation (#1133).
+    ///
+    /// The live agent's id first — a CADRE-spawned Codex session knows its thread id only from the
+    /// agent — then the mirror's resume id, then the session id itself, which *is* the native id for
+    /// a Claude session and for a mirror. That is what makes the key survive a restart: the
+    /// rediscovered mirror is registered under the same native id the delivery was recorded with.
+    pub fn attribution_key(&self, session_id: &str) -> Option<(String, String)> {
+        let vendor = self.summaries.get(session_id)?.vendor;
+        let native = self
+            .sessions
+            .get(session_id)
+            .or_else(|| self.closing.get(session_id))
+            .and_then(Session::vendor_session_id)
+            .unwrap_or_else(|| self.native_id_of(session_id));
+        Some((
+            cadre_daemon_support::mirror_entry::vendor_key(vendor).to_string(),
+            native,
+        ))
     }
 
     /// The session id behind a **parent's native id**, for a subagent transcript naming its parent.
@@ -1936,6 +1964,12 @@ impl State {
         }
         // Before the session is borrowed: the check below needs it, and it is a read of `deps`.
         let prompts_revision = self.prompts_revision();
+        // Also before the borrow, and only for the one kind it serves.
+        let attribution_key = if event.kind == EventKind::UserMessage {
+            self.attribution_key(session_id)
+        } else {
+            None
+        };
         let Some(session) = self.sessions.get_mut(session_id) else {
             return;
         };
@@ -1963,7 +1997,20 @@ impl State {
         // clock — feeding it a stamp from a week-old transcript line would expire (or refuse to
         // expire) parked identities against a time that has nothing to do with when they were
         // parked.
-        let data = session.from_agent(event.kind, event.data, &now);
+        let mut data = session.from_agent(event.kind, event.data, &now);
+        // **A turn rebuilt from the vendor's transcript gets its attribution back (#1133).** The
+        // tail's `user_message` carries the words and nothing about who called CADRE's API; the row
+        // written when this daemon delivered the turn does. Only an event that names no author is
+        // filled in, so a live terminal's parked author (above) and anything an agent stamped itself
+        // are never rewritten.
+        if let Some((vendor, native)) = &attribution_key {
+            self.turn_attributions.recover(
+                vendor,
+                native,
+                &mut data,
+                event.occurred_at.as_deref(),
+            );
+        }
         // **Issue #455.** The event's `ts` is when the thing happened, and for a replayed
         // transcript the vendor's own line says so — see `NormalizedEvent::occurred_at`. `now` is
         // the fallback and not the rule, because it is right for a live adapter (arrival *is*
@@ -2454,6 +2501,44 @@ impl State {
         joined
     }
 
+    /// Remember who composed a turn that was just delivered, in memory and on disk (#1133).
+    ///
+    /// `typed` is the words as the sender wrote them — the `text` of CADRE's `user_message`, and what
+    /// the tail's normalizer gives back once it has stripped CADRE's injections — and `sent` is the
+    /// whole string the agent was handed. `attribution` is the JSON object of the turn's attribution
+    /// keys. The write is spawned rather than awaited because this runs under the lock; a failure
+    /// is logged and costs only the next boot's copy, since the row is already in the set.
+    pub(crate) fn remember_turn_attribution(
+        &mut self,
+        session_id: &str,
+        typed: &str,
+        sent: &str,
+        attribution: &str,
+    ) {
+        use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
+        let Some((vendor, native_session_id)) = self.attribution_key(session_id) else {
+            return;
+        };
+        let record = TurnAttributionRecord {
+            vendor,
+            native_session_id,
+            text_hash: text_hash(typed),
+            sent_hash: text_hash(sent),
+            sent_at: self.now(),
+            attribution: attribution.to_string(),
+        };
+        self.turn_attributions.insert(record.clone());
+        let Some(store) = self.deps.turn_attribution_store.clone() else {
+            return;
+        };
+        let cap = self.deps.turn_attribution_cap;
+        tokio::spawn(async move {
+            if let Err(err) = store.put(&record, cap).await {
+                eprintln!("[cadre] who composed a turn could not be remembered ({err})");
+            }
+        });
+    }
+
     /// The agent read the steer queued as `id`: take it out of the queue and log it (#1443).
     ///
     /// Logged with `steer: true`, which the lifecycle reads as starting nothing — the turn it
@@ -2477,6 +2562,10 @@ impl State {
         );
         if !started_turn {
             data["steer"] = json!(true);
+        }
+        // The agent has read it, so it is in the vendor's transcript as its own turn (#1133).
+        if let Some(attribution) = cadre_daemon_support::turn_attribution::attribution_of(&data) {
+            self.remember_turn_attribution(session_id, &message.text, &message.text, &attribution);
         }
         self.emit_session_event(session_id, EventKind::UserMessage, data);
         self.emit_queue_state(session_id);

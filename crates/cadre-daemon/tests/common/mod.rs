@@ -246,6 +246,9 @@ pub struct HarnessOptions {
     pub vendor_home: Option<std::path::PathBuf>,
     /// Plugin prompts for every session. `None`, as in a daemon with no plugins wired.
     pub plugin_prompts: Option<Arc<dyn cadre_daemon::PluginPrompts>>,
+    /// Where delivered turns' attributions are remembered (#1133). `None` keeps them in memory.
+    pub turn_attribution_store:
+        Option<Arc<dyn cadre_daemon_support::turn_attribution::TurnAttributionStore>>,
 }
 
 impl Default for HarnessOptions {
@@ -275,6 +278,7 @@ impl Default for HarnessOptions {
             mirror_title_cap: None,
             vendor_home: None,
             plugin_prompts: None,
+            turn_attribution_store: None,
         }
     }
 }
@@ -317,6 +321,7 @@ impl Harness {
         deps.plugin_prompts = options.plugin_prompts.clone();
         deps.session_meta_store = options.session_meta_store.clone();
         deps.mirror_title_store = options.mirror_title_store.clone();
+        deps.turn_attribution_store = options.turn_attribution_store.clone();
         if let Some(cap) = options.session_meta_cap {
             deps.session_meta_cap = cap;
         }
