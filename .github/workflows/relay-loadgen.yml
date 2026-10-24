@@ -21,12 +21,29 @@
 #
 # The step summary carries the full text report and the sweep table. `results.json` is uploaded as
 # an artifact with every field the table rounds away.
+#
+# ## The socket-cap mode (#747, #992 §2)
+#
+# `mode: socket-cap` runs `cadre-loadgen sockets` instead: it holds unauthenticated sockets from one
+# client address until the relay's per-address unauthenticated cap refuses, authenticated sockets
+# from one address until the per-address cap refuses, and sockets from many addresses until the node
+# cap refuses, while a witness session streams frames. Unlike the fan-out it is pass/fail -- every
+# check is a count against a configured cap, not a latency -- so the job goes red when one fails.
+# The caps default to the relay's own (64 / 1024 / 20000); the node cap needs a host whose ephemeral
+# port range holds it, which a Linux agent's default does. `internal/loadgen` runs the same mode
+# against an in-process relay with small caps on every CI run.
 
-name: Relay fan-out load
+name: Relay load
 
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'fanout (the #160 sweep) or socket-cap (the #747 connection caps)'
+        required: false
+        type: choice
+        options: [fanout, socket-cap]
+        default: fanout
       sweep:
         description: 'One dimension to step until a run fails, e.g. machines=100,500,1000,2000 (empty = one run)'
         required: false
@@ -47,6 +64,10 @@ on:
         description: 'Cap the relay at N cores (GOMAXPROCS), standing in for an N-vCPU box; 0 = uncapped'
         required: false
         default: '2'
+      node_cap:
+        description: 'socket-cap mode: the relay node cap to set and fill (0 = the relay default, 20000)'
+        required: false
+        default: '0'
 
 concurrency:
   group: relay-loadgen
@@ -58,6 +79,7 @@ permissions:
 jobs:
   fanout:
     name: relay fan-out sweep
+    if: inputs.mode != 'socket-cap'
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
     steps:
@@ -113,6 +135,60 @@ jobs:
         if: always()
         with:
           name: relay-loadgen-results
+          path: |
+            ${{ runner.temp }}/results.json
+            ${{ runner.temp }}/report.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  socket-cap:
+    name: relay socket caps
+    if: inputs.mode == 'socket-cap'
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 15
+    steps:
+      # The same as the fan-out job's first step, for the same reason: rule 3 of
+      # `scripts/check-workflow-shared-state.mjs`.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: services/api/go.mod
+          cache: false
+
+      - name: Build the relay and the harness
+        working-directory: services/api
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/cadre-relay" ./cmd/cadre-relay
+          go build -o "$RUNNER_TEMP/cadre-loadgen" ./cmd/cadre-loadgen
+
+      - name: Run
+        env:
+          NODE_CAP: ${{ inputs.node_cap }}
+          RELAY_CORES: ${{ inputs.relay_cores }}
+        run: |
+          set -euo pipefail
+          # The node phase holds the whole node cap open in both processes.
+          ulimit -n 65536 || ulimit -n "$(ulimit -Hn)" || true
+          status=0
+          "$RUNNER_TEMP/cadre-loadgen" sockets -relay-bin "$RUNNER_TEMP/cadre-relay" -node-cap "$NODE_CAP" \
+            -relay-gomaxprocs "$RELAY_CORES" -json "$RUNNER_TEMP/results.json" | tee "$RUNNER_TEMP/report.txt" || status=$?
+          {
+            echo '```'
+            cat "$RUNNER_TEMP/report.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: relay-socket-cap-results
           path: |
             ${{ runner.temp }}/results.json
             ${{ runner.temp }}/report.txt
