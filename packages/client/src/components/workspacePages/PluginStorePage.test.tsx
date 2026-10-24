@@ -2025,7 +2025,7 @@ describe("PluginStorePage", () => {
         name: "Sprite Tools",
         version: "1.2.0",
         engines: { cadre: ">=0.2.0" },
-        permissions: [],
+        permissions: ["network", "data:git"],
         contributions: [],
       },
       assets: [{
@@ -2125,6 +2125,9 @@ describe("PluginStorePage", () => {
       expect(details.textContent).toContain("acme");
       expect(details.textContent).toContain("1.2.0");
       expect(details.textContent).toContain("a".repeat(64));
+      // What the version document's manifest declares, before anything is fetched (#1103).
+      const permissions = within(details).getByTestId("plugin-install-permissions");
+      expect(within(permissions).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Network", "Git data"]);
       // The registry itself is still named: a display name a stranger's registry chose proves nothing.
       expect(within(dialog).getByText(REGISTRY, { exact: true })).toBeDefined();
 

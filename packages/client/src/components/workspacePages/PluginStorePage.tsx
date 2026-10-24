@@ -1294,6 +1294,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
         name: entry.displayName,
         publisher: entry.publisher,
         version,
+        permissions: result.value.manifest.permissions,
         ...(only === undefined ? {} : { sha256: only.sha256 }),
       });
       setPendingSource({ kind: "registry", registry: base, pluginId: entry.id, version });
