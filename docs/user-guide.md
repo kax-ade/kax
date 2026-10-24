@@ -888,8 +888,9 @@ can make you a collaborator.
 Each chat has a **Summary** card at the top right, under the chat's header. It opens with the
 chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
-took). Then, when the chat's folder is a git repository and the **Git** plugin is installed (it
-comes with CADRE), the card has a **Git** section. It uses the same controls and theme as the rest
+took). Then, when the chat's folder is a git repository and the **Git** plugin is on (it comes
+with CADRE and is on by default; turn it off in the Store and the card has no git), the card has a
+**Git** section. It uses the same controls and theme as the rest
 of the card: one collapsible Git header, a branch summary, and flat labels for commits, changes and
 pull requests. Click a commit or changed file to open its diff in Review; the refresh button beside
 the header updates the data. These work the same in Claude and Codex chats.

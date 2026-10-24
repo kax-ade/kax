@@ -139,3 +139,15 @@ test.describe.serial("Git rows open the existing Review tab", () => {
     await expect(review).toContainText(kind === "commit" ? "4f2a1c9" : "GitSections.tsx");
   });
 });
+
+/*
+  #1157: the card's git section is the Git plugin's alone (#1226), so an install whose plugins were
+  chosen before Git was a default must still get it -- through the settings loader's one-time add,
+  not through anybody opening the Store.
+*/
+test("an upgraded install has the Git section without opening the Store", async ({ page }) => {
+  const { panel } = await openPanel(page, "plugin-git-panel-upgraded-defaults");
+  await expect(panel.getByText("summary-git-width", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Commits by this chat", exact: true })).toBeVisible();
+  await page.screenshot({ path: "screenshots/plugin-git-panel-upgraded-defaults.png" });
+});
