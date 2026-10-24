@@ -197,6 +197,30 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # This runner keeps its working copy, and its git has `core.autocrlf=true`. A line-ending
+      # pin added to `.gitattributes` does not reach a file that was already checked out: its blob
+      # is unchanged, so git sees nothing to rewrite and the CRLF copy stays - the pin is only
+      # honoured by a fresh clone. So every tracked file whose pinned ending disagrees with its
+      # working copy is checked out again, which is what makes such a pin (#1414) mean anything
+      # here. Nothing to do on a clean clone; `--eol` reports text files only.
+      - name: Re-apply .gitattributes line-ending pins to the reused working copy
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          stale="$RUNNER_TEMP/stale-eol-${{ github.run_id }}.txt"
+          # `quotepath=off`, so a non-ASCII name is printed as itself rather than as a quoted escape
+          # that names no file.
+          git -c core.quotepath=off ls-files --eol \
+            | awk -F'\t' '$1 ~ /w\/crlf/ && $1 ~ /eol=lf/ { print $2 }' > "$stale"
+          if [ -s "$stale" ]; then
+            echo "Checking out $(wc -l < "$stale") file(s) again with LF endings:"
+            cat "$stale"
+            # Deleted first: an unchanged file is one `checkout` would otherwise leave alone.
+            while IFS= read -r file; do rm -f -- "$file"; done < "$stale"
+            git checkout --pathspec-from-file="$stale" --
+          fi
+
       # plugins/ is a private submodule the checkout above does not fetch; see the action.
       - uses: ./.github/actions/checkout-plugins
         with:

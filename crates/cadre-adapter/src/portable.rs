@@ -1554,12 +1554,18 @@ mod tests {
         for on_disk in [true, false] {
             let dir = tempfile::tempdir().expect("tempdir");
             let png = dir.path().join("swatch.png");
+            // JSON-escaped: the path lands inside a JSON string, where a Windows path's
+            // backslashes are invalid escapes (#1414).
+            let swatch = serde_json::to_string(&png.to_string_lossy()).expect("json");
             let text = std::fs::read_to_string(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("tests/fixtures/atif/codex-user-image.jsonl"),
             )
             .expect("fixture")
-            .replace("/tmp/codex-img-probe/swatch.png", &png.to_string_lossy());
+            .replace(
+                "/tmp/codex-img-probe/swatch.png",
+                &swatch[1..swatch.len() - 1],
+            );
             // The bytes the run attached, from the echo's data URL.
             let url = text
                 .split("data:image/png;base64,")
