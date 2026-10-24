@@ -1823,8 +1823,9 @@ describe("keybindings slice", () => {
       openSearch: "Ctrl+Shift+F",
       closeSession: DEFAULT_KEYBINDINGS.closeSession,
       toggleSidebar: DEFAULT_KEYBINDINGS.toggleSidebar,
+      enhancePrompt: DEFAULT_KEYBINDINGS.enhancePrompt,
     });
-    const rebound = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+P", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" };
+    const rebound = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+P", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Alt+e" };
     store.getState().setKeybindings(rebound);
     expect(createSessionStore().getState().keybindings).toEqual(rebound);
   });
@@ -1848,6 +1849,7 @@ describe("keybindings slice", () => {
       openSearch: "Ctrl+Shift+F",
       closeSession: DEFAULT_KEYBINDINGS.closeSession,
       toggleSidebar: DEFAULT_KEYBINDINGS.toggleSidebar,
+      enhancePrompt: DEFAULT_KEYBINDINGS.enhancePrompt,
     });
   });
 

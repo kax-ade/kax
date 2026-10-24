@@ -109,7 +109,7 @@ describe("useKeybindings", () => {
   }
 
   it("fires on the bound combo outside a text field", () => {
-    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" }));
+    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" }));
     const button = document.body.appendChild(document.createElement("button"));
 
     press(button, { key: "[", ctrlKey: true });
@@ -126,7 +126,7 @@ describe("useKeybindings", () => {
    * it is used in most - one silent loss of function traded for another.
    */
   it("still fires a modified combo inside a text field", () => {
-    renderHook(() => useKeybindings({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" }));
+    renderHook(() => useKeybindings({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" }));
     const input = document.body.appendChild(document.createElement("textarea"));
 
     press(input, { key: "ArrowLeft", altKey: true });
@@ -139,7 +139,7 @@ describe("useKeybindings", () => {
 
   it("does not fire while the user is typing", () => {
     // The binding a broken settings pane could leave behind: a bare printable key.
-    renderHook(() => useKeybindings({ navBack: "a", navForward: "b", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" }));
+    renderHook(() => useKeybindings({ navBack: "a", navForward: "b", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" }));
     const input = document.body.appendChild(document.createElement("textarea"));
 
     press(input, { key: "a" });
@@ -165,7 +165,7 @@ describe("useKeybindings", () => {
     const seen: SearchIntent[] = [];
     const stop = onSearchIntent((intent) => seen.push(intent));
     renderHook(() =>
-      useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" }),
+      useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" }),
     );
     const button = document.body.appendChild(document.createElement("button"));
 
@@ -194,7 +194,7 @@ describe("useKeybindings", () => {
   });
 
   it("still lets an already-handled keystroke through untouched", () => {
-    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" }));
+    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" }));
     const button = document.body.appendChild(document.createElement("button"));
 
     const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "[", ctrlKey: true });
@@ -212,7 +212,7 @@ describe("useKeybindings", () => {
  * on the window and ignores `defaultPrevented` - the reason the chord is claimed in the capture phase.
  */
 describe("useKeybindings close chord", () => {
-  const bindings = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" };
+  const bindings = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" };
   const vscode = vi.fn();
   beforeEach(() => {
     vi.mocked(closeActiveSessionView).mockClear();
@@ -321,7 +321,7 @@ describe("useKeybindings close chord", () => {
  * service again, whose own Cmd/Ctrl+B hides the part inside the column and would leave an empty card.
  */
 describe("useKeybindings sidebar chord", () => {
-  const bindings = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b" };
+  const bindings = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" };
   const vscode = vi.fn();
   const toggle = vi.fn();
   beforeEach(() => {
