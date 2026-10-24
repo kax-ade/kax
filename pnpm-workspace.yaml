@@ -22,14 +22,24 @@ overrides:
   '@assistant-ui/tap': 0.9.10
   assistant-stream: 0.3.34
   assistant-cloud: 0.1.38
-  # Security floors found by `pnpm audit --prod` (#740). Both are patch bumps of a transitive
-  # dependency whose parent pins or caps it below the fix, so only an override moves them:
+  # Security floors found by `pnpm audit --prod` (#740, #1325). Each is a bump of a transitive
+  # dependency that a lockfile refresh cannot move, because its parent pins or caps it below the
+  # fix, or because it is a peer the parent leaves pnpm to auto-install:
   # - nanoid < 3.3.18 (GHSA-2v37-7h3g-55p8, high), reached via tailwindcss > postcss.
-  # - dompurify <= 3.4.12 (GHSA-55q2-fjhq-7xh7, moderate), pinned exactly by
-  #   @codingame/monaco-vscode-api@36.
+  # - dompurify <= 3.4.16 (GHSA-cg2g-xh64-v4q7, critical; GHSA-mrv2-3pqr-j5jr, high; and earlier
+  #   moderates), pinned exactly by @codingame/monaco-vscode-api@36.
+  # - @modelcontextprotocol/sdk < 1.32.0 (GHSA-22jm-h49p-29qw, GHSA-46jr-4wx8-v453, high), the
+  #   Claude Agent SDK's auto-installed peer (`^1.29.0`).
+  # - zod 4 < 4.6.6 (GHSA-mrhx-c7xc-m3w5, high), the Agent SDK's and dsh-game-asset-studio's.
+  #   Ranged to 4.x on purpose: our own zod 3 has no fixed release and is the `auditConfig`
+  #   exception below, not something an override can move. pnpm applies the override to peer
+  #   ranges too, so zod-to-json-schema now warns about an unmet zod peer under @cadre/protocol
+  #   (zod 3). That warning is expected.
   # Drop an entry once its parent's own range already resolves to a fixed version.
   'nanoid@<3.3.18': 3.3.19
-  'dompurify@<3.4.13': 3.4.15
+  'dompurify@<3.4.17': 3.4.17
+  '@modelcontextprotocol/sdk@<1.32.0': 1.32.1
+  'zod@>=4.0.0 <4.6.6': 4.6.7
 allowBuilds:
   esbuild: true
   node-datachannel: true
@@ -72,3 +82,13 @@ ignoredOptionalDependencies:
   - '@anthropic-ai/claude-agent-sdk-linux-x64-musl'
   - '@anthropic-ai/claude-agent-sdk-win32-arm64'
   - '@anthropic-ai/claude-agent-sdk-win32-x64'
+# `pnpm audit` exceptions. Each one needs a reason, an issue and an expiry.
+# - GHSA-mrhx-c7xc-m3w5 (zod < 4.6.6, high), for our own zod 3 only (#1459). There is no fixed
+#   zod 3; the fix is in zod 4's core, and taking it means migrating @cadre/protocol and
+#   @cadre/client to zod 4. The path is reachable: the client parses frames from a connected
+#   daemon with `.max()`-bounded arrays. Those frames are size-capped, so the cost is a bounded
+#   memory spike in the user's own webview. Every zod 4 copy is held at >= 4.6.6 by the override
+#   above, so this ignore covers only zod 3. Expires 2027-01-31: migrate or re-justify on #1459.
+auditConfig:
+  ignoreGhsas:
+    - GHSA-mrhx-c7xc-m3w5
