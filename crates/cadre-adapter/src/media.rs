@@ -945,7 +945,10 @@ mod tests {
     fn the_codex_image_shapes_a_real_run_writes_are_all_found() {
         let dir = tempfile::tempdir().expect("tempdir");
         // The run's image path is absolute; point it at this test's copy, so the test does not
-        // depend on the probe's file still being in `/tmp`.
+        // depend on the probe's file still being in `/tmp`. JSON-escaped, since it lands inside a
+        // JSON string: a Windows path's backslashes are otherwise invalid escapes (#1414).
+        let swatch =
+            serde_json::to_string(&dir.path().join("swatch.png").to_string_lossy()).expect("json");
         let file = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/atif/codex-user-image.jsonl"
@@ -953,7 +956,7 @@ mod tests {
         .expect("fixture")
         .replace(
             "/tmp/codex-img-probe/swatch.png",
-            &dir.path().join("swatch.png").to_string_lossy(),
+            &swatch[1..swatch.len() - 1],
         );
         // The file on disk is the image the run attached, which the echo carries as a data URL.
         let encoded = file

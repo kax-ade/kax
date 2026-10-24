@@ -50,6 +50,9 @@ fake-adapter = []
 [dependencies]
 base64 = { workspace = true }
 tempfile = "3"
+# One non-blocking `peek` on an accepted debugger socket (`godot_play/runtime.rs`): Windows reports
+# a reset only to a read, and tokio's own reads wait on readiness rather than asking the socket.
+socket2 = "0.6"
 # The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 cadre-adapter = { path = "../cadre-adapter" }

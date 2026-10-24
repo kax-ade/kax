@@ -4329,7 +4329,7 @@ pub(crate) mod tests {
         #[cfg(windows)]
         {
             match std::os::windows::fs::symlink_dir(target, link) {
-                Ok(()) => return Ok(()),
+                Ok(()) => Ok(()),
                 // A **junction** is the unprivileged way to plant a directory reparse point on
                 // Windows, and `canonicalize` resolves one exactly as it resolves a symlink -- so the
                 // escape this case exists for is reachable here after all, without the privilege.
@@ -4341,7 +4341,7 @@ pub(crate) mod tests {
                     // this tree to: a test has no more business flashing a console than the daemon.
                     mklink.creation_flags(0x0800_0000);
                     let made = mklink.output().map_err(|_| err)?;
-                    return if made.status.success() && link.exists() {
+                    if made.status.success() && link.exists() {
                         Ok(())
                     } else {
                         Err(std::io::Error::other(format!(
@@ -4349,14 +4349,18 @@ pub(crate) mod tests {
                             std::os::windows::fs::symlink_dir(target, link).unwrap_err(),
                             String::from_utf8_lossy(&made.stderr).trim()
                         )))
-                    };
+                    }
                 }
             }
         }
         #[cfg(unix)]
-        return std::os::unix::fs::symlink(target, link);
+        {
+            std::os::unix::fs::symlink(target, link)
+        }
         #[cfg(not(any(windows, unix)))]
-        return Err(std::io::Error::other("no symlinks on this platform"));
+        {
+            Err(std::io::Error::other("no symlinks on this platform"))
+        }
     }
 
     /// Uninstalling what was installed: the router goes, the bit goes, the record goes, the files go.

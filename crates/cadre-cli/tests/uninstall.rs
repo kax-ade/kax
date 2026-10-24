@@ -118,15 +118,31 @@ impl Drop for Daemon<'_> {
 
 fn start_daemon(dir: &Path) -> Daemon<'_> {
     let port = free_port();
+    // `--wait`, as `daemon_lifecycle.rs` passes: the default 15 s is not always enough on a loaded
+    // Windows runner, and `start` then exits 0 with `"starting"` while the daemon has not bound yet
+    // -- so `uninstall` found nothing listening and every case here failed at once (#1414).
     let started = cadre(
         dir,
-        &["daemon", "start", "--port", &port.to_string(), "--json"],
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port.to_string(),
+            "--wait",
+            "60000",
+            "--json",
+        ],
         None,
     );
     assert_eq!(
         started.code, 0,
         "daemon start failed: {} {}",
         started.stdout, started.stderr
+    );
+    assert!(
+        started.stdout.contains("\"running\""),
+        "the daemon did not come up: {}",
+        started.stdout
     );
     let lock = cadred::lock::read_lock_record(dir).expect("daemon.lock");
     assert_eq!(lock.port, port);
