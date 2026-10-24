@@ -74,7 +74,10 @@ async fn deliver(store: &Arc<MemoryStore>, turns: &[(&str, bool)]) {
     h.spawn(&quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
     for (text, plugin) in turns {
         h.manager
-            .handle(input(text, *plugin), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+            .handle(
+                input(text, *plugin),
+                &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+            )
             .await;
         h.settle().await;
     }
@@ -137,7 +140,11 @@ async fn tail_turn(h: &Harness, queue: &cadre_daemon::testing::EventQueue, data:
 async fn a_plugins_turn_is_still_the_plugins_after_a_restart() {
     let store = Arc::new(MemoryStore::default());
     deliver(&store, &[("run the tests", true)]).await;
-    assert_eq!(store.0.lock().unwrap().len(), 1, "the delivery was remembered");
+    assert_eq!(
+        store.0.lock().unwrap().len(),
+        1,
+        "the delivery was remembered"
+    );
 
     let (h, queue) = restart(&store).await;
     let data = tail_turn(&h, &queue, json!({ "text": "run the tests" })).await;
@@ -153,7 +160,11 @@ async fn a_plugins_turn_is_still_the_plugins_after_a_restart() {
 #[tokio::test]
 async fn a_persons_turn_keeps_its_author_and_gains_no_plugin_label() {
     let store = Arc::new(MemoryStore::default());
-    deliver(&store, &[("look at the logs", false), ("run the tests", true)]).await;
+    deliver(
+        &store,
+        &[("look at the logs", false), ("run the tests", true)],
+    )
+    .await;
 
     let (h, queue) = restart(&store).await;
     let data = tail_turn(&h, &queue, json!({ "text": "look at the logs" })).await;
@@ -190,11 +201,14 @@ async fn a_history_reader_can_recover_the_attribution_without_a_restart() {
         .await;
     h.settle().await;
 
-    let rows = h.manager.turn_attributions_for("s-1");
+    let rows = h.manager.turn_attributions_for("s-1", Vendor::Claude);
     let mut data = json!({ "text": "run the tests" });
     assert!(rows.recover(&mut data, Some(T)));
     assert_eq!(data["origin"], json!("plugin"));
-    assert!(h.manager.turn_attributions_for("s-unknown").is_empty());
+    assert!(h
+        .manager
+        .turn_attributions_for("s-unknown", Vendor::Claude)
+        .is_empty());
     h.manager.stop_all().await;
 }
 
@@ -220,7 +234,10 @@ async fn a_queued_plugin_turn_flushed_at_a_turn_boundary_survives_a_restart() {
             .handle(queued, &quiet_ctx("c-1", Some(("u-1", "Ann"))))
             .await;
         h.settle().await;
-        assert!(store.0.lock().unwrap().is_empty(), "waiting is not delivered");
+        assert!(
+            store.0.lock().unwrap().is_empty(),
+            "waiting is not delivered"
+        );
         live.push(NormalizedEvent::new(
             EventKind::Status,
             json!({ "phase": "result" }),

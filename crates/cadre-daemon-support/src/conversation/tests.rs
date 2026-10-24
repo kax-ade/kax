@@ -1497,7 +1497,9 @@ async fn a_turn_attribution_is_read_back_after_a_restart_and_pruned_oldest_first
     };
     let writer = SqliteConversationStore::new(&path);
     for text in ["a", "b", "c"] {
-        TurnAttributionStore::put(&writer, &row(text), 2).await.unwrap();
+        TurnAttributionStore::put(&writer, &row(text), 2)
+            .await
+            .unwrap();
     }
     writer.close().await.unwrap();
 

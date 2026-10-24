@@ -915,8 +915,8 @@ impl State {
             ),
             mirror_titles: cadre_daemon_support::mirror_title::MirrorTitleSet::default(),
             mirror_entries: cadre_daemon_support::mirror_entry::MirrorEntrySet::default(),
-            turn_attributions:
-                cadre_daemon_support::turn_attribution::TurnAttributionSet::default(),
+            turn_attributions: cadre_daemon_support::turn_attribution::TurnAttributionSet::default(
+            ),
             meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             session_meta_writable: true,
             stopping_all: false,
@@ -2004,12 +2004,8 @@ impl State {
         // filled in, so a live terminal's parked author (above) and anything an agent stamped itself
         // are never rewritten.
         if let Some((vendor, native)) = &attribution_key {
-            self.turn_attributions.recover(
-                vendor,
-                native,
-                &mut data,
-                event.occurred_at.as_deref(),
-            );
+            self.turn_attributions
+                .recover(vendor, native, &mut data, event.occurred_at.as_deref());
         }
         // **Issue #455.** The event's `ts` is when the thing happened, and for a replayed
         // transcript the vendor's own line says so — see `NormalizedEvent::occurred_at`. `now` is

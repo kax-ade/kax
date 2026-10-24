@@ -373,7 +373,11 @@ mod tests {
         assert_eq!(data["origin"], json!("plugin"));
         assert_eq!(data["pluginOrigin"]["pluginId"], json!("cadre.example"));
         assert_eq!(data["userId"], json!("u-1"));
-        assert_eq!(data["text"], json!("run the tests"), "the words stay the vendor's");
+        assert_eq!(
+            data["text"],
+            json!("run the tests"),
+            "the words stay the vendor's"
+        );
     }
 
     #[test]
@@ -433,11 +437,24 @@ mod tests {
             8,
         );
         let mut first = json!({ "text": "go" });
-        assert!(set.recover("claude", "s-1", &mut first, Some("2026-10-24T10:00:01.000Z")));
+        assert!(set.recover(
+            "claude",
+            "s-1",
+            &mut first,
+            Some("2026-10-24T10:00:01.000Z")
+        ));
         assert_eq!(first["origin"], json!("plugin"));
         let mut second = json!({ "text": "go" });
-        assert!(set.recover("claude", "s-1", &mut second, Some("2026-10-24T10:05:02.000Z")));
-        assert!(second.get("origin").is_none(), "the person's own send: {second}");
+        assert!(set.recover(
+            "claude",
+            "s-1",
+            &mut second,
+            Some("2026-10-24T10:05:02.000Z")
+        ));
+        assert!(
+            second.get("origin").is_none(),
+            "the person's own send: {second}"
+        );
         assert_eq!(second["userId"], json!("u-1"));
 
         // Undated and ambiguous: nothing, rather than a guess.
@@ -478,7 +495,10 @@ mod tests {
     fn attribution_of_keeps_only_the_attribution_keys() {
         let data = json!({ "userId": "u-1", "name": "Ann", "text": "hi", "origin": "plugin", "pluginOrigin": null });
         let kept: Value = serde_json::from_str(&attribution_of(&data).unwrap()).unwrap();
-        assert_eq!(kept, json!({ "userId": "u-1", "name": "Ann", "origin": "plugin" }));
+        assert_eq!(
+            kept,
+            json!({ "userId": "u-1", "name": "Ann", "origin": "plugin" })
+        );
         assert_eq!(attribution_of(&json!({ "text": "hi" })), None);
     }
 }
