@@ -596,6 +596,7 @@ fn bounded(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use cadre_protocol::generated::ProviderExecutable;
 
     /// Claude, with its helper rule read from `ships_helpers` as `cli_processes` reads it.
@@ -727,6 +728,7 @@ mod tests {
     /// Taken by every test that plans or updates: the one-update-per-vendor guard is process-wide
     /// (it has to be -- see `UPDATING`), and a plan is refused while it is held, so two of these
     /// tests in parallel would refuse each other.
+    #[cfg(unix)]
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Not a test: the body each fake CLI process runs. Ignored, and inert without its variable.

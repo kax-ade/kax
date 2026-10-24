@@ -5,6 +5,10 @@
 //! one binary in parallel, so a neighbour in `daemon_lifecycle.rs` whose `free_port` landed on one of
 //! those sockets would read it as a wedged daemon and fail. Integration test binaries run one after
 //! another, which removes the overlap.
+//!
+//! Unix-only, the whole binary: `SIGSTOP` is the wedge, so on Windows there is no test here and the
+//! helpers below would be dead code.
+#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
