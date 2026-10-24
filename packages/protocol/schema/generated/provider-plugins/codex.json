@@ -55,7 +55,7 @@
           "longContext": []
         },
         "cliVersion": {
-          "minimum": "0.162.1"
+          "minimum": "0.164.0"
         },
         "cliUpdate": [
           "update"
