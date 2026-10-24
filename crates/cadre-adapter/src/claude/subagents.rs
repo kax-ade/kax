@@ -204,8 +204,13 @@ impl SubagentTracker {
                     // `stopped`: somebody's Stop, or a worker restart that orphaned it.
                     _ => SubagentStatus::Cancelled,
                 };
+                // A `stopped` notification's `summary` is only the task description again (#999), so
+                // the last activity line is kept; it is used only when there is nothing to keep.
+                let stopped = agent.status == SubagentStatus::Cancelled;
                 if let Some(summary) = str_at(extra, "summary").filter(|s| !s.is_empty()) {
-                    agent.summary = Some(summary);
+                    if !stopped || agent.summary.is_none() {
+                        agent.summary = Some(summary);
+                    }
                 }
                 apply_usage(agent, extra.get("usage"));
                 settle_controls(agent);
@@ -436,6 +441,38 @@ mod tests {
             "task_id":AGENT,"status":"stopped","output_file":"","summary":"sleeper","session_id":"s"}),
         ));
         assert_eq!(stopped.status, SubagentStatus::Cancelled);
+    }
+
+    /// #999: the `stopped` notification's `summary` is the task description, not a result, so the
+    /// last activity line stays on the panel.
+    #[test]
+    fn a_stopped_agent_keeps_its_last_activity_as_the_summary() {
+        let mut t = SubagentTracker::default();
+        feed(&mut t, started());
+        feed(
+            &mut t,
+            json!({"type":"system","subtype":"task_progress","task_id":AGENT,
+                "description":"Running Sleep","summary":"Sleeping for a while",
+                "usage":{"total_tokens":1,"tool_uses":1,"duration_ms":1},"session_id":"s"}),
+        );
+        let stopped = subagent(&feed(
+            &mut t,
+            json!({"type":"system","subtype":"task_notification","task_id":AGENT,
+                "status":"stopped","output_file":"","summary":"Simple addition question",
+                "session_id":"s"}),
+        ));
+        assert_eq!(stopped.status, SubagentStatus::Cancelled);
+        assert_eq!(stopped.summary.as_deref(), Some("Sleeping for a while"));
+
+        // With no activity to keep, the notification's line is still better than nothing.
+        let mut t = SubagentTracker::default();
+        feed(&mut t, started());
+        let bare = subagent(&feed(
+            &mut t,
+            json!({"type":"system","subtype":"task_notification","task_id":AGENT,
+                "status":"stopped","output_file":"","summary":"sleeper","session_id":"s"}),
+        ));
+        assert_eq!(bare.summary.as_deref(), Some("sleeper"));
     }
 
     #[test]
