@@ -11,6 +11,16 @@
 //	cadre-loadgen prepare -dir D [flags]                 # writes fixture + JWKS + env for a relay you start
 //	cadre-loadgen run -url ws://host:port/relay/v1 -relay-pid PID [flags]
 //
+// # The socket-cap run
+//
+//	cadre-loadgen sockets -relay-bin ./cadre-relay [flags]
+//
+// Checks the relay's connection caps (#747) rather than its fan-out: it holds unauthenticated
+// sockets from one address until the per-address unauthenticated cap refuses, authenticated
+// sockets from one address until the per-address cap refuses, and sockets from many addresses until
+// the node cap refuses, with a witness session streaming throughout. internal/loadgen sockets.go
+// says what each check means. It only spawns: it would be a socket flood against anything else.
+//
 // A spawned relay gets **only** the environment this command builds -- never the caller's -- so a
 // `DATABASE_URL` or `CADRE_RELAY_REDIS_URL` in the shell cannot turn a load test into writes against
 // a real database. It runs against a generated authorization fixture that trusts a harness-only
@@ -35,6 +45,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -57,8 +68,10 @@ func main() {
 		err = runCommand(args)
 	case "prepare":
 		err = prepareCommand(args)
+	case "sockets":
+		err = socketsCommand(args)
 	default:
-		err = fmt.Errorf("unknown command %q (want run or prepare)", command)
+		err = fmt.Errorf("unknown command %q (want run, prepare or sockets)", command)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cadre-loadgen:", err)
@@ -122,7 +135,7 @@ func prepareCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	env, err := writeRelayFiles(*dir, identity, f.scenario, *addr)
+	env, err := writeRelayFiles(*dir, identity, f.scenario.Fixture(), *addr)
 	if err != nil {
 		return err
 	}
@@ -135,12 +148,12 @@ func prepareCommand(args []string) error {
 	return nil
 }
 
-// writeRelayFiles writes what a relay under this scenario needs and returns its environment.
-func writeRelayFiles(dir string, identity *loadgen.Identity, scenario loadgen.Scenario, addr string) ([]string, error) {
+// writeRelayFiles writes what a relay over this fixture needs and returns its environment.
+func writeRelayFiles(dir string, identity *loadgen.Identity, document relay.Fixture, addr string) ([]string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	fixture, err := json.Marshal(scenario.Fixture())
+	fixture, err := json.Marshal(document)
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +305,150 @@ func runCommand(args []string) error {
 	return nil
 }
 
+// ---- sockets ----
+
+func socketsCommand(args []string) error {
+	fs := flag.NewFlagSet("sockets", flag.ExitOnError)
+	var s loadgen.SocketCapScenario
+	relayBin := fs.String("relay-bin", "", "cadre-relay binary to spawn, fresh, for the run")
+	relayProcs := fs.Int("relay-gomaxprocs", 0, "cap the relay at N cores (GOMAXPROCS); 0 leaves it uncapped")
+	fs.IntVar(&s.PendingPerClient, "pending-cap", 0, "set the relay's unauthenticated-sockets-per-address cap ("+relay.EnvMaxPendingSocketsPerIP+"); 0 runs its default")
+	fs.IntVar(&s.PerClient, "per-address-cap", 0, "set the relay's sockets-per-address cap ("+relay.EnvMaxSocketsPerIP+"); 0 runs its default")
+	fs.IntVar(&s.Total, "node-cap", 0, "set the relay's sockets-per-node cap ("+relay.EnvMaxSockets+"); 0 runs its default")
+	fs.IntVar(&s.Extra, "extra", 16, "attempts past each cap, every one of which must be refused")
+	fs.DurationVar(&s.Hold, "hold", 3*time.Second, "how long to hold the unauthenticated sockets before checking they are still open (under the relay's handshake deadline)")
+	fs.IntVar(&s.DialConcurrency, "dial-concurrency", 64, "dials in flight at once")
+	fs.Float64Var(&s.WitnessRate, "witness-rate", 20, "frames per second the witness machine streams to its viewer")
+	jsonOut := fs.String("json", "", "write the result as JSON to this file")
+	quiet := fs.Bool("quiet", false, "no progress lines")
+	_ = fs.Parse(args)
+	if *relayBin == "" {
+		return errors.New("sockets needs -relay-bin: it spawns its own relay, and floods nothing else")
+	}
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	// Every harness socket is one ephemeral port on 127.0.0.1 towards one relay port, so the node
+	// cap cannot be filled past the local port range. Running into it reads as connection errors in
+	// the node phase -- and slows the witness by seconds -- which is the harness failing, not the
+	// relay. macOS's default range is 16,384 ports, below the relay's 20,000 default.
+	if ports, ok := ephemeralPorts(); ok && s.Limits().Total+1024 > ports {
+		return fmt.Errorf("the node cap (%d) does not fit this host's %d ephemeral ports with room to spare; "+
+			"pass -node-cap below %d, or run on a host with a wider range (Linux's default is 28,232)",
+			s.Limits().Total, ports, ports-1024)
+	}
+	identity, err := loadgen.NewIdentity()
+	if err != nil {
+		return err
+	}
+	logf := func(format string, args ...any) {
+		if !*quiet {
+			fmt.Fprintf(os.Stderr, "  %s "+format+"\n", append([]any{time.Now().Format("15:04:05")}, args...)...)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// One hop of X-Forwarded-For, as deploy/docker-compose.yml runs it behind Caddy: it is how one
+	// loopback harness is many client addresses. The caps are passed only when set, so a default
+	// run checks the relay's own defaults rather than the harness's copy of them.
+	env := []string{relay.EnvTrustProxy + "=1"}
+	for _, c := range []struct {
+		name  string
+		value int
+	}{{relay.EnvMaxPendingSocketsPerIP, s.PendingPerClient}, {relay.EnvMaxSocketsPerIP, s.PerClient}, {relay.EnvMaxSockets, s.Total}} {
+		if c.value > 0 {
+			env = append(env, c.name+"="+strconv.Itoa(c.value))
+		}
+	}
+	printHost(os.Stdout)
+	spawned, err := spawnRelay(ctx, *relayBin, *relayProcs, identity, s.Fixture(), env)
+	if err != nil {
+		return err
+	}
+	defer spawned.stop()
+	logf("relay pid %d on %s (log %s)", spawned.cmd.Process.Pid, spawned.url, spawned.logPath)
+	// The relay states the caps it enforces on its startup line. The run's counts are only as good
+	// as the harness's expectation of those caps, so the two are compared before anything is sent.
+	stated, err := relayStatedCaps(spawned.logPath)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("relay startup line: %s\n\n", stated.line)
+	if want := s.Limits(); stated.limits != want || stated.trust != "1-hop" {
+		return fmt.Errorf("the relay enforces %+v trusting %q, but the run expects %+v trusting one hop", stated.limits, stated.trust, want)
+	}
+	result, err := loadgen.SocketCapRun(ctx, loadgen.Target{URL: spawned.url, PID: spawned.cmd.Process.Pid}, identity, s, logf)
+	if err != nil {
+		return err
+	}
+	if *jsonOut != "" {
+		encoded, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(*jsonOut, encoded, 0o644); err != nil {
+			return err
+		}
+	}
+	result.WriteText(os.Stdout)
+	if !result.Passed {
+		return fmt.Errorf("the socket-cap run failed: %s", strings.Join(result.Failures, "; "))
+	}
+	return nil
+}
+
+// ephemeralPorts is the size of this host's local port range, when it can be read.
+func ephemeralPorts() (int, bool) {
+	var first, last int
+	if runtime.GOOS == "linux" {
+		raw, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+		if err != nil {
+			return 0, false
+		}
+		if _, err := fmt.Sscan(string(raw), &first, &last); err != nil {
+			return 0, false
+		}
+	} else {
+		out, err := exec.Command("sysctl", "-n", "net.inet.ip.portrange.first", "net.inet.ip.portrange.last").Output()
+		if err != nil {
+			return 0, false
+		}
+		if _, err := fmt.Sscan(string(out), &first, &last); err != nil {
+			return 0, false
+		}
+	}
+	if last < first {
+		return 0, false
+	}
+	return last - first + 1, true
+}
+
+type statedCaps struct {
+	limits relay.SocketLimits
+	trust  string
+	line   string
+}
+
+var statedCapsPattern = regexp.MustCompile(`sockets=pending-per-ip:(\d+),per-ip:(\d+),node:(\d+) trust-proxy=([^ )]+)`)
+
+// relayStatedCaps reads the caps and trust posture off cadre-relay's `listening on` line.
+func relayStatedCaps(logPath string) (statedCaps, error) {
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		return statedCaps{}, err
+	}
+	match := statedCapsPattern.FindStringSubmatch(string(raw))
+	if match == nil {
+		return statedCaps{}, fmt.Errorf("the relay's log states no socket caps (has its startup line changed?):\n%s", lastLines(string(raw), 10))
+	}
+	atoi := func(v string) int { n, _ := strconv.Atoi(v); return n }
+	return statedCaps{
+		limits: relay.SocketLimits{PendingPerClient: atoi(match[1]), PerClient: atoi(match[2]), Total: atoi(match[3])},
+		trust:  match[4], line: match[0],
+	}, nil
+}
+
 // checkTarget refuses a relay that is not on loopback unless told otherwise. The harness is a
 // connection storm by design; pointing it at a shared relay by accident is the mistake this makes
 // deliberate. (A real deployment would refuse the harness's tokens anyway -- different issuer and
@@ -360,7 +517,7 @@ func runOne(ctx context.Context, relayBin, target string, relayPID, relayProcs i
 	if target != "" {
 		return loadgen.Run(ctx, loadgen.Target{URL: target, PID: relayPID, Remote: !isLoopback(target)}, identity, scenario, thresholds, logf)
 	}
-	spawned, err := spawnRelay(ctx, relayBin, relayProcs, identity, scenario)
+	spawned, err := spawnRelay(ctx, relayBin, relayProcs, identity, scenario.Fixture(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -381,9 +538,9 @@ type spawnedRelay struct {
 	log     io.Closer
 }
 
-// spawnRelay starts a fresh relay on a free loopback port with a clean environment, and waits for
-// its health route.
-func spawnRelay(ctx context.Context, bin string, procs int, identity *loadgen.Identity, scenario loadgen.Scenario) (*spawnedRelay, error) {
+// spawnRelay starts a fresh relay on a free loopback port with a clean environment plus extraEnv,
+// and waits for its health route.
+func spawnRelay(ctx context.Context, bin string, procs int, identity *loadgen.Identity, fixture relay.Fixture, extraEnv []string) (*spawnedRelay, error) {
 	dir, err := os.MkdirTemp("", "cadre-loadgen-")
 	if err != nil {
 		return nil, err
@@ -398,10 +555,11 @@ func spawnRelay(ctx context.Context, bin string, procs int, identity *loadgen.Id
 	if err != nil {
 		return nil, err
 	}
-	env, err := writeRelayFiles(dir, identity, scenario, addr)
+	env, err := writeRelayFiles(dir, identity, fixture, addr)
 	if err != nil {
 		return nil, err
 	}
+	env = append(env, extraEnv...)
 	// Only what the relay needs plus PATH and HOME -- never the caller's environment. See the
 	// package doc: an inherited DATABASE_URL would switch the relay from the fixture to a real
 	// database (and LoadConfig would refuse both being set, which is the lesser outcome).
