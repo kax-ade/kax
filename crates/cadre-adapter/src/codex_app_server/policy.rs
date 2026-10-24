@@ -17,19 +17,29 @@
 //!   allowed for multi-agent v2 sub-agents"). A child that is unloaded (`thread/archive`, then
 //!   `thread/unarchive` to put it back) is reloaded on its next use under the parent's policy.
 //!
+//! - `sandbox: "workspace-write"` on `thread/start` / `resume` / `fork` wins over a configured
+//!   `sandbox_mode = "danger-full-access"`, and over a full-access override persisted into a thread
+//!   that was not loaded yet. It keeps the person's `[sandbox_workspace_write]` table (network
+//!   access, extra writable roots). Under it with `on-request`, a write outside the workspace, a
+//!   network command and a write to `.git` each raise an approval request rather than failing
+//!   silently: the model asks to rerun the command outside the sandbox.
+//!
 //! # The one rule
 //!
-//! **Codex must never keep full access after a person asked for approvals again.** Everything here
-//! serves it: [`ThreadPolicy::next`] sends the way back out on the next turn, the session refuses
-//! the switch while a turn it cannot change is running, and unloads the subagents that could still
-//! hold the old sandbox.
-
-use std::path::Path;
+//! **Codex never runs "Ask me" with full access** (#1436): not from the person's own
+//! `danger-full-access`, and not after a person asked for approvals again (#1417). "Ask me" sends
+//! `workspace-write` whenever a thread starts, [`ThreadPolicy::next`] sends it back on the next turn
+//! after full access, the session refuses the switch while a turn it cannot change is running, and
+//! unloads the subagents that could still hold the old sandbox. Full access is "Full access".
 
 use serde_json::{json, Value};
 
 /// The `approvalPolicy` CADRE's "Ask me" sends: Codex asks before anything its sandbox stops.
 pub const ASK: &str = "on-request";
+/// The `sandbox` mode CADRE's "Ask me" (and "Approve for me") sends on `thread/start` / `resume` /
+/// `fork` (#1436): a sandbox for `on-request` to ask about. Never the person's own `sandbox_mode`,
+/// which may be `danger-full-access`, under which Codex asks nothing.
+pub const ASK_SANDBOX_MODE: &str = "workspace-write";
 /// The `approvalPolicy` of no-approval mode: Codex asks nobody.
 pub const NEVER: &str = "never";
 
@@ -45,8 +55,8 @@ pub fn full_access() -> Value {
     json!({ "type": "dangerFullAccess" })
 }
 
-/// `read-only`, the strictest sandbox — what "Ask me" falls back to when the configured one cannot
-/// be read. Stricter than the person's own setting asks more often; it never asks less.
+/// `read-only`, the strictest sandbox — what "Ask me" falls back to when its `workspace-write`
+/// settings cannot be read. Stricter than `workspace-write` asks more often; it never asks less.
 #[must_use]
 pub fn read_only() -> Value {
     json!({ "type": "readOnly", "networkAccess": false })
@@ -61,7 +71,7 @@ pub enum Next {
     /// Send `approvalPolicy` and `sandboxPolicy`; on success, Codex runs these from now on.
     Send { approval: Value, sandbox: Value },
     /// The thread may hold a full-access sandbox and "Ask me" is due, but the sandbox to restore is
-    /// not known yet. Read it ([`sandbox_from_config`]), [`ThreadPolicy::know_ask_sandbox`], ask again.
+    /// not known yet. Read it ([`ask_sandbox_from_config`]), [`ThreadPolicy::know_ask_sandbox`], ask again.
     NeedAskSandbox,
 }
 
@@ -74,7 +84,8 @@ pub struct ThreadPolicy {
     /// reported it or as CADRE last sent it.
     applied: (Value, Value),
     /// The sandbox "Ask me" restores — the one the person's own Codex configuration gives. `None`
-    /// until something said: an "Ask me" start's answer, or [`sandbox_from_config`].
+    /// until something said: an "Ask me" start's answer, or [`ask_sandbox_from_config`]. Never full
+    /// access.
     ask_sandbox: Option<Value>,
     /// CADRE's "Approve for me" is on: approvals go to Codex's reviewer.
     auto_review: bool,
@@ -131,12 +142,11 @@ impl ThreadPolicy {
             });
         self.bypass = bypass;
         /*
-          **An "Ask me" thread's own sandbox is the one to come back to** — the configured one on a
-          fresh start, and on a resume the one its last asking turn ran under. Not a full-access
-          one: on a resume that may be a no-approval run persisted into the thread, and taking it as
-          "what Ask me gave" is exactly how a resumed chat would keep full access. A full-access
-          answer leaves the question open for `sandbox_from_config`, which tells the person's own
-          `danger-full-access` (#1436) apart from CADRE's.
+          **An "Ask me" thread's own sandbox is the one to come back to** — the `workspace-write`
+          it was started, resumed or forked with. Never a full-access one: on a resume that may be a
+          no-approval run persisted into the thread, and on any thread a Codex that did not honour
+          the `sandbox` sent; taking it as "what Ask me gave" is how "Ask me" would run without
+          asking (#1436). A full-access answer leaves the question to `ask_sandbox_from_config`.
         */
         if !bypass && !is_full_access(&sandbox) && is_sandbox(&sandbox) {
             self.ask_sandbox = Some(sandbox.clone());
@@ -199,18 +209,23 @@ impl ThreadPolicy {
         self.bypass
     }
 
-    /// The configured sandbox, read when [`Next::NeedAskSandbox`] asked for it.
+    /// The "Ask me" sandbox, read when [`Next::NeedAskSandbox`] asked for it. Full access is not an
+    /// "Ask me" sandbox (#1436) and is taken as `read-only`.
     pub fn know_ask_sandbox(&mut self, sandbox: Value) {
-        self.ask_sandbox = Some(sandbox);
+        self.ask_sandbox = Some(if is_full_access(&sandbox) {
+            read_only()
+        } else {
+            sandbox
+        });
     }
 
     /// What the next `turn/start` carries.
     ///
     /// - No-approval mode: `never` + full access, unless the thread already runs exactly that.
-    /// - "Ask me" on a thread that cannot be holding full access or `never`: nothing. Whatever
-    ///   sandbox it has came from the person's own configuration, and #1436 is about that, not this.
-    /// - "Ask me" on a thread that may be: `on-request` with the configured sandbox — which is
-    ///   full access only when the person configured exactly that.
+    /// - "Ask me" on a thread that cannot be holding full access or `never`: nothing. It runs the
+    ///   `workspace-write` it was started with.
+    /// - "Ask me" on a thread that may be: `on-request` with the "Ask me" sandbox — never full
+    ///   access, whatever the person's own `sandbox_mode` says (#1436).
     #[must_use]
     pub fn next(&self) -> Next {
         let desired = if self.bypass {
@@ -263,52 +278,26 @@ fn is_full_access(sandbox: &Value) -> bool {
     sandbox.get("type").and_then(Value::as_str) == Some("dangerFullAccess")
 }
 
-/// The sandbox "Ask me" gives in `cwd`, from `config/read`'s `config` — what `thread/start` would
-/// resolve with no `sandbox` of ours.
+/// The sandbox "Ask me" runs under, from `config/read`'s `config`: always `workspace-write` (#1436),
+/// shaped by the person's own `[sandbox_workspace_write]` table exactly as Codex shapes it when
+/// `thread/start` names that mode.
 ///
-/// Codex's own rule, as measured on 0.163.0: an explicit `sandbox_mode` wins; with none, a trusted
-/// project gets `workspace-write` and anything else `read-only`. The nearest `[projects]` entry
-/// at or above `cwd` decides trust, which covers a project trusted at its repository root. Anything
-/// this cannot read — a mode it has not seen, a path spelled differently — comes out `read-only`,
-/// stricter than Codex would be and never looser.
+/// `sandbox_mode` and project trust are **not** consulted. "Ask me" sends `workspace-write` on every
+/// `thread/start`, `resume` and `fork`, so a configured `danger-full-access` — under which Codex
+/// never has anything to ask about — cannot reach it; full access is what "Full access" is for. A
+/// table that is missing or unreadable gives Codex's defaults: no network, no extra writable roots.
 #[must_use]
-pub fn sandbox_from_config(config: &Value, cwd: &str) -> Value {
-    let workspace_write = || {
-        let w = config
-            .get("sandbox_workspace_write")
-            .unwrap_or(&Value::Null);
-        json!({
-            "type": "workspaceWrite",
-            "writableRoots": w.get("writable_roots").filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([])),
-            "networkAccess": w.get("network_access").and_then(Value::as_bool).unwrap_or(false),
-            "excludeTmpdirEnvVar": w.get("exclude_tmpdir_env_var").and_then(Value::as_bool).unwrap_or(false),
-            "excludeSlashTmp": w.get("exclude_slash_tmp").and_then(Value::as_bool).unwrap_or(false),
-        })
-    };
-    match config.get("sandbox_mode").and_then(Value::as_str) {
-        Some("danger-full-access") => full_access(),
-        Some("workspace-write") => workspace_write(),
-        Some(_) => read_only(),
-        None if trusted(config.get("projects"), cwd) => workspace_write(),
-        None => read_only(),
-    }
-}
-
-/// Whether the nearest `[projects."<path>"]` at or above `cwd` says `trust_level = "trusted"`.
-fn trusted(projects: Option<&Value>, cwd: &str) -> bool {
-    let Some(projects) = projects.and_then(Value::as_object) else {
-        return false;
-    };
-    let canonical = std::fs::canonicalize(cwd).ok();
-    let spellings = std::iter::once(Path::new(cwd).to_path_buf()).chain(canonical);
-    for spelling in spellings {
-        for dir in spelling.ancestors() {
-            if let Some(entry) = projects.get(dir.to_string_lossy().as_ref()) {
-                return entry.get("trust_level").and_then(Value::as_str) == Some("trusted");
-            }
-        }
-    }
-    false
+pub fn ask_sandbox_from_config(config: &Value) -> Value {
+    let w = config
+        .get("sandbox_workspace_write")
+        .unwrap_or(&Value::Null);
+    json!({
+        "type": "workspaceWrite",
+        "writableRoots": w.get("writable_roots").filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([])),
+        "networkAccess": w.get("network_access").and_then(Value::as_bool).unwrap_or(false),
+        "excludeTmpdirEnvVar": w.get("exclude_tmpdir_env_var").and_then(Value::as_bool).unwrap_or(false),
+        "excludeSlashTmp": w.get("exclude_slash_tmp").and_then(Value::as_bool).unwrap_or(false),
+    })
 }
 
 #[cfg(test)]
@@ -381,12 +370,37 @@ mod tests {
     #[test]
     fn an_ask_thread_that_never_bypassed_sends_nothing() {
         assert_eq!(ask_start(workspace()).next(), Next::Nothing);
-        // Even under the person's own full access (#1436): that is not CADRE's to take away, and
-        // the configured sandbox is exactly what Codex already has once it is known.
-        let mut theirs = ask_start(full_access());
-        assert_eq!(theirs.next(), Next::NeedAskSandbox);
-        theirs.know_ask_sandbox(full_access());
-        assert_eq!(theirs.next(), Next::Nothing);
+    }
+
+    /// **"Ask me" never keeps full access, even the person's own** (#1436). An "Ask me" thread that
+    /// reports `dangerFullAccess` — a Codex that did not honour the `workspace-write` it was sent,
+    /// or one still loaded with a persisted override — is sandboxed on its next turn, and the
+    /// sandbox it gets back is never full access, whatever the configuration says.
+    #[test]
+    fn an_ask_thread_reporting_full_access_is_sandboxed_on_its_next_turn() {
+        let mut policy = ask_start(full_access());
+        assert_eq!(policy.next(), Next::NeedAskSandbox);
+        policy.know_ask_sandbox(ask_sandbox_from_config(
+            &json!({ "sandbox_mode": "danger-full-access" }),
+        ));
+        assert_eq!(
+            policy.next(),
+            Next::Send {
+                approval: json!(ASK),
+                sandbox: workspace()
+            }
+        );
+
+        let mut handed_full_access = ask_start(full_access());
+        handed_full_access.know_ask_sandbox(full_access());
+        assert_eq!(
+            handed_full_access.next(),
+            Next::Send {
+                approval: json!(ASK),
+                sandbox: read_only()
+            },
+            "full access is not an Ask me sandbox"
+        );
     }
 
     #[test]
@@ -517,40 +531,28 @@ mod tests {
         );
     }
 
+    /// The "Ask me" sandbox is `workspace-write` whatever `sandbox_mode` and trust say (#1436),
+    /// shaped by the person's `[sandbox_workspace_write]` table as Codex shapes it.
     #[test]
-    fn the_configured_sandbox_follows_codexs_own_rule() {
+    fn the_ask_sandbox_is_workspace_write_whatever_the_configuration_says() {
+        for config in [
+            json!({ "sandbox_mode": "danger-full-access" }),
+            json!({ "sandbox_mode": "read-only" }),
+            json!({ "sandbox_mode": "a-future-mode" }),
+            json!({ "projects": { "/repo": { "trust_level": "untrusted" } } }),
+            json!({}),
+            Value::Null,
+        ] {
+            assert_eq!(ask_sandbox_from_config(&config), workspace(), "{config}");
+        }
         assert_eq!(
-            sandbox_from_config(&json!({ "sandbox_mode": "danger-full-access" }), "/w"),
-            full_access()
-        );
-        assert_eq!(
-            sandbox_from_config(&json!({ "sandbox_mode": "read-only" }), "/w"),
-            read_only()
-        );
-        assert_eq!(
-            sandbox_from_config(
-                &json!({ "sandbox_mode": "workspace-write",
-                         "sandbox_workspace_write": { "network_access": true, "writable_roots": ["/x"] } }),
-                "/w"
-            ),
+            ask_sandbox_from_config(&json!({
+                "sandbox_mode": "danger-full-access",
+                "sandbox_workspace_write": { "network_access": true, "writable_roots": ["/x"],
+                                             "exclude_slash_tmp": true },
+            })),
             json!({ "type": "workspaceWrite", "writableRoots": ["/x"], "networkAccess": true,
-                    "excludeTmpdirEnvVar": false, "excludeSlashTmp": false })
+                    "excludeTmpdirEnvVar": false, "excludeSlashTmp": true })
         );
-        // No mode: trust decides, the nearest entry wins, and anything unreadable is read-only.
-        let projects = json!({ "projects": {
-            "/repo": { "trust_level": "trusted" },
-            "/repo/vendored": { "trust_level": "untrusted" },
-        } });
-        assert_eq!(sandbox_from_config(&projects, "/repo/src"), workspace());
-        assert_eq!(
-            sandbox_from_config(&projects, "/repo/vendored/x"),
-            read_only()
-        );
-        assert_eq!(sandbox_from_config(&projects, "/elsewhere"), read_only());
-        assert_eq!(
-            sandbox_from_config(&json!({ "sandbox_mode": "a-future-mode" }), "/w"),
-            read_only()
-        );
-        assert_eq!(sandbox_from_config(&Value::Null, "/w"), read_only());
     }
 }
