@@ -374,9 +374,13 @@ reading in full rather than skimming:
   on that machine are unaffected. A package built for a newer CADRE is the usual cause.
 - **The Summary card's git section is the Git plugin, so turning the plugin off removes it.** There
   is no built-in git section any more ([#1226](https://github.com/AlayaGear/gear-cadre/pull/1226)).
-  Git (`cadre.git-panel`) is on by default, and turned on once on upgrade, with GitHub beside it
-  ([#1157](https://github.com/AlayaGear/gear-cadre/issues/1157)); a machine or app where somebody
-  turns it off afterwards shows no git in the card until it is turned back on in the Store.
+  Git (`cadre.git-panel`) is on by default, and is turned on once when an app or engine is
+  upgraded ([#1157](https://github.com/AlayaGear/gear-cadre/issues/1157)) -- with GitHub beside it,
+  unless Git was already on, in which case GitHub keeps whatever state it had. Both halves are
+  needed: a chat on a machine whose engine has not been upgraded yet still has no Git section until
+  Git is turned on for that machine in the Store. A Git or GitHub update still waiting on its
+  permission screen is left off. Turning Git off afterwards removes the section until it is turned
+  back on.
 - **HTML panel sections have a fixed height, and a panel view's input needs the plugin's help.** Three
   gaps in the panel API itself, all recorded here because a plugin author meets them by writing
   against the schema rather than by reading a changelog:
