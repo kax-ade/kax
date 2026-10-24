@@ -2464,6 +2464,10 @@ pub struct StoredPlugins {
     /// ran before they were plugins.
     #[serde(default)]
     pub provider_split_version: u8,
+    /// `1` once [`migrate_git_default`] has run: the built-in git section was removed in favour of
+    /// the `cadre.git-panel` plugin, so Git (and GitHub with it) was turned on everywhere once.
+    #[serde(default)]
+    pub git_default_version: u8,
     #[serde(default)]
     pub enabled: std::collections::BTreeSet<String>,
     /**
@@ -2907,6 +2911,33 @@ pub fn migrate_forge_split(state_dir: &Path) -> std::io::Result<()> {
             stored.enabled.insert("cadre.github".into());
         }
         stored.forge_split_version = 1;
+        Ok(true)
+    })?;
+    Ok(())
+}
+
+/// Turn the Git plugin on, once, on every machine -- and GitHub with it where Git was not on yet.
+///
+/// The Summary card's built-in git section was deleted for `cadre.git-panel`'s (#1226), but the
+/// plugin was never turned on by default, so every machine that had not enabled it by hand lost
+/// git from the card altogether (#1157, #1103's "flip the default"). The owner decided the plugin
+/// joins the enabled set (2026-10-01). GitHub follows the forge split's rule -- it is on wherever
+/// Git is -- but only where this turns Git on: a machine that already had Git and later turned
+/// GitHub off keeps it off. Either one left waiting on a permission answer is not turned on.
+/// Guarded by its own version, so turning Git off afterwards holds.
+pub fn migrate_git_default(state_dir: &Path) -> std::io::Result<()> {
+    update_enabled_plugins(state_dir, |stored| {
+        if stored.git_default_version >= 1 {
+            return Ok(false);
+        }
+        // A package holding an unanswered permission question stays off: §5.3 leaves that answer to
+        // the person, and a migration must not give it for them.
+        let pending = |id: &str| stored.awaiting_permission_answer.contains_key(id);
+        let (git, github) = (pending("cadre.git-panel"), pending("cadre.github"));
+        if !git && stored.enabled.insert("cadre.git-panel".into()) && !github {
+            stored.enabled.insert("cadre.github".into());
+        }
+        stored.git_default_version = 1;
         Ok(true)
     })?;
     Ok(())
