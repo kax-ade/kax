@@ -1310,9 +1310,9 @@ impl CodexAppServerSession {
         )
         .await;
         match asked {
-            Ok(Ok(answer)) => super::policy::ask_sandbox_from_config(
-                answer.get("config").unwrap_or(&Value::Null),
-            ),
+            Ok(Ok(answer)) => {
+                super::policy::ask_sandbox_from_config(answer.get("config").unwrap_or(&Value::Null))
+            }
             Ok(Err(err)) => {
                 eprintln!(
                     "[cadre] codex config/read failed ({err}); \"Ask me\" restores the read-only sandbox"

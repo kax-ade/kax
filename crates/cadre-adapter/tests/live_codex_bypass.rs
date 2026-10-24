@@ -208,10 +208,8 @@ async fn ask_me_asks_even_when_the_configuration_says_full_access() {
     let workspace = root.join("ws");
     std::fs::create_dir_all(&workspace).expect("workspace");
     let home = scratch_home(&root, &workspace);
-    let outside = PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(format!(
-        ".cadre-live-codex-ask-{}.txt",
-        std::process::id()
-    ));
+    let outside = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+        .join(format!(".cadre-live-codex-ask-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&outside);
 
     let mut opts = SpawnOptions::new(workspace.to_string_lossy());
