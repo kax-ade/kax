@@ -351,23 +351,34 @@ mod platform {
     use windows_sys::Win32::System::SystemInformation::GetTickCount64;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
-    /// `process.kill(pid, 0)`, which libuv implements on Windows as an `OpenProcess` probe.
+    /// `process.kill(pid, 0)`, which libuv implements on Windows as an `OpenProcess` probe
+    /// followed by `GetExitCodeProcess`.
     ///
     /// Access denied means the process exists and belongs to somebody else — which is still
     /// "alive", and is the `EPERM` branch the TypeScript spells out.
+    ///
+    /// The exit code is not optional. A process that has exited still opens for as long as any
+    /// handle to it is open — its parent's `Child`, typically — so an `OpenProcess` probe alone
+    /// read such a pid as alive. That made a dead daemon's stale lock look held (nightly Windows
+    /// job, #1414: `stop_with_only_a_state_dir_whose_daemon_is_gone_stops_nothing`). If the code
+    /// cannot be read, the process is assumed alive, which is what this answered before.
     pub(super) fn is_alive(pid: i64) -> bool {
+        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+        const STILL_ACTIVE: u32 = 259;
         let Ok(pid) = u32::try_from(pid) else {
             return false;
         };
         // SAFETY: `OpenProcess` takes scalars and returns a handle or null; the handle is closed
-        // on the success path and never escapes.
+        // on the success path and never escapes. `GetExitCodeProcess` writes one `u32`.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if !handle.is_null() {
-                CloseHandle(handle);
-                return true;
+            if handle.is_null() {
+                return GetLastError() == ERROR_ACCESS_DENIED;
             }
-            GetLastError() == ERROR_ACCESS_DENIED
+            let mut code = 0u32;
+            let queried = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            !queried || code == STILL_ACTIVE
         }
     }
 
@@ -923,6 +934,25 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    /// A child that has exited and been waited for is not alive, even while the parent still holds
+    /// its `Child` -- on Windows, an open handle that keeps the process object, and so the pid, from
+    /// going away. An `OpenProcess`-only probe answered "alive" here (#1414).
+    #[test]
+    fn an_exited_child_whose_handle_is_still_held_is_not_alive() {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn");
+        child.wait().expect("wait");
+        let pid = i64::from(child.id());
+        assert!(
+            !super::DefaultProcessProbe::new().is_alive(pid),
+            "pid {pid} exited, but reads as alive while its handle is open"
+        );
+        drop(child);
+    }
+
     /// An exited child its parent has not reaped is a zombie, and a zombie is not running: the
     /// update flow ends processes the daemon itself may have started, and waiting on one that has
     /// already exited would cost the whole grace period and report it as a survivor.
