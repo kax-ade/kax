@@ -20,10 +20,23 @@ unmaintained = "workspace"
 # zip 9 (#1326), and the `zip` < 9 ban in `[bans]` keeps an older one from coming back: the only
 # zip < 9 it lets through is zip 4 directly under `tauri-plugin-updater`, a crate only the Tauri
 # shell uses. Remove these ignores and the `zip@^4` wrapper exception together with #1327.
+# Re-checked 2026-10-24: tauri-plugin-updater 2.14.0 and 3.0.0-alpha.3 still require `zip ^4`, and
+# no zip 4.x release carries the fix. Review again by 2027-01-31.
+#
+# RUSTSEC-2026-0387 (timing variability in crypto-bigint) is reachable, not unreachable: it is
+# time-boxed, not settled (#1457). crypto-bigint 0.5.5 arrives only through webrtc 0.17 > dtls 0.17
+# > p256/p384 0.13 > elliptic-curve 0.13, and the fix is crypto-bigint 0.7.6, which nothing in that
+# line can take: there is no patched 0.5.x, dtls 0.17.2 (newest) requires p256 ^0.13, and the
+# webrtc releases off RustCrypto ECDH (0.20+) are an API rewrite, a port of cadre-webrtc rather
+# than a bump. dtls uses p256/p384 only for ECDHE, with a fresh single-use secret per handshake
+# (signing is ring), and the data channel carries only E2E ciphertext (DESIGN.md §5, §10), so DTLS
+# is the second layer there. The `[bans]` entries for that chain keep anything else from pulling
+# it in. Expires 2027-01-31: port cadre-webrtc or re-justify this on #1457 by then.
 ignore = [
   { id = "RUSTSEC-2026-0367", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
   { id = "RUSTSEC-2026-0368", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
   { id = "RUSTSEC-2026-0369", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via webrtc 0.17 DTLS ECDHE only; no fix in that line; expires 2027-01-31 (#1457)" },
 ]
 
 [licenses]
@@ -91,6 +104,15 @@ deny = [
   { crate = "zip@^6", reason = "RUSTSEC-2026-0367/0368/0369" },
   { crate = "zip@^7", reason = "RUSTSEC-2026-0367/0368/0369" },
   { crate = "zip@^8", reason = "RUSTSEC-2026-0367/0368/0369" },
+  # crypto-bigint 0.5 carries RUSTSEC-2026-0387, ignored above for the webrtc DTLS chain only
+  # (#1457). Each link of that chain may only be reached from the link above it, so anything else
+  # that brings in crypto-bigint 0.5, or the RustCrypto 0.13 curves that pull it, fails here.
+  { crate = "crypto-bigint@^0.5", wrappers = ["elliptic-curve"], reason = "RUSTSEC-2026-0387 (#1457)" },
+  { crate = "elliptic-curve@^0.13", wrappers = ["ecdsa", "p256", "p384", "primeorder"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
+  { crate = "ecdsa@^0.16", wrappers = ["p256", "p384"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
+  { crate = "primeorder@^0.13", wrappers = ["p256", "p384"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
+  { crate = "p256@^0.13", wrappers = ["dtls"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
+  { crate = "p384@^0.13", wrappers = ["dtls"], reason = "pulls crypto-bigint 0.5, RUSTSEC-2026-0387 (#1457)" },
 ]
 
 [sources]
