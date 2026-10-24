@@ -322,8 +322,7 @@ func (h *capHarness) dial(address string) dialOutcome {
 	socket, resp, err := websocket.Dial(ctx, h.target.URL, &websocket.DialOptions{HTTPClient: h.client, HTTPHeader: header})
 	if err == nil {
 		socket.SetReadLimit(relay.MaxMessageBytes)
-		if n := h.held.Add(1); n > h.peak.Load() {
-			h.peak.Store(n) // best effort: a peak, not a gate
+		for n, peak := h.held.Add(1), h.peak.Load(); n > peak && !h.peak.CompareAndSwap(peak, n); peak = h.peak.Load() {
 		}
 		return dialOutcome{socket: socket}
 	}
