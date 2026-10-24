@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"math"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -147,11 +148,17 @@ func TestSocketCapScenarioValidation(t *testing.T) {
 		t.Fatalf("the test scenario is invalid: %v", err)
 	}
 	for name, mutate := range map[string]func(*SocketCapScenario){
-		"no extra":                  func(s *SocketCapScenario) { s.Extra = 0 },
-		"hold past the deadline":    func(s *SocketCapScenario) { s.Hold = s.HandshakeTimeout },
-		"no room for the node fill": func(s *SocketCapScenario) { s.Total = s.PerClient + 3 },
-		"no witness traffic":        func(s *SocketCapScenario) { s.WitnessRate = 0 },
-		"negative cap":              func(s *SocketCapScenario) { s.PerClient = -1 },
+		"no extra":                   func(s *SocketCapScenario) { s.Extra = 0 },
+		"hold past the deadline":     func(s *SocketCapScenario) { s.Hold = s.HandshakeTimeout },
+		"no room for the node fill":  func(s *SocketCapScenario) { s.Total = s.PerClient + 3 },
+		"no witness traffic":         func(s *SocketCapScenario) { s.WitnessRate = 0 },
+		"a witness rate past 1000/s": func(s *SocketCapScenario) { s.WitnessRate = 2e9 },
+		"a NaN witness rate":         func(s *SocketCapScenario) { s.WitnessRate = math.NaN() },
+		"indistinguishable bounds":   func(s *SocketCapScenario) { s.PendingPerClient = s.PerClient },
+		"a defaulted pending bound clamped onto the per-address one": func(s *SocketCapScenario) {
+			s.PendingPerClient, s.PerClient = 0, 24
+		},
+		"negative cap": func(s *SocketCapScenario) { s.PerClient = -1 },
 	} {
 		s := smallCapScenario()
 		mutate(&s)
