@@ -37,6 +37,7 @@ pub fn build_index_attributed(
     attributions: &SessionAttributions,
 ) -> Result<Vec<IndexedRound>, String> {
     let events = read_round_index_events(path, vendor).map_err(|error| error.to_string())?;
+    let mut consumed = cadre_daemon_support::turn_attribution::Consumed::default();
     let mut rounds: Vec<IndexedRound> = Vec::new();
     for indexed in events {
         let mut event = indexed.event;
@@ -50,7 +51,7 @@ pub fn build_index_attributed(
                 data.insert("_historyUndated".into(), serde_json::json!(true));
             }
         }
-        crate::history::recover_attribution(attributions, &mut event);
+        crate::history::recover_attribution(attributions, &mut event, &[], &mut consumed);
         let notice = event.event.kind == EventKind::Status
             && event
                 .event

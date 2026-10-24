@@ -64,6 +64,13 @@ pub(crate) const DEFAULT_MAX_LIVE_MIRRORS: usize = 8;
 /// seqs, which is why it is the fallback and not the design.
 pub(crate) const DEFAULT_DEFERRED_SEED_BYTES: usize = 32 * 1024 * 1024;
 
+/// One message to the attribution writer (#1133). `Drained` answers once every `Put` sent before it
+/// has been written, which is how shutdown waits for them.
+pub(crate) enum AttributionWrite {
+    Put(cadre_daemon_support::turn_attribution::TurnAttributionRecord),
+    Drained(tokio::sync::oneshot::Sender<()>),
+}
+
 /// Composite key for the escalation map: requestIds are unique per session, not globally.
 ///
 /// NUL as the separator rather than a dash or a colon: both of those occur inside real sessionIds
@@ -815,6 +822,9 @@ pub(crate) struct State {
     /// author, which is how a conversation rebuilt from the vendor's transcript gets its
     /// attribution back (#1133). See [`cadre_daemon_support::turn_attribution`].
     pub turn_attributions: cadre_daemon_support::turn_attribution::TurnAttributionSet,
+    /// The writer task's queue, once something has been remembered. See
+    /// [`Self::attribution_writer`].
+    pub(crate) attribution_writes: Option<tokio::sync::mpsc::UnboundedSender<AttributionWrite>>,
 
     /// Serialises writes of the metadata table, so the **last command is the last write**.
     ///
@@ -919,6 +929,7 @@ impl State {
             turn_attributions: cadre_daemon_support::turn_attribution::TurnAttributionSet::with_cap(
                 deps_attribution_cap,
             ),
+            attribution_writes: None,
             meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             session_meta_writable: true,
             stopping_all: false,
@@ -2006,8 +2017,13 @@ impl State {
         // filled in, so a live terminal's parked author (above) and anything an agent stamped itself
         // are never rewritten.
         if let Some((vendor, native)) = &attribution_key {
-            self.turn_attributions
-                .recover(vendor, native, &mut data, event.occurred_at.as_deref());
+            self.turn_attributions.recover(
+                vendor,
+                native,
+                &mut data,
+                event.occurred_at.as_deref(),
+                &mut session.attributed_rows,
+            );
         }
         // **Issue #455.** The event's `ts` is when the thing happened, and for a replayed
         // transcript the vendor's own line says so — see `NormalizedEvent::occurred_at`. `now` is
@@ -2504,14 +2520,20 @@ impl State {
     /// `typed` is the words as the sender wrote them — the `text` of CADRE's `user_message`, and what
     /// the tail's normalizer gives back once it has stripped CADRE's injections — and `sent` is the
     /// whole string the agent was handed. `attribution` is the JSON object of the turn's attribution
-    /// keys. The write is spawned rather than awaited because this runs under the lock; a failure
-    /// is logged and costs only the next boot's copy, since the row is already in the set.
+    /// keys. `sent_at` is when the daemon *began* the send, captured before the await, so the vendor's
+    /// own record of the turn is dated at or after it — see `turn_attribution::SKEW_BEFORE_MS`.
+    ///
+    /// Called once the send has succeeded: a refused send never reached the transcript, and a Codex
+    /// thread id the key needs is known only once the agent has accepted a turn. The write goes to
+    /// the one writer task in delivery order, so the table's insertion order — what its cap evicts
+    /// by — is the set's; [`crate::SessionManager::stop_all`] drains it.
     pub(crate) fn remember_turn_attribution(
         &mut self,
         session_id: &str,
         typed: &str,
         sent: &str,
         attribution: &str,
+        sent_at: &str,
     ) {
         use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
         let Some((vendor, native_session_id)) = self.attribution_key(session_id) else {
@@ -2522,19 +2544,44 @@ impl State {
             native_session_id,
             text_hash: text_hash(typed),
             sent_hash: text_hash(sent),
-            sent_at: self.now(),
+            sent_at: sent_at.to_string(),
             attribution: attribution.to_string(),
         };
         self.turn_attributions.insert(record.clone());
-        let Some(store) = self.deps.turn_attribution_store.clone() else {
-            return;
-        };
+        if let Some(writer) = self.attribution_writer() {
+            let _ = writer.send(AttributionWrite::Put(record));
+        }
+    }
+
+    /// The one task that writes remembered attributions, started on first use. `None` when this
+    /// daemon has nowhere to keep them.
+    pub(crate) fn attribution_writer(
+        &mut self,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<AttributionWrite>> {
+        if let Some(writer) = &self.attribution_writes {
+            return Some(writer.clone());
+        }
+        let store = self.deps.turn_attribution_store.clone()?;
         let cap = self.deps.turn_attribution_cap;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AttributionWrite>();
         tokio::spawn(async move {
-            if let Err(err) = store.put(&record, cap).await {
-                eprintln!("[cadre] who composed a turn could not be remembered ({err})");
+            while let Some(write) = rx.recv().await {
+                match write {
+                    AttributionWrite::Put(record) => {
+                        if let Err(err) = store.put(&record, cap).await {
+                            eprintln!(
+                                "[cadre] who composed a turn could not be remembered ({err})"
+                            );
+                        }
+                    }
+                    AttributionWrite::Drained(done) => {
+                        let _ = done.send(());
+                    }
+                }
             }
         });
+        self.attribution_writes = Some(tx.clone());
+        Some(tx)
     }
 
     /// The agent read the steer queued as `id`: take it out of the queue and log it (#1443).
@@ -2562,8 +2609,16 @@ impl State {
             data["steer"] = json!(true);
         }
         // The agent has read it, so it is in the vendor's transcript as its own turn (#1133).
+        // Dated from when it was queued: a steer is handed to the agent the moment it is queued, so
+        // that is when the send began.
         if let Some(attribution) = cadre_daemon_support::turn_attribution::attribution_of(&data) {
-            self.remember_turn_attribution(session_id, &message.text, &message.text, &attribution);
+            self.remember_turn_attribution(
+                session_id,
+                &message.text,
+                &message.text,
+                &attribution,
+                &message.at,
+            );
         }
         self.emit_session_event(session_id, EventKind::UserMessage, data);
         self.emit_queue_state(session_id);

@@ -35,15 +35,16 @@
 //! `text` is once it has stripped CADRE's own injections back out) and the full string the agent was
 //! handed (what `fullText`, or an unstripped `text`, is). Two rows can share a text — a plugin and
 //! the person sending the same words — so a rebuilt turn with a timestamp takes the row sent nearest
-//! to it, and only within [`MATCH_WINDOW_MS`]; one without a timestamp is attributed only when every
-//! candidate says the same thing. Anything else is left as the transcript has it: an unattributed
+//! before it, and only within [`MATCH_WINDOW_MS`] after the send (or [`SKEW_BEFORE_MS`] before it);
+//! one without a timestamp is attributed only when every candidate says the same thing. A row
+//! attributes at most one turn per rebuild, and a tie between rows that disagree attributes none. Anything else is left as the transcript has it: an unattributed
 //! turn is the honest fallback, an invented attribution is not.
 //!
 //! **Only an unattributed turn is filled in.** A rebuilt event that already names an author or an
 //! origin is never rewritten — the fill is a field supplied on the way past, as `attributed` does,
 //! not a rewrite of the log.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -64,6 +65,13 @@ pub const DEFAULT_TURN_ATTRIBUTION_CAP: usize = 16_384;
 /// tight against the case it exists to refuse: the same words typed into the vendor's own CLI an hour
 /// later, outside CADRE, which must not inherit a plugin's label.
 pub const MATCH_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+/// How far *before* the row's send time a rebuilt turn may be dated and still match.
+///
+/// The row is stamped as the daemon starts the send, so the vendor's record of the turn is dated at
+/// or after it. The allowance is only for two clocks rounding differently; anything earlier is a
+/// turn somebody else wrote before this one was sent.
+pub const SKEW_BEFORE_MS: i64 = 5_000;
 
 /// The only keys a row may write into a rebuilt `user_message`. Everything else in the stored object
 /// is ignored, so a row cannot smuggle a `text` or a `mentions` into an event.
@@ -240,12 +248,17 @@ impl TurnAttributionSet {
 
     /// Fill in a rebuilt `user_message`'s attribution from the row that sent it. See the module docs
     /// for the matching rule. Returns whether anything was written.
+    ///
+    /// `consumed` is the rows this rebuild has already given to an earlier turn: a delivery is one
+    /// vendor record, so one row attributes at most one rebuilt turn, and the same words typed again
+    /// later — outside CADRE — find no row left to borrow.
     pub fn recover(
         &self,
         vendor: &str,
         native_session_id: &str,
         data: &mut Value,
         occurred_at: Option<&str>,
+        consumed: &mut Consumed,
     ) -> bool {
         let Some(rows) = self
             .by_session
@@ -253,7 +266,7 @@ impl TurnAttributionSet {
         else {
             return false;
         };
-        recover_from(rows.iter(), data, occurred_at)
+        recover_from(rows.iter(), data, occurred_at, consumed)
     }
 
     #[must_use]
@@ -267,6 +280,18 @@ impl TurnAttributionSet {
     }
 }
 
+/// The rows one rebuild has already matched. See [`TurnAttributionSet::recover`].
+#[derive(Clone, Debug, Default)]
+pub struct Consumed(HashSet<(String, String, String)>);
+
+fn row_key(row: &TurnAttributionRecord) -> (String, String, String) {
+    (
+        row.sent_at.clone(),
+        row.text_hash.clone(),
+        row.sent_hash.clone(),
+    )
+}
+
 /// One conversation's rows, detached from the set. See [`TurnAttributionSet::for_session`].
 #[derive(Clone, Debug, Default)]
 pub struct SessionAttributions {
@@ -275,13 +300,24 @@ pub struct SessionAttributions {
 
 impl SessionAttributions {
     /// [`TurnAttributionSet::recover`], over this conversation's rows.
-    pub fn recover(&self, data: &mut Value, occurred_at: Option<&str>) -> bool {
-        recover_from(self.rows.iter(), data, occurred_at)
+    pub fn recover(
+        &self,
+        data: &mut Value,
+        occurred_at: Option<&str>,
+        consumed: &mut Consumed,
+    ) -> bool {
+        recover_from(self.rows.iter(), data, occurred_at, consumed)
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+
+    /// How many rows were detached — what a cache built from these rows is valid for.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rows.len()
     }
 }
 
@@ -289,6 +325,7 @@ fn recover_from<'a>(
     rows: impl Iterator<Item = &'a TurnAttributionRecord>,
     data: &mut Value,
     occurred_at: Option<&str>,
+    consumed: &mut Consumed,
 ) -> bool {
     let Some(object) = data.as_object_mut() else {
         return false;
@@ -308,14 +345,30 @@ fn recover_from<'a>(
     }
     let candidates: Vec<&TurnAttributionRecord> = rows
         .filter(|row| hashes.contains(&row.text_hash) || hashes.contains(&row.sent_hash))
+        .filter(|row| !consumed.0.contains(&row_key(row)))
         .collect();
     let chosen = match occurred_at.and_then(parse_ms) {
-        Some(at) => candidates
-            .iter()
-            .filter_map(|row| parse_ms(&row.sent_at).map(|sent| ((sent - at).abs(), *row)))
-            .filter(|(distance, _)| *distance <= MATCH_WINDOW_MS)
-            .min_by_key(|(distance, _)| *distance)
-            .map(|(_, row)| row),
+        Some(at) => {
+            // The vendor records a turn when it receives it, which is after the daemon began to send
+            // it: a record from before the send is somebody else's turn with the same words.
+            let mut near: Vec<(i64, &TurnAttributionRecord)> = candidates
+                .iter()
+                .filter_map(|row| parse_ms(&row.sent_at).map(|sent| (at - sent, *row)))
+                .filter(|(after, _)| (-SKEW_BEFORE_MS..=MATCH_WINDOW_MS).contains(after))
+                .map(|(after, row)| (after.abs(), row))
+                .collect();
+            near.sort_by_key(|(distance, _)| *distance);
+            match near.as_slice() {
+                // A tie between rows that disagree is not evidence for either.
+                [(d0, first), (d1, second), ..]
+                    if d0 == d1 && first.attribution != second.attribution =>
+                {
+                    None
+                }
+                [(_, first), ..] => Some(*first),
+                [] => None,
+            }
+        }
         // No time to tell candidates apart by: attribute only when they agree.
         None => match candidates.split_first() {
             Some((first, rest)) if rest.iter().all(|row| row.attribution == first.attribution) => {
@@ -324,9 +377,13 @@ fn recover_from<'a>(
             _ => None,
         },
     };
-    let Some(attribution) = chosen.and_then(TurnAttributionRecord::attribution_object) else {
+    let Some(chosen) = chosen else {
         return false;
     };
+    let Some(attribution) = chosen.attribution_object() else {
+        return false;
+    };
+    consumed.0.insert(row_key(chosen));
     for (key, value) in attribution {
         object.insert(key, value);
     }
@@ -369,7 +426,13 @@ mod tests {
             8,
         );
         let mut data = json!({ "text": "run the tests" });
-        assert!(set.recover("claude", "s-1", &mut data, Some(T)));
+        assert!(set.recover(
+            "claude",
+            "s-1",
+            &mut data,
+            Some(T),
+            &mut Consumed::default()
+        ));
         assert_eq!(data["origin"], json!("plugin"));
         assert_eq!(data["pluginOrigin"]["pluginId"], json!("cadre.example"));
         assert_eq!(data["userId"], json!("u-1"));
@@ -387,7 +450,13 @@ mod tests {
             8,
         );
         let mut data = json!({ "text": "something the stripper got wrong", "fullText": "hi\n\n(reply in French)" });
-        assert!(set.recover("claude", "s-1", &mut data, Some(T)));
+        assert!(set.recover(
+            "claude",
+            "s-1",
+            &mut data,
+            Some(T),
+            &mut Consumed::default()
+        ));
         assert_eq!(data["origin"], json!("plugin"));
     }
 
@@ -398,8 +467,14 @@ mod tests {
             8,
         );
         let mut data = json!({ "text": "run the tests" });
-        assert!(!set.recover("claude", "s-2", &mut data, Some(T)));
-        assert!(!set.recover("codex", "s-1", &mut data, Some(T)));
+        assert!(!set.recover(
+            "claude",
+            "s-2",
+            &mut data,
+            Some(T),
+            &mut Consumed::default()
+        ));
+        assert!(!set.recover("codex", "s-1", &mut data, Some(T), &mut Consumed::default()));
         assert_eq!(data, json!({ "text": "run the tests" }));
     }
 
@@ -410,7 +485,13 @@ mod tests {
             8,
         );
         let mut data = json!({ "text": "run the tests", "userId": "u-2", "name": "Bob" });
-        assert!(!set.recover("claude", "s-1", &mut data, Some(T)));
+        assert!(!set.recover(
+            "claude",
+            "s-1",
+            &mut data,
+            Some(T),
+            &mut Consumed::default()
+        ));
         assert_eq!(data["userId"], json!("u-2"));
         assert!(data.get("origin").is_none());
     }
@@ -423,7 +504,13 @@ mod tests {
             8,
         );
         let mut data = json!({ "text": "run the tests" });
-        assert!(!set.recover("claude", "s-1", &mut data, Some("2026-10-24T11:00:00.000Z")));
+        assert!(!set.recover(
+            "claude",
+            "s-1",
+            &mut data,
+            Some("2026-10-24T11:00:00.000Z"),
+            &mut Consumed::default()
+        ));
         assert!(data.get("origin").is_none());
     }
 
@@ -441,7 +528,8 @@ mod tests {
             "claude",
             "s-1",
             &mut first,
-            Some("2026-10-24T10:00:01.000Z")
+            Some("2026-10-24T10:00:01.000Z"),
+            &mut Consumed::default()
         ));
         assert_eq!(first["origin"], json!("plugin"));
         let mut second = json!({ "text": "go" });
@@ -449,7 +537,8 @@ mod tests {
             "claude",
             "s-1",
             &mut second,
-            Some("2026-10-24T10:05:02.000Z")
+            Some("2026-10-24T10:05:02.000Z"),
+            &mut Consumed::default()
         ));
         assert!(
             second.get("origin").is_none(),
@@ -459,7 +548,84 @@ mod tests {
 
         // Undated and ambiguous: nothing, rather than a guess.
         let mut undated = json!({ "text": "go" });
-        assert!(!set.recover("claude", "s-1", &mut undated, None));
+        assert!(!set.recover(
+            "claude",
+            "s-1",
+            &mut undated,
+            None,
+            &mut Consumed::default()
+        ));
+    }
+
+    #[test]
+    fn one_row_attributes_one_rebuilt_turn() {
+        // The plugin sent "continue" once; the same words typed into the vendor's CLI a few minutes
+        // later, outside CADRE, find the row already spent.
+        let set =
+            TurnAttributionSet::from_records(vec![row("continue", "continue", T, &plugin())], 8);
+        let mut consumed = Consumed::default();
+        let mut first = json!({ "text": "continue" });
+        assert!(set.recover(
+            "claude",
+            "s-1",
+            &mut first,
+            Some("2026-10-24T10:00:01.000Z"),
+            &mut consumed
+        ));
+        let mut later = json!({ "text": "continue" });
+        assert!(!set.recover(
+            "claude",
+            "s-1",
+            &mut later,
+            Some("2026-10-24T10:04:00.000Z"),
+            &mut consumed
+        ));
+        assert_eq!(later, json!({ "text": "continue" }));
+    }
+
+    #[test]
+    fn a_turn_dated_before_the_send_is_somebody_elses() {
+        let set = TurnAttributionSet::from_records(
+            vec![row(
+                "continue",
+                "continue",
+                "2026-10-24T10:02:00.000Z",
+                &plugin(),
+            )],
+            8,
+        );
+        let mut typed_earlier = json!({ "text": "continue" });
+        assert!(!set.recover(
+            "claude",
+            "s-1",
+            &mut typed_earlier,
+            Some("2026-10-24T10:00:00.000Z"),
+            &mut Consumed::default()
+        ));
+        let mut just_after = json!({ "text": "continue" });
+        assert!(set.recover(
+            "claude",
+            "s-1",
+            &mut just_after,
+            Some("2026-10-24T10:02:00.500Z"),
+            &mut Consumed::default()
+        ));
+    }
+
+    #[test]
+    fn a_tie_between_rows_that_disagree_attributes_nothing() {
+        let set = TurnAttributionSet::from_records(
+            vec![row("go", "go", T, &plugin()), row("go", "go", T, &person())],
+            8,
+        );
+        let mut data = json!({ "text": "go" });
+        assert!(!set.recover(
+            "claude",
+            "s-1",
+            &mut data,
+            Some(T),
+            &mut Consumed::default()
+        ));
     }
 
     #[test]
@@ -474,7 +640,13 @@ mod tests {
             8,
         );
         let mut data = json!({ "text": "x" });
-        assert!(set.recover("claude", "s-1", &mut data, Some(T)));
+        assert!(set.recover(
+            "claude",
+            "s-1",
+            &mut data,
+            Some(T),
+            &mut Consumed::default()
+        ));
         assert_eq!(data, json!({ "text": "x", "origin": "plugin" }));
     }
 
@@ -486,9 +658,12 @@ mod tests {
         set.insert(row("c", "c", T, &plugin()));
         assert_eq!(set.len(), 2);
         let mut a = json!({ "text": "a" });
-        assert!(!set.recover("claude", "s-1", &mut a, Some(T)), "evicted");
+        assert!(
+            !set.recover("claude", "s-1", &mut a, Some(T), &mut Consumed::default()),
+            "evicted"
+        );
         let mut c = json!({ "text": "c" });
-        assert!(set.recover("claude", "s-1", &mut c, Some(T)));
+        assert!(set.recover("claude", "s-1", &mut c, Some(T), &mut Consumed::default()));
     }
 
     #[test]
