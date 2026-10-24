@@ -51,3 +51,31 @@ for (const width of [1280, 1900]) {
     expect(appRight - (box.x + box.width)).toBeLessThanOrEqual(16);
   });
 }
+
+// The Split Editor button opens the previewer where the right panel goes: above the chat when
+// stacked, beside it otherwise - so its icon and the maximize button's name say which (owner, 2026-10-24).
+for (const [width, stacked] of [[1280, true], [1900, false]] as const) {
+  test(`at ${width}px the split and maximize buttons point ${stacked ? "up/down" : "left/right"}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const bar = page.locator(".monaco-workbench .part.editor .editor-actions");
+    const [shown, hidden] = stacked ? ["split-vertical", "split-horizontal"] : ["split-horizontal", "split-vertical"];
+    await expect.poll(() => bar.locator(`.codicon-${shown}`).count()).toBeGreaterThan(0);
+    expect(await bar.locator(`.codicon-${hidden}`).count()).toBe(0);
+    await expect(page.getByRole("button", { name: stacked ? /^Maximize Top Pane/ : /^Maximize Right Pane/ })).toHaveCount(1);
+    if (stacked) await page.screenshot({ path: "screenshots/buddy-narrow-stack-icons.png" });
+  });
+}
+
+// Codex review: VS Code re-sets the key when the split-direction setting changes; buddy mode's
+// layout must win back over a setting that disagrees with it.
+test("a split-direction setting changed mid-session does not flip the icon on a wide window", async ({ page }) => {
+  await page.setViewportSize({ width: 1900, height: 800 });
+  await gotoScenario(page, "buddy-split");
+  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__cadreWorkbench!.setSetting("workbench.editor.openSideBySideDirection", "down"));
+  const bar = page.locator(".monaco-workbench .part.editor .editor-actions");
+  await expect.poll(() => bar.locator(".codicon-split-horizontal").count()).toBeGreaterThan(0);
+  expect(await bar.locator(".codicon-split-vertical").count()).toBe(0);
+});
