@@ -44,6 +44,55 @@ pub fn claude_projects_root() -> std::path::PathBuf {
         .join("projects")
 }
 
+/// Remove the project directory Claude creates for an internal turn's scratch cwd, **if it holds
+/// no file**. Shared by prompt enhancement and the provider probe, the two internal turns that run
+/// Claude in a scratch directory.
+///
+/// Measured with Claude Code 2.1.280: `--no-session-persistence` writes no transcript, but the CLI
+/// still creates `~/.claude/projects/<sanitized cwd>/memory/`, empty. Nothing lists it as a chat
+/// (there is no `.jsonl`), but one empty directory per internal turn is litter in the user's Claude
+/// folder. Matched by the scratch directory's name, which ends in six random characters, and only
+/// removed when the whole tree is directories: a file in it would be the vendor's, and not ours to
+/// delete. Best effort; a failure here costs nothing but the litter.
+pub fn remove_empty_project_dirs(projects_root: &Path, scratch_name: &str) {
+    /// Whether anything under `dir` is not a directory. Whatever cannot be read counts as a file.
+    fn holds_a_file(dir: &Path) -> bool {
+        std::fs::read_dir(dir).map_or(true, |entries| {
+            entries.into_iter().any(|entry| {
+                entry.map_or(true, |entry| match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => holds_a_file(&entry.path()),
+                    _ => true,
+                })
+            })
+        })
+    }
+    /// Bottom-up with `remove_dir`, which refuses a directory that is not empty, so a file written
+    /// after `holds_a_file` looked is still never deleted.
+    fn remove_bottom_up(dir: &Path) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    remove_bottom_up(&entry.path());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(dir);
+    }
+    let Ok(entries) = std::fs::read_dir(projects_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ours = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.ends_with(scratch_name));
+        if ours && entry.file_type().is_ok_and(|kind| kind.is_dir()) && !holds_a_file(&path) {
+            remove_bottom_up(&path);
+        }
+    }
+}
+
 /// `~/.codex/sessions`.
 #[must_use]
 pub fn codex_sessions_root() -> std::path::PathBuf {
