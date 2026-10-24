@@ -269,6 +269,10 @@ silence it. The one-time `rustfmt` pass is listed in
 [`.git-blame-ignore-revs`](./.git-blame-ignore-revs). To have `git blame` skip it, run
 `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
 
+`pnpm lint:rust` covers both Rust trees: `crates/` and the Tauri shell
+(`packages/client/src-tauri`). CI runs clippy on the shell on Windows (`tauri-shell.yml`), so the
+shell's macOS-only code is linted only when you run it on a Mac.
+
 Two things about the Rust suite that are worth knowing before you read its output:
 
 - **It is red by default.** The live-relay tests in `crates/cadre-relay-client/tests/live_relay.rs`
