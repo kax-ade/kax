@@ -36,6 +36,8 @@ mod macos {
             height: f64,
             visible: bool,
         );
+        // Probe-only, like `NativeView::focus` below.
+        #[allow(dead_code)]
         fn cadre_godot_view_focus(view: *mut c_void);
         fn cadre_godot_view_mouse(view: *mut c_void, mode: i32);
         fn cadre_godot_view_cursor(view: *mut c_void, shape: i32);
@@ -110,6 +112,10 @@ mod macos {
         pub fn set_rect(&self, x: f64, y: f64, width: f64, height: f64, visible: bool) {
             unsafe { cadre_godot_view_rect(self.ptr, x, y, width, height, visible) }
         }
+        // Only `examples/godot_embed_probe.rs` calls this. The app never needs to: the view takes
+        // first responder itself on a click (`native.m`), so it is dead in the binary but not in
+        // the example that shares this module.
+        #[allow(dead_code)]
         pub fn focus(&self) {
             unsafe { cadre_godot_view_focus(self.ptr) }
         }
