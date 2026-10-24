@@ -557,10 +557,27 @@ where
         }
     }
 }
-/// The accepted stream is still the connected one from `peer`: no pending error (a reset) and the
-/// kernel still reports the same remote address.
+/// The accepted stream is still the connected one from `peer`: no pending error (a reset), the
+/// kernel still reports the same remote address, and a read would not fail.
+///
+/// The last test is Windows': there a reset is neither a pending socket error nor a failing
+/// `getpeername`, so a connection reset during the lookup passed the first two and was handed to
+/// the debugger bridge dead (nightly Windows job, #1414). A non-blocking `peek` asks the socket
+/// itself; "would block" is a live connection that has not spoken yet.
 fn still_connected(stream: &TcpStream, peer: SocketAddr) -> bool {
-    matches!(stream.take_error(), Ok(None)) && stream.peer_addr().is_ok_and(|now| now == peer)
+    matches!(stream.take_error(), Ok(None))
+        && stream.peer_addr().is_ok_and(|now| now == peer)
+        && !read_would_fail(stream)
+}
+fn read_would_fail(stream: &TcpStream) -> bool {
+    let mut byte = [std::mem::MaybeUninit::<u8>::uninit()];
+    match socket2::SockRef::from(stream).peek(&mut byte) {
+        Ok(_) => false,
+        Err(error) => !matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        ),
+    }
 }
 fn drain(mut pipe: impl AsyncRead + Unpin + Send + 'static, run: Arc<Run>, stream: &'static str) {
     tokio::spawn(async move {
