@@ -491,6 +491,13 @@ export const workspace = {
     catalogConfirmPublisher: "Publisher",
     catalogConfirmVersion: "Version",
     catalogConfirmDigest: "sha256",
+    /*
+      The registry's copy of the manifest's `permissions`, shown before install (#1103). Attributed
+      to the registry because that is whose claim it is: the archive is not open yet, and once the
+      package is installed the Store row shows the package's own list.
+    */
+    catalogConfirmPermissions: "Permissions",
+    catalogConfirmPermissionsNote: "As the registry lists them. Once installed, the plugin's row shows the package's own list.",
     noMatches: "No plugins match “{{query}}”.",
     noMatchesKind: "No plugins of this type.",
     clearFilters: "Clear search and filters",

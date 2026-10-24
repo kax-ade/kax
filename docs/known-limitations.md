@@ -293,11 +293,15 @@ reading in full rather than skimming:
   permission.** `panel` is about drawing a surface inside a host panel; it carries no data reach of
   its own, so a section that declares only `panel` is refused the `data:*` family exactly like a
   manifest with an empty list.
-- **The permission list is shown *after* install, not before.** Adding a package confirms the
-  **source** — the path or URL, verbatim — plus one fixed sentence about the posture below, because
-  the manifest is inside an archive nothing has opened yet. The list of what the plugin declares
-  appears on the package's row in the Store once it is on the machine. So the order is: add, then
-  read what you added, then disable it if you do not like the answer.
+- **For a file or a URL, the permission list is shown *after* install, not before.** Adding a
+  package from a file or a URL confirms the **source** — the path or URL, verbatim — plus one fixed
+  sentence about the posture below, because the manifest is inside an archive nothing has opened
+  yet. The list of what the plugin declares appears on the package's row in the Store once it is on
+  the machine. So the order is: add, then read what you added, then disable it if you do not like
+  the answer. A **registry** install is the exception: its confirmation lists the permissions the
+  registry's copy of the manifest declares, before anything is fetched. That list is the registry's
+  claim; nothing compares it with the archive's own list at install, so the package's row is still
+  the authoritative one afterwards.
 - **The read API reads a loop only from the live stream, has no goal read, and has one way to be
   misled about a plan.** Limits a plugin author meets by writing against the family rather than by
   reading a changelog:

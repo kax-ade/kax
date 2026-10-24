@@ -66,6 +66,10 @@ export const PERMISSION_KEYS = {
  * still needs to see which registry, because a name a stranger's registry chose is not evidence of
  * anything.
  *
+ * `permissions` is the registry's copy of the manifest's declared list (#1103), and is drawn as the
+ * registry's claim rather than the package's: the archive has not been opened, so the dialog says
+ * whose list it is and that the installed package's own list is on its Store row afterwards.
+ *
  * `sha256` is present only when the release ships **one** archive. A version with a per-platform
  * asset each has several digests and the daemon picks by platform, so naming one here would be a
  * digest for bytes that may not be the ones installed — worse than saying nothing, because it looks
@@ -75,6 +79,8 @@ export interface PluginInstallDetails {
   name: string;
   publisher: string;
   version: string;
+  /** What the registry's copy of the manifest declares. */
+  permissions: readonly PluginPermission[];
   sha256?: string;
 }
 
@@ -198,6 +204,22 @@ export function PluginInstallDialog({
               <dd className="min-w-0 [overflow-wrap:anywhere]">{details.publisher}</dd>
               <dt className="text-muted-foreground">{t("workspace.pluginStore.catalogConfirmVersion")}</dt>
               <dd className="min-w-0 [overflow-wrap:anywhere]">{details.version}</dd>
+              <dt className="text-muted-foreground">{t("workspace.pluginStore.catalogConfirmPermissions")}</dt>
+              <dd className="min-w-0" data-testid="plugin-install-permissions">
+                {details.permissions.length === 0 ? (
+                  <span className="text-muted-foreground">{t("workspace.pluginStore.permissionsNone")}</span>
+                ) : (
+                  <ul className="flex flex-wrap gap-1">
+                    {/* The same labels as the Store's details drawer, so a permission reads the same in both. */}
+                    {details.permissions.map((permission) => (
+                      <li key={permission} className="rounded bg-accent px-2 py-0.5 text-xs text-muted-foreground">
+                        {t(PERMISSION_KEYS[permission])}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="mt-1 text-muted-foreground">{t("workspace.pluginStore.catalogConfirmPermissionsNote")}</p>
+              </dd>
               {details.sha256 === undefined ? null : (
                 <>
                   <dt className="text-muted-foreground">{t("workspace.pluginStore.catalogConfirmDigest")}</dt>
