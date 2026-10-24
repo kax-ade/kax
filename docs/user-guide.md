@@ -513,7 +513,8 @@ access and `git commit`. Codex can change this only when a new reply starts, so 
   running reply keeps the sandbox it started with. Wait for it to finish or press **Stop**, then
   choose **Ask for approval** again. The same applies while a Codex subagent is still working.
 - **Switching back to Ask for approval between replies** restores, from the next reply, the sandbox the chat
-  had in **Ask for approval**: the one your own Codex configuration gives (see
+  had in **Ask for approval**: Codex's `workspace-write`, never full access. If CADRE cannot read
+  your Codex configuration's sandbox settings, it uses `read-only`, which asks before any write (see
   [§7](#7-when-you-are-not-actually-asked-what-approvals-cover)). Subagents started while
   approvals were off are unloaded first, so they come back under the same rule when next used.
 
@@ -1503,13 +1504,23 @@ CADRE's reach. A **managed policy** installed by an administrator is read by the
 flags it is given. When the CLI reports that it is answering permissions itself, CADRE shows an
 error in the session naming the mode. You are told, not left with silence.
 
-**Codex.** In **Ask for approval**, CADRE starts every Codex thread with the approval policy `on-request`,
-so Codex asks before doing anything its **sandbox** does not allow. Commands inside the sandbox run
-without asking, and the sandbox comes from your own Codex configuration. A permissive sandbox
-therefore means fewer prompts, and CADRE does not detect or report that: with `sandbox_mode =
-"danger-full-access"` in your `~/.codex/config.toml`, **Ask for approval** never asks
-([#1436](https://github.com/AlayaGear/gear-cadre/issues/1436)). **Full access** is Codex's own
-`never` + `danger-full-access`, whatever your configuration says.
+**Codex.** In **Ask for approval** (and **Approve for me**), CADRE starts, resumes and forks every
+Codex thread with the approval policy `on-request` and the **`workspace-write` sandbox**. Commands
+that only write inside the chat's folder or the temporary directory run without asking. When the
+sandbox stops a command, Codex asks to run it outside the sandbox; it is the model that asks, so a
+reply can also just report the failure. In practice Codex asks first for:
+
+- a write anywhere else;
+- a command that needs the network (the sandbox has none). Codex usually tries it in the sandbox
+  first, so the chat shows that attempt failing before the request;
+- a write to `.git`, which is read-only in the sandbox, so `git commit` asks.
+
+The `sandbox_mode` in your `~/.codex/config.toml` does **not** apply in a CADRE session: a
+`danger-full-access` or `read-only` there is replaced by `workspace-write`
+([#1436](https://github.com/AlayaGear/gear-cadre/issues/1436)). Your `[sandbox_workspace_write]`
+table still does, so `network_access = true` or extra `writable_roots` there mean fewer prompts.
+**If you want Codex to run with full access, choose Full access**: Codex's own `never` +
+`danger-full-access`, whatever your configuration says.
 
 **Gemini.** Experimental; CADRE reads none of its configuration and detects nothing.
 
