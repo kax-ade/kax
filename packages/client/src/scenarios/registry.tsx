@@ -19109,7 +19109,7 @@ export const SCENARIOS: Scenario[] = [
           } as MachineProvider,
           {
             ...codex,
-            executable: { path: "C:\\Program Files\\Codex\\codex.exe", version: "0.162.1", state: "ok", method: "auto", configVersion: "scenario" },
+            executable: { path: "C:\\Program Files\\Codex\\codex.exe", version: "0.164.0", state: "ok", method: "auto", configVersion: "scenario" },
             reference: { path: "C:\\Users\\dev\\.codex\\config.toml", entries: [], detail: "this file is not valid TOML" },
           } as MachineProvider,
         ],
