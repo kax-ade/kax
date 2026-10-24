@@ -1478,3 +1478,34 @@ async fn upgrades_a_mirror_entry_table_written_before_the_subagent_columns() {
     assert!(rows[0].matches(10, 20));
     store.close().await.unwrap();
 }
+
+/// A delivered turn's attribution survives the daemon that delivered it (#1133), read back through
+/// a second store over the same file, oldest first, and pruned to the cap oldest-first.
+#[tokio::test]
+async fn a_turn_attribution_is_read_back_after_a_restart_and_pruned_oldest_first() {
+    use crate::turn_attribution::{text_hash, TurnAttributionRecord, TurnAttributionStore};
+
+    let dir = TempDir::new("cadre-turn-attribution");
+    let path = dir.join("cadre.db");
+    let row = |text: &str| TurnAttributionRecord {
+        vendor: "claude".into(),
+        native_session_id: "s-1".into(),
+        text_hash: text_hash(text),
+        sent_hash: text_hash(text),
+        sent_at: "2026-10-24T10:00:00.000Z".into(),
+        attribution: r#"{"origin":"plugin","pluginOrigin":{"pluginId":"cadre.example"}}"#.into(),
+    };
+    let writer = SqliteConversationStore::new(&path);
+    for text in ["a", "b", "c"] {
+        TurnAttributionStore::put(&writer, &row(text), 2).await.unwrap();
+    }
+    writer.close().await.unwrap();
+
+    let reopened = SqliteConversationStore::new(&path);
+    assert_eq!(
+        TurnAttributionStore::load(&reopened).await.unwrap(),
+        vec![row("b"), row("c")],
+        "the oldest row is the one the cap dropped"
+    );
+    reopened.close().await.unwrap();
+}
