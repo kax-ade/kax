@@ -3970,7 +3970,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken, unreadable: snapshot.unreadable, installing: snapshot.installing }, store.getState().active.contextId);
     // The app-wide installed set is seeded once, from the first roster this install ever sees: an
     // existing user keeps the plugins they had enabled, and a fresh install records the defaults
-    // (`DEFAULT_INSTALLED_PLUGINS`: the theme and the pet).
+    // (`DEFAULT_INSTALLED_PLUGINS`: the theme, the pet and Git).
     // Nothing after that first answer re-seeds (spec §3).
     store.getState().seedInstalledPlugins(snapshot.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
     mirrorMachinePlugins(machineId, snapshot.plugins);

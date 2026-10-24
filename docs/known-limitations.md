@@ -372,10 +372,11 @@ reading in full rather than skimming:
 - **One unreadable plugin no longer hides the rest.** A package CADRE cannot read is dropped **on
   its own** and named under **Not loaded** in the plugin Store, with the reason; the other plugins
   on that machine are unaffected. A package built for a newer CADRE is the usual cause.
-- **The git panel is a plugin, and the built-in one is still there.** The session Summary card's git
-  section is still the component `#1068` built; `cadre.git-panel` is a second, plugin-drawn section
-  reading the same data through the public API, and it is not on by default. Turning the plugin on
-  adds its section; it does not remove the built-in one, and turning it off does not either.
+- **The Summary card's git section is the Git plugin, so turning the plugin off removes it.** There
+  is no built-in git section any more ([#1226](https://github.com/AlayaGear/gear-cadre/pull/1226)).
+  Git (`cadre.git-panel`) is on by default, and turned on once on upgrade, with GitHub beside it
+  ([#1157](https://github.com/AlayaGear/gear-cadre/issues/1157)); a machine or app where somebody
+  turns it off afterwards shows no git in the card until it is turned back on in the Store.
 - **HTML panel sections have a fixed height, and a panel view's input needs the plugin's help.** Three
   gaps in the panel API itself, all recorded here because a plugin author meets them by writing
   against the schema rather than by reading a changelog:

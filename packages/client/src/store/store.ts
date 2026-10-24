@@ -384,6 +384,8 @@ export interface SessionState {
    */
   installedPlugins?: string[];
   zeroPluginsSplitVersion?: number;
+  /** `1` once the Git plugin has been added to an existing installed set (see the loader). */
+  gitPanelDefaultVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   /**
@@ -1583,6 +1585,8 @@ interface PersistedSettings {
   collapsedProjects: Record<string, true>;
   installedPlugins?: string[];
   zeroPluginsSplitVersion?: number;
+  /** `1` once the Git plugin has been added to an existing installed set (see the loader). */
+  gitPanelDefaultVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   pluginWidgets: Record<string, PluginWidgetPrefs>;
@@ -2101,6 +2105,16 @@ function parseSettings(raw: string | null | undefined): {
       }
       if (installedPlugins?.includes("cadre.gear-zero-sync")) upgraded = true;
     }
+    /*
+      The Summary card's git section is the `cadre.git-panel` plugin's and nothing else's since the
+      built-in copy was removed (#1226), so an install whose set was seeded before Git joined
+      `DEFAULT_INSTALLED_PLUGINS` would show no git at all (#1157). Added once, the way the daemon
+      turns it on once (`migrate_git_default`): an uninstall afterwards holds.
+    */
+    if ((parsed.gitPanelDefaultVersion ?? 0) < 1 && installedPlugins !== undefined && !installedPlugins.includes(GIT_PANEL_PLUGIN_ID)) {
+      installedPlugins = [...installedPlugins, GIT_PANEL_PLUGIN_ID];
+      upgraded = true;
+    }
     let selectionMemory = loadSelectionMemory(parsed.selectionMemory);
     const storedNothing = Object.keys(selectionMemory.projects).length === 0
       && Object.keys(selectionMemory.sessions).length === 0;
@@ -2266,7 +2280,7 @@ function parseSettings(raw: string | null | undefined): {
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
       // Validated the same way: it is the same shape, a record of `true`.
       collapsedProjects: loadCollapsedMachines(parsed.collapsedProjects),
-      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1,
+      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1, gitPanelDefaultVersion: 1,
       pluginWidgets: readPluginWidgetPrefs(parsed.pluginWidgets),
       roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
@@ -2765,6 +2779,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     collapsedProjects: s.collapsedProjects,
     installedPlugins: s.installedPlugins,
     zeroPluginsSplitVersion: 1,
+    gitPanelDefaultVersion: 1,
     disabledAppPlugins: s.disabledAppPlugins,
     pluginWidgets: s.pluginWidgets,
     pluginConfirmationsOff: s.pluginConfirmationsOff,
@@ -3025,9 +3040,14 @@ function reproject(
  * signed-out shell on every launch, and `bootConnect` reads `servers` to decide which context to
  * restore, so it would race the hydration and land on the wrong one.
  */
+/** The Git plugin: since #1226 it draws the Summary card's only git section. */
+export const GIT_PANEL_PLUGIN_ID = "cadre.git-panel";
+
 /**
  * The bundled plugins a **fresh install** starts with (#752): the theme and the pet, which are
- * app-level, self-contained and run no service. `frame-runtime` is not in the list because it is not
+ * app-level, self-contained and run no service -- and Git (#1157), because the Summary card's git
+ * section is that plugin's alone since the built-in copy was removed (#1226); leaving it out took
+ * git away from every default user. The daemon turns it on to match (`migrate_git_default`). `frame-runtime` is not in the list because it is not
  * a plugin - it is the bridge library `desktop-pet` imports, and it ships inside that bundle.
  *
  * Everything else that is bundled - the studio plugins (`gear-zero-*`, `godot-play`, `ui-studio`,
@@ -3038,9 +3058,10 @@ function reproject(
  * **Only a fresh install.** This is read in exactly one place, {@link SessionState.seedInstalledPlugins},
  * which does nothing once `installedPlugins` has *any* recorded answer - including an empty one. So
  * an existing install keeps precisely the set it has: nothing it enabled is disabled, and nothing it
- * uninstalled comes back.
+ * uninstalled comes back. The one exception is Git, added once to an existing set by the settings
+ * loader (`gitPanelDefaultVersion`) for the reason above.
  */
-export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["cadre.zero-theme", "cadre.desktop-pet"];
+export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["cadre.zero-theme", "cadre.desktop-pet", GIT_PANEL_PLUGIN_ID];
 
 export function createSessionStore(options: {
   servers?: JoinedServer[];
