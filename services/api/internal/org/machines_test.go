@@ -187,8 +187,8 @@ func TestListMachinesForUserIsOneQueryAndCarriesTheRoleInputs(t *testing.T) {
 	if byID["m_workspace"].WorkspaceRole.String != "admin" {
 		t.Errorf("the workspace-role input is %+v, want admin", byID["m_workspace"].WorkspaceRole)
 	}
-	// A share is the most specific layer and shadows everything, including ownership -- so the
-	// caller needs the share input even for a machine it owns, or it will resolve the wrong role.
+	// The share input is carried for every machine, owned or not; the caller collapses it with
+	// the lattice's own rules (internal/rolelattice), which check ownership first.
 	if byID["m_owned"].ShareRole.Valid {
 		t.Errorf("the unshared machine reported a share: %+v", byID["m_owned"].ShareRole)
 	}
