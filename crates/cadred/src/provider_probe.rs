@@ -614,15 +614,49 @@ fn bounded_error(message: &str) -> String {
 /// composing a CADRE one here would throw away the only thing in the whole feature that tells a
 /// person what to fix.
 async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<(), String> {
+    spend_a_turn_in(registry, vendor, &crate::mirror::claude_projects_root()).await
+}
+
+/// The probe's scratch cwd, and the tidy-up after it: on drop -- every exit of
+/// [`spend_a_turn_in`], a failed start and a dropped future included -- the empty
+/// `~/.claude/projects/<scratch>/memory/` Claude made for it is removed (#998), then the scratch
+/// directory itself. Only directories named for this scratch and holding no file are touched; see
+/// [`crate::mirror::remove_empty_project_dirs`].
+struct ProbeScratch {
+    dir: tempfile::TempDir,
+    vendor: Vendor,
+    projects_root: std::path::PathBuf,
+}
+
+impl Drop for ProbeScratch {
+    fn drop(&mut self) {
+        if self.vendor == Vendor::Claude {
+            if let Some(name) = self.dir.path().file_name().and_then(|n| n.to_str()) {
+                crate::mirror::remove_empty_project_dirs(&self.projects_root, name);
+            }
+        }
+    }
+}
+
+/// [`spend_a_turn`] with Claude's projects root injected, so a test can point it at a temp home.
+async fn spend_a_turn_in(
+    registry: &dm::AdapterRegistry,
+    vendor: Vendor,
+    projects_root: &Path,
+) -> Result<(), String> {
     // `resolve(vendor, None)` — the adapter a `session.spawn` naming no adapter id gets, so the
     // probe verifies the route the *default* spawn takes rather than one of the vendor's others.
     let adapter = registry
         .resolve(vendor, None)
         .ok_or_else(|| format!("this daemon has no {} adapter", vendor_wire_name(vendor)))?;
-    let scratch = tempfile::Builder::new()
-        .prefix("cadre-probe-")
-        .tempdir()
-        .map_err(|e| format!("could not make a scratch directory to probe in: {e}"))?;
+    let scratch = ProbeScratch {
+        dir: tempfile::Builder::new()
+            .prefix("cadre-probe-")
+            .tempdir()
+            .map_err(|e| format!("could not make a scratch directory to probe in: {e}"))?,
+        vendor,
+        projects_root: projects_root.to_path_buf(),
+    };
     /*
       **The deadline is inside this function, not around it**, and that is the fix for a leak an
       independent review found rather than a stylistic choice.
@@ -639,7 +673,7 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
     */
     let started = adapter
         .start(dm::SpawnOptions {
-            cwd: scratch.path().display().to_string(),
+            cwd: scratch.dir.path().display().to_string(),
             // Internal adapter option: normal session spawns reserve this key because they must
             // remain resumable. A probe bypasses the session manager and must leave no transcript.
             args: BTreeMap::from([("persistSession".into(), serde_json::json!(false))]),
@@ -680,7 +714,8 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
         });
     // Asked to stop whatever the verdict, and **on every path including the timeout**: a probe that
     // left a vendor process running would be a background CLI nobody can see, holding a turn lock on
-    // nothing. `scratch` is dropped after this, so the temp directory outlives the child.
+    // nothing. `scratch` is dropped after this, so the temp directory -- and the empty project
+    // directory Claude made for it -- outlive the child.
     let _ = session.stop().await;
     drop(scratch);
     verdict
@@ -797,6 +832,83 @@ mod tests {
         assert!(
             !Path::new(&opts.cwd).exists(),
             "the scratch directory was cleaned up"
+        );
+    }
+
+    /// #998: Claude creates `~/.claude/projects/<sanitized cwd>/memory/` for the probe's scratch
+    /// cwd even with persistence off. The probe removes that empty directory, and nothing else: a
+    /// real project's (empty) memory directory stays. (A scratch-named directory holding a file is
+    /// kept too; the shared helper's own test in `prompt_enhance` covers that.)
+    #[tokio::test]
+    async fn a_claude_probe_removes_the_empty_project_dir_it_caused_and_nothing_else() {
+        /// Does what Claude Code 2.1.280 does on start: make the project's empty memory directory.
+        struct LitteringAdapter {
+            projects_root: std::path::PathBuf,
+            made: Mutex<Option<std::path::PathBuf>>,
+        }
+        #[async_trait::async_trait]
+        impl dm::AgentAdapter for LitteringAdapter {
+            fn id(&self) -> &str {
+                "claude"
+            }
+            fn vendor(&self) -> Vendor {
+                Vendor::Claude
+            }
+            fn capabilities(&self) -> dm::AdapterCapabilities {
+                dm::AdapterCapabilities {
+                    interactive_approvals: true,
+                    mode: None,
+                }
+            }
+            async fn start(
+                &self,
+                opts: dm::SpawnOptions,
+            ) -> Result<dm::StartedAgent, dm::AgentError> {
+                let sanitized: String = opts
+                    .cwd
+                    .chars()
+                    .map(|c| {
+                        if matches!(c, '/' | '\\' | ':' | '.') {
+                            '-'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                let project = self.projects_root.join(sanitized);
+                std::fs::create_dir_all(project.join("memory")).unwrap();
+                *self.made.lock().unwrap() = Some(project);
+                Err(dm::AgentError::new("littered without starting a vendor"))
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let projects_root = home.path().join(".claude").join("projects");
+        let real = projects_root.join("-Users-me-project").join("memory");
+        std::fs::create_dir_all(&real).unwrap();
+        let adapter = Arc::new(LitteringAdapter {
+            projects_root: projects_root.clone(),
+            made: Mutex::new(None),
+        });
+        let mut registry = dm::AdapterRegistry::new();
+        registry.register(adapter.clone());
+
+        assert!(spend_a_turn_in(&registry, Vendor::Claude, &projects_root)
+            .await
+            .is_err());
+        let made = adapter
+            .made
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the probe started Claude");
+        assert!(
+            !made.exists(),
+            "the empty project directory the probe caused is removed: {}",
+            made.display()
+        );
+        assert!(
+            real.is_dir(),
+            "a real project's memory directory is untouched"
         );
     }
 
