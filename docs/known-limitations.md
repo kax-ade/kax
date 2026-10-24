@@ -495,10 +495,12 @@ CADRE routes a tool-call approval only when the agent CLI asks for one:
 - **Claude**: your own `~/.claude/settings.json` cannot switch approvals off in a CADRE session,
   because CADRE does not load it. An administrator's **managed policy** can, and CADRE then shows
   an error in the session rather than staying silent.
-- **Codex**: asks only when a command needs more than its sandbox allows. The sandbox comes from
-  your own Codex configuration, and CADRE does not report how permissive it is. With
-  `sandbox_mode = "danger-full-access"` configured, **Ask for approval** never asks
-  ([#1436](https://github.com/AlayaGear/gear-cadre/issues/1436)).
+- **Codex**: asks only when a command needs more than its sandbox allows. In **Ask for approval**
+  that sandbox is always `workspace-write`, whatever `sandbox_mode` your Codex configuration sets
+  ([#1436](https://github.com/AlayaGear/gear-cadre/issues/1436)), but your
+  `[sandbox_workspace_write]` settings still apply: `network_access = true` there lets network
+  commands run without asking. A network command is usually tried inside the sandbox first, so it
+  fails once in the chat before Codex asks.
 - **Codex in Full access** cannot go back to **Ask for approval** while a reply or a subagent is still
   running: Codex keeps the sandbox a reply started with, so CADRE refuses the switch until it ends.
   The same holds for leaving **Approve for me**: a running reply keeps Codex's reviewer.
