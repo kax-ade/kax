@@ -19751,6 +19751,17 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <MobileShell />);
     },
   },
+  {
+    id: "mobile-shell-signed-in",
+    title: "Mobile - signed in to a server",
+    description: "The phone shell on a joined server, so the drawer's workspace list offers Sign out.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedSidebar(store);
+      seedWorkspaceDialog(store);
+      return renderComponent(store, controller, <MobileShell />);
+    },
+  },
 ];
 
 export const SCENARIO_IDS = SCENARIOS.map((scenario) => scenario.id);
