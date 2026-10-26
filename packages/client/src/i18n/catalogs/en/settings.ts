@@ -407,7 +407,7 @@ export const settings = {
    * its `compare` line **is** the security mechanism: the user is being asked to reject an approval
    * whose digits do not match, and a sentence they cannot read is not a mechanism.
    *
-   * `securityTier` and `deleteAccount` below followed (#998). `AccountSettings` and
+   * `deleteAccount` below followed (#998). `AccountSettings` and
    * `RegenerateRecoveryCode` are still hard-coded English.
    */
   deviceApprovals: {
@@ -432,40 +432,11 @@ export const settings = {
    * `secureAria` and `normalAria` are the idle labels on purpose: the buttons keep that accessible
    * name while their visible text says `switching`, so the name does not change mid-request.
    */
-  securityTier: {
-    /** Never rendered as secure: "the relay did not say" is not "your password cannot reach it". */
-    summaryUnknown:
-      "Security tier: unknown -- this server did not report it. Both buttons are offered; the one you press is what takes effect.",
-    summarySecure:
-      "Secure tier: your recovery code unlocks your data. Your password cannot, so a stolen copy of the server's database cannot be attacked by guessing it.",
-    summaryNormal:
-      "Normal tier: your account password unlocks your data on any machine you sign in on. A stolen copy of the server's database is only as strong as that password.",
-    adoptedSecure:
-      "Secure tier. Your password can no longer open this account's data -- this code is the only thing that can, apart from a machine that is already signed in.",
-    adoptedNormal:
-      "Normal tier. Signing in on another machine will now unlock your data with this password -- no recovery code needed.",
-    consent:
-      "You will be shown a recovery code once. Keep it: after this, adding a machine needs that code or a machine that is already signed in, and your password alone will not do it. If you lose every machine and the code, the data is not recoverable.",
-    secure: "Switch to secure",
-    secureAria: "Switch to secure",
-    normal: "Switch to normal",
-    normalAria: "Switch to normal",
-    switching: "Switching...",
-    cancel: "Cancel",
-    passwordLabel: "Confirm your account password",
-    passwordNote:
-      "Your data key is sealed under this password, so a stolen copy of the server's database becomes only as strong as the password is.",
-    raced:
-      "Secure tier is on, but a recovery code was set from somewhere else while this was in flight, so the code generated here is not the live one. Regenerate a code above to get one you can keep.",
-    noUsk: "This device does not hold the account's key, so it cannot change the tier.",
-    uskMismatch:
-      "The key stored on this device is not the one this account uses, so sealing it here would produce a wrap that opens nothing. Sign in again, or use a device that holds the right key.",
-  },
   /** Deleting this membership's account on its relay -- see `components/settings/DeleteAccount.tsx`. */
   /** Download everything the relay stores about the account (#992) -- see `DownloadMyData.tsx`. */
   exportData: {
     open: "Download my data",
-    /** Stable while the request is in flight, as `securityTier.secureAria` is. */
+    /** Stable while the request is in flight, so a screen reader does not re-announce it. */
     openAria: "Download my data",
     exporting: "Preparing...",
     /** `{{host}}` is the relay's host. */
@@ -486,7 +457,7 @@ export const settings = {
       "This deletes your account on {{host}}, and it cannot be undone. Your devices and sign-ins, the machines you enrolled and their sessions, your archives, and any workspace only you use are deleted. Other people lose access to your machines. You are removed from workspaces you share.",
     passwordLabel: "Your account password",
     confirm: "Delete account permanently",
-    /** Stable while the request is in flight, as `securityTier.secureAria` is. */
+    /** Stable while the request is in flight, so a screen reader does not re-announce it. */
     confirmAria: "Delete account permanently",
     deleting: "Deleting...",
     cancel: "Cancel",

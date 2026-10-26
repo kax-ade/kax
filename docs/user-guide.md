@@ -1429,6 +1429,9 @@ The file is your account, so store it like a password; a new device accepts it u
 key instead** when it asks for your recovery code. See
 [state-directory.md](./state-directory.md#keep-your-own-copy-of-the-recovery-key).
 
+A new account is not shown a recovery code: your account password unlocks it on your other
+machines. If you want a code as well, Settings → Account → **Regenerate recovery code** makes one.
+
 **Sessions are not backed up anywhere.** They live on the machine that runs them. If that machine,
 or that directory, is lost, the conversation's history is gone. This is deliberate in the alpha:
 durable encrypted transcript archival exists in the codebase but is switched off, and the product

@@ -80,13 +80,6 @@ export const connection = {
    * Both revisions are in the sentence because the claim has to be checkable: `git log <sha>` says
    * what is actually missing, and a bug report can quote the pair.
    */
-  keyTrust: {
-    ariaLabel: "keys refused to a device",
-    title: "This machine refused to share keys with a device",
-    body: "A device the relay listed is not certified by its account's recovery key, or the account's key no longer matches the one this machine recorded. It gets no session keys. If it is yours, sign in on it again; if you do not recognise it, treat the relay as untrusted.",
-    more: "and {{count}} more",
-    dismiss: "Dismiss",
-  },
 
   staleEngine: {
     ariaLabel: "engine older than this app",
@@ -367,11 +360,4 @@ export const connection = {
    * (issue #876). A machine's key never changes under the same id, so this is a substitution, or a
    * corrupted pin -- never a routine event.
    */
-  machineKeyChanged: {
-    what: "{{machine}} is using a different key than before",
-    detail:
-      "A key for {{machine}} was sealed by {{offered}}, but this app first trusted {{pinned}}. " +
-      "A machine's key never changes, so the relay may be substituting its own. Nothing sealed by " +
-      "the new key was accepted. If {{machine}} was set up again, it will appear as a new machine.",
-  },
 };

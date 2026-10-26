@@ -40,14 +40,14 @@ test("a virtual server can be joined from the corner, and the rail fills", async
   await page.getByLabel("confirm password").fill("preview-password");
   await page.getByRole("button", { name: "Create account" }).click();
 
-  await expect(page.getByRole("heading", { name: "Save your recovery code" })).toBeVisible({ timeout: 60_000 });
-  await page.getByRole("button", { name: "I saved it" }).click();
+  // #980: a new account is not shown a recovery code; the sign-in finishes on its own. The
+  // provisioning (keypair, Argon2, signature) still runs, hence the generous timeout below.
 
   // The roster the connection would have delivered, which the scenario seeds on the switch: the
   // rail lists the server just joined, not the pins of one that was there before.
   // `exact`, because this workspace's project is called "Acme App" and its heading now carries three
   // controls whose accessible names all contain "Acme". The rail's workspace button is the subject.
-  await expect(page.getByRole("button", { name: "Acme", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Acme", exact: true })).toBeVisible({ timeout: 60_000 });
   await expect(page.getByRole("button", { name: "Design Guild" })).toBeVisible();
 
   // And the corner now names the membership rather than offering only a way in.
