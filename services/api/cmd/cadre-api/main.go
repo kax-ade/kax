@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AlayaGear/gear-cadre/services/api/internal/accountexport"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
@@ -394,7 +395,9 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			Writes:     accountWrites,
 			// `DELETE /auth/account` (#747): the deletion spans workspaces and machines, so it
 			// runs on the org writer, in one transaction.
-			Erase:                    orgWrites,
+			Erase: orgWrites,
+			// `GET /auth/account/export` (#992 §5): one read-only snapshot over the reader pool.
+			Export:                   accountexport.New(database.Reader, cfg.DatabaseSchema),
 			Events:                   orgEvents,
 			RefreshTokenTTL:          cfg.RefreshTokenTTL,
 			RequireEmailVerification: cfg.RequireEmailVerification,
