@@ -15,6 +15,7 @@
 //! `installer.nsh` renames the running one out of the way first. The old daemon keeps running from
 //! the renamed file until the user restarts it.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -173,9 +174,14 @@ struct Switchboard {
     current: Option<(String, Stage)>,
     /// An attempt cancelled before its install command arrived. The page shows Cancel the moment it
     /// is clicked, and the two commands are not ordered on the way here, so a cancel can win the
-    /// race; remembering it is what makes that Cancel count instead of being lost.
-    cancelled_early: Option<String>,
+    /// race; remembering it is what makes that Cancel count instead of being lost. Several, so a late
+    /// cancel from an attempt that already ended cannot push out one still waiting for its install;
+    /// bounded by [`EARLY_CANCELS`], oldest dropped first, because ended attempts land here too.
+    cancelled_early: VecDeque<String>,
 }
+
+/// How many early cancels are remembered. Each is a click, so this is far more than can be pending.
+const EARLY_CANCELS: usize = 16;
 
 enum Begin {
     Started(oneshot::Receiver<()>),
@@ -188,8 +194,8 @@ impl Switchboard {
     /// see that download's progress nor reach its Cancel, so refusing would leave Retry failing
     /// until a download nobody can watch had finished. An install in progress is never replaced.
     fn begin(&mut self, attempt: &str) -> Result<Begin, String> {
-        if self.cancelled_early.as_deref() == Some(attempt) {
-            self.cancelled_early = None;
+        if let Some(index) = self.cancelled_early.iter().position(|id| id == attempt) {
+            self.cancelled_early.remove(index);
             return Ok(Begin::CancelledAlready);
         }
         if matches!(self.current, Some((_, Stage::Installing))) {
@@ -222,7 +228,12 @@ impl Switchboard {
             }
             other => {
                 self.current = other;
-                self.cancelled_early = Some(attempt.to_owned());
+                if !self.cancelled_early.iter().any(|id| id == attempt) {
+                    if self.cancelled_early.len() == EARLY_CANCELS {
+                        self.cancelled_early.pop_front();
+                    }
+                    self.cancelled_early.push_back(attempt.to_owned());
+                }
                 true
             }
         }
@@ -254,7 +265,7 @@ impl Switchboard {
 
 static SWITCHBOARD: Mutex<Switchboard> = Mutex::new(Switchboard {
     current: None,
-    cancelled_early: None,
+    cancelled_early: VecDeque::new(),
 });
 
 fn switchboard() -> MutexGuard<'static, Switchboard> {
@@ -754,6 +765,21 @@ mod tests {
             "the old page's cancel stopped the new download"
         );
         assert!(board.start_installing("b"));
+    }
+
+    /// A late cancel from an attempt that already ended must not push out an early cancel still
+    /// waiting for its install, nor touch an unrelated download.
+    #[test]
+    fn a_stale_cancel_does_not_erase_an_early_one() {
+        let mut board = Switchboard::default();
+        let mut running = started(&mut board, "c");
+        assert!(board.cancel("b"));
+        assert!(board.cancel("a"));
+        assert!(
+            running.try_recv().is_err(),
+            "an unrelated download was cancelled"
+        );
+        assert!(matches!(board.begin("b"), Ok(Begin::CancelledAlready)));
     }
 
     #[test]
