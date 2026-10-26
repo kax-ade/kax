@@ -34,8 +34,8 @@ launch. Relay accounts keep their own display names.
 
 The browser build has a phone layout at `/mobile.html` on the address your relay serves the client
 from. It works like a chat app: the conversation fills the screen, and the button at the top left
-opens a sidebar holding the **workspace** (tap its name to switch, or to sign in to another
-server), the **machine** whose chats are listed, a **New chat** row, a search box and the chats on
+opens a sidebar holding the **workspace** (tap its name to switch, to sign in to another
+server, or to sign out of the one it names), the **machine** whose chats are listed, a **New chat** row, a search box and the chats on
 that machine. Choosing a chat closes the sidebar. The pen button at the top right starts a new chat
 on the selected machine.
 
@@ -47,7 +47,9 @@ To put it on your home screen:
   **Add to Home screen** from the browser menu.
 
 Installed, it opens full screen without the browser's toolbars. Like the rest of the browser build
-it reaches machines only through the relay, so sign in to a server first.
+it reaches machines only through the relay, so sign in to a server first. It is connected only
+while it is open: when you come back to it, it reconnects and catches each open chat up on what it
+missed.
 
 ### Quick setups
 

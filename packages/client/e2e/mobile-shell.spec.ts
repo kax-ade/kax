@@ -63,6 +63,21 @@ test.describe.serial("mobile shell", () => {
     await page.screenshot({ path: "screenshots/mobile-shell-workspaces-390.png", animations: "disabled" });
   });
 
+  test("the workspace list signs out of the server it names", async ({ page }) => {
+    await gotoScenario(page, "mobile-shell-signed-in");
+    await page.getByRole("button", { name: "Open sidebar" }).click();
+    await page.getByTestId("mobile-workspace").click();
+    await page.screenshot({ path: "screenshots/mobile-shell-signout-390.png", animations: "disabled" });
+
+    await page.getByRole("button", { name: "Sign out of relay.test" }).click();
+
+    // Gone from the list, and the drawer's next server is the one it offers to leave now.
+    await page.getByRole("button", { name: "Open sidebar" }).click();
+    await page.getByTestId("mobile-workspace").click();
+    await expect(page.getByRole("button", { name: "Sign out of relay.test" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Sign out of other.test" })).toBeVisible();
+  });
+
   test("new chat opens the machine's draft in place of the chat", async ({ page }) => {
     await gotoScenario(page, "mobile-shell-session");
     await page.getByRole("button", { name: "New chat on Studio Workstation" }).click();
