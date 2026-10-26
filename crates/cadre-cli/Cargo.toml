@@ -61,6 +61,10 @@ cadre-transport = { path = "../cadre-transport" }
 # relay — `generateSigningKeyPair()` in `pair.ts`. Already a transitive dependency through
 # `cadre-forwarder`; this is the manifest edge, not a new build.
 cadre-crypto = { path = "../cadre-crypto" }
+# To *implement* `cadre_archive::HttpTransport`: `verbs::account_auth` wraps the relay transport to
+# read the body of a refused `/auth/verify`, and the tests fake a relay with it. The trait is
+# `#[async_trait]`, so an implementor needs the macro. Already in the lockfile.
+async-trait = { workspace = true }
 
 # One hash, in one function: `bindingIdFor` is
 # `sha256(`${relayUrl}|${machineId}`).hex.slice(0, 12)` and that value is the **file name** a
@@ -114,7 +118,3 @@ futures = { workspace = true }
 # only transitively. The dev-dependency is what makes the second copy an assertion rather than a
 # hope — two copies of a wire string is exactly how a binary path goes quietly dark.
 cadre-daemon = { path = "../cadre-daemon" }
-# Only to *implement* `cadre_archive::HttpTransport` in tests — the stand-in for `fanout.test.ts`'s
-# `fetchImpl` fake. The trait is `#[async_trait]`, so an implementor needs the macro; nothing in
-# `src/` declares an async trait of its own.
-async-trait = { workspace = true }

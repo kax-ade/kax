@@ -22,7 +22,6 @@ use cadre_forwarder::multi_machine::{MultiMachineTransport, MultiMachineTranspor
 use cadre_forwarder::relay_transport::{
     RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
 };
-use cadre_forwarder::rest::RelayRest;
 use cadre_protocol::generated::{ClientHello, DaemonEvent};
 use cadre_transport::SessionTransport;
 
@@ -35,32 +34,14 @@ use crate::errors::{DaemonControlErrorKind, Failure};
 /// while both ship.
 const PS_GRACE_MS: u64 = 1_500;
 
-/// `cli.ts:180`, byte for byte — including the ASCII hyphen and the `<relay-url>` placeholder.
-///
-/// Copied rather than improved. Both CLIs answer the same machine until PR 7, and a user who
-/// greps their scrollback for the sentence one of them printed should find it whichever ran. It
-/// moved to [`super::NOT_LOGGED_IN`] when `spawn` and `attach` landed and needed the same
-/// sentence; a second literal here is exactly the drift the move prevents.
-use super::NOT_LOGGED_IN;
-
-pub async fn run_ps(relay_url_override: Option<&str>, json: bool) -> u8 {
-    let config_dir = cadred::paths::default_config_dir();
+pub async fn run_ps(relay_url_override: Option<&str>, account: Option<&str>, json: bool) -> u8 {
     // Resolved **once** and threaded down. Resolving again inside `ps` ran the legacy migration
-    // twice per invocation and left a window where the second answer could be a different account,
-    // reported as the nonsense "the account disappeared".
-    let account = match cadred::paths::resolve_account(&config_dir, relay_url_override) {
+    // twice per invocation and left a window where the second answer could be a different account
+    // -- and with the desktop app able to move the active pointer at any moment, a second read is
+    // a second identity. See `account_auth`'s module docs.
+    let account = match super::account_auth::resolve_for_verb(account, relay_url_override) {
         Ok(account) => account,
-        // `NotSignedIn` keeps the TypeScript's exact one line -- no `hint:`, no `--json` shape --
-        // because a structured refusal here would be a nicer error and a different one. The
-        // multi-account refusals are new, so they print themselves.
-        Err(cadred::paths::AccountRefusal::NotSignedIn) => {
-            eprintln!("{NOT_LOGGED_IN}");
-            return 1;
-        }
-        Err(refusal) => {
-            eprintln!("{refusal}");
-            return 1;
-        }
+        Err(code) => return code,
     };
     match ps(&account, relay_url_override, json).await {
         Ok(()) => 0,
@@ -88,16 +69,22 @@ async fn ps(
     // The user's own credential, not a machine's: `/machines` is a user-scoped read. `RelayRest`
     // takes a `machine_id` because the daemon's uses of it are machine-scoped; the field is unused
     // by `authenticate`, and passing the user id keeps the value truthful rather than empty.
-    let token = RelayRest::new(
-        relay_url.clone(),
-        user.user_id.clone(),
-        user.public_key.clone(),
-        user.secret_key.clone(),
-        http.clone(),
-    )
-    .authenticate()
-    .await
-    .map_err(|err| relay_failure(format!("could not authenticate to {relay_url}: {err}")))?;
+    let token = super::account_auth::authenticate_account(user, &relay_url, http.clone())
+        .await
+        .map_err(|err| match err {
+            // The account-naming refusals carry their own `error:` line and remedy; the
+            // control-failure shape would print `error: error: ...` and a hint that is wrong for
+            // them ("still enrolled" -- the machine is, the account's device is not).
+            err if err.names_the_account() => Failure::control(
+                DaemonControlErrorKind::NotStoppable,
+                err.to_string()
+                    .strip_prefix("error: ")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| err.to_string()),
+                "",
+            ),
+            err => relay_failure(format!("could not authenticate to {relay_url}: {err}")),
+        })?;
 
     let machines = fetch_machines(http.as_ref(), &relay_url, &token)
         .await
