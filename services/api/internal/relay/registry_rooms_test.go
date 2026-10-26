@@ -25,7 +25,7 @@ func TestVisibilityRoomsAreEquivalentToTheLattice(t *testing.T) {
 	//
 	// `m-unshared` is the sharing switch's entry, and it carries **both** derived relationships at
 	// once -- a workspace whose member is `u-viewer`, and an explicit share to `u-sharee`. The gate
-	// closes both, so the equivalence this test asserts is what keeps `machineRooms` from
+	// closes both, so the equivalence this test asserts is what keeps `machineAudience` from
 	// broadcasting a machine's id, name and liveness to two people the lattice refuses every read
 	// to. Nothing here had to be told about sharing: the assertion calls the real lattice.
 	fixture := Fixture{
@@ -34,6 +34,10 @@ func TestVisibilityRoomsAreEquivalentToTheLattice(t *testing.T) {
 			{ID: "m-ws", OwnerUserID: "u-owner", WorkspaceID: "ws-1", Shared: true},
 			{ID: "m-other-ws", OwnerUserID: "u-other-owner", WorkspaceID: "ws-2", Shared: true},
 			{ID: "m-unshared", OwnerUserID: "u-owner", WorkspaceID: "ws-1"},
+			// Deny wins (issue #139): a workspace admin denied by name, and a workspace role the
+			// grid sets to `none`. Both join `ws:ws-3` by membership, and `u-denied` joins
+			// `share:m-deny` by holding a row -- so a room intersection would address both.
+			{ID: "m-deny", OwnerUserID: "u-owner", WorkspaceID: "ws-3", Shared: true},
 		},
 		Shares: []FixtureShare{
 			{MachineID: "m-personal", UserID: "u-sharee", Role: ShareCollaborator},
@@ -42,16 +46,26 @@ func TestVisibilityRoomsAreEquivalentToTheLattice(t *testing.T) {
 			{MachineID: "m-other-ws", UserID: "u-odd", Role: "something-else"},
 			// A grant the switch overrules. See the note on `m-unshared` above.
 			{MachineID: "m-unshared", UserID: "u-sharee", Role: ShareCollaborator},
+			{MachineID: "m-deny", UserID: "u-denied", Role: ShareDenied},
 		},
 		WorkspaceMembers: []FixtureMember{
 			{WorkspaceID: "ws-1", UserID: "u-viewer", Role: RoleViewer},
 			{WorkspaceID: "ws-2", UserID: "u-other-member", Role: RoleMember},
+			{WorkspaceID: "ws-3", UserID: "u-denied", Role: RoleAdmin},
+			{WorkspaceID: "ws-3", UserID: "u-gridless", Role: RoleViewer},
+			{WorkspaceID: "ws-3", UserID: "u-ws3-member", Role: RoleMember},
 		},
 	}
 	store := NewFixtureStore(fixture)
 	ctx := context.Background()
+	if err := store.Registry().ReplaceMachineRoleGrid(ctx, "m-deny", map[Role]Permission{
+		RoleOwner: PermissionWrite, RoleAdmin: PermissionWrite, RoleMember: PermissionRead, RoleViewer: PermissionNone,
+	}); err != nil {
+		t.Fatalf("ReplaceMachineRoleGrid: %v", err)
+	}
 
-	users := []string{"u-owner", "u-other-owner", "u-sharee", "u-viewer", "u-other-member", "u-odd", "u-nobody"}
+	users := []string{"u-owner", "u-other-owner", "u-sharee", "u-viewer", "u-other-member", "u-odd", "u-nobody",
+		"u-denied", "u-gridless", "u-ws3-member"}
 	for _, userID := range users {
 		visibility, err := readVisibility(ctx, store, userID)
 		if err != nil {
@@ -70,7 +84,11 @@ func TestVisibilityRoomsAreEquivalentToTheLattice(t *testing.T) {
 				t.Fatalf("FindMachine(%s): %v", fixtureMachine.ID, err)
 			}
 			addressed := false
-			for _, room := range machineRooms(machine) {
+			audience, err := machineAudience(ctx, store, machine)
+			if err != nil {
+				t.Fatalf("machineAudience(%s): %v", machine.ID, err)
+			}
+			for _, room := range audience {
 				if held[room] {
 					addressed = true
 					break
