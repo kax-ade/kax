@@ -468,6 +468,29 @@ impl DaemonHost {
         self
     }
 
+    /// The registered folder a spawn target names: the project's, and for a worktree its project's
+    /// -- a worktree lives under the state directory, but it belongs to whoever owns its project.
+    fn target_folder(&self, target: &cadre_protocol::generated::SpawnTarget) -> Option<String> {
+        use cadre_protocol::generated::SpawnTarget;
+        let projects = self.projects.as_ref()?;
+        let project_id = match target {
+            SpawnTarget::SpawnTargetProject(t) => t.project_id.clone(),
+            SpawnTarget::SpawnTargetWorktreeNew(t) => t.project_id.clone(),
+            SpawnTarget::SpawnTargetWorktreeExisting(t) => {
+                projects
+                    .known_worktrees()
+                    .into_iter()
+                    .find(|worktree| worktree.worktree_id == t.worktree_id)?
+                    .project_id
+            }
+        };
+        projects
+            .list_projects()
+            .into_iter()
+            .find(|project| project.project_id == project_id)
+            .map(|project| project.path)
+    }
+
     /// Route local sessions by folder rather than to the first binding. See [`crate::attribution`].
     #[must_use]
     pub fn with_attribution(mut self, attribution: Arc<crate::attribution::Attribution>) -> Self {
@@ -623,18 +646,40 @@ impl DaemonHost {
 /// A spawn goes to the binding owning the folder it runs in; any other command, and a spawn with no
 /// cwd, to the default binding -- which, with an attribution, is only answered while every enrolled
 /// binding is one account's. Without an attribution this is the default binding, as before.
+///
+/// * **A spawn** is routed by the folder it will run in: its target's project when it names one --
+///   the cwd the manager will actually use, so a `cwd` pointing elsewhere cannot pick the binding --
+///   else its `cwd`, else the unambiguous default.
+/// * **A branch** by its own `cwd`, else its source session's.
+/// * **Anything else carries no binding.** Those commands do not create a session; one that wakes
+///   an existing session (`ops`' awaken) then keeps the session's own binding rather than being
+///   re-stamped with the default, which would undo a routing decision. (Raised by an independent
+///   review.)
 fn local_binding_for(
     attribution: Option<&crate::attribution::Attribution>,
     default_binding: &DefaultBinding,
     command: &ClientCommand,
+    target_folder: &dyn Fn(&cadre_protocol::generated::SpawnTarget) -> Option<String>,
+    session_cwd: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    match (attribution, command) {
-        (Some(attribution), ClientCommand::SessionSpawn(spawn)) => match spawn.cwd.as_deref() {
-            Some(cwd) => attribution.route(cwd),
-            None => attribution.unambiguous_default(),
-        },
-        (Some(attribution), _) => attribution.unambiguous_default(),
-        (None, _) => default_binding.get(),
+    let Some(attribution) = attribution else {
+        return default_binding.get();
+    };
+    let folder = match command {
+        ClientCommand::SessionSpawn(spawn) => spawn
+            .target
+            .as_ref()
+            .and_then(target_folder)
+            .or_else(|| spawn.cwd.clone()),
+        ClientCommand::SessionBranch(branch) => branch
+            .cwd
+            .clone()
+            .or_else(|| session_cwd(&branch.source_session_id)),
+        _ => return None,
+    };
+    match folder {
+        Some(folder) => attribution.route(&folder),
+        None => attribution.unambiguous_default(),
     }
 }
 
@@ -1219,8 +1264,19 @@ impl SessionHost for DaemonHost {
         {
             let projects = Arc::clone(projects);
             let reply = project_reply(ctx, &self.now);
+            let attribution = self.attribution.clone();
             tokio::spawn(async move {
+                let changes = crate::projects::OwnerChanges::before(&projects, &project_command);
                 projects.handle(project_command, &reply).await;
+                // A folder registered here while the machine holds one account is that account's;
+                // a folder removed here is nobody's any more (#203 SD).
+                if let Some(attribution) = attribution {
+                    let (added, removed) = changes.after(&projects);
+                    attribution.claim_for_the_only_account(&added);
+                    for path in &removed {
+                        attribution.owners().forget(path);
+                    }
+                }
             });
             return;
         }
@@ -1448,8 +1504,19 @@ impl SessionHost for DaemonHost {
         // Which binding a session this command starts belongs to (#203 SD): a spawn by the folder
         // it runs in, anything else by the default -- and with an attribution, the default only
         // while every enrolled binding is one account's.
-        let binding_id =
-            local_binding_for(self.attribution.as_deref(), &self.default_binding, &command);
+        let binding_id = local_binding_for(
+            self.attribution.as_deref(),
+            &self.default_binding,
+            &command,
+            &|target| self.target_folder(target),
+            &|session_id| {
+                self.manager
+                    .list_session_summaries()
+                    .into_iter()
+                    .find(|summary| summary.session_id == session_id)
+                    .map(|summary| summary.cwd)
+            },
+        );
         let daemon_ctx = daemon_context_bound(ctx, binding_id);
         // **Detached: the `JoinHandle` is dropped, so no code path aborts this task.** The module
         // header already records the interleaving this buys and that the relay path does not share it.
@@ -2352,6 +2419,27 @@ mod tests {
         );
     }
 
+    fn local_binding_for_test(
+        attribution: Option<&crate::attribution::Attribution>,
+        default_binding: &DefaultBinding,
+        command: &ClientCommand,
+    ) -> Option<String> {
+        local_binding_for(
+            attribution,
+            default_binding,
+            command,
+            &|target| match target {
+                cadre_protocol::generated::SpawnTarget::SpawnTargetProject(t)
+                    if t.project_id == "p-bob" =>
+                {
+                    Some("C:/work/bob-repo".to_owned())
+                }
+                _ => None,
+            },
+            &|session_id| (session_id == "s-bob").then(|| "C:/work/bob-repo".to_owned()),
+        )
+    }
+
     /// #203 SD: a local spawn on a machine enrolled by two accounts goes to the binding that owns
     /// its folder -- not to the default, which is the first binding -- and a spawn in a folder no
     /// account claimed stays local. Without an attribution the default binding answers, as before.
@@ -2394,7 +2482,7 @@ mod tests {
                 .expect("list");
 
         assert_eq!(
-            local_binding_for(
+            local_binding_for_test(
                 Some(&attribution),
                 &default_binding,
                 &spawn_in(Some("C:/work/bob-repo/x"))
@@ -2403,7 +2491,7 @@ mod tests {
             "bob's folder, not the first binding"
         );
         assert_eq!(
-            local_binding_for(
+            local_binding_for_test(
                 Some(&attribution),
                 &default_binding,
                 &spawn_in(Some("C:/elsewhere"))
@@ -2412,15 +2500,56 @@ mod tests {
             "an unclaimed folder with two accounts enrolled stays local"
         );
         assert_eq!(
-            local_binding_for(Some(&attribution), &default_binding, &spawn_in(None)),
+            local_binding_for_test(Some(&attribution), &default_binding, &spawn_in(None)),
             None
         );
         assert_eq!(
-            local_binding_for(Some(&attribution), &default_binding, &list),
+            local_binding_for_test(Some(&attribution), &default_binding, &list),
             None
         );
+        // One account enrolled: a spawn anywhere takes the default (#184), but a command that only
+        // wakes an existing session still carries none, so the session keeps its own binding.
+        let single = crate::attribution::Attribution::new(
+            Arc::new(crate::attribution::ProjectOwners::load(&dir)),
+            Arc::new(|| vec![("b-alice".to_owned(), "acc-alice".to_owned())]),
+            default_binding.clone(),
+        );
         assert_eq!(
-            local_binding_for(None, &default_binding, &spawn_in(Some("C:/work/bob-repo"))),
+            local_binding_for_test(
+                Some(&single),
+                &default_binding,
+                &spawn_in(Some("C:/elsewhere"))
+            ),
+            Some("b-alice".to_owned())
+        );
+        assert_eq!(
+            local_binding_for_test(Some(&single), &default_binding, &list),
+            None,
+            "waking a session must not re-stamp it with the default"
+        );
+        // The target's project is where the session runs, so it decides -- not a cwd elsewhere.
+        let targeted = serde_json::from_value::<ClientCommand>(serde_json::json!({
+            "type": "session.spawn", "vendor": "claude", "machineId": "m1", "args": {},
+            "cwd": "C:/elsewhere",
+            "target": { "kind": "project", "projectId": "p-bob" },
+        }))
+        .expect("targeted");
+        assert_eq!(
+            local_binding_for_test(Some(&attribution), &default_binding, &targeted),
+            Some("b-bob".to_owned())
+        );
+        // A branch follows its source session's folder.
+        let branch = serde_json::from_value::<ClientCommand>(serde_json::json!({
+            "type": "session.branch", "vendor": "claude", "machineId": "m1",
+            "requestId": "r1", "sourceSessionId": "s-bob",
+        }))
+        .expect("branch");
+        assert_eq!(
+            local_binding_for_test(Some(&attribution), &default_binding, &branch),
+            Some("b-bob".to_owned())
+        );
+        assert_eq!(
+            local_binding_for_test(None, &default_binding, &spawn_in(Some("C:/work/bob-repo"))),
             Some("b-alice".to_owned()),
             "no attribution: the default binding, unchanged"
         );
