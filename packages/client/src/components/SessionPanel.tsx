@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { rowStatus } from "../store/sessionStatus.js";
 import { Trans } from "react-i18next";
 import { createPortal } from "react-dom";
 import { Key } from "lucide-react";
@@ -499,7 +500,12 @@ export function SessionPanel({
   /** The retry's handle on the current `loadOlder`, which changes with the session. */
   const loadOlderRef = useRef(loadOlder);
   loadOlderRef.current = loadOlder;
-  const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
+  // The effective status (#998 §4): an occupied mirror an older daemon still reports `ended` is
+  // running, so the panel names the occupant rather than saying the session ended.
+  const status = useSessionState((s) => {
+    const summary = s.sessions.get(sessionId);
+    return summary === undefined ? undefined : rowStatus(summary);
+  });
   /**
    * Read-only is a **consequence**, not a category: this conversation is unwritable exactly while a
    * process CADRE does not manage is executing it. A `dead` one is not read-only — typing into it
