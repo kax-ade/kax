@@ -51,6 +51,7 @@ type Step =
   | { kind: "custom-relay"; prefill?: string }
   | { kind: "credentials"; relayUrl: string }
   | { kind: "enrolling" }
+  /** A fallback only: the password could not be made to unlock the root (see `enrolDevice`). */
   | { kind: "show-code"; server: JoinedServer; recoveryCode: string }
   | { kind: "recover"; server: JoinedServer; token: string; status: RecoveryStatusResponse }
   /**

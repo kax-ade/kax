@@ -97,7 +97,7 @@ import {
   resolveLoopbackToken,
   type LoopbackTokenSource,
 } from "../daemon/loopbackToken.js";
-import type { KeyAccessFailure, MachineKeyChange, MachineKeyPinStore } from "@cadre/transport/client";
+import type { KeyAccessFailure, MachineKeyPinStore } from "@cadre/transport/client";
 import {
   SNAPSHOT_MAX_SESSIONS,
   SNAPSHOT_VERSION,
@@ -123,7 +123,7 @@ import {
  * constructed once and outlives every locale switch the reader makes.
  */
 import { t as translate } from "../i18n/index.js";
-import { keyFingerprint, localMachineKeyPins } from "../relay/machineKeyPins.js";
+import { localMachineKeyPins } from "../relay/machineKeyPins.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
 import { closeDraftPane } from "../workbench/openDraft.js";
 import {
@@ -2342,26 +2342,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const relayLog = options.onRelayLog ? { log: options.onRelayLog } : {};
 
   /**
-   * Machine key pinning for every relay client (issue #876): trust on first use, and a problem
-   * notice the moment a grant this app could open comes from a key other than the one it trusts.
-   * The transport refuses that grant either way; this is what makes the refusal visible.
+   * Machine key pinning for every relay client (issue #876): trust on first use. A grant from a key
+   * other than the pinned one is still refused by the transport and logged through its sink, but no
+   * longer raised as a workbench problem (#980): in a trusted workspace the relay re-seals keys
+   * itself, so the warning was custody UI with nothing for the reader to do.
    */
-  function machineKeyPinning(relayUrl: string): {
-    machineKeyPins: MachineKeyPinStore;
-    onMachineKeyChanged: (change: MachineKeyChange) => void;
-  } {
-    return {
-      machineKeyPins: options.machineKeyPins?.(relayUrl) ?? localMachineKeyPins(relayUrl),
-      onMachineKeyChanged: (change) => {
-        const machine = machineName(change.machineId);
-        reportProblem(
-          translate("connection.machineKeyChanged.what", { machine }),
-          translate("connection.machineKeyChanged.detail", {
-            machine, pinned: keyFingerprint(change.pinned), offered: keyFingerprint(change.offered),
-          }),
-        );
-      },
-    };
+  function machineKeyPinning(relayUrl: string): { machineKeyPins: MachineKeyPinStore } {
+    return { machineKeyPins: options.machineKeyPins?.(relayUrl) ?? localMachineKeyPins(relayUrl) };
   }
 
   /**

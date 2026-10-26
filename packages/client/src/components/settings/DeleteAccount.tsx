@@ -16,7 +16,7 @@ import { Input } from "../ui/input.js";
  * It is the one action in settings that cannot be undone, and the relay already demands the account
  * password for it (a bearer token alone must not be able to destroy an account). So the confirm is
  * the password field itself, preceded by what will be deleted -- the same inline staged pattern
- * `SecurityTier` uses for its password step, rather than a modal that would ask for a click and then
+ * the retired tier switch used for its password step, rather than a modal that would ask for a click and then
  * a password anyway.
  *
  * # After it succeeds
@@ -160,7 +160,7 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
               size="sm"
               variant="destructive"
               disabled={busy || password === ""}
-              // A stable accessible name while the request is in flight -- SecurityTier's reason.
+              // A stable accessible name while the request is in flight, so a screen reader does not re-announce it.
               aria-label={t("settings.deleteAccount.confirmAria")}
             >
               {busy ? t("settings.deleteAccount.deleting") : t("settings.deleteAccount.confirm")}

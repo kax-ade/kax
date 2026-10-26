@@ -139,11 +139,12 @@ export interface EnrolmentInput {
 /**
  * Where the chain stopped, and what the UI owes the user as a result.
  *
- * Three outcomes rather than a boolean because each needs a different screen: a code to write
- * down once, a code to type in, or nothing at all.
+ * Three outcomes because each needs a different screen: a code to type in, nothing at all, or --
+ * only when the password could not be made to unlock the root -- a code to write down.
  */
 export type Enrolment =
   | { kind: "complete"; server: JoinedServer }
+  /** Only when the root could not be sealed to the password: see `enrolDevice`. */
   | { kind: "show-recovery-code"; server: JoinedServer; recoveryCode: string }
   | { kind: "needs-recovery-code"; server: JoinedServer; token: string; status: RecoveryStatusResponse };
 
@@ -410,8 +411,14 @@ export async function enrolDevice(
      * relay's answer is not proof the old root is worthless, so this refuses rather than choosing.
      */
     if (server.usk || server.recoverySecretKey) throw new Error(ROOT_ALREADY_HELD);
-    // First join of this server anywhere. Mint the material and hand back the code, which
-    // exists in memory exactly once and is never retrievable again.
+    /*
+     * First join of this server anywhere. The root is still minted and provisioned -- device
+     * certificates and archive wraps verify against it -- but the recovery code is **not shown**
+     * (#980). Every workspace is trusted, so a device that loses the root still reads live sessions
+     * through relay-held keys, and the root is sealed to the account password right here so the
+     * next machine unlocks with the password alone. A user who wants a code can still make one in
+     * Account settings (Regenerate recovery code), which re-wraps this same root.
+     */
     const material = await deps.buildProvisioning({
       deviceId: server.deviceId ?? "",
       devicePublicKey: server.publicKey,
@@ -433,8 +440,26 @@ export async function enrolDevice(
       recoverySecretKey: material.recoverySecretKey,
       recoveryPublicKey: material.recoveryPublicKey,
     };
+    /*
+     * The code is skipped **only** once the password wrap is stored. Without it this device would
+     * be the root's sole holder, and losing it would leave no way back: the code is the only other
+     * copy, and it exists in memory once. So a missing password, or a relay that refused the wrap,
+     * falls back to showing the code (Codex review of #980 PR 3).
+     */
+    let wrapped = false;
+    if (input.password) {
+      try {
+        await deps.adoptPasswordWrap(provisioned, input.password, fetchImpl);
+        wrapped = true;
+      } catch {
+        wrapped = false;
+      }
+    }
     await certify(provisioned, input.token, deps, fetchImpl);
-    return { kind: "show-recovery-code", recoveryCode: material.recoveryCode, server: provisioned };
+    if (!wrapped) {
+      return { kind: "show-recovery-code", recoveryCode: material.recoveryCode, server: provisioned };
+    }
+    return { kind: "complete", server: provisioned };
   }
 
   const withPublicKey: JoinedServer = dropAStaleInheritedRoot(

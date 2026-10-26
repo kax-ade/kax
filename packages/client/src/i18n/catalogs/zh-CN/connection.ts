@@ -54,13 +54,6 @@ export const connection = {
   },
 
 
-  keyTrust: {
-    ariaLabel: "已拒绝向设备提供密钥",
-    title: "本机拒绝与某台设备共享密钥",
-    body: "中继列出的某台设备未经其账户恢复密钥认证，或该账户的密钥与本机记录的不一致。它不会获得任何会话密钥。如果是你自己的设备，请在其上重新登录；如果你不认识它，请将该中继视为不可信。",
-    more: "另有 {{count}} 条",
-    dismiss: "关闭",
-  },
 
   staleEngine: {
     ariaLabel: "引擎版本早于本应用",
@@ -230,12 +223,5 @@ export const connection = {
     cachedMarkTitle: "来自中继最后一次响应时（{{when}}）",
     localStillWorks: "本机仍可直接访问。",
     localUnreachable: "本机的守护进程也无法访问。",
-  },
-  machineKeyChanged: {
-    what: "{{machine}} 使用了与之前不同的密钥",
-    detail:
-      "{{machine}} 的一个密钥由 {{offered}} 签发，但本应用最初信任的是 {{pinned}}。" +
-      "机器的密钥不会改变，因此中继可能在替换为它自己的密钥。由新密钥签发的内容均未被接受。" +
-      "如果 {{machine}} 是重新设置的，它会作为一台新机器出现。",
   },
 };
