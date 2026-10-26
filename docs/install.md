@@ -307,11 +307,20 @@ to stderr. The surface:
 | `cadre accounts list\|upsert` | The accounts signed in on this machine. |
 | `cadre workspaces [create <name>]` | List or create workspaces. |
 | `cadre invite [list\|revoke <keyId>]` | Mint, list or revoke workspace auth keys (see [§13](#13-adding-people-and-machines)). |
-| `cadre ps [--url <relay-url>]` | Every machine you can reach and the sessions on it. |
-| `cadre attach <sessionId> [--relay-only]` | Join a session that is already running, here or on another machine. |
-| `cadre spawn --vendor claude\|codex [--machine <id>] [--relay-only] …` | Start a session, locally or on another machine through the relay. |
+| `cadre ps [--url <relay-url>] [--account <id>]` | Every machine you can reach and the sessions on it. |
+| `cadre attach <sessionId> [--account <id>] [--relay-only]` | Join a session that is already running, here or on another machine. |
+| `cadre spawn --vendor claude\|codex [--machine <id> [--account <id>]] [--relay-only] …` | Start a session, locally or on another machine through the relay. |
 | `cadre run claude [-- <claude args>]` | Launch the real Claude CLI under an engine-owned terminal, with yours attached. Needs a TTY. Claude only. **Outside the alpha's scope**: terminal (PTY) sessions are [not supported](./known-limitations.md#not-in-the-alpha) in this release. |
 | `cadre uninstall [--purge] [--yes]` | Stop this machine's engine and remove its login entry. `--purge` also deletes the state directory, after naming the keys it holds and asking you to type `delete`. See [uninstall.md](./uninstall.md). |
+
+**Several accounts on one machine.** Every verb that talks to a relay (`ps`, `attach`,
+`spawn --machine`, `invite`, `workspaces`, `machine add`, `login --key`) acts as the active account
+unless `--account <id>` names another; `cadre accounts list` prints the ids. With two accounts on
+one relay, `--account` is the only way to choose between them. The account is chosen once, when the
+command starts, so switching accounts in the desktop app does not move a command already running.
+Every account failure exits 1 and names the account: none signed in, an active account that was
+signed out or cannot be chosen, an id this machine does not hold, and a device the relay revoked
+("account <id> was revoked on this device by <relay>" — sign in again with `cadre login`).
 
 **Sharing a machine and managing people are desktop-app features.** There is no `cadre share`
 or `cadre users`: see [known limitations](./known-limitations.md#sharing-is-desktop-app-first).
