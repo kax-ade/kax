@@ -662,7 +662,13 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../plugins/3d-previewer/scene-assets.gd");
         match std::fs::read_to_string(&source) {
-            Ok(script) => assert_eq!(HELPER, script, "the staged helper differs from plugins/"),
+            Ok(script) => {
+                assert!(
+                    !HELPER.is_empty(),
+                    "plugins/ is checked out, yet the helper is empty"
+                );
+                assert_eq!(HELPER, script, "the staged helper differs from plugins/");
+            }
             Err(_) => {
                 assert!(
                     std::env::var("CADRE_REQUIRE_PLUGINS").as_deref() != Ok("1"),
