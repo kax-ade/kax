@@ -623,7 +623,11 @@ fn the_sweep_removes_only_what_no_session_has_used_for_a_month() {
 /// ships without the know-how it was bumped to carry.
 #[test]
 fn every_skill_the_official_plugins_ship_reaches_an_agent() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let Some(source) = crate::plugins::test_support::plugins_checkout(
+        "every_skill_the_official_plugins_ship_reaches_an_agent",
+    ) else {
+        return;
+    };
     let mut packages = Vec::new();
     // Named from the manifests rather than by the catalog under test: `cadre.` dropped, `.` made `-`.
     let mut expected = BTreeSet::new();
