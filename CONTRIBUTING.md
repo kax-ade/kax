@@ -117,14 +117,17 @@ suites run without it, and the bundled plugins are left out, each with a line th
 - vitest skips the plugin-dependent test files (it prints how many), and cases about the bundled
   plugins themselves are reported as skipped;
 - the Playwright e2e suite does not run at all, since every spec drives the plugin-built harness;
-- `cadred` builds without the 3D Previewer's scene helper (a `cargo:warning`), and its
-  plugin-reading tests print `SKIPPED … nothing was checked`;
+- `cadred` builds without the 3D Previewer's scene helper, and its plugin-reading tests return
+  early and report `ok` having checked nothing. A `cargo:warning` on every such build says so;
+  `cargo test -- --nocapture` shows a `SKIPPED <test> … nothing was checked` line per test;
 - `pnpm check:third-party-notices` is skipped, and regenerating the file is refused;
 - a packaged app carries an empty `plugin-bundles/`.
 
 A skip is not a pass, so CI never takes this path. **`CADRE_REQUIRE_PLUGINS=1`** makes a missing
-or partly checked-out `plugins/` fail every one of those steps instead; every workflow that fetches
-the submodule sets it, and `pnpm check:env-gates` fails if one stops. An **official build** — one
+`plugins/` fail every one of those steps instead. Every workflow that fetches the submodule sets
+it, and `pnpm check:env-gates` fails if no workflow does (it checks for an assignment, not one per
+workflow). Independently of the variable, a `plugins/` holding packages but no plugin manifest is
+refused as partly checked out; a checkout missing only *some* plugins is not detected. An **official build** — one
 with `CADRE_UPDATE_FEED_URL` set, as in #1401 — requires the plugins the same way. Maintainers
 should fetch the submodule; set the variable locally too if you want the old refusal back.
 
