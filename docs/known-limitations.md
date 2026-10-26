@@ -242,6 +242,11 @@ Python Remote Execution. While it is on, any process on the same computer can dr
 with the engine's defaults (bound to 127.0.0.1, multicast TTL 0) nothing beyond the computer can, but
 a project that changes those settings exposes it to its network.
 
+**The Plugin Store opens a plugin for the project, not for one chat.** When a plugin can open for
+a project and the selected project has a folder on the machine, **Open** in the Store uses the
+project, and there is no way to choose the current chat from there instead. This is by design, so a
+tab survives switching chats. See [Opening a plugin from the Plugin Store](./user-guide.md#opening-a-plugin-from-the-plugin-store).
+
 **Plugin tools for agents have four limits.**
 
 - They are offered only in chats the machine's owner started. A chat a collaborator started over the
@@ -450,21 +455,28 @@ browser do not accept one either: the person you invite pastes the link into the
 tab. An invite is also single-use and short-lived (15 minutes by default), so a link posted in a
 shared channel works for the first person only. Tracked in [#138](https://github.com/AlayaGear/gear-cadre/issues/138).
 
-## Conversations started outside CADRE show as ended after five quiet minutes
+## Conversations started outside CADRE: when they show as running
 
 CADRE picks up conversations you start elsewhere and shows them in the list:
 - Claude Code in a terminal;
 - the Claude Desktop app;
 - the Codex CLI and Codex Desktop.
 
-If one of them is left open and quiet for **five minutes**, its dot turns grey and it reads as
-**ended**, even though it is still open. It turns green again the next time it writes anything. In
-a measured run, sessions left idle between prompts showed as ended for about a fifth of the time
-they were open ([method and numbers](./perf/mirror-liveness.md)).
+One of these shows as **running** (green dot) for as long as a live Claude or Codex process holds
+it, however long it has been quiet. It shows as **ended** only when nothing holds it and it has not
+been written for **five minutes**. If a process picks up an ended conversation again, the dot turns
+green again within a few seconds, before anything is written.
 
-**Claude Desktop** has one more open question: whether CADRE can tell that its conversations are
-still running at all. The CLI mode the app uses does register as running, but the app itself has
-not been measured yet. Tracked in [#571](https://github.com/AlayaGear/gear-cadre/issues/571).
+Two cases still fall back to the five-minute rule, because CADRE cannot see a process holding them:
+
+- **Subagent conversations.** A subagent runs inside its parent's process, and only the parent
+  registers, so a quiet subagent conversation reads as ended after five minutes.
+- **Claude Desktop, if its conversations do not register.** The CLI mode the app uses does register
+  as running, but the app itself has not been measured yet. Tracked in
+  [#571](https://github.com/AlayaGear/gear-cadre/issues/571).
+
+Before this rule, a conversation left open and quiet read as ended for about a fifth of the time it
+was open ([method and numbers](./perf/mirror-liveness.md)).
 
 ## What still reaches the relay
 

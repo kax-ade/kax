@@ -169,3 +169,28 @@ describe("the session row's card", () => {
     expect(card()).not.toBeNull();
   });
 });
+
+/**
+ * #998 §4: a mirrored conversation a live process holds reads **running**, and ended only once
+ * nothing holds it. Both vendors, because the rule is about occupancy, not about whose file it is.
+ */
+describe("a mirrored row's status", () => {
+  const statusOf = () => row().querySelector("[data-session-status-dot] span")?.getAttribute("title");
+
+  it.each(["claude", "codex"] as const)("shows a %s mirror a live process holds as running, even when it reads ended", (vendor) => {
+    mount({ ...session, vendor, status: "ended", state: "occupied", tracked: false });
+    expect(statusOf()).toContain("running");
+    expect(row().getAttribute("aria-label")).toContain("running");
+  });
+
+  it.each(["claude", "codex"] as const)("shows a %s mirror nothing holds as ended", (vendor) => {
+    mount({ ...session, vendor, status: "ended", state: "dead", tracked: false });
+    expect(statusOf()).toContain("ended");
+    expect(row().getAttribute("aria-label")).toContain("ended");
+  });
+
+  it("leaves an occupied session's error alone", () => {
+    mount({ ...session, status: "error", state: "occupied", tracked: false });
+    expect(statusOf()).toContain("error");
+  });
+});

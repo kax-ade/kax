@@ -444,6 +444,142 @@ func TestAWorkspaceThatKeepsArchivesForeverIsNeverSwept(t *testing.T) {
 	}
 }
 
+// The window is exactly `archiveRetentionDays` whole days, measured from `updatedAt`: an archive
+// last written exactly N days ago is expired, and one written a millisecond later is kept. Pinned
+// at both edges, because a `<` for a `<=` on either side moves every deletion by a day.
+func TestRetentionExpiresAnArchiveAtExactlyNDaysAndNotBefore(t *testing.T) {
+	store := newMemoryGCStore()
+	store.addArchive(SessionArchive{ID: "exactly", WorkspaceID: "ws-1", UpdatedAt: ageMillis(30 * 24 * time.Hour)})
+	store.addChunk(ArchiveChunk{ArchiveID: "exactly", Index: 0, ObjectKey: "ws/1/exactly-0", Confirmed: true})
+	store.addArchive(SessionArchive{ID: "just-inside", WorkspaceID: "ws-1",
+		UpdatedAt: ageMillis(30*24*time.Hour - time.Millisecond)})
+	store.addChunk(ArchiveChunk{ArchiveID: "just-inside", Index: 0, ObjectKey: "ws/1/inside-0", Confirmed: true})
+	objects := newMemoryObjects()
+
+	gc := newTestGC(t, ArchiveGCConfig{
+		Enabled: true, UnconfirmedTTL: 24 * time.Hour,
+		Archives:   store,
+		Workspaces: &memoryRetention{windows: []ArchiveRetentionWindow{{WorkspaceID: "ws-1", RetentionDays: 30}}},
+		Storage:    objects,
+	})
+
+	sweep := gc.Sweep(context.Background())
+
+	if sweep.ExpiredArchives != 1 {
+		t.Errorf("ExpiredArchives = %d, want 1", sweep.ExpiredArchives)
+	}
+	if got, want := store.archiveIDs(), []string{"just-inside"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("surviving archives = %v, want %v: exactly 30 days is expired, a millisecond less is not", got, want)
+	}
+	if got, want := objects.deletedKeys(), []string{"ws/1/exactly-0"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("deleted objects = %v, want %v", got, want)
+	}
+}
+
+// A retention window too long for a time.Duration must not overflow into a future cutoff, which
+// would expire every archive the workspace has, including one written a second ago.
+func TestAnUnrepresentablyLongRetentionKeepsEverything(t *testing.T) {
+	store := newMemoryGCStore()
+	store.addArchive(SessionArchive{ID: "fresh", WorkspaceID: "ws-1", UpdatedAt: ageMillis(time.Second)})
+	store.addChunk(ArchiveChunk{ArchiveID: "fresh", Index: 0, ObjectKey: "ws/1/fresh-0", Confirmed: true})
+	objects := newMemoryObjects()
+
+	gc := newTestGC(t, ArchiveGCConfig{
+		Enabled: true, UnconfirmedTTL: 24 * time.Hour,
+		Archives: store,
+		Workspaces: &memoryRetention{windows: []ArchiveRetentionWindow{
+			{WorkspaceID: "ws-1", RetentionDays: maxRetentionDays + 1},
+			{WorkspaceID: "ws-1", RetentionDays: 2147483647},
+		}},
+		Storage: objects,
+	})
+
+	gc.Sweep(context.Background())
+
+	if got, want := store.archiveIDs(), []string{"fresh"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("surviving archives = %v, want %v", got, want)
+	}
+	if got := objects.deletedKeys(); len(got) != 0 {
+		t.Errorf("objects deleted under an unrepresentably long window: %v", got)
+	}
+}
+
+// One workspace's retention never reaches another workspace's archives, however old they are:
+// a workspace with a one-day window sits beside one that keeps forever (absent from the source,
+// as `archiveRetentionDays = 0` is) and one with a longer window, and only the first loses anything.
+func TestRetentionNeverDeletesAnotherWorkspacesArchives(t *testing.T) {
+	store := newMemoryGCStore()
+	old := ageMillis(400 * 24 * time.Hour)
+	for _, ws := range []string{"ws-short", "ws-forever", "ws-long"} {
+		store.addArchive(SessionArchive{ID: ws + "-a", WorkspaceID: ws, UpdatedAt: old})
+		store.addChunk(ArchiveChunk{ArchiveID: ws + "-a", Index: 0, ObjectKey: ws + "/0", Confirmed: true})
+	}
+	store.addArchive(SessionArchive{ID: "ws-long-b", WorkspaceID: "ws-long", UpdatedAt: ageMillis(10 * 24 * time.Hour)})
+	objects := newMemoryObjects()
+
+	gc := newTestGC(t, ArchiveGCConfig{
+		Enabled: true, UnconfirmedTTL: 24 * time.Hour,
+		Archives: store,
+		Workspaces: &memoryRetention{windows: []ArchiveRetentionWindow{
+			{WorkspaceID: "ws-short", RetentionDays: 1},
+			{WorkspaceID: "ws-long", RetentionDays: 365},
+		}},
+		Storage: objects,
+	})
+
+	gc.Sweep(context.Background())
+
+	if got, want := store.archiveIDs(), []string{"ws-forever-a", "ws-long-b"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("surviving archives = %v, want %v", got, want)
+	}
+	if got, want := objects.deletedKeys(), []string{"ws-long/0", "ws-short/0"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("deleted objects = %v, want %v: only each workspace's own expired archives", got, want)
+	}
+}
+
+// leakyGCStore answers a workspace's archive listing with every workspace's archives: a store
+// whose WHERE clause was dropped. The sweep must still expire only the window's own workspace.
+type leakyGCStore struct{ *memoryGCStore }
+
+func (l leakyGCStore) ListSessionArchivesByWorkspace(context.Context, string) ([]SessionArchive, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]SessionArchive, 0, len(l.archives))
+	for _, archive := range l.archives {
+		out = append(out, archive)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// The sweep itself refuses another workspace's archive, not only the store's query: with a store
+// that returns everything, a one-day window still deletes only its own workspace's archives.
+func TestRetentionIgnoresAnotherWorkspacesArchiveEvenIfTheStoreReturnsIt(t *testing.T) {
+	store := newMemoryGCStore()
+	old := ageMillis(400 * 24 * time.Hour)
+	for _, ws := range []string{"ws-short", "ws-forever"} {
+		store.addArchive(SessionArchive{ID: ws + "-a", WorkspaceID: ws, UpdatedAt: old})
+		store.addChunk(ArchiveChunk{ArchiveID: ws + "-a", Index: 0, ObjectKey: ws + "/0", Confirmed: true})
+	}
+	objects := newMemoryObjects()
+
+	gc := newTestGC(t, ArchiveGCConfig{
+		Enabled: true, UnconfirmedTTL: 24 * time.Hour,
+		Archives:   leakyGCStore{store},
+		Workspaces: &memoryRetention{windows: []ArchiveRetentionWindow{{WorkspaceID: "ws-short", RetentionDays: 1}}},
+		Storage:    objects,
+	})
+
+	gc.Sweep(context.Background())
+
+	if got, want := store.archiveIDs(), []string{"ws-forever-a"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("surviving archives = %v, want %v", got, want)
+	}
+	if got, want := objects.deletedKeys(), []string{"ws-short/0"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("deleted objects = %v, want %v", got, want)
+	}
+}
+
 // One object the store refuses must not cost every archive behind it.
 //
 // And the archive whose object failed keeps its row: an archive row is the only thing that names
