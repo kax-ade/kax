@@ -5,7 +5,7 @@ import type { LocalDaemon } from "./localDaemon.js";
 import type { NotificationSink } from "../notifications/notifier.js";
 
 export interface Platform {
-  kind: "tauri" | "web";
+  kind: "tauri" | "web" | "capacitor";
   hasLocalDaemon: boolean;
   /**
    * Start, stop and inspect the daemon on this machine. `null` where there is no local process to
