@@ -2357,6 +2357,171 @@ mod tests {
         }
     }
 
+    /// Register a mirror with an explicit cwd and parent, for the cross-binding fixtures below.
+    fn register_with(
+        manager: &SessionManager,
+        session_id: &str,
+        cwd: &str,
+        binding: Option<&str>,
+        parent: Option<&str>,
+    ) {
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
+        });
+        manager.register_deferred_mirror(
+            session_id,
+            "m1",
+            Vendor::Claude,
+            cwd,
+            factory,
+            None,
+            binding.map(str::to_owned),
+            None,
+            None,
+            parent.map(|native| cadre_daemon::MirrorParent {
+                native_id: native.to_owned(),
+                tool_call_id: None,
+            }),
+            cadre_protocol::generated::SessionStatus::Running,
+        );
+    }
+
+    /// Raised by the independent review (#203): `vcs.status` counted every session's folder as a
+    /// grantable root, so a relay caller on `b1` could read the changed files of a checkout only a
+    /// session on `b2` had open. Only the caller's own binding's session folders count now; the
+    /// loopback user still reads it.
+    #[tokio::test]
+    async fn vcs_status_over_a_relay_does_not_reach_another_bindings_session_folder() {
+        let repo = crate::git_view::tests_support::repo("relay-vcs-status-cross-binding");
+        let root = repo.path().display().to_string();
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        register_with(&manager, "s-other", &root, Some("b2"), None);
+        let service = service(&manager, PathBuf::from("unused.jsonl"));
+        let vcs = Arc::new(cadre_vcs::VcsRegistry::new());
+        let projects = Arc::new(cadre_daemon_support::projects::ProjectManager::new(
+            cadre_daemon_support::projects::ProjectManagerDeps {
+                vcs: Arc::clone(&vcs),
+                store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+                    tempdir("vcs-status-projects").join("state.json"),
+                )),
+                worktree_root: None,
+                new_id: cadre_daemon_support::projects::uuid_ids(),
+                create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+                shell_cwds: Arc::new(Vec::new),
+            },
+        ));
+        service.set_vcs_status(Arc::new(crate::vcs_status::VcsStatusReader::new(
+            vcs, projects,
+        )));
+
+        // The containment answer itself, both ways.
+        let elsewhere: std::collections::HashSet<String> =
+            ["s-mine".to_owned()].into_iter().collect();
+        assert_eq!(
+            service.vcs_status_contained_within(&root, Some(&elsewhere)),
+            None
+        );
+        assert!(
+            service.vcs_status_contained(&root).is_some(),
+            "loopback is unscoped"
+        );
+
+        // And through the relay host, which is where a caller on b1 meets it.
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            Arc::clone(&service),
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::VcsStatusRequest(cadre_protocol::generated::VcsStatusRequest {
+                ignored: None,
+                machine_id: "m1".to_owned(),
+                request_id: "r-status".to_owned(),
+                root: root.clone(),
+                r#type: cadre_protocol::generated::VcsStatusRequest::TYPE.to_owned(),
+            }),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+        let statuses: Vec<cadre_protocol::generated::VcsStatusResult> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsStatusResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses.len(), 1, "{statuses:?}");
+        assert!(
+            statuses[0].error.is_some() && statuses[0].files.is_empty(),
+            "a caller on b1 is refused b2's checkout: {:?}",
+            statuses[0]
+        );
+    }
+
+    /// Raised by the independent review (#203): a subagent's task output is read from its
+    /// **parent's** directory. A child on `b1` whose parent is on `b2` must not open it; the same
+    /// child with its parent on `b1` reads it.
+    #[tokio::test]
+    async fn a_subagents_task_output_needs_its_parent_on_the_same_binding() {
+        for (parent_binding, readable) in [(Some("b2"), false), (Some("b1"), true)] {
+            let dir = tempdir("task-parent-binding");
+            let manager = manager();
+            manager.set_default_role("guest", Role::Observer);
+            register_with(&manager, "s-parent", "C:/repo", parent_binding, None);
+            register_with(
+                &manager,
+                "s-mirrored",
+                "C:/repo",
+                Some("b1"),
+                Some("s-parent"),
+            );
+            let (transcript, root) = claude_layout(&dir, Some("hi\n"));
+            let host = RelayHistoryHost::new(
+                Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+                task_service(&manager, transcript, Vendor::Claude, root),
+                &manager,
+            );
+            let wire = Arc::new(Wire::default());
+            host.handle(
+                ClientCommand::SessionTaskOutputCmd(task_cmd("s-mirrored", "bn0zrmlgx", None)),
+                &wire.relay_caller("guest"),
+            )
+            .await;
+            let results: Vec<SessionTaskOutputResult> = wire
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|event| match event {
+                    DaemonEvent::SessionTaskOutputResult(result) => Some(result.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(results.len(), 1, "{results:?}");
+            if readable {
+                assert_eq!(results[0].error, None, "parent on b1: {:?}", results[0]);
+                assert_eq!(results[0].text, "hi\n");
+            } else {
+                assert_eq!(
+                    results[0].error.as_deref(),
+                    Some("this machine is not shared with you"),
+                    "parent on b2: {:?}",
+                    results[0]
+                );
+                assert!(results[0].text.is_empty());
+            }
+        }
+    }
+
     /// Everything this decorator does not own still reaches the host beneath it.
     #[tokio::test]
     async fn every_other_command_passes_through() {
