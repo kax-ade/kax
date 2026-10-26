@@ -31,14 +31,14 @@ async function draftStore(key: string, draft?: Draft, pointer?: string): Promise
     tx.oncomplete = () => resolve(draft ?? req.result); tx.onabort = tx.onerror = () => reject(tx.error ?? req.error);
   });
 }
-function object(raw: unknown): Record<string, any> { if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid Studio parameters.'); return raw as Record<string, any>; }
+function object(raw: unknown): Record<string, unknown> { if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid Studio parameters.'); return raw as Record<string, unknown>; }
 function string(raw: unknown): string { if (typeof raw !== 'string' || !raw || raw.length > 2048 || raw.includes('\0')) throw new Error('Invalid Studio identifier.'); return raw; }
 export function registerStudioWorkspaceBridge(): () => void {
   const disposers: (() => void)[] = [];
-  type Transfer = { controller: AbortController; bytes: Uint8Array; offset: number; total: number; meta: Record<string, any>; scope: string; timer: ReturnType<typeof setTimeout>; finish?: (ok: boolean) => void };
+  type Transfer = { controller: AbortController; bytes: Uint8Array; offset: number; total: number; meta: Record<string, unknown>; scope: string; timer: ReturnType<typeof setTimeout>; finish?: (ok: boolean) => void };
   const transfers = new Map<string, Transfer>(); let reserved = 0;
   function drop(id: string, ok = false) { const item = transfers.get(id); if (!item) return; transfers.delete(id); reserved -= item.total; clearTimeout(item.timer); item.controller.abort(); item.finish?.(ok); }
-  function allocate(id: string, identity: PluginMachineBridgeIdentity, total: number, meta: Record<string, any>, bytes?: Uint8Array): Transfer {
+  function allocate(id: string, identity: PluginMachineBridgeIdentity, total: number, meta: Record<string, unknown>, bytes?: Uint8Array): Transfer {
     if (!Number.isSafeInteger(total) || total < 1 || total > LIMIT || reserved + total > BUDGET || transfers.has(id)) throw new Error('Studio transfer memory budget exceeded.');
     const result = { controller: new AbortController(), bytes: bytes ?? new Uint8Array(total), offset: 0, total, meta, scope: scope(identity), timer: setTimeout(() => drop(id), 600_000) };
     transfers.set(id, result); reserved += total; return result;
@@ -48,14 +48,15 @@ export function registerStudioWorkspaceBridge(): () => void {
   register('host.appearance', { handler: () => ({ dark: document.documentElement.classList.contains('dark') }) });
   register('host.bytes.put', { inputBytesLimit: CHUNK, retainOnReload: true, handler: async (raw, identity, context) => {
     const p = object(raw), id = `${scope(identity)}:${string(p.id)}`, bytes = context.bytes;
-    if (!bytes?.length || bytes.length > CHUNK || !['draft', 'stage', 'export'].includes(p.kind)) throw new Error('Invalid Studio transfer.');
+    if (!bytes?.length || bytes.length > CHUNK || typeof p.kind !== 'string' || !['draft', 'stage', 'export'].includes(p.kind)) throw new Error('Invalid Studio transfer.');
     if (p.kind === 'stage' && !context.canWrite) throw new Error('This workspace is read-only.');
     let transfer = transfers.get(id);
     if (!transfer) {
       if (p.offset !== 0) throw new Error('Transfer does not start at zero.');
       // Mark the newest edit before admission, so a refused allocation cannot be cleared by an older save.
       const save = p.kind === 'draft' ? beginPluginSave(identity, context.registerCleanup) : undefined;
-      try { transfer = allocate(id, identity, p.total, p); }
+      // `allocate` refuses anything but a safe positive integer, so the cast only names what it checks.
+      try { transfer = allocate(id, identity, p.total as number, p); }
       catch (error) { if (save) finishPluginSave(identity, save, false); throw error; }
       if (save) transfer.finish = ok => finishPluginSave(identity, save, ok);
     }
@@ -94,7 +95,7 @@ export function registerStudioWorkspaceBridge(): () => void {
     catch (error) { finishPluginSave(identity, save, false); throw error; }
   } });
   register('host.bytes.open', { handler: async (raw, identity) => {
-    const p = object(raw); let bytes: Uint8Array, metadata: Record<string, any>;
+    const p = object(raw); let bytes: Uint8Array, metadata: Record<string, unknown>;
     if (p.kind === 'latest') {
       const pointerKey = `last:${scope(identity)}:${string(p.workspace)}`;
       const pointer = recoveredLatest.has(pointerKey) ? { key: recoveredLatest.get(pointerKey)! } : await draftStore(pointerKey) as unknown as { key: string } | undefined;
@@ -128,10 +129,10 @@ export function registerStudioWorkspaceBridge(): () => void {
     return { id, size: transfer.total, ...metadata };
   } });
   register('host.bytes.read', { handler: (raw, identity) => {
-    const p = object(raw), transfer = own(string(p.id), identity);
-    if (!Number.isSafeInteger(p.offset) || p.offset < 0 || p.offset >= transfer.total) throw new Error('Invalid read offset.');
-    return pluginBridgeBinaryResult(transfer.bytes.slice(p.offset, p.offset + CHUNK));
+    const p = object(raw), transfer = own(string(p.id), identity), offset = p.offset;
+    if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= transfer.total) throw new Error('Invalid read offset.');
+    return pluginBridgeBinaryResult(transfer.bytes.slice(offset, offset + CHUNK));
   } });
-  register('host.bytes.close', { handler: (raw, identity) => { const p = object(raw); own(string(p.id), identity); drop(p.id, true); return { closed: true }; } });
+  register('host.bytes.close', { handler: (raw, identity) => { const p = object(raw), id = string(p.id); own(id, identity); drop(id, true); return { closed: true }; } });
   return () => { for (const dispose of disposers) dispose(); for (const id of transfers.keys()) drop(id); };
 }

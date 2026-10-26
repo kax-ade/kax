@@ -3173,7 +3173,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     /** The machine this request was addressed to. */
     machineId: string;
   }
-  const pendingAdd = new Map<string, Pending<any>>();
+  const pendingAdd = new Map<string, Pending<ProjectInfo>>();
   let reqCounter = 0;
   /**
    * The tag is per-controller and random, so no two clients mint the same id.
@@ -3186,7 +3186,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const reqTag = Math.random().toString(36).slice(2, 8);
   const nextRequestId = () => `cli-${reqTag}-${Date.now().toString(36)}-${(++reqCounter).toString(36)}`;
 
-  function settleAdd(requestId: string, payload: any) {
+  function settleAdd(requestId: string, payload: ProjectInfo) {
     const entry = pendingAdd.get(requestId);
     if (!entry) return;
     pendingAdd.delete(requestId);
@@ -3741,7 +3741,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * The `machine.environment.*` commands in flight (#1380), by `requestId`. One map for the three:
    * each settles on its own result type, and a refusal is claimed by id whichever it was.
    */
-  const pendingEnvironment = new Map<string, Pending<any>>();
+  const pendingEnvironment = new Map<string, Pending<unknown>>();
 
   function settleEnvironment(requestId: string, value: unknown): void {
     const entry = pendingEnvironment.get(requestId);
@@ -3767,7 +3767,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingEnvironment.delete(requestId);
         reject(new Error(`${label} timeout`));
       }, timeoutMs);
-      pendingEnvironment.set(requestId, { resolve, reject, timer, machineId });
+      // Each request settles with its own result type; the map holds them all, so `T` is erased here.
+      pendingEnvironment.set(requestId, { resolve: resolve as (value: unknown) => void, reject, timer, machineId });
       if (!engine.send(build(requestId))) {
         pendingEnvironment.delete(requestId);
         clearTimeout(timer);
@@ -4488,7 +4489,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   function failPendingForMachine(machineId: string): void {
     const reason = `${machineId} left the machine pool before it answered`;
-    const maps: Map<string, Pending<any>>[] =
+    const maps: Map<string, Omit<Pending<never>, "resolve">>[] =
       [
         pendingAdd,
         pendingModels,
