@@ -66,6 +66,7 @@ import { resetPluginAssetsForTest, setPluginAssetSource, type PluginAssetSource 
 import { PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED, registerPluginBridgeMethod, resetPluginBridgeMethods } from "./pluginBridge.js";
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { PluginTabState } from "./pluginRestore.js";
+import { BUNDLED_PLUGINS_PRESENT } from "../test-support/bundledPlugins.js";
 
 /**
  * Let the pane's document read come back. `readPluginAssetText` is a promise even when the source
@@ -173,7 +174,8 @@ describe("plugin editor serializer", () => {
     expect(Object.keys(JSON.parse(raw).ref).sort()).toEqual(["contributionId", "machineId", "pluginId", "sessionId", "title"]);
   });
 
-  it.each([
+  // The titles come from the bundled manifests, so there is nothing to refresh without plugins/.
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT).each([
     ["cadre.gear-zero-sync", "cadre.gear-zero-sync.editor", "Gear Zero Sync"],
     ["cadre.gear-zero-assets", "cadre.gear-zero-assets.editor", "Asset Library"],
     ["cadre.gear-zero-help", "cadre.gear-zero-help.editor", "Gear Zero Assistant"],

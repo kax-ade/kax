@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { ErrorBoundary, describeError, installGlobalErrorReporting } from "./ErrorBoundary.js";
+import type { JSX } from "react";
 
 /**
  * React logs every caught error to `console.error` in addition to handing it to the boundary, and

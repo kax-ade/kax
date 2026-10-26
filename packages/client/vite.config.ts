@@ -13,6 +13,10 @@ import { extname, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { assetsInlineLimit, katexWoff2Only } from "./vite.katex";
 import { BUILD_TARGET } from "./src/platform/supported";
+// @ts-expect-error plain ESM build helper: with or without plugins/ (#740), and the seam's alias.
+import { absentPluginsNotice, bundledPluginsAlias, pluginsMode } from "./scripts/bundled-plugins.mjs";
+// @ts-expect-error plain ESM build helper: the files a checkout without plugins/ leaves out.
+import { pluginDependentPaths } from "./scripts/plugin-dependent-files.mjs";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -123,12 +127,22 @@ const cspMeta: Plugin = {
  *
  * where `<dir>` is whichever package's `dist/manifest.json` carries that id.
  */
+/**
+ * `"present"` or `"absent"`: whether this checkout has `plugins/` (#740). Throws -- failing the
+ * config, and so every build and test -- when it is missing and the build requires it
+ * (`CADRE_REQUIRE_PLUGINS=1`, or an official build). See `scripts/bundled-plugins.mjs`.
+ */
+const PLUGINS_MODE = pluginsMode() as "present" | "absent";
+/** Without plugins/: the files that cannot compile, of which vitest runs none. */
+const PLUGIN_DEPENDENT = PLUGINS_MODE === "absent" ? (pluginDependentPaths() as string[]) : [];
+const PLUGIN_DEPENDENT_TESTS = PLUGIN_DEPENDENT.filter((path) => /^src\/.*\.test\.tsx?$/.test(path));
+
 const PLUGIN_FRAME_HINT = "plugin frame not built: run `node scripts/build-plugin-packages.mjs`";
 const PLUGIN_FRAME_LOADER_URL = "/plugin-frames/plugin-frame-loader.html";
 type PluginPackage = { id: string; dir: string; manifest: { id: string; contributions: Array<{ kind: string; id: string; entry?: string }> } };
 
 /** The build script's own walk over `plugins/<dir>/manifest.json`, typed for this file. */
-const listPluginPackages = listPackages as () => PluginPackage[];
+const listPluginPackages = (): PluginPackage[] => (PLUGINS_MODE === "present" ? (listPackages as () => PluginPackage[])() : []);
 
 /** The built package directory whose `dist/manifest.json` carries `pluginId`, if it is built. */
 function builtPackageDir(pluginId: string): string | undefined {
@@ -169,7 +183,12 @@ const pluginFrames: Plugin = {
     });
   },
   generateBundle() {
-    this.emitFile({ type: "asset", fileName: "plugin-frames/pixel-engine-LICENSE.txt", source: readFileSync(resolve(__dirname, "../../plugins/asset-studio/pixel/LICENSE")) });
+    // Asset Studio's pixel engine licence ships beside its frame; a build without plugins/ (#740)
+    // ships no Asset Studio and so no licence for it.
+    const pixelLicence = resolve(__dirname, "../../plugins/asset-studio/pixel/LICENSE");
+    if (PLUGINS_MODE === "present") {
+      this.emitFile({ type: "asset", fileName: "plugin-frames/pixel-engine-LICENSE.txt", source: readFileSync(pixelLicence) });
+    }
     const loader = pluginFrameFile(PLUGIN_FRAME_LOADER_URL)!;
     if (!existsSync(loader)) throw new Error(`${PLUGIN_FRAME_HINT} (${PLUGIN_FRAME_LOADER_URL})`);
     this.emitFile({ type: "asset", fileName: PLUGIN_FRAME_LOADER_URL.slice(1), source: readFileSync(loader) });
@@ -371,6 +390,13 @@ const DEV_GATEWAY_WS = exactRoute(RELAY_WS);
 
 export default defineConfig(({ mode, command }) => {
   const isWeb = mode === "web";
+  if (PLUGINS_MODE === "absent") {
+    console.log(absentPluginsNotice(
+      mode === "test"
+        ? `${PLUGIN_DEPENDENT_TESTS.length} plugin-dependent test files are skipped`
+        : "this build ships no bundled plugins and no scenario harness",
+    ));
+  }
   /**
    * `vite dev` -- and so `tauri dev`, whose `beforeDevCommand` is this same script.
    *
@@ -448,7 +474,13 @@ export default defineConfig(({ mode, command }) => {
         process.env.CADRE_OFFICIAL_RELAY_URL ?? (isDevServer ? `http://localhost:${DEV_PORT}` : ""),
       ),
     },
-    resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+    resolve: {
+      alias: [
+        { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
+        // The seam to the bundled plugins: the full modules, or `.none` without plugins/ (#740).
+        bundledPluginsAlias(PLUGINS_MODE),
+      ],
+    },
     server: {
       /**
        * Bind every interface, not just loopback, so a phone or a second machine on the LAN can
@@ -511,7 +543,9 @@ export default defineConfig(({ mode, command }) => {
       rollupOptions: {
         input: {
           index: resolve(__dirname, "index.html"),
-          scenarios: resolve(__dirname, "scenarios.html"),
+          // The scenario harness is built on the bundled plugins' fixtures, so a build without
+          // plugins/ (#740) leaves it out rather than failing on them.
+          ...(PLUGINS_MODE === "present" ? { scenarios: resolve(__dirname, "scenarios.html") } : {}),
           // The phone app (src/mobile/): the same store and transport, no workbench.
           mobile: resolve(__dirname, "mobile.html"),
         },
@@ -521,7 +555,9 @@ export default defineConfig(({ mode, command }) => {
       environment: "jsdom",
       globals: true,
       include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
-      exclude: ["e2e/**", "dist/**", "node_modules/**"],
+      // Without plugins/ the plugin-dependent tests are left out, and the config says how many
+      // (#740). With plugins/ the list is empty and the run is unchanged.
+      exclude: ["e2e/**", "dist/**", "node_modules/**", ...PLUGIN_DEPENDENT_TESTS],
       setupFiles: ["./vitest.setup.ts"],
       environmentMatchGlobs: [["**/e2e.test.ts", "node"]],
       /**

@@ -3,6 +3,20 @@ import os from "node:os";
 import { defineConfig } from "@playwright/test";
 
 import { e2eWorkerCount } from "./src/test-support/e2e-workers";
+// @ts-expect-error plain ESM build helper: with or without plugins/ (#740).
+import { absentPluginsNotice, pluginsMode } from "./scripts/bundled-plugins.mjs";
+
+/*
+  Every spec drives the scenario harness, which is built on the bundled plugins' fixtures, so a
+  checkout without plugins/ (#740) runs no e2e at all -- and says so, rather than starting a dev
+  server whose scenario page cannot resolve its imports and timing out spec by spec. Where the
+  plugins are required (CADRE_REQUIRE_PLUGINS=1 in CI, or an official build) `pluginsMode` throws
+  instead, so CI can never reach this exit.
+*/
+if (pluginsMode() === "absent") {
+  console.log(absentPluginsNotice("the e2e suite is not run: every spec drives the plugin-built scenario harness"));
+  process.exit(0);
+}
 
 /**
  * The dev-server port, overridable with `CADRE_E2E_PORT`.
