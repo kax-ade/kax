@@ -2346,7 +2346,11 @@ mod tests {
 
     #[test]
     fn the_real_bundled_manifests_load_through_the_generated_type() {
-        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let Some(plugins) = crate::plugins::test_support::plugins_checkout(
+            "the_real_bundled_manifests_load_through_the_generated_type",
+        ) else {
+            return;
+        };
         let mut ids = Vec::new();
         for entry in std::fs::read_dir(&plugins).unwrap().flatten() {
             let manifest = entry.path().join("manifest.json");

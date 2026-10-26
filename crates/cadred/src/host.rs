@@ -1619,7 +1619,9 @@ mod tests {
         }
         // The seven real manifests in a fixture root: the roster must hold cadre.godot-play for the enable
         // to be accepted, and the checkout's own `plugins/` only does once the packages are built.
-        let (_, roots) = crate::plugins::test_support::fixture("host-native-service");
+        let Some((_, roots)) = crate::plugins::test_support::fixture("host-native-service") else {
+            return;
+        };
         let disconnected = Arc::new(Mutex::new(Vec::new()));
         let (calls, mut received) = tokio::sync::mpsc::unbounded_channel();
         let service: Arc<dyn crate::plugins::ServicePlugin> = Arc::new(NativeService {
@@ -1680,7 +1682,9 @@ mod tests {
     /// says the last of the three about everything it does not route.
     #[tokio::test]
     async fn a_local_call_nothing_routed_is_refused_rather_than_dropped() {
-        let (_, roots) = crate::plugins::test_support::fixture("host-no-router");
+        let Some((_, roots)) = crate::plugins::test_support::fixture("host-no-router") else {
+            return;
+        };
         let host = host_with(Arc::new(Mutex::new(0)));
         let shared = Arc::new(crate::plugins::PluginsShared::with_roots(
             roots,
@@ -1922,7 +1926,9 @@ mod tests {
         // Fixture roots, attached before `with_models` would discover the checkout's own `plugins/`:
         // that root only holds cadre.asset-studio once `plugins/asset-studio/dist/` is built, and CI never
         // builds it, so a host left to discover would refuse this write as an unknown plugin.
-        let (state, roots) = crate::plugins::test_support::fixture("host-plugin-write");
+        let Some((state, roots)) = crate::plugins::test_support::fixture("host-plugin-write") else {
+            return;
+        };
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
         let host = DaemonHost::new(manager.clone(), None, Arc::new(info_stub), Arc::new(|| {}))
@@ -2012,7 +2018,9 @@ mod tests {
                     .push((header.clone(), payload.to_vec()));
             }
         }
-        let (_, roots) = crate::plugins::test_support::fixture("host-asset-read");
+        let Some((_, roots)) = crate::plugins::test_support::fixture("host-asset-read") else {
+            return;
+        };
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
         let host = DaemonHost::new(manager.clone(), None, Arc::new(info_stub), Arc::new(|| {}))

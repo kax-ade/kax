@@ -807,9 +807,15 @@ mod tests {
     /// 13 writes used to be constants in `ui_studio.rs`, and now they are read.
     #[test]
     fn a_spec_is_read_from_a_manifests_service_contribution() {
-        let manifest: PluginManifest =
-            serde_json::from_str(include_str!("../../../../plugins/ui-studio/manifest.json"))
-                .unwrap();
+        // Read at run time, not `include_str!`d: plugins/ is a private submodule (#740), and a
+        // checkout without it must still compile this crate's tests.
+        let Some(plugins) = crate::plugins::test_support::plugins_checkout(
+            "a_spec_is_read_from_a_manifests_service_contribution",
+        ) else {
+            return;
+        };
+        let read = |dir: &str| std::fs::read_to_string(plugins.join(dir).join("manifest.json")).unwrap();
+        let manifest: PluginManifest = serde_json::from_str(&read("ui-studio")).unwrap();
         let spec =
             ServiceSpec::from_manifest(&manifest).expect("cadre.ui-studio declares a node service");
         assert_eq!(spec.plugin_id, "cadre.ui-studio");
@@ -834,15 +840,13 @@ mod tests {
             "an unknown method is admitted as a read and refused by name in dispatch"
         );
         let daemon: PluginManifest =
-            serde_json::from_str(include_str!("../../../../plugins/godot-play/manifest.json"))
+            serde_json::from_str(&read("godot-play"))
                 .unwrap();
         assert!(
             ServiceSpec::from_manifest(&daemon).is_none(),
             "a daemon service has no generic spec"
         );
-        let widget: PluginManifest = serde_json::from_str(include_str!(
-            "../../../../plugins/desktop-pet/manifest.json"
-        ))
+        let widget: PluginManifest = serde_json::from_str(&read("desktop-pet"))
         .unwrap();
         assert!(
             ServiceSpec::from_manifest(&widget).is_none(),
@@ -862,7 +866,7 @@ mod tests {
         // A theme beside the service is not addressable, so it is not admitted: `contribution_scope`
         // has no scope for a theme, and a call naming it would pass no fence.
         let theme: PluginManifest =
-            serde_json::from_str(include_str!("../../../../plugins/zero-theme/manifest.json"))
+            serde_json::from_str(&read("zero-theme"))
                 .unwrap();
         let mut themed: serde_json::Value = serde_json::to_value(&manifest).unwrap();
         themed["contributions"]
