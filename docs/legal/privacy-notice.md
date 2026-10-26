@@ -148,9 +148,11 @@ only keys on your devices (or your recovery code or password) can open them.
 
 It deliberately leaves out:
 
-- secrets: your password hash, and the hashes of your sign-in, email-confirmation, address-reclaim
-  and machine-enrolment tokens, device sign-in codes and invite codes. The file lists that these
-  exist and when, not their values;
+- secrets: your password hash, and the hashes of your sign-in, email-confirmation and
+  machine-enrolment tokens, device sign-in codes and invite codes. The file lists that these exist
+  and when, not their values;
+- address-reclaim links. They are recorded against an email address rather than an account, so a
+  record may predate your account holding that address and cannot be attributed to you;
 - other people's data. Other people appear only as opaque account ids where a row records your
   relationship with them, such as who you shared a machine with. Their names, email addresses,
   keys and memberships are not included;
