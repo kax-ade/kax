@@ -43,6 +43,9 @@ func decisionsWorld(t *testing.T, name string) (string, *PostgresStore, *Postgre
 	dbtest.CreateRelayTables(t, dsn)
 	for _, id := range []string{"u_wsowner", "u_admin", "u_member", "u_viewer", "u_mowner", "u_stranger"} {
 		dbtest.SeedUser(t, dsn, id, id, id+"@example.test")
+		// A live device each: the daemon roster drops anybody without one, so without these a
+		// "denied user is absent from the roster" assertion would pass for the wrong reason.
+		dbtest.SeedDevice(t, dsn, "d-"+id, id, "pk-"+id, "desktop", id, false)
 	}
 	dbtest.SeedWorkspace(t, dsn, "w1", "Workspace One")
 	dbtest.SeedWorkspaceMember(t, dsn, "w1", "u_wsowner", "owner")
@@ -91,6 +94,21 @@ func decisionsHarness(t *testing.T, store *PostgresStore, registry *PostgresRegi
 	return harness
 }
 
+// inRoster reports whether the daemon roster of m1 names a user.
+func inRoster(t *testing.T, store *PostgresStore, userID string) bool {
+	t.Helper()
+	shares, err := computeMachineShares(relayTestContext(t), store, "m1")
+	if err != nil {
+		t.Fatalf("computeMachineShares: %v", err)
+	}
+	for _, share := range shares {
+		if share.UserID == userID {
+			return true
+		}
+	}
+	return false
+}
+
 var everyWorkspaceRole = []struct {
 	userID string
 	role   string
@@ -116,6 +134,11 @@ func TestDenyWinsOverEveryWorkspaceRole(t *testing.T) {
 			if got := harness.call(t, http.MethodGet, "/machines/m1/sessions", member.userID, nil); got.Status != http.StatusOK {
 				t.Fatalf("a workspace %s was refused before any denial (%d); the case has no baseline",
 					member.role, got.Status)
+			}
+
+			if !inRoster(t, store, member.userID) {
+				t.Fatalf("a workspace %s is not in the daemon roster before any denial; the case has no baseline",
+					member.role)
 			}
 
 			dbtest.SeedShare(t, dsn, "m1", member.userID, "denied")
@@ -144,14 +167,8 @@ func TestDenyWinsOverEveryWorkspaceRole(t *testing.T) {
 					member.role, denied, stranger)
 			}
 
-			shares, err := computeMachineShares(ctx, store, "m1")
-			if err != nil {
-				t.Fatalf("computeMachineShares: %v", err)
-			}
-			for _, share := range shares {
-				if share.UserID == member.userID {
-					t.Fatalf("the daemon is still told a denied workspace %s may connect: %+v", member.role, share)
-				}
+			if inRoster(t, store, member.userID) {
+				t.Fatalf("the daemon is still told a denied workspace %s may connect", member.role)
 			}
 
 			// Per machine: the denial must not follow them to the workspace.
@@ -191,6 +208,9 @@ func TestAGridNoneWinsOverEveryWorkspaceRole(t *testing.T) {
 			}
 			if got := harness.call(t, http.MethodGet, "/machines/m1/sessions", member.userID, nil); got.Status != http.StatusUnauthorized {
 				t.Fatalf("a workspace %s the grid gives `none` was admitted with %d", member.role, got.Status)
+			}
+			if inRoster(t, store, member.userID) {
+				t.Fatalf("the daemon is still told a workspace %s the grid gives `none` may connect", member.role)
 			}
 		})
 	}
