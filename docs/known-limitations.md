@@ -242,6 +242,11 @@ Python Remote Execution. While it is on, any process on the same computer can dr
 with the engine's defaults (bound to 127.0.0.1, multicast TTL 0) nothing beyond the computer can, but
 a project that changes those settings exposes it to its network.
 
+**The Plugin Store opens a plugin for the project, not for one chat.** When a plugin can open for
+a project and the selected project has a folder on the machine, **Open** in the Store uses the
+project, and there is no way to choose the current chat from there instead. This is by design, so a
+tab survives switching chats. See [Opening a plugin from the Plugin Store](./user-guide.md#opening-a-plugin-from-the-plugin-store).
+
 **Plugin tools for agents have four limits.**
 
 - They are offered only in chats the machine's owner started. A chat a collaborator started over the
