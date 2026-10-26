@@ -95,6 +95,7 @@ import { MultiMachineTransport, RelayCredentialRefusedError, RelayTransportClien
 import {
   localHello,
   resolveLoopbackToken,
+  type LoopbackCredentials,
   type LoopbackTokenSource,
 } from "../daemon/loopbackToken.js";
 import type { KeyAccessFailure, MachineKeyChange, MachineKeyPinStore } from "@cadre/transport/client";
@@ -5554,9 +5555,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * It is also what lets the fan-out pool's `clientFactory` - which is synchronous, so it cannot
    * await anything - hand its loopback client a token at all.
    */
-  const loopbackTokens = new Map<string, string | undefined>();
+  const loopbackTokens = new Map<string, LoopbackCredentials | undefined>();
 
-  async function readLoopbackToken(url: string): Promise<string | undefined> {
+  /** The boot nonce for `url`'s daemon, for the identity check's legacy path (#995 §1). */
+  function loopbackBootNonce(url: string) {
+    return () => loopbackTokens.get(url)?.bootNonce;
+  }
+
+  async function readLoopbackToken(url: string): Promise<LoopbackCredentials | undefined> {
     if (!loopbackToken) return undefined;
     const token = await resolveLoopbackToken(loopbackToken, url);
     loopbackTokens.set(url, token);
@@ -5607,6 +5613,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           handshakenName = name;
           return localHello({ userId, name }, loopbackTokens.get(daemonUrl));
         },
+        bootNonce: loopbackBootNonce(daemonUrl),
       });
       if (!isCurrent()) return;
       localIdentityUrl = daemonUrl;
@@ -5755,6 +5762,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           void readLoopbackToken(url);
           return new TransportClient(url, {
             handshake: loopbackHello(url, { userId: server.userId, name: server.displayName }),
+            bootNonce: loopbackBootNonce(url),
           });
         },
         ...keyAccess,
