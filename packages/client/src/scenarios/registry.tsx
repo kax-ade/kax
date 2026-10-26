@@ -12357,6 +12357,46 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-account-export",
+    title: "Settings - Account (download my data)",
+    description: "The data export (#992): the control beside account deletion, after a file was saved.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      const signedIn: JoinedServer = { ...RELAY_USER, usk: accountKey.secretKey };
+      store.setState({ servers: [signedIn] });
+      store.getState().ensureContextForServer(signedIn);
+      store.getState().patchContext(signedIn.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+      });
+      // Both seams stubbed: a scenario page has neither a relay nor a native save dialog, and the
+      // state worth a picture is the confirmation after the dialog was accepted.
+      const exportDataImpl: AccountSettingsProps["exportDataImpl"] = async () => ({
+        kind: "exported",
+        filename: "cadre-account-export-2026-10-26.json",
+        bytes: new TextEncoder().encode("{}"),
+      });
+      const saveDataImpl: AccountSettingsProps["saveDataImpl"] = async () => ({ saved: true, confirmed: true });
+      return renderComponent(
+        store,
+        controller,
+        <AutoClickByLabel label="Download my data">
+          <AccountSettings
+            statusImpl={statusImpl}
+            fetchImpl={async () => new Response("", { status: 404 })}
+            exportDataImpl={exportDataImpl}
+            saveDataImpl={saveDataImpl}
+          />
+        </AutoClickByLabel>,
+      );
+    },
+  },
+  {
     id: "settings-account-new-code",
     title: "Settings - Account (new code)",
     description: "The regenerated code with Copy and Save to file, reached through the consent step.",
