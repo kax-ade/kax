@@ -2623,3 +2623,47 @@ describe("history read in the background", () => {
     expect(container.textContent).toContain("read before it opened");
   });
 });
+
+/** #999: a subagent tab's "Ask the parent" leaves a draft for this pane's composer. */
+describe("a drafted message left for the composer", () => {
+  it("is put in the field, focused, cleared from the store - and sent only by Send", async () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    store.getState().seedComposer("s-1", "Please use SendMessage to send your subagent X this message:\n\n");
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
+    await waitFor(() => expect(box.value).toBe("Please use SendMessage to send your subagent X this message:\n\n"));
+    expect(document.activeElement).toBe(box);
+    expect(store.getState().composerSeeds.has("s-1")).toBe(false);
+    expect(controller.sendInput).not.toHaveBeenCalled();
+
+    fireEvent.change(box, { target: { value: `${box.value}stop and report` } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith(
+      "s-1", "Please use SendMessage to send your subagent X this message:\n\nstop and report", [],
+    ));
+  });
+
+  it("keeps what was already typed, and waits while the reader cannot write", async () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    store.getState().setUserId("u-me");
+    store.getState().applyEvent({ type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }] });
+    store.getState().seedComposer("s-1", "drafted");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
+    expect(box.value).toBe("");
+    expect(store.getState().composerSeeds.get("s-1")).toBe("drafted");
+
+    act(() => {
+      store.getState().applyEvent({ type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "collaborator" }] });
+    });
+    await waitFor(() => expect(box.disabled).toBe(false));
+    fireEvent.change(box, { target: { value: "mine " } });
+    act(() => store.getState().seedComposer("s-1", "drafted"));
+    // What was typed is kept as typed, trailing space and all.
+    await waitFor(() => expect(box.value).toBe("mine \n\ndrafted"));
+  });
+});

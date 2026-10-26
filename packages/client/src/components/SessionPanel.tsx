@@ -12,6 +12,7 @@ import {
   TranscriptComposer,
   TranscriptRuntimeProvider,
   TranscriptThread,
+  seedComposerIn,
 } from "./transcript/Transcript.js";
 import { InlineMentionMenu } from "./transcript/InlineMentionMenu.js";
 import { SlashCommandMenu } from "./transcript/SlashCommandMenu.js";
@@ -56,7 +57,7 @@ import { TakeoverDialog } from "./TakeoverDialog.js";
 import { TerminalView } from "./terminal/TerminalView.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { cn } from "../lib/utils.js";
-import { useController, useSessionState } from "../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { t as translate, useT, type MessageKey } from "../i18n/index.js";
 import { selectBoundLocalMachineId, selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import { useRelayOffline } from "./relayOffline.js";
@@ -1358,6 +1359,33 @@ export function SessionPanel({
     count as a chat panel on screen.
   */
   const [panelElement, setPanelElement] = useState<HTMLDivElement | null>(null);
+  /**
+   * A drafted message left for this conversation's composer - a subagent tab's "Ask the parent"
+   * (#999). Put in the field the way typing would, then cleared; **never sent**: the writer edits it
+   * and presses Send, or does not. Waits while this reader cannot write here, so a draft is not
+   * painted into a field whose send path would never take it.
+   */
+  const composerSeed = useSessionState((s) => s.composerSeeds.get(sessionId));
+  const storeApi = useStoreApi();
+  useEffect(() => {
+    if (composerSeed === undefined || panelElement === null || !writable || readOnlyChild) return;
+    const attempt = (): boolean => {
+      if (!seedComposerIn(panelElement, composerSeed)) return false;
+      storeApi.getState().takeComposerSeed(sessionId, composerSeed);
+      return true;
+    };
+    if (attempt()) return;
+    /*
+      Not there yet, or still disabled: assistant-ui enables its field a commit after this pane
+      became writable, and the composer may mount after the transcript does. Watch for either rather
+      than leaving the draft parked until some unrelated render happens to retry it.
+    */
+    const watcher = new MutationObserver(() => {
+      if (attempt()) watcher.disconnect();
+    });
+    watcher.observe(panelElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
+    return () => watcher.disconnect();
+  }, [composerSeed, panelElement, writable, readOnlyChild, sessionId, storeApi]);
   /** The transcript's scrollbar, which the dock gives up on the right so the two columns end together (#1085). */
   const transcriptGutter = useTranscriptGutter(panelElement);
   const summaryContent = useSummaryContent(sessionId, events);

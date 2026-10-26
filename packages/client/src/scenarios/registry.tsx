@@ -2880,6 +2880,7 @@ function WorkbenchBoot({
   markdownScrollLine,
   pressSplitEditor = false,
   pressWaitingRow = false,
+  pressAskParent = false,
   pressMcpStrip = false,
   chooseFile = false,
   openSearch = false,
@@ -2935,6 +2936,11 @@ function WorkbenchBoot({
   pressSplitEditor?: boolean;
   /** Press the "Waiting for N background agents" row so the capture shows its expansion. */
   pressWaitingRow?: boolean;
+  /**
+   * With `openSubagent`, press its header's "Ask the parent" (#999) and settle on the parent's
+   * composer holding the draft. Throws rather than shooting an empty composer.
+   */
+  pressAskParent?: boolean;
   /** Press the MCP strip above the composer, and settle on the column it opens. */
   pressMcpStrip?: boolean;
   /** With `pressSplitEditor`, press the previewer's own **Choose a file...** and open the picker. */
@@ -3282,6 +3288,18 @@ function WorkbenchBoot({
           opened = document.querySelector("[data-waiting-agent]") !== null;
         }
         if (!opened) throw new Error("pressWaitingRow: the row did not open");
+      }
+      if (pressAskParent) {
+        const button = document.querySelector<HTMLElement>("[data-cadre-subagent-pane] [data-testid='subagent-ask-parent']");
+        if (button === null) throw new Error("pressAskParent: no Ask the parent action in the subagent header");
+        button.click();
+        const drafted = (): boolean =>
+          [...document.querySelectorAll<HTMLTextAreaElement>("[data-session-panel='session-editor'] textarea[data-cadre-composer]")]
+            .some((field) => field.value.trim() !== "");
+        for (let attempts = 0; attempts < 200 && !drafted(); attempts += 1) await sleep(25);
+        if (!drafted()) throw new Error("pressAskParent: the parent's composer never received the draft");
+        await nextFrame();
+        await nextFrame();
       }
       if (pressSplitEditor) {
         // VS Code's own button, found by its label rather than by a `data-` hook: it is not our
@@ -4012,6 +4030,8 @@ function workbenchScenario(
     backgroundAgents?: boolean;
     /** With `backgroundAgents`, press the waiting row so it is captured expanded. */
     pressWaitingRow?: boolean;
+    /** With `openSubagent`, press "Ask the parent" and shoot the parent's drafted composer (#999). */
+    pressAskParent?: boolean;
     /** Append two turns that edited files (`editsFixture.ts`) to the primary session. */
     edits?: boolean;
     /** Make the primary session a Codex one whose turn edited files, in the rollout's shapes. */
@@ -4667,6 +4687,7 @@ function workbenchScenario(
             markdownScrollLine={options.markdownScrollLine}
             pressSplitEditor={options.pressSplitEditor}
             pressWaitingRow={options.pressWaitingRow === true}
+            pressAskParent={options.pressAskParent === true}
             pressMcpStrip={options.pressMcpStrip}
             chooseFile={options.chooseFile}
             openSearch={options.openSearch}
@@ -16897,6 +16918,25 @@ export const SCENARIOS: Scenario[] = [
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, subagentOutcomes: true, openSubagent: "agent-a1d1f8561a527f516" });
     },
   },
+  ...([
+    ["light", "agent-a1d1f8561a527f516", "claude"],
+    ["dark", "agent-a1d1f8561a527f516", "claude"],
+    ["light", "019ed048-1212-75e2-b6b0-7417d7c26b7f", "codex"],
+  ] as const).map(([mode, child, vendor]) => ({
+    id: `buddy-subagent-ask-parent-${vendor}-${mode}`,
+    title: `Buddy - a ${vendor === "claude" ? "Claude" : "Codex"} subagent asks its parent to message it (${mode})`,
+    description:
+      "#999: the subagent tab's \"Ask the parent\" pressed. The parent chat's composer now holds a "
+      + "draft addressed to that subagent by name and id, naming the vendor's own tool ("
+      + (vendor === "claude" ? "SendMessage" : "send_input")
+      + "), focused and unsent - the reader finishes it and presses Send.",
+    render() {
+      return workbenchScenario({
+        themeMode: mode, layoutMode: "buddy", subagents: true, subagentOutcomes: true,
+        openSubagent: child, pressAskParent: true,
+      });
+    },
+  })),
   {
     id: "buddy-subagent-running-open-dark",
     title: "Buddy - a running subagent open beside its parent, with Stop (dark)",

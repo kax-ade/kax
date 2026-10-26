@@ -1019,6 +1019,23 @@ export const session = {
     headerAria: "subagent details",
     refresh: "Refresh",
     refreshAria: "Reload this subagent's transcript",
+    /**
+     * #999: the header's way to steer a subagent - nothing outside the agent can send to it, so this
+     * drafts a message in the parent chat's composer, addressed to it, for the reader to edit and
+     * send. It never sends by itself. The reasons say why it is off, in `readOnly`'s terms.
+     */
+    askParent: "Ask the parent",
+    askParentAria: "Ask the parent chat to message this subagent: drafts a message in the parent's composer, not sent until you send it",
+    askParentEnded: "The parent chat has ended, so there is no agent left that can message this subagent.",
+    askParentOccupied: "Another program outside CADRE is running the parent chat, so it is read-only here.",
+    askParentObserver: "You are an observer in the parent chat, so you cannot write to it. An owner can make you a collaborator.",
+    /**
+     * The draft itself, one whole sentence per case so each language orders its own words.
+     * `{{name}}` and `{{id}}` are the subagent's as the parent's agent knows it; `{{tool}}` is the
+     * vendor's tool for it (Claude's `SendMessage`, Codex's `send_input`) and is not translated.
+     */
+    askParentDraft: "Please use {{tool}} to send your subagent {{name}} (id: {{id}}) this message:",
+    askParentDraftNoTool: "Please send your subagent {{name}} (id: {{id}}) this message:",
   },
 
   /**
