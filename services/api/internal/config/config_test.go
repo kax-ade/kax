@@ -644,6 +644,39 @@ func TestEmailVerificationIsParsedStrictly(t *testing.T) {
 	}
 }
 
+// The enrolment-proof switch (#995 §2): off by default, and a typo is refused rather than read as
+// off, for the reason the email flag above gives.
+func TestEnrolmentProofIsOffByDefaultAndParsedStrictly(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RequireEnrollProof {
+		t.Error("an enrolment proof is required by default; clients before #995 send none")
+	}
+	for raw, want := range map[string]bool{"true": true, "TRUE": true, "false": false} {
+		env := minimalEnv()
+		env[EnvRequireEnrollProof] = raw
+		cfg, err := Load(envOf(env))
+		if err != nil {
+			t.Fatalf("Load(%q): %v", raw, err)
+		}
+		if cfg.RequireEnrollProof != want {
+			t.Errorf("%q parsed as %v, want %v", raw, cfg.RequireEnrollProof, want)
+		}
+		if cfg.RequireKeyProof {
+			t.Errorf("%s=%q turned on the device-key switch too; they are separate", EnvRequireEnrollProof, raw)
+		}
+	}
+	for _, raw := range []string{"yes", "1", "on"} {
+		env := minimalEnv()
+		env[EnvRequireEnrollProof] = raw
+		if _, err := Load(envOf(env)); err == nil {
+			t.Errorf("Load accepted %s=%q", EnvRequireEnrollProof, raw)
+		}
+	}
+}
+
 // --- the bootstrap admin key -------------------------------------------------------------------
 
 // Shared with the relay, deliberately: one .env configures both, and whichever service holds the
