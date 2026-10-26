@@ -1293,9 +1293,10 @@ Being in a workspace does not, by itself, let somebody use your machines. Sharin
 3. In the **Workspace roles** grid, set what each role may do; in **People**, set individual
    overrides. **No access**, **Read**, **Write**, or **Use role** for the workspace default.
 
-A person's workspace role is only the **default** on your machine, not a minimum. **No access** wins
-over everything else: if you set it for a person, or for their role in the grid, they cannot use
-the machine, even if they are the workspace's owner or an admin.
+A person's workspace role is only the **default** on your machine, not a minimum. Setting a person
+to **No access** in **People** wins over everything else: they cannot use the machine, even if they
+are the workspace's owner or an admin. Setting a role to **No access** in the grid takes the machine
+away from everyone holding that role, except people you have given **Read** or **Write** by name.
 
 Only you, the machine's owner, can change these settings. Workspace owners and admins manage the
 workspace (members, invites, machine names), but they cannot change who may use your machine;
