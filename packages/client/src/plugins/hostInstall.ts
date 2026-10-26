@@ -9,7 +9,7 @@ import { pluginLevelOf, takeoverRefusal, type PluginAnchors, type SessionSummary
 import type { DownloadTokenMsg } from "./assetStudioContract.js";
 import type { Engine } from "../engine/engine.js";
 import type { FileSystem } from "../fs/types.js";
-import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
+import { selectViewerUserId } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { createStagingAttachmentAdapter, placeable, type AttachmentStagingDeps } from "../components/transcript/attachmentAdapter.js";
 import {
