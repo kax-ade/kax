@@ -48,10 +48,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
-use cadre_protocol::generated::{DaemonEvent, DaemonInfoCmd, DaemonInfoResultStartedBy};
+use cadre_protocol::generated::DaemonInfoResultStartedBy;
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the record's shape changes; an unparseable record is treated as absent.
@@ -270,7 +269,8 @@ pub async fn classify_holder(record: &LockRecord) -> HolderState {
     classify_holder_with(record, &DefaultProcessProbe::new(), probe_daemon_info).await
 }
 
-type Probe = fn(String, String) -> futures::future::BoxFuture<'static, bool>;
+type Probe =
+    fn(String, cadre_transport::LoopbackCredentials) -> futures::future::BoxFuture<'static, bool>;
 
 async fn classify_holder_with(
     record: &LockRecord,
@@ -283,7 +283,10 @@ async fn classify_holder_with(
     if record.port > 0
         && probe(
             format!("ws://127.0.0.1:{}", record.port),
-            record.nonce.clone(),
+            cadre_transport::LoopbackCredentials {
+                token: record.token.clone(),
+                boot_nonce: Some(record.nonce.clone()),
+            },
         )
         .await
     {
@@ -317,41 +320,36 @@ async fn classify_holder_with(
     }
 }
 
-/// One `daemon.info` round trip. `true` when the answer carries this nonce.
-fn probe_daemon_info(url: String, nonce: String) -> futures::future::BoxFuture<'static, bool> {
+/// Is the daemon this lock names the one answering on its port?
+///
+/// The identity challenge (#995 §1), keyed by the token from the lock being judged: only the holder
+/// that minted it can answer. A current daemon no longer reports its nonce before authentication, so
+/// comparing nonces would call every live holder silent. A holder that predates the challenge is
+/// still recognised by the nonce it does report (the legacy path in
+/// [`cadre_transport::verify_daemon_identity`]). Nothing secret is sent either way.
+fn probe_daemon_info(
+    url: String,
+    credentials: cadre_transport::LoopbackCredentials,
+) -> futures::future::BoxFuture<'static, bool> {
     Box::pin(async move {
         let client = cadre_transport::TransportClient::new(
-            url,
+            url.clone(),
             cadre_transport::TransportClientOptions {
                 connect_timeout_ms: PROBE_TIMEOUT_MS,
             },
         );
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let tx = Arc::new(Mutex::new(Some(tx)));
-        // `daemon.info` is exempt from the token requirement, so no `client.hello` is needed —
-        // which is the property that makes this probe possible from a process that does not have
-        // the holder's token (it is in the file we are deciding whether to trust).
-        let _subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
-            if let DaemonEvent::DaemonInfoResult(info) = event {
-                if let Some(tx) = tx.lock().expect("probe channel").take() {
-                    let _ = tx.send(info.nonce.clone());
-                }
-            }
-        }));
-        if client.connect().await.is_err() {
+        if cadre_transport::SessionTransport::connect(&client)
+            .await
+            .is_err()
+        {
             return false;
         }
-        client.send(&cadre_protocol::generated::ClientCommand::DaemonInfoCmd(
-            DaemonInfoCmd {
-                r#type: DaemonInfoCmd::TYPE.to_string(),
-            },
-        ));
-        let answered = tokio::time::timeout(Duration::from_millis(PROBE_TIMEOUT_MS), rx)
-            .await
-            .ok()
-            .and_then(Result::ok);
+        let proven =
+            cadre_transport::verify_daemon_identity(&client, &url, &credentials, PROBE_TIMEOUT_MS)
+                .await
+                .is_ok();
         client.close().await;
-        answered.as_deref() == Some(nonce.as_str())
+        proven
     })
 }
 
@@ -511,11 +509,17 @@ mod tests {
         }
     }
 
-    fn never_answers(_url: String, _nonce: String) -> futures::future::BoxFuture<'static, bool> {
+    fn never_answers(
+        _url: String,
+        _credentials: cadre_transport::LoopbackCredentials,
+    ) -> futures::future::BoxFuture<'static, bool> {
         Box::pin(async { false })
     }
 
-    fn always_answers(_url: String, _nonce: String) -> futures::future::BoxFuture<'static, bool> {
+    fn always_answers(
+        _url: String,
+        _credentials: cadre_transport::LoopbackCredentials,
+    ) -> futures::future::BoxFuture<'static, bool> {
         Box::pin(async { true })
     }
 
@@ -760,5 +764,78 @@ mod tests {
         assert_eq!(read_lock_record(&dir).expect("record").port, 0);
         lock.set_port(51234).expect("publish port");
         assert_eq!(read_lock_record(&dir).expect("record").port, 51234);
+    }
+
+    /// A host that answers only `daemon.info`, as a real daemon does; the identity challenge is
+    /// the transport's own and never reaches it.
+    struct SilentHost;
+    impl cadre_transport::SessionHost for SilentHost {
+        fn handle(
+            &self,
+            command: cadre_protocol::generated::ClientCommand,
+            ctx: &Arc<cadre_transport::ReplyContext>,
+        ) {
+            if matches!(
+                command,
+                cadre_protocol::generated::ClientCommand::DaemonInfoCmd(_)
+            ) {
+                let info = serde_json::from_value(serde_json::json!({
+                    "type": "daemon.info.result",
+                    "pid": 1, "port": 1, "url": "ws://127.0.0.1:1",
+                    "stateDir": "/s", "logFile": "/s/l", "nonce": "nonce-1",
+                    "cadreVersion": "0.0.0", "protocolVersion": "0.1.1",
+                    "nodeVersion": "none", "startedBy": "foreground",
+                    "startedAt": "2026-08-16T00:00:00.000Z", "capabilities": [], "bindings": []
+                }))
+                .expect("a valid daemon.info.result");
+                ctx.reply(&cadre_protocol::generated::DaemonEvent::DaemonInfoResult(
+                    info,
+                ));
+            }
+        }
+        fn on_event(
+            &self,
+            _handler: cadre_transport::EventHandler,
+        ) -> cadre_transport::Subscription {
+            cadre_transport::Subscription::noop()
+        }
+        fn on_disconnect(&self, _connection_id: &str) {}
+    }
+
+    async fn serving(key: &str) -> (cadre_transport::TransportServer, u16) {
+        let server = cadre_transport::TransportServer::new(
+            Arc::new(SilentHost),
+            cadre_transport::TransportServerOptions {
+                require_token: Some(key.to_owned()),
+                ..Default::default()
+            },
+        );
+        server.start().await.expect("binds");
+        let port = server.port();
+        (server, port)
+    }
+
+    /// #995 §1: a live current daemon no longer reports its nonce before authentication, so the
+    /// holder probe must recognise it by the challenge -- or a second daemon would reap its lock
+    /// after the grace window.
+    #[tokio::test]
+    async fn the_holder_probe_recognises_a_current_daemon_by_its_token() {
+        let (server, port) = serving("t").await;
+        let old = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let state =
+            classify_holder_with(&record(1, port, old), &FixedProbe(true), probe_daemon_info).await;
+        assert_eq!(state, HolderState::Live);
+        server.stop().await;
+    }
+
+    /// …and a listener keyed with another token is not the holder.
+    #[tokio::test]
+    async fn the_holder_probe_refuses_a_listener_with_another_token() {
+        let (server, port) = serving("not-the-locks-token").await;
+        let old = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let state =
+            classify_holder_with(&record(1, port, old), &FixedProbe(true), probe_daemon_info).await;
+        assert_eq!(state, HolderState::Stale);
+        server.stop().await;
     }
 }
