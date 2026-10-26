@@ -1,5 +1,5 @@
 // @ts-expect-error plain ESM build helper shared with Tauri's CSP wrapper.
-import { shippedCsp } from './scripts/plugin-frame-csp.mjs';
+import { baseCsp, shippedCsp } from './scripts/plugin-frame-csp.mjs';
 // @ts-expect-error plain ESM build helper: the package walk and the loader's output directory.
 import { LOADER_DIST, listPackages, packageIconFile } from "./scripts/build-plugin-packages.mjs";
 import { defineConfig, type Plugin, type UserConfig } from "vite";
@@ -86,13 +86,13 @@ const importMetaUrl = importMetaUrlPlugin as unknown as OptimizeEsbuildPlugin;
  * Verified rather than reasoned about: with Tauri's header alone a nonce'd inline script runs, and
  * with this meta also present the same script is refused.
  */
-const cspMeta: Plugin = {
+const cspMetaFrom = (policy: () => string): Plugin => ({
   name: "csp-meta-from-tauri-conf",
   apply: "build",
   transformIndexHtml: {
     order: "post",
     handler(html) {
-      const csp: string = shippedCsp();
+      const csp: string = policy();
       if (!csp) return html;
       const content = csp
         .split(";")
@@ -107,6 +107,34 @@ const cspMeta: Plugin = {
       if (charset) return html.replace(charset[0], `${charset[0]}\n    ${tag}`);
       return html.replace(/<head>/i, `<head>\n    ${tag}`);
     },
+  },
+});
+const cspMeta = cspMetaFrom(shippedCsp);
+/**
+ * The phone app's policy: the same `tauri.conf.json` one, without the plugin-frame hash it has no
+ * frame to need. Capacitor injects its bridge natively (a WKUserScript on iOS, the JavaScript
+ * interface on Android), which a page's policy does not govern, so the policy is not loosened for it.
+ */
+const capacitorCspMeta = cspMetaFrom(baseCsp);
+
+/**
+ * A Capacitor webview loads `index.html` from the root of `webDir`, and the phone entry is
+ * `mobile.html`. Renamed in the bundle rather than kept as a second copy.
+ *
+ * **`enforce: "post"`, and that is load-bearing:** Vite's own `vite:build-html` adds the HTML assets
+ * in *its* `generateBundle`, so a plugin running in the normal order finds nothing to rename and the
+ * app ships a blank page. Failing the build when the file is missing turns that into a loud error.
+ */
+const mobileEntryAsIndex: Plugin = {
+  name: "cadre-mobile-entry-as-index",
+  apply: "build",
+  enforce: "post",
+  generateBundle(_options, bundle) {
+    const entry = bundle["mobile.html"];
+    if (entry === undefined) this.error("the capacitor build emitted no mobile.html to serve as index.html");
+    entry.fileName = "index.html";
+    delete bundle["mobile.html"];
+    bundle["index.html"] = entry;
   },
 };
 
@@ -390,6 +418,8 @@ const DEV_GATEWAY_WS = exactRoute(RELAY_WS);
 
 export default defineConfig(({ mode, command }) => {
   const isWeb = mode === "web";
+  /** `vite build --mode capacitor`: the phone entry alone, for the iOS / Android app's `webDir`. */
+  const isCapacitor = mode === "capacitor";
   if (PLUGINS_MODE === "absent") {
     console.log(absentPluginsNotice(
       mode === "test"
@@ -415,7 +445,11 @@ export default defineConfig(({ mode, command }) => {
   return {
     // The meta policy is for the **web** build only. See `cspMeta` for why putting it in the Tauri
     // build is not merely redundant but breaks the app outright.
-    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(), pluginFrames, ...(isWeb ? [cspMeta] : [])],
+    // The phone app carries no plugin frames: its entry runs no plugin host.
+    plugins: [
+      vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(),
+      ...(isCapacitor ? [capacitorCspMeta, mobileEntryAsIndex] : [pluginFrames, ...(isWeb ? [cspMeta] : [])]),
+    ],
     clearScreen: false,
     // VS Code's workers are ES modules. This is global, but audited: the only
     // "?worker" imports in this package are the editor ones in monacoSetup.ts.
@@ -438,7 +472,7 @@ export default defineConfig(({ mode, command }) => {
     // instead of raw multibyte UTF-8.
     esbuild: { charset: "ascii" },
     define: {
-      CADRE_TARGET: JSON.stringify(isWeb ? "web" : "tauri"),
+      CADRE_TARGET: JSON.stringify(isCapacitor ? "capacitor" : isWeb ? "web" : "tauri"),
       CADRE_APP_VERSION: JSON.stringify(productVersion()),
       // #451: what this bundle was built *from*, as opposed to what it is called. See
       // `sourceRevision` for why it is a commit and not a build time, and
@@ -540,8 +574,10 @@ export default defineConfig(({ mode, command }) => {
        */
       target: [...BUILD_TARGET],
       ...(isWeb ? { outDir: "dist/web", emptyOutDir: true } : {}),
+      ...(isCapacitor ? { outDir: "dist/capacitor", emptyOutDir: true } : {}),
       rollupOptions: {
-        input: {
+        // The app is the phone shell and nothing else: no workbench entry, no scenario harness.
+        input: isCapacitor ? { mobile: resolve(__dirname, "mobile.html") } : {
           index: resolve(__dirname, "index.html"),
           // The scenario harness is built on the bundled plugins' fixtures, so a build without
           // plugins/ (#740) leaves it out rather than failing on them.

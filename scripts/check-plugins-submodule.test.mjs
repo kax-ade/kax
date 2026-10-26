@@ -66,6 +66,15 @@ test("a requirement it cannot read is refused rather than read as optional", () 
   assert.equal(pluginsRequiredBy({ CADRE_UPDATE_FEED_URL: "" }), undefined);
 });
 
+test("the phone app's build does not require plugins/, even where every other build does", () => {
+  const root = checkout({ plugins: [] });
+  const env = { CADRE_REQUIRE_PLUGINS: "1", CADRE_UPDATE_FEED_URL: "https://feed.example", CADRE_BUILD_TARGET: "capacitor" };
+  assert.equal(pluginsRequiredBy(env), undefined);
+  assert.equal(bundledPluginsMode(root, env), "absent");
+  // Only that target: the same environment without it still refuses.
+  assert.throws(() => bundledPluginsMode(root, { CADRE_REQUIRE_PLUGINS: "1" }), /requires it/);
+});
+
 test("the notice for a skipped step names the reason and the command", () => {
   const notice = absentPluginsNotice("the plugin packages were not built");
   assert.ok(notice.includes("the plugin packages were not built"));

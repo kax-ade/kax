@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useSessionState } from "../../react/context.js";
 import { usePlatform } from "../../platform/context.js";
+import type { Platform } from "../../platform/types.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { NOTIFICATION_MODES, type NotificationMode } from "../../notifications/mode.js";
 import { STALL_MINUTES_OPTIONS } from "../transcript/stall.js";
@@ -13,7 +14,7 @@ const MODE_KEYS = {
 } as const satisfies Record<NotificationMode, { label: MessageKey; hint: MessageKey }>;
 
 /** What the browser says about this page's notifications, or `undefined` where that is not the question. */
-function browserPermission(kind: "tauri" | "web"): NotificationPermission | "unsupported" | undefined {
+function browserPermission(kind: Platform["kind"]): NotificationPermission | "unsupported" | undefined {
   if (kind !== "web") return undefined;
   if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
   return Notification.permission;

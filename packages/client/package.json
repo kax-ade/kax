@@ -11,6 +11,8 @@
     "prescenarios": "pnpm --filter @cadre/protocol --filter @cadre/transport --filter @cadre/crypto build",
     "build": "node scripts/tsc.mjs -b && node scripts/build-plugin-packages.mjs && vite build",
     "build:web": "node scripts/tsc.mjs -b && node scripts/build-plugin-packages.mjs && vite build --mode web",
+    "build:mobile": "node scripts/build-mobile.mjs",
+    "cap:sync": "pnpm build:mobile && cap sync",
     "build:sidecar": "node scripts/pack-sidecar.mjs",
     "bundle:budget": "node scripts/bundle-budget.mjs",
     "bundle:report": "node scripts/bundle-budget.mjs --report",
@@ -27,6 +29,7 @@
     "bundle:size": "node scripts/installer-size.mjs"
   },
   "dependencies": {
+    "@aparajita/capacitor-secure-storage": "^8.0.1",
     "@base-ui/react": "^1.9.0",
     "@cadre/3d-previewer-plugin": "workspace:*",
     "@cadre/asset-studio-plugin": "workspace:*",
@@ -47,6 +50,11 @@
     "@cadre/unreal-build-plugin": "workspace:*",
     "@cadre/unreal-datatable-plugin": "workspace:*",
     "@cadre/unreal-project-plugin": "workspace:*",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/browser": "^8.0.5",
+    "@capacitor/core": "^8.5.3",
+    "@capacitor/keyboard": "^8.0.6",
+    "@capacitor/status-bar": "^8.0.4",
     "@codingame/monaco-vscode-api": "36.0.0",
     "@codingame/monaco-vscode-configuration-service-override": "36.0.0",
     "@codingame/monaco-vscode-css-default-extension": "36.0.0",
@@ -109,6 +117,9 @@
   },
   "devDependencies": {
     "@cadre/adapter": "workspace:*",
+    "@capacitor/android": "^8.5.3",
+    "@capacitor/cli": "^8.5.3",
+    "@capacitor/ios": "^8.5.3",
     "@codingame/esbuild-import-meta-url-plugin": "1.0.3",
     "@playwright/test": "^1.64.0",
     "@tailwindcss/postcss": "^4.1.0",
