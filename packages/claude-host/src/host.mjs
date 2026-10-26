@@ -33,6 +33,7 @@
 import process from "node:process";
 import { FrameReader, METHOD, error, notification, result, writeFrame } from "./frames.mjs";
 import { Session } from "./session.mjs";
+import { startArgs } from "./start-args.mjs";
 
 /** stderr only. stdout carries frames; a stray write there corrupts the stream. */
 function log(fields) {
@@ -74,34 +75,7 @@ async function main() {
             two calls would have the old build's list filed under the new build's identity, where it
             reads as current for ever.
           */
-          const init = await session.start({
-            executable: params.executable,
-            cwd: params.cwd,
-            env: params.env,
-            model: params.model,
-            permissionMode: params.permissionMode,
-            resume: params.resume,
-            forkSession: params.forkSession,
-            resumeSessionAt: params.resumeSessionAt,
-            settings: params.settings,
-            /*
-              **Forwarded, and the omission cost a whole fix.** The Rust side merges the ambient and
-              session MCP layers and puts the result here; this line was missing, so the value was
-              dropped one layer below the code that produced it. The Rust fix looked complete because
-              its test exercised the merge *helper* — which was correct — while the forwarding path
-              was not. An end-to-end assertion is the only thing that catches the second half.
-            */
-            mcpServers: params.mcpServers,
-            // Forwarded for the same reason, and pinned by the same kind of test: `host.test.mjs`
-            // reads it back off the argv of the process the SDK spawned.
-            extraArgs: params.extraArgs,
-            // The MCP server whose calls CADRE's daemon gates itself; see `Session#onPermission`.
-            daemonToolServer: params.daemonToolServer,
-            // The read-only tools of a server the daemon injected; see `Session#onPermission`.
-            autoAllowedTools: params.autoAllowedTools,
-            // Plugin skills, a directory the daemon wrote; see `Session#start`.
-            skillsDir: params.skillsDir,
-          });
+          const init = await session.start(startArgs(params));
           /*
             `permissionMode` is the mode the session was **launched** in, which is not always the
             one asked for: a bypass the CLI would refuse as root starts as `default`. The Rust side

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
@@ -52,6 +52,10 @@ const RELAY_USER = {
 
 /** A machine reached over a relay, so the relay's `manage` verdict decides who may change it. */
 function mount(options: { manage?: boolean; snapshot?: MachineComputerUseSnapshot; after?: MachineComputerUseSnapshot } = {}) {
+  return mountWithStore(options).controller;
+}
+
+function mountWithStore(options: { manage?: boolean; snapshot?: MachineComputerUseSnapshot; after?: MachineComputerUseSnapshot } = {}) {
   const store = createSessionStore();
   store.getState().addServer(RELAY_USER);
   store.getState().ensureContextForServer(RELAY_USER);
@@ -73,7 +77,7 @@ function mount(options: { manage?: boolean; snapshot?: MachineComputerUseSnapsho
       <MachineSettingsPage route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "computerUse", nonce: 1 }} />
     </AppProvider>,
   );
-  return controller;
+  return { controller, store };
 }
 
 describe("Machine settings › Computer use", () => {
@@ -108,6 +112,13 @@ describe("Machine settings › Computer use", () => {
 
     await userEvent.click(screen.getByRole("switch", { name: "give agents computer use" }));
     expect(controller.writeMachineComputerUse).toHaveBeenCalledWith("m-1", false);
+    expect(await screen.findByText("Off")).toBeTruthy();
+  });
+
+  it("follows another window's change, which arrives as a broadcast", async () => {
+    const { store } = mountWithStore({ snapshot: INSTALLED });
+    expect(await screen.findByText("Waiting for access — grant it below")).toBeTruthy();
+    act(() => store.getState().setMachineComputerUse("m-1", { ...READY, enabled: false }));
     expect(await screen.findByText("Off")).toBeTruthy();
   });
 

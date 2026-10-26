@@ -43,6 +43,7 @@ import {
   type MachinePluginCapability,
   type MachineRow,
   type PromptEnhancementSnapshot,
+  type ComputerUseSnapshot,
   type JoinedServer,
   type PinnedWorkspace,
   type RelayContext,
@@ -1302,6 +1303,8 @@ export interface SessionState {
   setMachineNodeRuntime(machineId: string, nodeRuntime: NodeRuntimeResolutionMsg): void;
   /** Record one machine's prompt-enhancement snapshot (#1001), from a read, a write or a broadcast. */
   setMachinePromptEnhancement(machineId: string, promptEnhancement: PromptEnhancementSnapshot): void;
+  /** Record one machine's computer use, from a read, a write, an install or a broadcast. */
+  setMachineComputerUse(machineId: string, computerUse: ComputerUseSnapshot): void;
   applyRegistryEvent(event: RegistryEvent, contextId?: ContextId): void;
   removeMachineSessions(machineId: string, contextId?: ContextId): void;
   removeMachineProjects(machineId: string, contextId?: ContextId): void;
@@ -4286,6 +4289,17 @@ export function createSessionStore(options: {
           const row = ctx.machines.get(machineId);
           if (row === undefined) return UNCHANGED;
           ctx.machines = new Map(ctx.machines).set(machineId, { ...row, promptEnhancement });
+        });
+        return;
+      }
+    },
+    setMachineComputerUse: (machineId, computerUse) => {
+      for (const [contextId, context] of get().contexts) {
+        if (context.machines.get(machineId) === undefined) continue;
+        get().patchContext(contextId, (ctx) => {
+          const row = ctx.machines.get(machineId);
+          if (row === undefined) return UNCHANGED;
+          ctx.machines = new Map(ctx.machines).set(machineId, { ...row, computerUse });
         });
         return;
       }

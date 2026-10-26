@@ -174,8 +174,11 @@ export class Session {
    * daemon gave this session no such server.
    */
   #daemonToolPrefix = undefined;
-  /** Full tool names that run without a question -- see `start`'s `autoAllowedTools`. */
-  #autoAllowed = new Set();
+  /**
+   * Full tool name -> the arguments that make a call of it ask after all. See `start`'s
+   * `autoAllowedTools`.
+   */
+  #autoAllowed = new Map();
   #closed = false;
   #started;
   /** The options the last `start` passed to the SDK. Read by tests; never by the host. */
@@ -241,13 +244,17 @@ export class Session {
       ? `mcp__${daemonToolServer}__`
       : undefined;
     /*
-      The read-only tools of a server the daemon injected (computer use's screenshots and window
-      lists), as the full names the CLI asks about. Allowed here without a prompt; the server's other
-      tools still reach `#onPermission`'s question, so the session's mode decides them.
+      The calls of a server the daemon injected that only read (computer use's screenshots and window
+      lists), keyed by the full names the CLI asks about: `{ server: { tools, unlessArgs } }`
+      (`cadre_adapter::AutoAllow`). Allowed here without a prompt unless the call sets one of
+      `unlessArgs` -- a screenshot written to a path is not only reading. Everything else still
+      reaches `#onPermission`'s question, so the session's mode decides it.
     */
-    this.#autoAllowed = new Set(
-      Object.entries(autoAllowedTools ?? {}).flatMap(([server, tools]) =>
-        Array.isArray(tools) ? tools.map((tool) => `mcp__${server}__${tool}`) : []),
+    this.#autoAllowed = new Map(
+      Object.entries(autoAllowedTools ?? {}).flatMap(([server, rule]) =>
+        Array.isArray(rule?.tools)
+          ? rule.tools.map((tool) => [`mcp__${server}__${tool}`, Array.isArray(rule.unlessArgs) ? rule.unlessArgs : []])
+          : []),
     );
     if (executable === undefined || executable === "") {
       throw new Error("no claude executable was supplied; the host never searches for one");
@@ -400,8 +407,10 @@ export class Session {
     if (this.#daemonToolPrefix !== undefined && typeof toolName === "string" && toolName.startsWith(this.#daemonToolPrefix)) {
       return Promise.resolve({ behavior: "allow", updatedInput: input });
     }
-    // A tool that only reads, from a server the daemon injected: nothing to ask about.
-    if (this.#autoAllowed.has(toolName)) {
+    // A call that only reads, from a server the daemon injected: nothing to ask about. An argument
+    // counts as set when present and neither `null` nor `false`, as `AutoAllow::allows` reads it.
+    const unless = this.#autoAllowed.get(toolName);
+    if (unless !== undefined && !unless.some((arg) => input?.[arg] !== undefined && input[arg] !== null && input[arg] !== false)) {
       return Promise.resolve({ behavior: "allow", updatedInput: input });
     }
     const id = `perm-${this.#nextRequestId++}`;

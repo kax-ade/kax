@@ -325,9 +325,10 @@ switch turns it off for every chat started on that machine afterwards. Only the 
 change it, and only chats the owner starts on the machine itself get it — a collaborator's chat
 over a relay does not.
 
-What asks: looking at the screen — screenshots, window and app lists — never asks. Clicking, typing,
-pressing keys, launching or closing apps and reading the clipboard ask for approval, unless the chat
-is in no-approval mode. Allowing one of those **for the session** stops that tool asking again in
+What asks: looking at the screen — screenshots, window and app lists — never asks, unless the agent
+wants a screenshot saved to a file or a permission dialog opened. Clicking, typing, pressing keys,
+launching or closing apps and reading the clipboard ask for approval, unless the chat is in
+no-approval mode. Allowing one of those **for the session** stops that tool asking again in
 that chat. While the agent is using the screen, a **Using this machine's screen** line shows under
 the chat, and the driver draws its own cursor on the screen it is driving. **Stop** ends the
 agent's turn.

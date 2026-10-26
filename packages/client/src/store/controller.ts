@@ -25,7 +25,6 @@ import type {
   PluginScopeLevelMsg,
   PluginTurnOrigin,
   NodeRuntimeResolutionMsg,
-  ComputerUseResolutionMsg,
   MachineProvider,
   PromptEnhancementSettingsMsg,
   PromptEnhanceResultMsg,
@@ -142,6 +141,7 @@ import {
   type ActiveScope,
   type ContextId,
   type PromptEnhancementSnapshot,
+  type ComputerUseSnapshot,
 } from "./context.js";
 import {
   addWorkspaceMember as addRelayWorkspaceMember,
@@ -197,16 +197,10 @@ export interface MachineNodeSnapshot {
 
 /**
  * One machine's computer use, from one reading of `machine.computerUse.result`: the driver its
- * sessions would get, the owner's switch, and whether a download is running.
+ * sessions would get, the owner's switch, whether a download is running, and whether a session
+ * started now gets it. The store's own type, so a page reads the same thing a broadcast filed.
  */
-export interface MachineComputerUseSnapshot {
-  resolution: ComputerUseResolutionMsg;
-  /** The owner's switch -- on unless turned off. Sessions get the server only with a driver too. */
-  enabled: boolean;
-  installing: boolean;
-  /** A session started now gets computer use. See `MachineComputerUseResult.active`. */
-  active: boolean;
-}
+export type MachineComputerUseSnapshot = ComputerUseSnapshot;
 
 export interface MachineNameSnapshot {
   /** The configured default, or `null` when this machine advertises none. */
@@ -3879,8 +3873,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   /** The `machine.computerUse` commands in flight, by `requestId`. Its own map, as {@link pendingNode}. */
   const pendingComputerUse = new Map<string, Pending<MachineComputerUseSnapshot>>();
 
-  /** A correlated `machine.computerUse.result` settles its caller; a broadcast settles nobody. */
-  function settleComputerUse(requestId: string | undefined, snapshot: MachineComputerUseSnapshot) {
+  /**
+   * Every `machine.computerUse.result`, correlated or not, updates the machine row the page reads;
+   * a correlated one also settles its caller. The broadcast after another window's switch or install
+   * is what keeps two windows' pages agreeing.
+   */
+  function settleComputerUse(machineId: string, requestId: string | undefined, snapshot: MachineComputerUseSnapshot) {
+    store.getState().setMachineComputerUse(machineId, snapshot);
     if (requestId === undefined) return;
     const entry = pendingComputerUse.get(requestId);
     if (!entry) return;
@@ -4892,7 +4891,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     }
     if (event.type === "machine.computerUse.result") {
-      settleComputerUse(event.requestId, {
+      settleComputerUse(event.machineId, event.requestId, {
         resolution: event.resolution,
         enabled: event.enabled,
         installing: event.installing,
