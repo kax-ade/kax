@@ -1105,7 +1105,20 @@ impl SessionManager {
             ClientCommand::PermissionDecision(cmd) => self.decision(&cmd, ctx),
             ClientCommand::QuestionAnswer(cmd) => self.answer_question(&cmd, ctx).await,
             ClientCommand::SessionList(_) => {
-                let sessions = self.inner.with_state(State::publishable_all);
+                // **Scoped to the caller's binding when the caller came over a relay** (#203). A
+                // binding is one account's enrolment of this machine, so the whole table here would
+                // hand account A's conversations to a viewer of account B's binding -- and every
+                // unbound mirror too, which the publish scope (#484) exists to keep off any relay.
+                // The registry each uplink publishes was already filtered this way
+                // (`list_session_summaries_for`); this makes the reply agree with it.
+                //
+                // A local caller (the desktop app, `cadre ps` against loopback) and the daemon's own
+                // internal contexts still see everything: they are this machine's OS user, for whom
+                // the accounts are not a boundary (#203 SB, "not a security boundary").
+                let sessions = match ctx.binding_id.as_deref() {
+                    Some(binding_id) if !ctx.local => self.list_session_summaries_for(binding_id),
+                    _ => self.inner.with_state(State::publishable_all),
+                };
                 self.inner.with_state(|state| {
                     state.reply(
                         ctx,
