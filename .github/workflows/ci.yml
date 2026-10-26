@@ -45,6 +45,12 @@ permissions:
 # `@v4` silently re-points at whatever the action author pushes next. The
 # trailing comment is the tag that SHA carried when it was pinned - update both
 # together.
+# Every job here fetches plugins/ with `checkout-plugins`, so a checkout without it is a broken
+# fetch, not an outside contributor's clone: fail loudly rather than build and test without the
+# bundled plugins (#740, scripts/check-plugins-submodule.mjs).
+env:
+  CADRE_REQUIRE_PLUGINS: '1'
+
 jobs:
   # The `cadre` binary the GUI's daemon-backed suites drive, built **once** for every job that needs
   # one.
