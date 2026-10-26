@@ -16,6 +16,7 @@
 //! the renamed file until the user restarts it.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -153,11 +154,18 @@ pub enum InstallOutcome {
     Cancelled,
 }
 
-/// The cancel switch of the download in progress, if there is one. One at a time: the banner has
-/// one button, and two concurrent downloads of the same installer would only halve each one's speed.
-static ACTIVE: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
+/// The cancel switch of the download in progress, if there is one, tagged with the id of the
+/// install command that owns it. One at a time: the banner has one button, and two concurrent
+/// downloads of the same installer would only halve each one's speed.
+struct Active {
+    id: u64,
+    sender: oneshot::Sender<()>,
+}
 
-fn active() -> MutexGuard<'static, Option<oneshot::Sender<()>>> {
+static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn active() -> MutexGuard<'static, Option<Active>> {
     // Nothing holding this lock can panic midway through, but a poisoned lock must not turn the
     // cancel button into a crash either.
     ACTIVE
@@ -165,35 +173,40 @@ fn active() -> MutexGuard<'static, Option<oneshot::Sender<()>>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Clears the switch when the install command ends, by whatever path. Without it an early `?` would
-/// leave the slot taken and every later click refused as "already downloading".
-struct ActiveGuard;
+/// Clears the switch when the install command ends, by whatever path — but only its *own* switch,
+/// so a command that was superseded (see [`begin`]) cannot clear its successor's on the way out.
+struct ActiveGuard(u64);
 
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
-        active().take();
+        let mut slot = active();
+        if slot.as_ref().is_some_and(|active| active.id == self.0) {
+            slot.take();
+        }
     }
 }
 
-/// Claim the slot, or refuse because a download is already running.
-fn begin() -> Result<(oneshot::Receiver<()>, ActiveGuard), String> {
-    let mut slot = active();
-    if slot.is_some() {
-        return Err("an update is already downloading".to_string());
-    }
+/// Claim the switch for a new download. A download already running is **cancelled and replaced**
+/// rather than refused: the page that started it may since have been reloaded, and then it can
+/// neither see that download's progress nor reach its Cancel, so refusing would leave "Retry"
+/// failing with "already downloading" until a download nobody can watch had finished.
+fn begin() -> (u64, oneshot::Receiver<()>, ActiveGuard) {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let (sender, receiver) = oneshot::channel();
-    *slot = Some(sender);
-    Ok((receiver, ActiveGuard))
+    if let Some(previous) = active().replace(Active { id, sender }) {
+        let _ = previous.sender.send(());
+    }
+    (id, receiver, ActiveGuard(id))
 }
 
 /// Fire the switch. `false` when there was nothing to cancel — no download, or one that has already
 /// finished and handed its bytes to the installer.
 fn cancel_active() -> bool {
     match active().take() {
-        Some(sender) => {
+        Some(active) => {
             // The receiver may already be gone if the download ended in the same instant; either
             // way nothing is downloading any more.
-            let _ = sender.send(());
+            let _ = active.sender.send(());
             true
         }
         None => false,
@@ -201,10 +214,17 @@ fn cancel_active() -> bool {
 }
 
 /// The point of no return: take the switch away before installing, so that a cancel arriving now is
-/// told it is too late instead of being reported as having worked. `false` means a cancel landed
-/// between the download completing and this call, and the install must not go ahead.
-fn close_cancel_window() -> bool {
-    active().take().is_some()
+/// told it is too late instead of being reported as having worked. `false` means the switch is no
+/// longer this command's — a cancel landed between the download completing and this call, or a newer
+/// install replaced it — and the install must not go ahead.
+fn close_cancel_window(id: u64) -> bool {
+    let mut slot = active();
+    if slot.as_ref().is_some_and(|active| active.id == id) {
+        slot.take();
+        true
+    } else {
+        false
+    }
 }
 
 /// Run `work` unless `cancel` fires first, in which case `work` is **dropped** — and dropping the
@@ -319,7 +339,7 @@ pub async fn cadre_update_install(
     app: tauri::AppHandle,
     attempt: u32,
 ) -> Result<InstallOutcome, String> {
-    let (cancel, _guard) = begin()?;
+    let (id, cancel, _guard) = begin();
     let report = |phase: Phase, downloaded: u64, total: Option<u64>| {
         let _ = app.emit(
             PROGRESS_EVENT,
@@ -360,7 +380,7 @@ pub async fn cadre_update_install(
         None => return Ok(InstallOutcome::Cancelled),
         Some(result) => result?,
     };
-    if !close_cancel_window() {
+    if !close_cancel_window(id) {
         return Ok(InstallOutcome::Cancelled);
     }
     report(
@@ -454,6 +474,30 @@ mod tests {
 
     /// `disabled` and `current` must stay distinguishable on the wire. Collapsing them is the
     /// tempting simplification and it makes a build with no feed claim to be up to date.
+    /// The manual-download link reaches the page under the name it reads, and is left out when absent.
+    #[test]
+    fn the_release_page_is_sent_as_release_page() {
+        let with = serde_json::to_value(UpdateStatus::Available {
+            version: "0.2.24".into(),
+            notes: None,
+            date: None,
+            release_page: Some("https://github.com/o/r/releases/tag/v0.2.24".into()),
+        })
+        .expect("serialize");
+        assert_eq!(
+            with["releasePage"],
+            "https://github.com/o/r/releases/tag/v0.2.24"
+        );
+        let without = serde_json::to_value(UpdateStatus::Available {
+            version: "0.2.24".into(),
+            notes: None,
+            date: None,
+            release_page: None,
+        })
+        .expect("serialize");
+        assert!(without.get("releasePage").is_none(), "{without}");
+    }
+
     #[test]
     fn disabled_is_not_the_same_answer_as_current() {
         let disabled = serde_json::to_string(&UpdateStatus::Disabled).expect("serialize");
@@ -560,36 +604,55 @@ mod tests {
         assert_eq!(outcome, Some(7));
     }
 
-    /// The one test that touches the process-wide slot, so the cases cannot race each other: one
-    /// download at a time, cancel reaches it, the slot frees itself, and a cancel after the point of
-    /// no return is refused rather than reported as having worked.
+    /// The one test that touches the process-wide slot, so the cases cannot race each other: cancel
+    /// reaches the download, the slot frees itself, a cancel after the point of no return is refused
+    /// rather than reported as having worked, and a second install replaces the first — cancelling it
+    /// — without the first's exit clearing the second's switch.
     #[test]
     fn the_cancel_switch_lifecycle() {
         assert!(!cancel_active(), "nothing to cancel before a download");
 
-        let (mut receiver, guard) = begin().expect("first download");
-        assert!(
-            begin().is_err(),
-            "a second concurrent download must be refused"
-        );
+        let (_, mut receiver, guard) = begin();
         assert!(cancel_active());
         assert!(
             receiver.try_recv().is_ok(),
             "the cancel did not reach the download"
         );
         drop(guard);
+        assert!(!cancel_active(), "the guard left the slot taken");
 
-        let (_receiver, guard) = begin().expect("the slot is free again");
-        assert!(close_cancel_window(), "nothing had cancelled yet");
+        let (id, _receiver, guard) = begin();
+        assert!(close_cancel_window(id), "nothing had cancelled yet");
         assert!(!cancel_active(), "too late to cancel once installing");
         drop(guard);
 
-        let (_receiver, guard) = begin().expect("free after the guard");
+        let (id, _receiver, guard) = begin();
         assert!(cancel_active());
         assert!(
-            !close_cancel_window(),
+            !close_cancel_window(id),
             "a cancel that landed first must stop the install"
         );
         drop(guard);
+
+        let (first, mut first_receiver, first_guard) = begin();
+        let (second, mut second_receiver, second_guard) = begin();
+        assert!(
+            first_receiver.try_recv().is_ok(),
+            "the replaced download was not cancelled"
+        );
+        drop(first_guard);
+        assert!(
+            !close_cancel_window(first),
+            "a replaced install must not go ahead"
+        );
+        assert!(
+            second_receiver.try_recv().is_err(),
+            "the new download was cancelled"
+        );
+        assert!(
+            close_cancel_window(second),
+            "the replaced command cleared its successor's switch"
+        );
+        drop(second_guard);
     }
 }

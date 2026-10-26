@@ -395,8 +395,13 @@ function DownloadProgress({
       : eta.key === "etaMinutes"
         ? t("connection.appUpdate.etaMinutes", eta.params)
         : t("connection.appUpdate.etaHours", eta.params);
+  /*
+    `aria-live="off"`: the banner is a `status` region, which announces every change, and this line
+    changes four times a second. The bar carries the same text as `aria-valuetext` for a reader who
+    asks for it.
+  */
   return (
-    <div className="mt-2">
+    <div className="mt-2" aria-live="off">
       <div
         role="progressbar"
         aria-label={t("connection.appUpdate.downloadingAria")}

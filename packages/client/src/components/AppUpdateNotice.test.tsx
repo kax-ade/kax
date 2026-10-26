@@ -358,7 +358,7 @@ describe("AppUpdateNotice", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /install and restart/i }));
 
-    await screen.findByText(/could not be installed: nope/i);
+    await screen.findByText(/did not finish: nope/i);
     const button = screen.getByRole("button", { name: /retry/i });
     expect((button as HTMLButtonElement).disabled).toBe(false);
   });
