@@ -26,10 +26,10 @@
 //! - **The chat is not** ([`SessionManager::attach_orphan_transcript`]): the daemon restarted, and
 //!   the chat's row survives only in `cadre.db`, which never recorded the minted id. The match is
 //!   therefore by **circumstance**, and is made only when it is unambiguous: a transcript CADRE's
-//!   own host started (its `entrypoint`), in the same directory as exactly one conversation that
-//!   has no transcript filed for that vendor, created while that conversation's binding was open.
-//!   Two candidates, or none, and nothing is attached — a duplicate left in the list is a nuisance;
-//!   two conversations merged into one is data loss.
+//!   own host started (its `entrypoint`), created while exactly one conversation was bound to that
+//!   vendor in that directory — counting conversations that have a transcript filed already — and
+//!   that one has none. Two candidates, or none, and nothing is attached — a duplicate left in the
+//!   list is a nuisance; two conversations merged into one is data loss.
 //!
 //! In the second case the transcript **is** still listed, and must be: after a restart it is the
 //! only row the chat has. What changes is that it is filed under the conversation that ran it, so
@@ -71,12 +71,18 @@ pub struct FoundTranscript<'a> {
 /// because Windows does. A cwd CADRE wrote as `C:\Users\a\wt` and one Claude recorded as
 /// `c:/users/a/wt/` are the same folder.
 ///
+/// Case-folding a drive path is a judgement, stated: Windows can mark one folder case-sensitive, and
+/// there `Foo` and `foo` differ. It is accepted because the repair never rests on the folder alone —
+/// a transcript in `foo` was written by a chat bound in `foo`, which then counts as a second owner
+/// and the repair refuses. What the folding buys is the common case: Claude records the cwd its
+/// process had, which on Windows need not be spelled the way CADRE spelled it.
+///
 /// Then the filesystem, for what spelling cannot see: a symlinked prefix such as macOS's `/tmp`,
 /// which Claude records as `/private/tmp`. Both sides must resolve for that to count, so a folder
 /// that is gone compares by spelling alone.
 #[must_use]
 pub fn same_directory(a: &str, b: &str) -> bool {
-    if a.trim().is_empty() || b.trim().is_empty() {
+    if a.is_empty() || b.is_empty() {
         return false;
     }
     if lexical_key(a) == lexical_key(b) {
@@ -90,7 +96,8 @@ pub fn same_directory(a: &str, b: &str) -> bool {
 
 /// The comparable spelling of a directory. See [`same_directory`].
 fn lexical_key(path: &str) -> String {
-    let mut key = path.trim().replace('\\', "/");
+    // Not trimmed: a Windows folder name can end in a space, and that is a different folder.
+    let mut key = path.replace('\\', "/");
     for verbatim in ["//?/UNC/", "//?/", "//./"] {
         if let Some(rest) = key.strip_prefix(verbatim) {
             key = if verbatim.ends_with("UNC/") {
@@ -216,15 +223,16 @@ impl SessionManager {
             // Already filed — the normal state of every transcript that was never broken.
             Ok(Some(_)) | Err(_) => return None,
         }
-        let unfiled = match store.conversations_without_artifact(found.vendor).await {
-            Ok(unfiled) => unfiled,
+        let bound = match store.conversations_bound_to(found.vendor).await {
+            Ok(bound) => bound,
             Err(err) => {
                 eprintln!("[daemon] reading conversations to repair failed: {err}");
                 return None;
             }
         };
-        // A conversation this daemon is running is the first case's, never this one's: its id is
-        // known, and if it is not this transcript's id then this is not its transcript.
+        // Conversations this daemon is running: their ids are known, so if this transcript were one
+        // of theirs it would have been claimed. They still count as possible owners below — one
+        // whose agent never named its transcript is exactly the case this cannot rule out.
         let in_memory: std::collections::HashSet<String> = self.inner.with_state(|state| {
             state
                 .conversation_of
@@ -232,14 +240,23 @@ impl SessionManager {
                 .map(|live| live.conversation_id.clone())
                 .collect()
         });
-        let mut matches = unfiled.into_iter().filter(|candidate| {
-            !in_memory.contains(&candidate.id)
+        /*
+          **Every conversation that could have written it is a candidate, filed or not.** One with a
+          transcript filed already may have written a second (a `/clear`, a fork) that an older
+          daemon never filed; leaving it out of the count would hand that second transcript to the
+          one *unfiled* neighbour that happened to be bound at the same time. The span is checked
+          first because it is arithmetic, and the folder second because it may touch the disk.
+        */
+        let mut owners = bound.into_iter().filter(|candidate| {
+            inside_a_binding(&candidate.bindings, created)
                 && same_directory(&candidate.cwd, found.cwd)
-                && inside_a_binding(&candidate.bindings, created)
         });
-        let conversation = matches.next()?;
-        if matches.next().is_some() {
+        let conversation = owners.next()?;
+        if owners.next().is_some() {
             // Two conversations ran here at that moment. Either could own it; neither gets it.
+            return None;
+        }
+        if conversation.filed || in_memory.contains(&conversation.id) {
             return None;
         }
         let record = ArtifactRecord {

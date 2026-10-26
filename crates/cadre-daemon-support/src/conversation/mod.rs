@@ -23,8 +23,8 @@ pub mod vault;
 mod tests;
 
 pub use store::{
-    ArtifactRecord, BindingRecord, ConversationError, ConversationRecord, ConversationStore,
-    LiveSessionRecord, LiveSessionStore, SqliteConversationStore, UnfiledConversation,
+    ArtifactRecord, BindingRecord, BoundConversation, ConversationError, ConversationRecord,
+    ConversationStore, LiveSessionRecord, LiveSessionStore, SqliteConversationStore,
 };
 pub use vault::{
     cleanup_threat, read_cleanup_period_days, CaptureLoop, CaptureResult, CleanupThreat,

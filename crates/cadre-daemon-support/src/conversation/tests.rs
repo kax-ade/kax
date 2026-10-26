@@ -581,10 +581,10 @@ async fn dedups_artifacts_by_native_session_id_so_rediscovery_is_idempotent() {
     );
 }
 
-/// #1476: the repair's candidates are the conversations a vendor ran in with no transcript filed
-/// for that vendor — with their `cwd` and every binding span, and nothing else.
+/// #1476: the repair's candidates are every conversation a vendor ran in with a `cwd`, each with
+/// every binding span and whether a transcript of that vendor is filed under it already.
 #[tokio::test]
-async fn lists_the_conversations_a_vendor_ran_in_with_no_transcript_filed() {
+async fn lists_the_conversations_a_vendor_ran_in_and_which_have_a_transcript_filed() {
     let (_dir, _path, store) = temp_store();
     for (id, cwd) in [
         ("c-1", Some("C:\\work\\wt-1")),
@@ -617,7 +617,6 @@ async fn lists_the_conversations_a_vendor_ran_in_with_no_transcript_filed() {
         .open_binding("c-3", spec(SessionMode::Sdk), "2026-10-26T01:00:00.000Z")
         .await
         .unwrap();
-    // c-2 has its transcript filed, so there is nothing to repair there.
     store
         .record_artifact(ArtifactRecord {
             conversation_id: "c-2".into(),
@@ -626,27 +625,33 @@ async fn lists_the_conversations_a_vendor_ran_in_with_no_transcript_filed() {
         .await
         .unwrap();
 
-    let unfiled = store
-        .conversations_without_artifact(Vendor::Claude)
-        .await
-        .unwrap();
+    let bound = store.conversations_bound_to(Vendor::Claude).await.unwrap();
     assert_eq!(
-        unfiled,
-        vec![UnfiledConversation {
-            id: "c-1".into(),
-            cwd: "C:\\work\\wt-1".into(),
-            bindings: vec![
-                (
-                    "2026-10-26T01:00:00.000Z".into(),
-                    Some("2026-10-26T02:00:00.000Z".into())
-                ),
-                ("2026-10-26T02:00:00.000Z".into(), None),
-            ],
-        }]
+        bound,
+        vec![
+            BoundConversation {
+                id: "c-1".into(),
+                cwd: "C:\\work\\wt-1".into(),
+                bindings: vec![
+                    (
+                        "2026-10-26T01:00:00.000Z".into(),
+                        Some("2026-10-26T02:00:00.000Z".into())
+                    ),
+                    ("2026-10-26T02:00:00.000Z".into(), None),
+                ],
+                filed: false,
+            },
+            BoundConversation {
+                id: "c-2".into(),
+                cwd: "/work/wt-2".into(),
+                bindings: vec![("2026-10-26T01:00:00.000Z".into(), None)],
+                filed: true,
+            },
+        ]
     );
     // No Codex binding ran anywhere, so there is no Codex transcript to look for.
     assert!(store
-        .conversations_without_artifact(Vendor::Codex)
+        .conversations_bound_to(Vendor::Codex)
         .await
         .unwrap()
         .is_empty());
