@@ -845,6 +845,37 @@ impl RelayHistoryHost {
     }
 }
 
+/// Whether `caller` is this machine's own loopback user, exempt from binding scope (#203 SB).
+///
+/// Both halves, so it fails closed: the context must say it is local **and** the connection must
+/// not be a relay one. `RelayForwarder::caller_for` always produces a `relay:` id with
+/// `local: false`, so no relay caller can satisfy either half.
+pub(crate) fn is_loopback(caller: &Caller) -> bool {
+    caller.ctx().local && !cadre_fs::is_relay_connection(caller.connection_id())
+}
+
+impl RelayHistoryHost {
+    /// Whether `caller` may read `session_id` over this binding: a machine role, **and** a session
+    /// this binding owns (#203).
+    ///
+    /// The role half is #867's contract and unchanged. The ownership half is what keeps one
+    /// account's binding from reading another's transcripts on a shared machine: the set is the one
+    /// this binding's `session.list` answers with, so a relay caller can read exactly the sessions it
+    /// can list. Both failures get the same refusal, so a caller cannot use it to learn whether a
+    /// session exists under another account.
+    fn admits(&self, caller: &Caller, session_id: &str) -> bool {
+        // A loopback caller reaching this decorator is this machine's own OS user, for whom the
+        // accounts are not a boundary (#203 SB); only a relay caller is held to its binding.
+        (self.role_for)(caller).is_some()
+            && (is_loopback(caller)
+                || self
+                    .inner
+                    .list_sessions()
+                    .iter()
+                    .any(|summary| summary.session_id == session_id))
+    }
+}
+
 impl ForwarderHost for RelayHistoryHost {
     fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
         self.inner.list_sessions()
@@ -857,7 +888,7 @@ impl ForwarderHost for RelayHistoryHost {
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let ClientCommand::SessionRoundsCmd(cmd) = &command {
-                let result = if (self.role_for)(caller).is_none() {
+                let result = if !self.admits(caller, &cmd.session_id) {
                     crate::round_history::failure(cmd, "this machine is not shared with you")
                 } else {
                     self.history.rounds(cmd).await
@@ -875,7 +906,7 @@ impl ForwarderHost for RelayHistoryHost {
             // session: `(self.role_for)(caller).is_none()` is the gate, and a refused caller must
             // not be able to tell a session that exists from one that does not.
             if let Some(cmd) = vcs_summary_command(&command) {
-                if (self.role_for)(caller).is_none() {
+                if !self.admits(caller, &cmd.session_id) {
                     caller.reply(DaemonEvent::VcsSummaryResult(
                         crate::git_view::summary_refusal(cmd),
                     ));
@@ -886,7 +917,7 @@ impl ForwarderHost for RelayHistoryHost {
                 return;
             }
             if let Some(cmd) = vcs_diff_command(&command) {
-                if (self.role_for)(caller).is_none() {
+                if !self.admits(caller, &cmd.session_id) {
                     caller.reply(DaemonEvent::VcsDiffResult(crate::git_view::diff_refusal(
                         cmd,
                     )));
@@ -900,6 +931,12 @@ impl ForwarderHost for RelayHistoryHost {
                 // `vcs.remote` asks GitHub with the owner's `gh` sign-in, so -- like the GitHub
                 // plugin, which can share read-only review data deliberately -- it answers the
                 // owner alone. Any other role would read private forge data on borrowed credentials.
+                if !self.admits(caller, &cmd.session_id) {
+                    caller.reply(DaemonEvent::VcsRemoteResult(
+                        crate::git_view::remote_refusal(cmd),
+                    ));
+                    return;
+                }
                 match (self.role_for)(caller) {
                     None => {
                         caller.reply(DaemonEvent::VcsRemoteResult(
@@ -946,7 +983,7 @@ impl ForwarderHost for RelayHistoryHost {
             }
             // `session.taskOutput` rides the same decorator: same transcript, same gate.
             if let Some(cmd) = task_output_command(&command) {
-                if (self.role_for)(caller).is_none() {
+                if !self.admits(caller, &cmd.session_id) {
                     caller.reply(DaemonEvent::SessionTaskOutputResult(task_output_refusal(
                         cmd,
                     )));
@@ -960,7 +997,7 @@ impl ForwarderHost for RelayHistoryHost {
                 self.inner.handle(command, caller).await;
                 return;
             };
-            if (self.role_for)(caller).is_none() {
+            if !self.admits(caller, &cmd.session_id) {
                 caller.reply(DaemonEvent::SessionHistoryResult(history_refusal(cmd)));
                 return;
             }
@@ -1029,6 +1066,30 @@ mod tests {
     use cadre_protocol::generated::{BinaryFrameHeader, EventKind, Role};
     use std::sync::Mutex;
     use std::time::Duration;
+
+    /// Register `session_id` as a mirror bound to `binding` (or to none), the way discovery does.
+    fn register(manager: &SessionManager, session_id: &str, binding: Option<&str>) {
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
+        });
+        manager.register_deferred_mirror(
+            session_id,
+            "m1",
+            Vendor::Claude,
+            "C:/work",
+            factory,
+            None,
+            binding.map(str::to_owned),
+            None,
+            None,
+            None,
+            cadre_protocol::generated::SessionStatus::Running,
+        );
+    }
 
     fn manager() -> SessionManager {
         SessionManager::new(cadre_daemon::Deps::new(Arc::new(
@@ -1488,7 +1549,7 @@ mod tests {
             Caller::new(
                 cadre_daemon::ReplyContext {
                     binding_id: None,
-                    local: false,
+                    local: true,
                     connection_id: "local-1".to_owned(),
                     identity: None,
                     reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
@@ -1549,6 +1610,8 @@ mod tests {
         let dir = tempdir("round-read-gate");
         let manager = manager();
         manager.set_default_role("guest", Role::Observer);
+        // Owned by this binding: a relay read reaches only what its binding lists (#203).
+        register(&manager, "s-mirrored", Some("b1"));
         let host = RelayHistoryHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, 4)),
@@ -1610,6 +1673,8 @@ mod tests {
         let dir = tempdir("task-relay");
         let manager = manager();
         manager.set_default_role("guest", Role::Observer);
+        // Owned by this binding: a relay read reaches only what its binding lists (#203).
+        register(&manager, "s-mirrored", Some("b1"));
         let (transcript, root) = claude_layout(&dir, Some("hi\n"));
         let host = RelayHistoryHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
@@ -1680,7 +1745,9 @@ mod tests {
             &repo.display().to_string(),
             factory,
             None,
-            None,
+            // Bound to `b1`, the binding every relay fixture below is built on, because a relay read
+            // reaches only the sessions its binding owns (#203). Loopback callers are unscoped.
+            Some("b1".to_owned()),
             None,
             None,
             None,
@@ -2178,6 +2245,8 @@ mod tests {
         let dir = tempdir("sharee");
         let manager = manager();
         manager.set_default_role("guest", Role::Observer);
+        // Owned by this binding: a relay read reaches only what its binding lists (#203).
+        register(&manager, "s-mirrored", Some("b1"));
         let host = RelayHistoryHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, 4)),
@@ -2201,6 +2270,46 @@ mod tests {
         for result in &results {
             assert!(result.error.is_none(), "an observer reads: {result:?}");
             assert!(!result.events.is_empty());
+        }
+    }
+
+    /// #203: two accounts on one machine are two bindings. A relay caller on `b1` holding a machine
+    /// role must still be refused the transcript of a session another binding owns, or that no
+    /// binding owns -- in the same words a stranger gets, so the refusal reveals nothing -- while the
+    /// loopback user reads it.
+    #[tokio::test]
+    async fn a_relay_history_read_is_refused_for_another_bindings_session() {
+        for (owner, label) in [(Some("b2"), "another account's binding"), (None, "unbound")] {
+            let dir = tempdir("cross-binding-history");
+            let manager = manager();
+            manager.set_default_role("guest", Role::Observer);
+            register(&manager, "s-mirrored", owner);
+            let host = RelayHistoryHost::new(
+                Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+                service(&manager, claude_transcript(&dir, 4)),
+                &manager,
+            );
+            let wire = Arc::new(Wire::default());
+            host.handle(
+                ClientCommand::SessionHistoryCmd(cmd("s-mirrored")),
+                &wire.relay_caller("guest"),
+            )
+            .await;
+            host.handle(
+                ClientCommand::SessionHistoryCmd(cmd("s-mirrored")),
+                &wire.local_caller(),
+            )
+            .await;
+            let results = wire.results();
+            assert_eq!(results.len(), 2, "{label}: {results:?}");
+            assert_eq!(
+                results[0].error,
+                history_refusal(&cmd("s-mirrored")).error,
+                "{label}: the relay caller is refused as a stranger would be"
+            );
+            assert!(results[0].events.is_empty(), "{label}");
+            assert!(results[1].error.is_none(), "{label}: loopback reads it");
+            assert!(!results[1].events.is_empty(), "{label}");
         }
     }
 
