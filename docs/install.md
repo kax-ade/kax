@@ -196,7 +196,9 @@ signing keys and account keys in plain files, protected by file permissions only
 
 The app checks for a new version by itself. When one exists, a banner offers **Install and
 restart**, **Later**, and (the first time) **Always install at launch**, which applies later
-updates while the app starts, without asking.
+updates while the app starts, without asking. While the update downloads, the banner shows its
+progress and can cancel it; **Download manually** opens the version's Releases page instead. See
+[Installing an app update](./user-guide.md#installing-an-app-update).
 
 **Updating the app never stops your running sessions.** The engine is a separate process, so it
 survives the app being replaced. A second banner then asks you to restart the engine onto the
