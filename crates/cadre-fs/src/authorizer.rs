@@ -1719,8 +1719,8 @@ mod tests {
         for path in [
             r"c:\users\you\.cadre\worktrees\feat-a\src\App.tsx",
             "c:/users/you/.cadre/worktrees/feat-a/src/App.tsx",
-            r"C:\USERS\YOU\.CADRE\worktrees\feat-a",
-            r"c:\Users\You\.Cadre\worktrees",
+            r"C:\USERS\you\.CADRE\worktrees\feat-a",
+            r"c:\Users\you\.Cadre\worktrees",
         ] {
             assert!(!authz.is_protected(path).await, "{path} was protected");
         }
