@@ -47,7 +47,8 @@ use tauri::Manager;
 // minting a workspace auth key and redeeming it inside one `cadre` process, so the key never
 // reaches a command line the rest of the machine can read. See `enroll.rs`.
 //
-// `cadre_update_check` and `cadre_update_install` are the fourteenth and fifteenth, and they follow
+// `cadre_update_check` and `cadre_update_install` are the fourteenth and fifteenth (with
+// `cadre_update_cancel`, #1477, which can only stop the download `install` started), and they follow
 // `save_recovery_kit`'s pattern rather than `tauri-plugin-updater`'s: the plugin is registered
 // (its managed state is what `updater_builder()` reads) but the capability grants no `updater:`
 // permission, so the page cannot call `plugin:updater|install` on an endpoint of its own choosing.
@@ -440,6 +441,7 @@ fn main() {
             studio_export::studio_export_cancel,
             update::cadre_update_check,
             update::cadre_update_install,
+            update::cadre_update_cancel,
             godot_play_bridge::godot_play_attach,
             godot_play_bridge::godot_play_viewport,
             godot_play_bridge::godot_play_detach,

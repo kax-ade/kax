@@ -386,6 +386,12 @@ export class MultiMachineTransport implements SessionTransport {
       case "machine.node.read":
       case "machine.node.write":
       case "machine.node.install":
+      // Computer use, for the same reason: an install puts an app on one machine, and the switch
+      // decides whether one machine's sessions may drive its own screen.
+      case "machine.computerUse.read":
+      case "machine.computerUse.write":
+      case "machine.computerUse.install":
+      case "machine.computerUse.grant":
       case "machine.codexDaemon.restart":
       // A CLI update closes every process of that CLI on the machine and replaces its binary: a
       // broadcast would do that to every machine in the pool for one button on one machine's page.

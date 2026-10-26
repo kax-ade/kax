@@ -22,6 +22,7 @@ import { SessionBranchExportResult, SessionBranchOrigin } from "./branch.js";
 import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginContributionId, PluginError, PluginId, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
+import { MachineComputerUseResult } from "./computer-use.js";
 import { MachineEnvironmentFixResult, MachineEnvironmentResult } from "./environment.js";
 import { MachineCodexDaemonResult } from "./codex-daemon.js";
 import { MachineProviderCliOutput, MachineProviderCliPlan, MachineProviderCliUpdated } from "./provider-cli.js";
@@ -2550,6 +2551,8 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   PluginResult,
   PluginError,
   MachineNodeResult,
+  // Additive, and safe to drop: an older client never asks for computer use.
+  MachineComputerUseResult,
   // Additive (#1380), and safe to drop: an older client never sent the commands that produce them.
   MachineEnvironmentResult,
   MachineEnvironmentFixResult,

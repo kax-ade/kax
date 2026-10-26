@@ -31,7 +31,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use agent_client_protocol::schema::v1::{
-    AuthMethod, CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest,
+    AuthMethod, CancelNotification, ContentBlock, EnvVariable, HttpHeader, InitializeRequest,
+    McpCapabilities, McpServer, McpServerHttp, McpServerSse, McpServerStdio, NewSessionRequest,
     PermissionOption, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, TextContent,
 };
@@ -248,6 +249,8 @@ impl AgentAdapter for GeminiAcpAdapter {
         let driver_auth_methods = Arc::clone(&auth_methods);
         let teardown_auth_methods = Arc::clone(&auth_methods);
         let cwd = opts.cwd.clone();
+        let session_mcp = opts.mcp_servers.clone();
+        let daemon_tool_server = opts.daemon_tool_server.clone();
 
         // The connection runs for the life of the session. No `JoinHandle` is kept: `stop` ends it
         // through the oneshot above, which drops the connection future in place — and *that* is
@@ -347,8 +350,25 @@ impl AgentAdapter for GeminiAcpAdapter {
                     // crate invented.
                     *lock(&driver_auth_methods) = initialized.auth_methods.clone();
 
+                    let (servers, skipped) = acp_mcp_servers(
+                        &session_mcp,
+                        daemon_tool_server.as_deref(),
+                        &initialized.agent_capabilities.mcp_capabilities,
+                    );
+                    for name in skipped {
+                        loop_sink.emit(
+                            EventKind::Status,
+                            json!({ "phase": "capability", "message": format!(
+                                "the MCP server {name} was not given to this agent: it speaks a \
+                                 transport the agent does not support"
+                            ) }),
+                        );
+                    }
                     let session = connection
-                        .send_request(NewSessionRequest::new(std::path::PathBuf::from(&cwd)))
+                        .send_request(
+                            NewSessionRequest::new(std::path::PathBuf::from(&cwd))
+                                .mcp_servers(servers),
+                        )
                         .block_task()
                         .await?;
                     // **The id is published before the first event goes out**, so that anything a
@@ -684,9 +704,107 @@ impl AgentSession for AcpSession {
     }
 }
 
+/// The session's MCP servers in ACP's shape, and the names of those the agent cannot take.
+///
+/// **Every server but the one the daemon gates itself** (`SpawnOptions::daemon_tool_server`): that
+/// server's calls are already asked about by the daemon, and an ACP agent asks again for every MCP
+/// call it makes, so handing it over would put two prompts in front of each one. A stdio server is
+/// always expressible; `http` and `sse` only when the agent advertised them in `initialize`, as
+/// the protocol requires.
+fn acp_mcp_servers(
+    servers: &std::collections::BTreeMap<String, cadre_protocol::generated::McpServerConfig>,
+    daemon_tool_server: Option<&str>,
+    capabilities: &McpCapabilities,
+) -> (Vec<McpServer>, Vec<String>) {
+    use cadre_protocol::generated::{McpServerConfig, McpServerConfigSseHttpType};
+    let mut out = Vec::new();
+    let mut skipped = Vec::new();
+    for (name, config) in servers {
+        if Some(name.as_str()) == daemon_tool_server {
+            continue;
+        }
+        match config {
+            McpServerConfig::Stdio(stdio) => {
+                let env = stdio
+                    .env
+                    .iter()
+                    .flatten()
+                    .map(|(key, value)| EnvVariable::new(key, value))
+                    .collect();
+                out.push(McpServer::Stdio(
+                    McpServerStdio::new(name, &stdio.command)
+                        .args(stdio.args.clone().unwrap_or_default())
+                        .env(env),
+                ));
+            }
+            McpServerConfig::SseHttp(remote) => {
+                let headers: Vec<HttpHeader> = remote
+                    .headers
+                    .iter()
+                    .flatten()
+                    .map(|(key, value)| HttpHeader::new(key, value))
+                    .collect();
+                match remote.r#type {
+                    McpServerConfigSseHttpType::Http if capabilities.http => out.push(
+                        McpServer::Http(McpServerHttp::new(name, &remote.url).headers(headers)),
+                    ),
+                    McpServerConfigSseHttpType::Sse if capabilities.sse => out.push(
+                        McpServer::Sse(McpServerSse::new(name, &remote.url).headers(headers)),
+                    ),
+                    _ => skipped.push(name.clone()),
+                }
+            }
+        }
+    }
+    (out, skipped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gemini gets the session's MCP servers -- computer use included -- except the one the daemon
+    /// gates itself, and a remote one only over a transport the agent advertised.
+    #[test]
+    fn mcp_servers_reach_the_agent_except_the_daemons_own() {
+        let config = |value: serde_json::Value| -> cadre_protocol::generated::McpServerConfig {
+            serde_json::from_value(value).unwrap()
+        };
+        let servers = std::collections::BTreeMap::from([
+            (
+                "cadre".to_owned(),
+                config(json!({ "type": "http", "url": "http://127.0.0.1:1/mcp" })),
+            ),
+            (
+                "cua".to_owned(),
+                config(json!({ "command": "/a/cua-driver", "args": ["mcp"],
+                               "env": { "DO_NOT_TRACK": "1" } })),
+            ),
+            (
+                "docs".to_owned(),
+                config(json!({ "type": "http", "url": "https://d/mcp" })),
+            ),
+        ]);
+        let (out, skipped) = acp_mcp_servers(&servers, Some("cadre"), &McpCapabilities::new());
+        assert_eq!(skipped, vec!["docs".to_string()], "no http capability");
+        assert_eq!(
+            serde_json::to_value(&out).unwrap(),
+            json!([{ "name": "cua", "command": "/a/cua-driver", "args": ["mcp"],
+                     "env": [{ "name": "DO_NOT_TRACK", "value": "1" }] }])
+        );
+
+        let (out, skipped) =
+            acp_mcp_servers(&servers, Some("cadre"), &McpCapabilities::new().http(true));
+        assert!(skipped.is_empty());
+        let wire = serde_json::to_value(&out).unwrap();
+        let names: Vec<&str> = wire
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|server| server["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["cua", "docs"]);
+    }
 
     #[test]
     fn the_adapter_names_its_vendor_and_its_mode() {

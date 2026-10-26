@@ -218,6 +218,7 @@ mod tests {
             None,
             Some(Arc::clone(&gate)),
             None,
+            None,
         )
         .resolve(Vendor::Claude, None)
         .expect("a Claude driver");

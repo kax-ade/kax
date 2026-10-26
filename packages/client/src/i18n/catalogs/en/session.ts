@@ -957,6 +957,11 @@ export const session = {
    * page, the child pane). `agent.board*` describes the same delegations as the parent's tool
    * calls; these describe them as things you can open. Vendor names are product names, untranslated.
    */
+  /** The row under the chat while the agent is using this machine's screen (`ScreenControl.tsx`). */
+  screenControl: {
+    /** `{{tool}}` is the computer-use tool running, e.g. `click`. */
+    active: "Using this machine's screen — {{tool}}",
+  },
   /**
    * The background-tasks row under the chat (#1387, `BackgroundTasks.tsx`): background shells and
    * plugin jobs such as an image generation. `{{summary}}` is the joined counts, `{{status}}` one of

@@ -46,6 +46,9 @@ tauri-plugin-dialog = "2"
 # `plugin:updater|check` or `|download_and_install` itself. The page gets two app commands
 # (`cadre_update_check`, `cadre_update_install`) and nothing else. See `update.rs`.
 tauri-plugin-updater = "2"
+# Cancelling an update download (#1477): a oneshot the cancel command fires, raced against the
+# download with `select!`. Already in the tree as tauri's async runtime; macOS pulls `full` below.
+tokio = { version = "1", features = ["sync", "macros"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cadre-transport = { path = "../../../crates/cadre-transport" }

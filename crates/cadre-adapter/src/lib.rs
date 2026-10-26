@@ -99,6 +99,6 @@ pub use models::{model_catalog, ModelCatalog};
 pub use queue::{EventSink, Events};
 pub use types::{
     AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
-    NormalizedEvent, PtyChannel, SpawnOptions, Subscription,
+    AutoAllow, NormalizedEvent, PtyChannel, SpawnOptions, Subscription,
 };
 pub use version::{Drift, VendorVersion, VersionProbe, VersionReport};
