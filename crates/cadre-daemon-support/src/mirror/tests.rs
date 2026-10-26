@@ -37,6 +37,9 @@ struct RecordingManager {
     /// Sessions a live process outside the daemon holds, as the liveness probe would report them.
     /// Empty by default, which is "no signal" and leaves growth as the only witness.
     occupied: Mutex<HashSet<String>>,
+    /// The #1476 repair calls, kept off `calls` because a dozen older cases assert that log as an
+    /// exact sequence and a repair is not a roster action. `claimed:<id>` / `orphan:<id>:<dated>`.
+    attached: Mutex<Vec<String>>,
 }
 
 /// The adapter's session handle, opaque to discovery. A unit struct is enough: discovery never
@@ -105,6 +108,31 @@ impl MirrorManager<TestTail> for RecordingManager {
     fn register_deferred_mirror(&self, mirror: DeferredMirror<TestTail>) {
         self.push(format!("created:{}", mirror.session_id));
         self.registered.lock().unwrap().push(mirror);
+    }
+
+    async fn attach_claimed(&self, _path: &Path, location: &MirrorLocation, machine_id: &str) {
+        self.attached
+            .lock()
+            .unwrap()
+            .push(format!("claimed:{}:{machine_id}", location.session_id));
+    }
+
+    async fn attach_orphan(
+        &self,
+        _path: &Path,
+        location: &MirrorLocation,
+        created_ms: Option<i64>,
+        machine_id: &str,
+    ) {
+        self.attached.lock().unwrap().push(format!(
+            "orphan:{}:{machine_id}:{}",
+            location.session_id,
+            if created_ms.is_some() {
+                "dated"
+            } else {
+                "undated"
+            }
+        ));
     }
 
     async fn drop_mirror(&self, session_id: &str) {
@@ -248,6 +276,10 @@ impl MirrorLocator for TestLocator {
             // mine", which is the true answer for every file.
             Vendor::Gemini => return None,
         };
+        // CADRE's own host stamps `sdk-rs`, as the real locator reads it (`spawn_source.rs`).
+        let spawn_source = (value.get("entrypoint").and_then(serde_json::Value::as_str)
+            == Some("sdk-rs"))
+        .then_some(cadre_protocol::generated::SessionSpawnSource::Cadre);
         Some(MirrorLocation {
             vendor: self.vendor,
             resume_id: session_id.clone(),
@@ -255,7 +287,7 @@ impl MirrorLocator for TestLocator {
             cwd,
             parent_session_id: None,
             parent_tool_call_id: None,
-            spawn_source: None,
+            spawn_source,
             spawn_source_detail: None,
         })
     }
@@ -994,6 +1026,46 @@ async fn adopts_a_fresh_transcript_with_no_binding() {
     assert_eq!(registered[0].cwd, "/home/me/proj");
     // And no binding, because nothing of CADRE's is executing it.
     assert_eq!(registered[0].binding_id, None);
+}
+
+/// **#1476, discovery's half.** A transcript one of the daemon's own chats wrote is offered to
+/// the manager to file under that chat, and not listed; one CADRE's host started that nothing
+/// claims is offered for re-linking to the chat an older daemon lost, and still listed — after a
+/// restart it is that chat's only row. A transcript a person started is offered to neither.
+#[tokio::test]
+async fn offers_cadres_own_transcripts_to_the_repair_and_nobody_elses() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "human-1", "/home/me/proj");
+    for id in ["ours-1", "minted-1"] {
+        root.write(
+            Path::new("encoded-cwd").join(format!("{id}.jsonl")),
+            format!(
+                r#"{{"type":"user","cwd":"/home/me/wt","sessionId":"{id}","entrypoint":"sdk-rs"}}"#
+            ) + "\n",
+        );
+    }
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.manager.claimed.lock().unwrap().insert("ours-1".into());
+    f.discovery.scan_once().await;
+
+    let mut attached = f.manager.attached.lock().unwrap().clone();
+    attached.sort();
+    // Whether the file's creation time is on record depends on the filesystem, so the orphan's
+    // entry is matched on its prefix.
+    assert_eq!(attached.len(), 2, "{attached:?}");
+    assert_eq!(attached[0], "claimed:ours-1:local");
+    assert!(
+        attached[1].starts_with("orphan:minted-1:local:"),
+        "{attached:?}"
+    );
+    let mut listed = f.manager.registered_ids();
+    listed.sort();
+    assert_eq!(listed, vec!["human-1".to_string(), "minted-1".to_string()]);
 }
 
 #[tokio::test]

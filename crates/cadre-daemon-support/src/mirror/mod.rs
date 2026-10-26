@@ -506,6 +506,25 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// outside that report and re-read the lot on the next boot.
     async fn forget_entries(&self, _paths: &[String]) {}
     fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>);
+    /// A transcript [`Self::is_claimed`] said belongs to one of this daemon's own chats: file the
+    /// row linking the chat to it, if the chat has none yet (#1476). Not listed either way.
+    ///
+    /// **Defaulted to a no-op**, the behaviour before the repair existed.
+    async fn attach_claimed(&self, _path: &Path, _location: &MirrorLocation, _machine_id: &str) {}
+    /// A transcript CADRE's own host started that nothing claims: attach it to the stored
+    /// conversation that ran it, when exactly one can have (#1476). It is listed afterwards either
+    /// way — after a restart it is the only row that conversation has. `created_ms` is the file's
+    /// creation time, which is part of the evidence.
+    ///
+    /// **Defaulted to a no-op**, the behaviour before the repair existed.
+    async fn attach_orphan(
+        &self,
+        _path: &Path,
+        _location: &MirrorLocation,
+        _created_ms: Option<i64>,
+        _machine_id: &str,
+    ) {
+    }
     /// Retire a mirror completely: emits `ended`, then drops the summary and any tailer.
     async fn drop_mirror(&self, session_id: &str);
     async fn refresh_liveness(&self);
@@ -1607,6 +1626,23 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 .rejected
                 .insert(path.to_path_buf(), (modified_ms, size));
             return;
+        }
+        /*
+          #1476. A transcript this daemon's own chat wrote is not listed, but the row tying the chat
+          to it may still be missing; one CADRE's host started that nothing claims may belong to a
+          chat an older daemon lost track of. Both are asked here, before the lock below, because
+          both await the database — and the lock's re-checks then see whatever they changed.
+        */
+        if self.opts.manager.is_claimed(&loc.session_id) {
+            self.opts
+                .manager
+                .attach_claimed(path, &loc, &self.opts.machine_id)
+                .await;
+        } else if loc.spawn_source == Some(cadre_protocol::generated::SessionSpawnSource::Cadre) {
+            self.opts
+                .manager
+                .attach_orphan(path, &loc, created_ms, &self.opts.machine_id)
+                .await;
         }
         {
             let mut state = self.state.lock().expect("mirror state");

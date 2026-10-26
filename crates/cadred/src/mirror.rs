@@ -244,6 +244,29 @@ impl MirrorManager<Tail> for ManagerMirrors {
         );
     }
 
+    async fn attach_claimed(
+        &self,
+        path: &std::path::Path,
+        location: &MirrorLocation,
+        machine_id: &str,
+    ) {
+        self.0
+            .attach_claimed_transcript(found(path, location, None, machine_id))
+            .await;
+    }
+
+    async fn attach_orphan(
+        &self,
+        path: &std::path::Path,
+        location: &MirrorLocation,
+        created_ms: Option<i64>,
+        machine_id: &str,
+    ) {
+        self.0
+            .attach_orphan_transcript(found(path, location, created_ms, machine_id))
+            .await;
+    }
+
     async fn drop_mirror(&self, session_id: &str) {
         self.0.drop_mirror(session_id).await;
     }
@@ -258,6 +281,23 @@ impl MirrorManager<Tail> for ManagerMirrors {
 
     async fn remirror(&self, session_id: &str) {
         self.0.remirror(session_id).await;
+    }
+}
+
+/// What the #1476 repair is told about one transcript discovery located.
+fn found<'a>(
+    path: &'a std::path::Path,
+    location: &'a MirrorLocation,
+    created_ms: Option<i64>,
+    machine_id: &'a str,
+) -> cadre_daemon::reattach::FoundTranscript<'a> {
+    cadre_daemon::reattach::FoundTranscript {
+        vendor: location.vendor,
+        native_id: &location.session_id,
+        cwd: &location.cwd,
+        path,
+        created_ms,
+        machine_id,
     }
 }
 

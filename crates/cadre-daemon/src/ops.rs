@@ -1159,6 +1159,7 @@ impl SessionManager {
                     env: split.env.clone(),
                     mcp_servers: split.mcp_servers.clone(),
                     native_session_id: native_id.clone(),
+                    artifact_filed: None,
                     generation,
                 },
             );
