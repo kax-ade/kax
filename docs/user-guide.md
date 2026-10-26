@@ -643,7 +643,15 @@ chat: the instructions it was given, the tools it used and its answer. The tab's
 that started it, with a link back, and says whether it is running, completed, failed or was
 cancelled, and for how long. A subagent is read-only; steer it from the parent chat. While one runs,
 its header offers **Stop** and, when the agent supports it, **Send to background** (so the parent's
-turn carries on without waiting). Observers of the chat do not get either. Subagents never appear as
+turn carries on without waiting). Observers of the chat do not get either.
+
+Nothing outside the agent can send to a subagent directly, so its header offers **Ask the parent**
+instead: it opens the parent chat with a message already drafted in its composer, addressed to that
+subagent by name and id and naming the tool the agent uses to reach it (`SendMessage` for Claude,
+`send_input` for Codex). Write what you want the subagent to hear after it and press Send - nothing
+is sent until you do. The action is greyed out, with the reason on hover and for screen readers,
+when the parent chat has ended, when another program outside CADRE is running it, or when you are an
+observer there. Subagents never appear as
 chats of their own in the sidebar; their state lives in the **Summary** card, and in the row below.
 
 When the agent starts an agent **in the background** and carries on, a line appears under the last
