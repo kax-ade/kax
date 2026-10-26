@@ -12,6 +12,7 @@ import { SecurityTier, type SecurityTierProps } from "./SecurityTier.js";
 import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
 import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecoveryKey.js";
 import { DeleteAccount, type DeleteAccountProps } from "./DeleteAccount.js";
+import { DownloadMyData, type DownloadMyDataProps } from "./DownloadMyData.js";
 import { Button } from "../ui/button.js";
 import { LocalProfileSettings } from "./LocalProfileSettings.js";
 import { useRemoteFeatures } from "../use-remote-features.js";
@@ -96,6 +97,9 @@ export type AccountSettingsProps = Pick<
   exportKeyAvailable?: ExportRecoveryKeyProps["available"];
   /** The account deletion request -- see `DeleteAccount`. */
   deleteImpl?: DeleteAccountProps["deleteImpl"];
+  /** The data export request and the save -- see `DownloadMyData`. */
+  exportDataImpl?: DownloadMyDataProps["exportImpl"];
+  saveDataImpl?: DownloadMyDataProps["saveImpl"];
 };
 
 export function AccountSettings(injected: AccountSettingsProps = {}) {
@@ -206,6 +210,14 @@ function ServerRow({
         Outside RowBody on purpose: deleting the account does not depend on the recovery state, and
         a relay whose status cannot be checked must still let a person leave it.
       */}
+      {/* Outside RowBody for the deletion's reason: it does not depend on the recovery state. */}
+      <DownloadMyData
+        server={server}
+        token={token}
+        fetchImpl={fetchImpl}
+        exportImpl={injected.exportDataImpl}
+        saveImpl={injected.saveDataImpl}
+      />
       <DeleteAccount
         server={server}
         token={token}

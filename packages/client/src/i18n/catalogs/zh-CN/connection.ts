@@ -207,6 +207,7 @@ export const connection = {
     unexpected: "出了点问题：{{detail}}",
     operation: {
       deleteAccount: "删除账户",
+      exportAccount: "下载你的数据",
       getRootWrap: "读取根密钥封装",
       storeRootWrap: "保存根密钥封装",
       removeRootWrap: "移除根密钥封装",

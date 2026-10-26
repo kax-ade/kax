@@ -312,6 +312,16 @@ export const settings = {
     uskMismatch:
       "此设备上保存的密钥不是此账户使用的密钥，在这里加密只会得到无法打开任何东西的结果。请重新登录，或使用保存了正确密钥的设备。",
   },
+  exportData: {
+    open: "下载我的数据",
+    openAria: "下载我的数据",
+    exporting: "正在准备...",
+    hint: "一个 JSON 文件，包含 {{host}} 保存的有关你账户的全部内容。不包含密码和令牌的哈希。",
+    saved: "你的数据已保存。",
+    handedOff: "你的数据已交给浏览器下载。",
+    cancelled: "没有保存任何内容。",
+    signedOut: "你在此服务器上的登录已过期。请重新登录后再下载你的数据。",
+  },
   deleteAccount: {
     deleted: "你在 {{host}} 上的账户已删除。",
     open: "删除账户...",

@@ -319,6 +319,7 @@ export const connection = {
      */
     operation: {
       deleteAccount: "deleting the account",
+      exportAccount: "downloading your data",
       getRootWrap: "getting a root wrap",
       storeRootWrap: "storing a root wrap",
       removeRootWrap: "removing a root wrap",
