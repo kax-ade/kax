@@ -492,6 +492,9 @@ struct Inner {
     pinned: Option<String>,
     /// See [`RelayTransportClientOptions::machine_key_pins`].
     pins: Option<Arc<dyn MachineKeyPinStore>>,
+    /// The key relay-held grants are re-sealed with (issue #980), learned beside every grant fetch.
+    /// A grant sealed by it is accepted beside the pin, never pinned, never reported as a change.
+    relay_key: Mutex<Option<String>>,
     /// Offered keys whose mismatch has been announced, so a substituted batch warns once per key.
     reported_key_changes: Mutex<std::collections::HashSet<String>>,
     relay_only: bool,
@@ -624,6 +627,7 @@ impl RelayTransportClient {
                 identity: options.identity,
                 pinned: options.pinned_machine_public_key,
                 pins: options.machine_key_pins,
+                relay_key: Mutex::new(None),
                 reported_key_changes: Mutex::new(std::collections::HashSet::new()),
                 relay_only: options.relay_only,
                 log,
@@ -1578,7 +1582,16 @@ impl RelayTransportClient {
             ciphertext: grant.boxed_key.clone(),
         };
         let opened = box_open(&sealed, &sender_curve, &recipient_curve);
-        if let Some(pinned) = &pinned {
+        // A key the relay re-sealed (issue #980): accepted when it opens, never pinned as the
+        // machine key, never reported as a change. `relay-client.ts`'s `relaySealed`.
+        let relay_sealed = self
+            .inner
+            .relay_key
+            .lock()
+            .expect("relay key mutex poisoned")
+            .as_deref()
+            == Some(grant.sender_public_key.as_str());
+        if let Some(pinned) = pinned.as_ref().filter(|_| !relay_sealed) {
             if grant.sender_public_key != *pinned {
                 // A row that does not open was never addressed to this identity -- a fork's own
                 // deposit, sealed *to* the machine, or another device's box (#180) -- and is dropped
@@ -1604,7 +1617,7 @@ impl RelayTransportClient {
         };
         // Trust on first use (issue #876): the first sender whose grant opens is the machine's key --
         // unless another process established a different one first, which then wins.
-        if pinned.is_none() {
+        if pinned.is_none() && !relay_sealed {
             if let Some(pins) = &self.inner.pins {
                 match pins.trust(&self.inner.machine_id, &grant.sender_public_key) {
                     Some(trusted) if trusted == grant.sender_public_key => {}
@@ -1807,6 +1820,13 @@ impl RelayTransportClient {
         let started = self.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
         // No token here: `RelayRest` presents its shared one, replaced before it expires and once on
         // a `401`. A re-fetch on a key miss can run long after the connect that minted the last one.
+        // Learned before the batch is applied, so a relay-sealed row in it is accepted.
+        let relay_key = self.inner.rest.relay_key().await;
+        *self
+            .inner
+            .relay_key
+            .lock()
+            .expect("relay key mutex poisoned") = relay_key;
         let grants = match self.inner.rest.key_grants().await {
             Ok(grants) => grants,
             Err(err) => {

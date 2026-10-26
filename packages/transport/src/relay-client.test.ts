@@ -42,6 +42,8 @@ describe("RelayTransportClient", () => {
   let grants: KeyGrant[];
   let keysFetches: number;
   let keysStatus: number;
+  /** What `GET /machines/{id}/relay-key` names (issue #980); undefined answers 404. */
+  let relayKeyValue: string | undefined;
   let client: RelayTransportClient;
 
   const grantFor = (scope: "machine" | "session", key: string, sessionId?: string): KeyGrant => {
@@ -60,6 +62,10 @@ describe("RelayTransportClient", () => {
       // `keysStatus` is what the relay answers with; the default 200 leaves every other test alone.
       if (keysStatus !== 200) return { ok: false, status: keysStatus, json: async () => ({}) };
       return { ok: true, status: 200, json: async () => grants };
+    }
+    if (url.endsWith(`/machines/${MACHINE_ID}/relay-key`)) {
+      if (relayKeyValue === undefined) return { ok: false, status: 404, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ({ publicKey: relayKeyValue, deviceId: "relay:x", workspaceId: "w-1" }) };
     }
     if (url.endsWith("/ice-servers")) return { ok: true, json: async () => ({ iceServers: [{ urls: ["stun:s:3478"] }], ttlSeconds: 3600 }) };
     throw new Error(`unexpected fetch ${url}`);
@@ -96,6 +102,7 @@ describe("RelayTransportClient", () => {
     grants = [grantFor("machine", machineKey), grantFor("session", sessionKey, "s-1")];
     keysFetches = 0;
     keysStatus = 200;
+    relayKeyValue = undefined;
     uplink = { frames: [], joins: [], signals: [] };
     httpServer = createServer();
     // A relay stub speaking `docs/relay-ws-protocol.md`, not socket.io: a client migrated to
@@ -720,6 +727,94 @@ describe("RelayTransportClient", () => {
    * Issue #876: trust on first use. With no out-of-band key the client used to believe whatever
    * `senderPublicKey` the relay served; now the first grant that opens pins its sender.
    */
+  /**
+   * Issue #980: in a trusted workspace the relay re-seals keys it holds to an admitted reader. Such
+   * a grant is sealed by the relay's key, named by `GET /machines/{id}/relay-key`, and must be
+   * accepted beside the pinned machine key -- never pinned as the machine key, never reported as
+   * one that changed. Any other unpinned sender is still refused.
+   */
+  describe("relay-sealed grants", () => {
+    const relayKp = generateSigningKeyPair();
+    const impostorKp = generateSigningKeyPair();
+    const sealedBy = (sender: { publicKey: string; secretKey: string }, scope: "machine" | "session", key: string, sessionId?: string): KeyGrant => {
+      const sealed = boxSeal(key, convertPublicKey(userKp.publicKey)!, convertSecretKey(sender.secretKey));
+      return {
+        scope, machineId: MACHINE_ID, sessionId, granteeUserId: "u-1",
+        boxedKey: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: sender.publicKey,
+      };
+    };
+    const pinnedClient = (pins: Map<string, string>, changes: unknown[], explicit?: string) =>
+      new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        machineKeyPins: {
+          get: (id: string) => pins.get(id),
+          trust: (id: string, key: string) => {
+            if (!pins.has(id)) pins.set(id, key);
+            return pins.get(id)!;
+          },
+        },
+        onMachineKeyChanged: (change) => changes.push(change),
+        log: () => undefined,
+        ...(explicit === undefined ? {} : { pinnedMachinePublicKey: explicit }),
+      });
+    const sendsUnder = async (key: string) => {
+      uplink.frames.length = 0;
+      client.send({ type: "session.list" });
+      await vi.waitFor(() => expect(uplink.frames.length).toBeGreaterThan(0));
+      const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
+      return secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, key) !== null;
+    };
+
+    it("accepts a relay-sealed machine key beside an explicit machine pin, and reports no change", async () => {
+      relayKeyValue = relayKp.publicKey;
+      grants = [sealedBy(relayKp, "machine", machineKey)];
+      const changes: unknown[] = [];
+      client = pinnedClient(new Map(), changes, machineKp.publicKey);
+      await client.connect();
+      expect(await sendsUnder(machineKey)).toBe(true);
+      expect(changes).toHaveLength(0);
+    });
+
+    it("never pins the relay key as the machine key on first use", async () => {
+      relayKeyValue = relayKp.publicKey;
+      grants = [sealedBy(relayKp, "machine", machineKey)];
+      const pins = new Map<string, string>();
+      client = pinnedClient(pins, []);
+      await client.connect();
+      expect(await sendsUnder(machineKey)).toBe(true);
+      expect(pins.has(MACHINE_ID)).toBe(false);
+      // The daemon's own grant, when it arrives, is what gets pinned.
+      serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: sealedBy(machineKp, "machine", machineKey) });
+      await vi.waitFor(() => expect(pins.get(MACHINE_ID)).toBe(machineKp.publicKey));
+    });
+
+    it("still refuses an unpinned sender the relay did not name", async () => {
+      relayKeyValue = relayKp.publicKey;
+      const planted = generateSymmetricKey();
+      grants = [sealedBy(machineKp, "machine", machineKey), sealedBy(impostorKp, "machine", planted)];
+      const changes: unknown[] = [];
+      client = pinnedClient(new Map(), changes, machineKp.publicKey);
+      await client.connect();
+      expect(await sendsUnder(machineKey)).toBe(true);
+      expect(changes).toHaveLength(1);
+    });
+
+    it("refuses a relay-sealed grant when the relay names no key for this machine", async () => {
+      relayKeyValue = undefined;
+      grants = [sealedBy(relayKp, "machine", machineKey)];
+      const changes: unknown[] = [];
+      client = pinnedClient(new Map(), changes, machineKp.publicKey);
+      await client.connect();
+      uplink.frames.length = 0;
+      client.send({ type: "session.list" });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(uplink.frames).toHaveLength(0);
+      expect(changes).toHaveLength(1);
+    });
+  });
+
   describe("trust-on-first-use machine key pinning", () => {
     const impostorKp = generateSigningKeyPair();
     const impostorGrant = (scope: "machine" | "session", key: string, sessionId?: string): KeyGrant => {

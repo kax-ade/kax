@@ -222,6 +222,12 @@ export async function relayAuthenticate(
 export class RelayTransportClient implements SessionTransport {
   private socket?: RelaySocket;
   private token = "";
+  /**
+   * The key relay-held grants are re-sealed with (issue #980), from `GET /machines/{id}/relay-key`.
+   * Undefined when the relay holds no key for this machine, or is too old to say. A grant sealed by
+   * it is accepted beside the pinned machine key; it is never pinned as the machine key itself.
+   */
+  private relayKey?: string;
   private machineKey?: string;
   private readonly sessionKeys = new Map<string, string>();
   /**
@@ -958,7 +964,11 @@ export class RelayTransportClient implements SessionTransport {
       { ciphertext: grant.boxedKey, nonce: grant.nonce },
       senderCurve, convertSecretKey(this.options.identity.secretKey),
     );
-    if (pinned !== undefined && grant.senderPublicKey !== pinned) {
+    // A key the relay re-sealed (issue #980): accepted when it opens, never pinned as the machine
+    // key, never reported as a key change. The relay is trusted with this workspace by policy, and
+    // `/relay-key` named this sender for this machine to an authenticated caller.
+    const relaySealed = this.relayKey !== undefined && grant.senderPublicKey === this.relayKey;
+    if (pinned !== undefined && grant.senderPublicKey !== pinned && !relaySealed) {
       // A row that does not open was never addressed to this identity -- the fork dialog's own
       // deposit, sealed *to* the machine, or another device's box (#180) -- and is dropped as
       // quietly as any other. One that opens is a key sealed to us by somebody other than the
@@ -969,7 +979,7 @@ export class RelayTransportClient implements SessionTransport {
     if (key === null) return false;
     // Trust on first use (issue #876): the first sender whose grant opens is the machine's key --
     // unless another tab or process established a different one first, which then wins.
-    if (pinned === undefined && this.options.machineKeyPins !== undefined) {
+    if (!relaySealed && pinned === undefined && this.options.machineKeyPins !== undefined) {
       const trusted = this.options.machineKeyPins.trust(this.options.machineId, grant.senderPublicKey);
       if (trusted !== grant.senderPublicKey) {
         this.reportPinMismatch(grant, trusted);
@@ -1013,6 +1023,25 @@ export class RelayTransportClient implements SessionTransport {
     this.keyAccessAnnounced = true;
     this.options.onKeyAccessRestored?.(this.options.machineId);
     return true;
+  }
+
+  /**
+   * `GET /machines/{id}/relay-key`: the relay's re-seal key, or undefined. Any failure -- a 404 (the
+   * relay holds no key here), an older relay, a body that does not parse -- is undefined, which is
+   * today's behaviour: only daemon-sealed grants are accepted.
+   */
+  private async fetchRelayKey(): Promise<string | undefined> {
+    const fetchImpl = this.options.fetchImpl ?? fetch;
+    try {
+      const res = await fetchImpl(`${this.options.relayUrl}/machines/${this.options.machineId}/relay-key`, {
+        headers: { authorization: `Bearer ${this.token}` },
+      });
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as { publicKey?: unknown };
+      return typeof body.publicKey === "string" && body.publicKey.length > 0 ? body.publicKey : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** A grant from a key other than the pinned one: logged every time, announced once per key. */
@@ -1135,6 +1164,8 @@ export class RelayTransportClient implements SessionTransport {
       });
       return false;
     }
+    // Learned before the grants are applied, so a relay-sealed row in this very batch is accepted.
+    this.relayKey = await this.fetchRelayKey();
     for (const raw of grants) {
       const parsed = KeyGrant.safeParse(raw);
       if (!parsed.success) continue;
