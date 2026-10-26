@@ -189,7 +189,7 @@ describe("downloading my data (#992)", () => {
     const [filename, blob] = saveImpl.mock.calls[0] as [string, Blob];
     expect(filename).toBe("cadre-account-export-2026-10-26.json");
     expect(JSON.parse(await readBlob(blob))).toEqual({ format: "cadre.account-export", version: 1 });
-    expect(screen.getByText("Your data was downloaded.").getAttribute("role")).toBe("status");
+    expect(screen.getByText("Your data was handed to the browser to download.").getAttribute("role")).toBe("status");
     // A download deletes nothing and keeps the session.
     expect(getToken()).toBe(LIVE);
   });

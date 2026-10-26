@@ -79,11 +79,13 @@ type Exclusion struct {
 // TestTheExportCoversEveryTable.
 var Excluded = []Exclusion{
 	{"User.passwordHash", "A password hash is a secret-equivalent; the export says only whether one is set."},
-	{"RefreshToken.tokenHash, EmailVerification.tokenHash, EmailReclaim.tokenHash, AuthKey.tokenHash",
+	{"RefreshToken.tokenHash, EmailVerification.tokenHash, AuthKey.tokenHash",
 		"Token hashes are secret-equivalents. The rows' timestamps and state are included."},
 	{"DeviceAuthRequest.deviceCodeHash, DeviceAuthRequest.userCode",
 		"The device-sign-in code and its hash are credentials. The request's state and times are included."},
 	{"WorkspaceInvite.code", "An invite code is a bearer credential for joining a workspace. The invite's other fields are included."},
+	{"EmailReclaim", "Keyed by an email address, not an account: its rows can predate your account holding that " +
+		"address (a previous, deleted sign-up), so they are not attributable to you."},
 	{"api.authorization_epoch", "Internal revocation counters with no information beyond the ids already exported."},
 	{"api.resource_tombstone, api.tombstone_confirmation",
 		"Deletion bookkeeping for workspaces, projects and checkouts; holds no personal data."},
@@ -128,7 +130,7 @@ func (e *Exporter) Build(ctx context.Context, userID string, now time.Time) (*Do
 		return nil, err
 	}
 	for _, step := range []func(*Document) error{
-		b.suspension, b.devices, b.deviceSignIns, b.refreshTokens, b.emailVerifications, b.emailReclaims,
+		b.suspension, b.devices, b.deviceSignIns, b.refreshTokens, b.emailVerifications,
 		b.rootWraps, b.recoveryWraps, b.recoverySharesOfAccount, b.recoverySharesHeld, b.orgRecoverySharesHeld,
 		b.workspaces, b.projects, b.invitesCreated, b.invitesRedeemed, b.authKeys,
 		b.machines, b.machineRolePolicies, b.checkouts, b.sessions, b.sharesReceived, b.sharesGranted,
@@ -169,7 +171,6 @@ type Document struct {
 	DeviceSignInRequests  []DeviceSignIn      `json:"deviceSignInRequests"`
 	RefreshTokens         []RefreshToken      `json:"refreshTokens"`
 	EmailVerifications    []EmailVerification `json:"emailVerifications"`
-	EmailReclaims         []EmailReclaim      `json:"emailReclaims"`
 	RecoveryRootWraps     []RootWrap          `json:"recoveryRootWraps"`
 	RecoveryDeviceWraps   []RecoveryWrap      `json:"recoveryDeviceWraps"`
 	RecoveryShares        []RecoveryShare     `json:"recoveryShares"`
@@ -252,12 +253,6 @@ type RefreshToken struct {
 }
 
 type EmailVerification struct {
-	ExpiresAt  string  `json:"expiresAt"`
-	ConsumedAt *string `json:"consumedAt"`
-}
-
-type EmailReclaim struct {
-	CreatedAt  string  `json:"createdAt"`
 	ExpiresAt  string  `json:"expiresAt"`
 	ConsumedAt *string `json:"consumedAt"`
 }
@@ -653,24 +648,6 @@ func (b *builder) emailVerifications(d *Document) (err error) {
 	return err
 }
 
-// emailReclaims are the address-reclaim links mailed to this account's current address. Keyed by
-// the address (the table has no user id), compared as the email index compares it.
-func (b *builder) emailReclaims(d *Document) (err error) {
-	d.EmailReclaims, err = collect(b, "email reclaims", `
-		SELECT r."createdAt", r."expiresAt", r."consumedAt"
-		  FROM public."EmailReclaim" r JOIN public."User" u ON lower(u."email") = lower(r."email")
-		 WHERE u."id" = $1 ORDER BY r."createdAt"`,
-		func(r *sql.Rows) (EmailReclaim, error) {
-			var v EmailReclaim
-			var created, expires time.Time
-			var consumed sql.NullTime
-			err := r.Scan(&created, &expires, &consumed)
-			v.CreatedAt, v.ExpiresAt, v.ConsumedAt = iso(created), iso(expires), isoNull(consumed)
-			return v, err
-		}, b.user)
-	return err
-}
-
 func (b *builder) rootWraps(d *Document) (err error) {
 	d.RecoveryRootWraps, err = collect(b, "root wraps", `
 		SELECT "kind", "wrap", "createdAt", "updatedAt" FROM public."UserRootWrap" WHERE "userId" = $1 ORDER BY "kind"`,
@@ -1038,6 +1015,9 @@ func (b *builder) auditEvents(d *Document) (err error) {
 				&v.ToScopeID, &recorded, &own)
 			if own {
 				v.SubjectID = &subject
+			} else {
+				// An event this account caused to someone else: nothing that locates them either.
+				v.FromScopeID, v.ToScopeID = "", ""
 			}
 			switch {
 			case actor.String == b.user:

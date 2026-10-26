@@ -320,3 +320,63 @@ func TestTheExportCoversEveryTable(t *testing.T) {
 		t.Fatalf("saw only %d tables; the migrations did not run", seen)
 	}
 }
+
+// TestTheExportKeepsArchivesAndTheAuditLogToTheAccount: archives, their chunks and key wraps, and
+// the lifecycle log, seeded for both people. Only the account's own archives and owner-sealed wraps
+// appear; an event about the other person appears only if this account caused it, and then without
+// the other person's id or scope ids.
+func TestTheExportKeepsArchivesAndTheAuditLogToTheAccount(t *testing.T) {
+	h := newAccountHarness(t, "acct_export_archives", harnessOptions{})
+	dbtest.SeedUser(t, h.dsn, "u-self", "Self", "self@example.com")
+	dbtest.SeedUser(t, h.dsn, "u-other", "Other", "other@example.com")
+	dbtest.SeedWorkspace(t, h.dsn, "w-team", "Team")
+	dbtest.SeedDevice(t, h.dsn, "d-self", "u-self", "pk-d-self", "desktop", "mine", false)
+	dbtest.SeedDevice(t, h.dsn, "d-other", "u-other", "pk-d-other", "desktop", "theirs", false)
+	for _, q := range []string{
+		`INSERT INTO public."SessionArchive" ("id","sessionId","workspaceId","ownerUserId","vendor","status","updatedAt")
+		 VALUES ('a-self','s1','w-team','u-self','claude','open',now()), ('a-other','s2','w-team','u-other','claude','open',now())`,
+		`INSERT INTO public."ArchiveChunk" ("archiveId","index","objectKey") VALUES ('a-self',0,'obj-self'), ('a-other',0,'OTHER-SECRET-obj')`,
+		`INSERT INTO public."ArchiveKeyWrap" ("archiveId","keyId","recipient","boxed","nonce","senderPublicKey")
+		 VALUES ('a-self',0,'owner','self-wrap','n','spk'), ('a-self',0,'org','OTHER-SECRET-org-wrap','n','spk'),
+		        ('a-other',0,'owner','OTHER-SECRET-wrap','n','spk')`,
+		`INSERT INTO api.lifecycle_event (event_type, subject_kind, subject_id, reason, epoch, detail) VALUES
+		 ('authorization.epoch.bumped','user','u-self','credential.rotated',1,'{}'),
+		 ('authorization.epoch.bumped','device','d-self','device.revoked',1,'{"actorUserId":"u-self"}'),
+		 ('authorization.epoch.bumped','user','u-other','membership.changed',1,'{"actorUserId":"u-self","fromScopeId":"OTHER-SECRET-scope"}'),
+		 ('authorization.epoch.bumped','device','d-other','device.revoked',1,'{"actorUserId":"u-other"}')`,
+	} {
+		if _, err := h.database.Writer.ExecContext(h.ctx, q); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	recorder := h.request(t, http.MethodGet, AccountExportPath, h.userToken(t, "u-self"), nil)
+	raw := recorder.Body.String()
+	for _, leak := range []string{"OTHER-SECRET", "a-other", "u-other", "d-other"} {
+		if strings.Contains(raw, leak) {
+			t.Errorf("the export contains %q", leak)
+		}
+	}
+	var body struct {
+		Archives []struct{ ID string }        `json:"sessionArchives"`
+		Chunks   []struct{ ObjectKey string } `json:"archiveChunks"`
+		Wraps    []struct{ Boxed string }     `json:"archiveKeyWraps"`
+		Events   []struct {
+			SubjectKind string  `json:"subjectKind"`
+			SubjectID   *string `json:"subjectId"`
+			Actor       string  `json:"actor"`
+		} `json:"auditEvents"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Archives) != 1 || body.Archives[0].ID != "a-self" || len(body.Chunks) != 1 ||
+		len(body.Wraps) != 1 || body.Wraps[0].Boxed != "self-wrap" {
+		t.Errorf("archives %+v chunks %+v wraps %+v", body.Archives, body.Chunks, body.Wraps)
+	}
+	if len(body.Events) != 3 {
+		t.Fatalf("events = %+v, want 3 (two about self, one caused by self)", body.Events)
+	}
+	if e := body.Events[2]; e.SubjectID != nil || e.Actor != "you" {
+		t.Errorf("the event this account caused to someone else is %+v, want no subject id", e)
+	}
+}
