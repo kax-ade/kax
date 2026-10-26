@@ -1,0 +1,101 @@
+# Relay-held keys in trusted workspaces (issue #980)
+
+Date: 2026-10-26. Status: approved for implementation by the issue (owner, 2026-10-26); this note
+fills in the parts the issue leaves open. DESIGN.md §10 is the policy this implements.
+
+## Problem
+
+Every workspace is `trustMode: "trusted"` (migration 00021), so the relay operator is trusted with
+session contents by policy. The E2E key distribution still runs as though it were not: a scope key
+reaches a reader only if the machine's daemon sealed a box to that reader's device. Every daemon-side
+gap — a device whose certificate does not chain to a pinned root (#924), a device enrolled while the
+daemon was disconnected, a member whose share announcement was dropped — leaves an *authorized*
+reader holding nothing, with `GET /machines/{id}/keys` answering `[]`.
+
+## Shape
+
+The relay becomes one more grantee of every machine in a trusted workspace. It can then **serve**
+(re-seal) a key to any caller its own authorization admits, so a grant can always be served or
+repaired. The `KeyGrant` wire format is unchanged.
+
+### 1. The relay grant key
+
+- `cadre-relay` reads an ed25519 key from `CADRE_RELAY_GRANT_KEY` or `CADRE_RELAY_GRANT_KEY_FILE`
+  (base64 of a 32-byte seed or a 64-byte tweetnacl secret key). **Unset means the feature is off**:
+  the relay advertises no grantee and serves nothing it did not store. A relay never generates one,
+  because an ephemeral key would make every stored relay grant unopenable after a restart.
+- Every node of a multi-node relay is configured with the same key.
+- The grantee identity is the reserved user id `cadre:relay` (a cuid never contains `:`, so no account
+  can hold it) and the device id `relay:<first 16 hex of sha256(publicKey)>`. Because `granteeDeviceId`
+  is part of `KeyGrant`'s primary key, a key rotation writes new rows beside the old.
+
+### 2. Who the daemon seals to the relay for
+
+- `GET /machines/{id}/owner` (owner-or-self-machine only, unchanged) gains an optional
+  `relayGrantee: { userId, deviceId, publicKey, workspaceId }`. The relay sends it only when it holds a
+  grant key **and** the machine's workspace is `trusted`. A machine with no workspace gets none.
+- The forwarder is told its binding's workspace (`RelayForwarderOptions::workspace_id`, from
+  `Binding::workspace_id`). It seals to the relay grantee only when `relayGrantee.workspaceId` equals
+  that workspace id, so a relay cannot attach a machine to a workspace it was not enrolled in. A
+  binding with no workspace id never seals to the relay.
+- The relay grantee is a third kind of entry in `Grantees`, beside the owner and the sharees. It takes
+  **no role** on the daemon (it never drives anything; it only holds keys), a share snapshot never
+  drops it, and #924's certificate check does not apply (there is no account root). It receives every
+  machine and session key, including the keys `cut_off` rotates after a revocation.
+- An answer without `relayGrantee` (feature off, or an older relay) removes the relay grantee, and the
+  daemon then rotates its keys as it would for a revoked sharee.
+
+### 3. Serving
+
+`GET /machines/{id}/keys` keeps its admission rule exactly: a user principal with
+`CanRead(EffectiveRole(...))`, otherwise a concealed 401. After admission:
+
+1. The caller's own stored rows, as today.
+2. For each `(scope, sessionId, keyId)` row the relay holds under its *current* grantee device id,
+   for a machine whose workspace is still `trusted`: the relay opens the box (the sender is the
+   machine's own ed25519 key, `Machine.publicKey` — never the row's `senderPublicKey`) and re-seals the
+   key to the caller's live devices, **skipping a device that already has a stored row for that
+   triple**. The device is the token's `did` when it has one, otherwise every live device of the
+   caller. Re-sealed rows carry `senderPublicKey` = the relay grant public key and are **not stored**,
+   so access is re-decided on every request.
+
+Result rows are ordered by `keyId` ascending, which clients depend on.
+
+`POST /machines/{id}/key-grants` already refuses a grant for anyone but the caller, so no user can
+write a row for `cadre:relay`; a test pins that, and a row stored for `cadre:relay` is never returned
+to a user.
+
+### 4. Clients
+
+`GET /machines/{id}/relay-key` (same admission as `/keys`) answers `{ publicKey }` when the machine's
+keys may be relay-sealed, 404 otherwise. The TS (`@cadre/transport`) and Rust (`cadre-forwarder`'s
+relay transport) clients fetch it beside the grants. A grant whose `senderPublicKey` equals it is
+accepted even though it is not the pinned machine key. It is never trust-on-first-use pinned as the
+machine key, and it does not raise the "machine key changed" warning. A grant from any other unpinned
+sender is refused exactly as today.
+
+### 5. What is not relaxed
+
+- **Relay authorization.** It is now the only thing between members, and every path above goes
+  through the existing `/keys` admission. Required tests: a non-member (and a caller with a `denied`
+  override) gets a concealed 401 and no re-sealed key; a member whose access is revoked gets a 401
+  from then on; after the daemon's revocation rotation, the relay serves the new key only to remaining
+  readers. Keys a revoked member already held stay valid until that rotation, exactly as they do today.
+- **The machine-key pin, for daemon-sealed grants.** The relay key is an additional accepted sender,
+  not a replacement for the pin.
+
+### 6. Key-custody UI
+
+Every workspace is trusted, so the per-user custody UI no longer protects anything a user can reach:
+the Secure-tier setting, the recovery kit/code at sign-in, and the device-key warnings are retired
+(removed from the GUI, along with their scenarios and i18n strings). The account root keeps being
+provisioned silently wherever something still verifies against it (device certificates, archive
+wraps). Private mode (#981) brings back whatever it needs, and adds downgrade pinning so that a
+private-workspace machine or client never seals to, or accepts from, a relay key.
+
+## Delivery
+
+1. Relay grant key, `relayGrantee` on `/owner`, and the daemon sealing to it (forwarder workspace
+   wiring). Additive: a relay with no key configured behaves as before.
+2. Relay serving (`/keys` re-seal, `/relay-key`) and client acceptance (TS + Rust).
+3. Retire the key-custody UI.
