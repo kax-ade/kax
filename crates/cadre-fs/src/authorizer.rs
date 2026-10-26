@@ -442,7 +442,8 @@ impl FsAuthorizer {
             already spends on a granted path.
         */
         let real = self.real_or_ancestor(absolute).await;
-        let target = fold(real.as_deref().unwrap_or(&lexical));
+        let unfolded = real.as_deref().unwrap_or(&lexical);
+        let target = fold(unfolded);
 
         for protected in &self.protected {
             let root = paths::lexical_resolve(self.flavor, &protected.path);
@@ -451,7 +452,7 @@ impl FsAuthorizer {
             if !paths::is_under_root(&root, &target) {
                 continue;
             }
-            if self.exempts(protected, &target, &fold).await {
+            if self.exempts(protected, unfolded, &fold).await {
                 continue;
             }
             return true;
@@ -462,18 +463,21 @@ impl FsAuthorizer {
     /// Does one of this root's carve-outs cover `target`?
     ///
     /// `target` is already resolved, so a link out of the exemption has been followed before it
-    /// gets here and cannot smuggle a protected file through.
+    /// gets here and cannot smuggle a protected file through. It arrives **unfolded**: only the
+    /// protected root's own components are compared case-insensitively, and the exemption's
+    /// segments below it exactly — see [`Self::trusted_exemption`].
     async fn exempts(
         &self,
         protected: &FsProtectedRoot,
         target: &str,
         fold: &impl Fn(&str) -> String,
     ) -> bool {
+        let target = components(target);
         for except in &protected.except {
-            let Some(root) = self.trusted_exemption(protected, except, fold).await else {
+            let Some(exemption) = self.trusted_exemption(protected, except, fold).await else {
                 continue;
             };
-            if paths::is_under_root(&root, target) {
+            if exemption.covers(&target, fold) {
                 return true;
             }
         }
@@ -497,38 +501,81 @@ impl FsAuthorizer {
     ///
     /// # And it enforces what `except` claims
     ///
-    /// `strip_prefix` requires a **strict descendant**, so `.except("/")`, `.except(<the root
-    /// itself>)` and an unrelated path all yield `None` rather than quietly disabling the
-    /// protection they were attached to.
+    /// It must be a **strict descendant**, so `.except("/")`, `.except(<the root itself>)` and an
+    /// unrelated path all yield `None` rather than quietly disabling the protection they were
+    /// attached to.
     ///
-    /// # Compared in one spelling
+    /// # Compared component by component, in two halves
     ///
-    /// Every path is folded and then put through [`paths::normalize_path`], which spells it with
-    /// `/` whatever the flavor — the same form [`paths::is_under_root`] compares in. Building the
-    /// prefix with a `/` against a path `lexical_resolve` had spelled with `\` never matched, so on
-    /// Windows the exemption was never trusted and every sidecar worktree was refused (#1481).
+    /// Paths are split on either separator, after [`paths::normalize_path`]. Comparing strings
+    /// instead — a prefix built with a hard-coded `/` against a path `lexical_resolve` had spelled
+    /// with `\` — never matched on Windows, so the exemption was never trusted there and every
+    /// sidecar worktree was refused (#1481).
+    ///
+    /// The **protected root's** components are compared folded, as [`Self::is_protected`] compares
+    /// them, so a drive letter or user folder typed in another case is still the same root. The
+    /// **exemption's own segments** below it are compared exactly. Folding those too would make the
+    /// carve-out wider than it is on a case-sensitive NTFS directory, where `.cadre\WORKTREES` is a
+    /// different directory from `.cadre\worktrees` and would otherwise be exempt with it.
     async fn trusted_exemption(
         &self,
         protected: &FsProtectedRoot,
         except: &str,
         fold: &impl Fn(&str) -> String,
-    ) -> Option<String> {
-        let spell = |path: &str| paths::normalize_path(&fold(path));
-        // `/` and `C:/` end in the separator already; every other root gets one appended.
-        let under = |root: &str| format!("{}/", root.trim_end_matches('/'));
+    ) -> Option<Exemption> {
         let root = paths::lexical_resolve(self.flavor, &protected.path);
         let except = paths::lexical_resolve(self.flavor, except);
-        let suffix = spell(&except)
-            .strip_prefix(&under(&spell(&root)))?
-            .to_string();
-        if suffix.is_empty() {
-            return None;
-        }
+        let segments = strict_tail(&components(&root), &components(&except), fold)?;
         let real_root = self.real_or_ancestor(&root).await?;
         let real_except = self.real_or_ancestor(&except).await?;
-        let expected = format!("{}{suffix}", under(&spell(&real_root)));
-        (spell(&real_except) == expected).then_some(expected)
+        let real_root = components(&real_root);
+        let real_segments = strict_tail(&real_root, &components(&real_except), fold)?;
+        (real_segments == segments).then_some(Exemption {
+            root: real_root,
+            segments,
+        })
     }
+}
+
+/// A trusted carve-out: the resolved protected root's components, and the exemption's own
+/// segments beneath it, spelled exactly.
+struct Exemption {
+    root: Vec<String>,
+    segments: Vec<String>,
+}
+
+impl Exemption {
+    /// Is `target` (as [`components`]) the exemption or beneath it? The root half folded, the
+    /// exemption's segments exact.
+    fn covers(&self, target: &[String], fold: &impl Fn(&str) -> String) -> bool {
+        let depth = self.root.len() + self.segments.len();
+        target.len() >= depth
+            && strict_tail(&self.root, &target[..depth], fold).is_some_and(|s| s == self.segments)
+    }
+}
+
+/// A path as its components, in the spelling [`paths::is_under_root`] compares: either separator,
+/// `.` and empty segments dropped.
+fn components(path: &str) -> Vec<String> {
+    paths::normalize_path(path)
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// `path`'s components below `root`, when `path` is a **strict** descendant of it. The root's
+/// components are compared folded; the tail is returned as spelled.
+fn strict_tail(
+    root: &[String],
+    path: &[String],
+    fold: &impl Fn(&str) -> String,
+) -> Option<Vec<String>> {
+    if path.len() <= root.len() {
+        return None;
+    }
+    let same_root = root.iter().zip(path).all(|(r, p)| fold(r) == fold(p));
+    same_root.then(|| path[root.len()..].to_vec())
 }
 
 /// A connection that arrived over a relay uplink.
@@ -1672,8 +1719,8 @@ mod tests {
         for path in [
             r"c:\users\you\.cadre\worktrees\feat-a\src\App.tsx",
             "c:/users/you/.cadre/worktrees/feat-a/src/App.tsx",
-            r"C:\USERS\YOU\.CADRE\WORKTREES\feat-a",
-            r"c:\Users\You\.cadre\Worktrees",
+            r"C:\USERS\YOU\.CADRE\worktrees\feat-a",
+            r"c:\Users\You\.Cadre\worktrees",
         ] {
             assert!(!authz.is_protected(path).await, "{path} was protected");
         }
@@ -1721,6 +1768,112 @@ mod tests {
             )
             .await
             .is_allowed());
+    }
+
+    /// **The exemption's own name is compared exactly**, though the protected root's is folded.
+    ///
+    /// NTFS can be made case-sensitive per directory, and then `.cadre\WORKTREES` is a different
+    /// directory from `.cadre\worktrees`. Folding the whole path would exempt it too. On a normal
+    /// case-insensitive volume nothing is lost: the target is compared as `realpath` spells it,
+    /// which is the case on disk, not the case the request was typed in.
+    #[tokio::test]
+    async fn a_windows_exemption_does_not_cover_a_differently_cased_sibling() {
+        let authz = win_protecting(vec![FsRootGrant::new(
+            "s1",
+            FsRootKind::Session,
+            r"C:\Users\you\.cadre",
+        )]);
+        for refused in [
+            r"C:\Users\you\.cadre\WORKTREES\secret",
+            r"c:\users\you\.cadre\Worktrees\feat-a\src\App.tsx",
+        ] {
+            assert_eq!(
+                authz.authorize(&local(), refused, FsAccess::Read).await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "{refused} was exempt"
+            );
+        }
+        // A request typed in another case that resolves to the real worktree is exempt, because the
+        // floor judges where it really is.
+        let probe = MapProbe::new().link(
+            r"C:\Users\you\.cadre\WORKTREES",
+            r"C:\Users\you\.cadre\worktrees",
+        );
+        let resolved = win_protecting(Vec::new()).with_probe(Arc::new(probe));
+        assert!(
+            !resolved
+                .is_protected(r"C:\Users\you\.cadre\WORKTREES\feat-a\src\App.tsx")
+                .await
+        );
+        // And a `worktrees` junction re-aimed at that differently-cased sibling is not trusted.
+        let probe = MapProbe::new().link(
+            r"C:\Users\you\.cadre\worktrees",
+            r"C:\Users\you\.cadre\WORKTREES",
+        );
+        let reaimed = win_protecting(Vec::new()).with_probe(Arc::new(probe));
+        assert!(
+            reaimed
+                .is_protected(r"C:\Users\you\.cadre\worktrees\secret")
+                .await
+        );
+    }
+
+    /// The Windows twin of `an_exemption_pointed_back_into_the_protected_root_is_not_trusted`, now
+    /// that the comparison it guards actually runs on Windows.
+    #[tokio::test]
+    async fn a_windows_exemption_junctioned_back_into_the_protected_root_is_not_trusted() {
+        for aimed_at in [r"C:\Users\you\.cadre", r"C:\Users\you\.cadre\accounts"] {
+            let probe = MapProbe::new().link(r"C:\Users\you\.cadre\worktrees", aimed_at);
+            let authz = win_protecting(vec![FsRootGrant::new(
+                "w1",
+                FsRootKind::Worktree,
+                r"C:\Users\you\.cadre\worktrees",
+            )])
+            .with_probe(Arc::new(probe));
+            assert_eq!(
+                authz
+                    .authorize(
+                        &local(),
+                        r"C:\Users\you\.cadre\worktrees\user.json",
+                        FsAccess::Read
+                    )
+                    .await,
+                FsDecision::denied(FsDenialReason::OutsideRoots),
+                "exemption aimed at {aimed_at}"
+            );
+        }
+        // While a whole state directory redirected consistently — a junctioned profile — keeps it.
+        let probe = MapProbe::new().link(r"C:\Users\you", r"D:\Profiles\you");
+        let moved = win_protecting(Vec::new()).with_probe(Arc::new(probe));
+        assert!(
+            !moved
+                .is_protected(r"C:\Users\you\.cadre\worktrees\feat-a\x")
+                .await
+        );
+        assert!(moved.is_protected(r"C:\Users\you\.cadre\user.json").await);
+    }
+
+    /// A protected root that is a volume root: the exemption beneath it works, and one equal to it
+    /// disables nothing.
+    #[tokio::test]
+    async fn an_exemption_under_a_volume_root_is_still_a_strict_descendant() {
+        let posix = authorizer(Vec::new(), Some(Role::Owner))
+            .with_symlink_resolution(false)
+            .with_protected_roots(vec![FsProtectedRoot::new("/").except("/srv/worktrees")]);
+        assert!(!posix.is_protected("/srv/worktrees/feat-a/x").await);
+        assert!(posix.is_protected("/srv/worktrees-evil/x").await);
+        assert!(posix.is_protected("/etc/passwd").await);
+        let win = win_protecting(Vec::new())
+            .with_protected_roots(vec![FsProtectedRoot::new(r"C:\").except(r"C:\worktrees")]);
+        assert!(!win.is_protected(r"c:/worktrees/feat-a/x").await);
+        assert!(win.is_protected(r"C:\worktrees-evil\x").await);
+        assert!(win.is_protected(r"C:\Windows\win.ini").await);
+        for useless in ["/", "//"] {
+            let authz = authorizer(Vec::new(), Some(Role::Owner))
+                .with_symlink_resolution(false)
+                .with_protected_roots(vec![FsProtectedRoot::new("/").except(useless)]);
+            assert!(authz.is_protected("/etc/passwd").await, "except({useless})");
+        }
     }
 
     /// An exemption that is not a strict descendant disables nothing, in Windows spelling as well.
