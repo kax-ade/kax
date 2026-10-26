@@ -800,6 +800,23 @@ every archive upload is the failure this is built to prevent:
 `services-image.yml` starts Garage from the pinned image, runs `garage-init.sh` twice (the
 second run must change nothing) and boots the registry against it.
 
+#### Archive retention (`archiveRetentionDays`)
+
+Each workspace has an **`archiveRetentionDays`** setting, set by a workspace owner or admin with
+`PUT /workspaces/{id}/archive-settings`. It is kept and enforced (#169 §D, decided 2026-10-26):
+
+- **Units: whole days**, counted from the archive's **last write** (`updatedAt`), not from when it
+  was created. A session still being written to is never expired. An archive last written exactly
+  N days ago is deleted on the next sweep; one written more recently is kept.
+- **`0` means keep forever.** It is the default, and a workspace that never set it loses nothing.
+  Negative values are refused with 400; any positive value is accepted.
+- **It takes effect only when `CADRE_RELAY_ARCHIVE_GC=true`.** The relay's sweep enforces it, on
+  start and then every `ARCHIVE_GC_INTERVAL_MS` (default one hour). With the flag off, the value is
+  still accepted and stored, but nothing deletes anything: the startup line says so, and `/health`
+  reports `"archivegc": "disabled"` (see [Health](#health)).
+- A workspace's setting only ever deletes **that workspace's** archives: the archive row, its
+  chunk and projection objects in the bucket, and nothing belonging to another workspace.
+
 ### The browser UI
 
 `/`, `/login`, `/register`, `/verify` and the `cadre login` device page at `/device` are
