@@ -234,6 +234,22 @@ Geologica text, 8px corners and comfortable controls.
 **Use theme fonts** applies its bundled Geologica heading and body fonts without changing your
 monospace choice. Selecting a theme alone preserves your font preferences; all fonts work offline.
 
+### Installing an app update
+
+When a new version is out, a banner in the side column offers **Install and restart**. While the
+installer downloads, the banner shows a progress bar, how much has arrived out of the total size,
+the download speed and an estimate of the time left. The speed and time are averaged over the last
+few seconds, so they change smoothly. If the server does not say how big the file is, the size and
+the time left read **unknown**, and the bar shows activity without a percentage.
+
+Press **Cancel** to stop the download. Nothing is installed and the banner offers the install
+again. If the download fails, the banner shows the reason and a **Retry** button.
+
+On a slow connection, **Download manually** opens that version's GitHub Releases page in your
+browser. Download the installer for your platform there, with the browser or any download tool,
+and run it. Your running sessions are not affected either way: the engine keeps running while the
+app is replaced.
+
 ### What's new after an update
 
 The first time the desktop app starts after an update, it shows **What's new**: the release notes
