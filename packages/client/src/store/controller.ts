@@ -2545,6 +2545,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * observed from. Optional on the interface (a hand-written `Engine` in a test need not have it),
    * so a missing subscription degrades to today's behaviour rather than throwing.
    */
+  /**
+   * The transport dropped and redialled by itself, and the engine never went `disconnected` - so the
+   * status handler below, which is where every re-attach used to come from, never ran.
+   *
+   * The relay socket does exactly this on a network blip, and on every resume of a phone whose OS
+   * killed it in the background. It loses no command it had buffered, which is why the transport
+   * keeps quiet, but every *event* the daemon emitted meanwhile went to a connection that no longer
+   * existed. Without this the viewer received what came after the gap and nothing from inside it,
+   * permanently, with no sign anything was missing.
+   *
+   * Resumed directly rather than on the next list result: the pool's routing survived (it is the
+   * same transport), so the re-attach can go now. One that cannot is left on {@link pendingResume},
+   * and the next list result retries it as it does after a redial.
+   */
+  const unsubscribeReconnect = engine.onReconnect?.(() => {
+    if (disposed || !connectionExpected) return;
+    // The next attach asks from the highest seq *held*; a batch still buffered would be counted
+    // as missing and asked for again, or worse, ignored as if it had arrived.
+    flushSessionEvents();
+    for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
+    for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
+    resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
+  });
   const unsubscribeStatus = engine.onStatusChange?.((status) => {
     if (disposed) return;
     if (status === "connected") {
@@ -7411,6 +7434,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       cancelReconnect();
       cancelOrgRetry();
       unsubscribeStatus?.();
+      unsubscribeReconnect?.();
       unsubscribePlugins();
       unsubscribeLocalName();
       lastConnect = undefined;
