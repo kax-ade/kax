@@ -48,11 +48,11 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
         Err(message) => return usage_refusal(message),
     };
 
-    let user = match super::account_auth::resolve_for_verb(args.account.as_deref(), args.url.as_deref())
-    {
-        Ok(account) => account,
-        Err(code) => return code,
-    };
+    let user =
+        match super::account_auth::resolve_for_verb(args.account.as_deref(), args.url.as_deref()) {
+            Ok(account) => account,
+            Err(code) => return code,
+        };
     let relay_url = args.url.clone().unwrap_or_else(|| user.relay_url.clone());
     let http: Arc<dyn cadre_archive::HttpTransport> =
         Arc::new(cadred::http::DaemonHttpTransport::default());

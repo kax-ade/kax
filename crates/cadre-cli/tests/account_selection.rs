@@ -119,7 +119,10 @@ struct FakeRelay {
 impl FakeRelay {
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let url = format!("http://127.0.0.1:{}", listener.local_addr().expect("addr").port());
+        let url = format!(
+            "http://127.0.0.1:{}",
+            listener.local_addr().expect("addr").port()
+        );
         let state = Arc::new(Mutex::new(RelayState::default()));
         let served = Arc::clone(&state);
         std::thread::spawn(move || {
@@ -271,7 +274,11 @@ fn naming_an_account_acts_as_it_with_no_active_pointer() {
 
     let run = cadre(config.path(), &["ps", "--account", &bob.account_id]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(relay.signers(), vec![bob.public_key.clone()], "ps signed as bob");
+    assert_eq!(
+        relay.signers(),
+        vec![bob.public_key.clone()],
+        "ps signed as bob"
+    );
 
     // `workspaces` (an enrolment verb) takes the same flag, and signs as the account it names.
     let run = cadre(
@@ -305,7 +312,15 @@ fn naming_an_account_this_machine_does_not_hold_is_refused_on_every_verb() {
     for args in [
         vec!["ps", "--account", "nosuchaccount"],
         vec!["attach", "s-1", "--account", "nosuchaccount"],
-        vec!["spawn", "--vendor", "claude", "--machine", "m1", "--account", "nosuchaccount"],
+        vec![
+            "spawn",
+            "--vendor",
+            "claude",
+            "--machine",
+            "m1",
+            "--account",
+            "nosuchaccount",
+        ],
         vec!["workspaces", "--account", "nosuchaccount"],
         vec!["invite", "list", "--account", "nosuchaccount"],
         vec!["machine", "add", "--account", "nosuchaccount"],
@@ -324,7 +339,10 @@ fn naming_an_account_this_machine_does_not_hold_is_refused_on_every_verb() {
             run.stderr
         );
     }
-    assert!(relay.signers().is_empty(), "the active account was not a fallback");
+    assert!(
+        relay.signers().is_empty(),
+        "the active account was not a fallback"
+    );
 }
 
 #[test]
@@ -336,7 +354,8 @@ fn spawn_refuses_account_without_machine() {
     );
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(
-        run.stderr.contains("--account selects the relay identity of a --machine spawn"),
+        run.stderr
+            .contains("--account selects the relay identity of a --machine spawn"),
         "{}",
         run.stderr
     );

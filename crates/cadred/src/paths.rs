@@ -4963,7 +4963,10 @@ mod tests {
         append_account(&dir, &a).expect("a");
         append_account(&dir, &b).expect("b");
         write_active_account_id(&dir, "aaa").expect("pointer");
-        assert_eq!(resolve_named_account(&dir, Some("bbb"), None), Ok(b.clone()));
+        assert_eq!(
+            resolve_named_account(&dir, Some("bbb"), None),
+            Ok(b.clone())
+        );
         // Two accounts on one relay: the relay alone is refused, the relay plus a name is not.
         assert!(matches!(
             resolve_named_account(&dir, None, Some("https://r")),
@@ -4983,7 +4986,10 @@ mod tests {
         append_account(&dir, &a).expect("a");
         append_account(&dir, &account("bbb", "https://r2", "ub")).expect("b");
         write_active_account_id(&dir, "aaa").expect("pointer");
-        assert_eq!(resolve_named_account(&dir, None, None), resolve_account(&dir, None));
+        assert_eq!(
+            resolve_named_account(&dir, None, None),
+            resolve_account(&dir, None)
+        );
         assert_eq!(resolve_named_account(&dir, None, None), Ok(a));
     }
 
@@ -5082,7 +5088,9 @@ mod tests {
         .expect("user.json");
         let id = account_id_for("https://r", "u");
         assert_eq!(
-            resolve_named_account(&dir, Some(&id), None).expect("migrated").user_id,
+            resolve_named_account(&dir, Some(&id), None)
+                .expect("migrated")
+                .user_id,
             "u"
         );
     }
