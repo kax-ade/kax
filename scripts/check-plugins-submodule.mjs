@@ -81,6 +81,12 @@ export function pluginsRequiredBy(env = process.env) {
   if (!["", "0", "1"].includes(required)) {
     throw new Error(`${REQUIRE_VARIABLE}=${required} is not understood: set it to 1 to require plugins/, or leave it unset.`);
   }
+  /*
+    The phone app ships no plugin frames and runs no plugin host, so nothing in its build needs
+    plugins/ - and a CI job that requires them for every other build must not fail this one for their
+    absence. Set only by `packages/client/scripts/build-mobile.mjs`.
+  */
+  if (env.CADRE_BUILD_TARGET === "capacitor") return undefined;
   if (required === "1") return `${REQUIRE_VARIABLE}=1`;
   if ((env[OFFICIAL_BUILD_VARIABLE] ?? "") !== "") return `${OFFICIAL_BUILD_VARIABLE} is set (an official build)`;
   return undefined;

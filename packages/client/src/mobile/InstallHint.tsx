@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Share, X } from "lucide-react";
 import { useT } from "../i18n/index.js";
+import { usePlatform } from "../platform/context.js";
 import { Button } from "../components/ui/button.js";
 import { isIos, isStandalone, type BeforeInstallPromptEvent } from "./pwa.js";
 
@@ -19,6 +20,8 @@ const DISMISSED_KEY = "cadre.mobile.installDismissed";
  */
 export function InstallHint() {
   const t = useT();
+  // The installed app is already installed: offering to add it to the home screen would be nonsense.
+  const native = usePlatform().kind === "capacitor";
   const [prompt, setPrompt] = useState<BeforeInstallPromptEvent | undefined>(undefined);
   const [dismissed, setDismissed] = useState(() => {
     try {
@@ -37,7 +40,7 @@ export function InstallHint() {
     return () => window.removeEventListener("beforeinstallprompt", onPrompt);
   }, []);
 
-  if (dismissed || isStandalone()) return null;
+  if (native || dismissed || isStandalone()) return null;
   const ios = isIos();
   if (!ios && prompt === undefined) return null;
 

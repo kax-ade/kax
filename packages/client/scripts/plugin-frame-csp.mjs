@@ -51,6 +51,15 @@ export function cspWithPluginFrame(csp, html) {
     .join("; ");
 }
 
+/**
+ * `tauri.conf.json`'s policy with nothing added: what the phone app ships. Its entry runs no plugin
+ * host, so there is no frame loader to hash, and a build of it must not need one. Read from the same
+ * file rather than copied, so the phone's policy cannot drift from the desktop's.
+ */
+export function baseCsp() {
+  return JSON.parse(readFileSync(TAURI_CONF_FILE, "utf8")).app.security.csp;
+}
+
 /** The policy the packaged app ships: `tauri.conf.json`'s, plus the loader's hash. */
 export function shippedCsp() {
   const conf = JSON.parse(readFileSync(TAURI_CONF_FILE, "utf8"));
