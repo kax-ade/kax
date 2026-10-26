@@ -1315,6 +1315,9 @@ A person's workspace role is only the **default** on your machine, not a minimum
 to **No access** in **People** wins over everything else: they cannot use the machine, even if they
 are the workspace's owner or an admin. Setting a role to **No access** in the grid takes the machine
 away from everyone holding that role, except people you have given **Read** or **Write** by name.
+The same goes for the saved, encrypted transcript archives of sessions that ran on your machine
+(when a workspace turns archiving on): someone who has no access to the machine cannot open an
+archive from it, see its details, or change its keys. To them it looks as if there is no archive.
 
 Only you, the machine's owner, can change these settings. Workspace owners and admins manage the
 workspace (members, invites, machine names), but they cannot change who may use your machine;
