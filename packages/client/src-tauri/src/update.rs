@@ -16,7 +16,6 @@
 //! the renamed file until the user restarts it.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -113,12 +112,12 @@ enum Phase {
 /// One progress report. `total` is `None` when the server sent no `Content-Length`, which the page
 /// shows as an unknown size rather than as a bar that never moves.
 ///
-/// `attempt` is the number the page passed to [`cadre_update_install`], echoed so that a report
+/// `attempt` is the id the page passed to [`cadre_update_install`], echoed so that a report
 /// still in flight from a cancelled download cannot move the bar of the retry that replaced it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct UpdateProgress {
-    attempt: u32,
+    attempt: String,
     phase: Phase,
     downloaded: u64,
     total: Option<u64>,
@@ -154,77 +153,140 @@ pub enum InstallOutcome {
     Cancelled,
 }
 
-/// The cancel switch of the download in progress, if there is one, tagged with the id of the
-/// install command that owns it. One at a time: the banner has one button, and two concurrent
-/// downloads of the same installer would only halve each one's speed.
-struct Active {
-    id: u64,
-    sender: oneshot::Sender<()>,
+/// Where the one update the app is handling stands. One at a time: the banner has one button, and
+/// two concurrent downloads of the same installer would only halve each one's speed.
+enum Stage {
+    /// Downloading, with the switch that cancels it.
+    Downloading(oneshot::Sender<()>),
+    /// The verified bytes are with the platform installer. Nothing may cancel or replace this.
+    Installing,
 }
 
-static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+/// The cancel switches, keyed by the **attempt** id the page minted for each click.
+///
+/// Keyed rather than global because "cancel" has to mean *the download this page started*: a page
+/// that was reloaded mid-download starts a new attempt, and a late Cancel from the old one must not
+/// stop the new download. The id is the page's (a UUID), not a counter here, so it also tells the
+/// page which progress events are its own across a reload.
+#[derive(Default)]
+struct Switchboard {
+    current: Option<(String, Stage)>,
+    /// An attempt cancelled before its install command arrived. The page shows Cancel the moment it
+    /// is clicked, and the two commands are not ordered on the way here, so a cancel can win the
+    /// race; remembering it is what makes that Cancel count instead of being lost.
+    cancelled_early: Option<String>,
+}
 
-fn active() -> MutexGuard<'static, Option<Active>> {
+enum Begin {
+    Started(oneshot::Receiver<()>),
+    CancelledAlready,
+}
+
+impl Switchboard {
+    /// Claim the slot for `attempt`. A download already running is **cancelled and replaced** rather
+    /// than refused: the page that started it may since have been reloaded, and then it can neither
+    /// see that download's progress nor reach its Cancel, so refusing would leave Retry failing
+    /// until a download nobody can watch had finished. An install in progress is never replaced.
+    fn begin(&mut self, attempt: &str) -> Result<Begin, String> {
+        if self.cancelled_early.as_deref() == Some(attempt) {
+            self.cancelled_early = None;
+            return Ok(Begin::CancelledAlready);
+        }
+        if matches!(self.current, Some((_, Stage::Installing))) {
+            return Err("an update is already being installed".to_string());
+        }
+        let (sender, receiver) = oneshot::channel();
+        if let Some((_, Stage::Downloading(previous))) = self
+            .current
+            .replace((attempt.to_owned(), Stage::Downloading(sender)))
+        {
+            let _ = previous.send(());
+        }
+        Ok(Begin::Started(receiver))
+    }
+
+    /// Cancel `attempt`'s download. `false` only when it is already installing — too late. An
+    /// attempt this has not seen yet is remembered for [`Switchboard::begin`]; one that has already
+    /// ended is remembered harmlessly, since attempt ids are never reused.
+    fn cancel(&mut self, attempt: &str) -> bool {
+        match self.current.take() {
+            Some((owner, Stage::Downloading(sender))) if owner == attempt => {
+                // The receiver may already be gone if the download ended in the same instant;
+                // either way nothing is downloading any more.
+                let _ = sender.send(());
+                true
+            }
+            Some((owner, Stage::Installing)) if owner == attempt => {
+                self.current = Some((owner, Stage::Installing));
+                false
+            }
+            other => {
+                self.current = other;
+                self.cancelled_early = Some(attempt.to_owned());
+                true
+            }
+        }
+    }
+
+    /// The point of no return: move `attempt` from downloading to installing, so that a cancel
+    /// arriving now is told it is too late instead of being reported as having worked, and a new
+    /// attempt is refused instead of starting a second installer. `false` means the slot is no longer
+    /// this attempt's — it was cancelled after the download completed, or replaced — and the install
+    /// must not go ahead.
+    fn start_installing(&mut self, attempt: &str) -> bool {
+        match &mut self.current {
+            Some((owner, stage @ Stage::Downloading(_))) if owner == attempt => {
+                *stage = Stage::Installing;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Free the slot when `attempt`'s command ends, by whatever path — but only if it is still
+    /// `attempt`'s, so a replaced command cannot clear its successor's switch on the way out.
+    fn finish(&mut self, attempt: &str) {
+        if matches!(&self.current, Some((owner, _)) if owner == attempt) {
+            self.current = None;
+        }
+    }
+}
+
+static SWITCHBOARD: Mutex<Switchboard> = Mutex::new(Switchboard {
+    current: None,
+    cancelled_early: None,
+});
+
+fn switchboard() -> MutexGuard<'static, Switchboard> {
     // Nothing holding this lock can panic midway through, but a poisoned lock must not turn the
     // cancel button into a crash either.
-    ACTIVE
+    SWITCHBOARD
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Clears the switch when the install command ends, by whatever path — but only its *own* switch,
-/// so a command that was superseded (see [`begin`]) cannot clear its successor's on the way out.
-struct ActiveGuard(u64);
+/// Calls [`Switchboard::finish`] when the install command ends. Without it an early `?` would leave
+/// the slot taken.
+struct Finish(String);
 
-impl Drop for ActiveGuard {
+impl Drop for Finish {
     fn drop(&mut self) {
-        let mut slot = active();
-        if slot.as_ref().is_some_and(|active| active.id == self.0) {
-            slot.take();
-        }
+        switchboard().finish(&self.0);
     }
 }
 
-/// Claim the switch for a new download. A download already running is **cancelled and replaced**
-/// rather than refused: the page that started it may since have been reloaded, and then it can
-/// neither see that download's progress nor reach its Cancel, so refusing would leave "Retry"
-/// failing with "already downloading" until a download nobody can watch had finished.
-fn begin() -> (u64, oneshot::Receiver<()>, ActiveGuard) {
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let (sender, receiver) = oneshot::channel();
-    if let Some(previous) = active().replace(Active { id, sender }) {
-        let _ = previous.sender.send(());
+/// An attempt id is the page's token and is echoed back in every progress event: held to a short
+/// run of `[A-Za-z0-9-]`, which every UUID is.
+fn check_attempt(attempt: &str) -> Result<(), String> {
+    if attempt.is_empty()
+        || attempt.len() > 64
+        || !attempt
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err("an update attempt id must be 1 to 64 letters, digits or dashes".to_string());
     }
-    (id, receiver, ActiveGuard(id))
-}
-
-/// Fire the switch. `false` when there was nothing to cancel — no download, or one that has already
-/// finished and handed its bytes to the installer.
-fn cancel_active() -> bool {
-    match active().take() {
-        Some(active) => {
-            // The receiver may already be gone if the download ended in the same instant; either
-            // way nothing is downloading any more.
-            let _ = active.sender.send(());
-            true
-        }
-        None => false,
-    }
-}
-
-/// The point of no return: take the switch away before installing, so that a cancel arriving now is
-/// told it is too late instead of being reported as having worked. `false` means the switch is no
-/// longer this command's — a cancel landed between the download completing and this call, or a newer
-/// install replaced it — and the install must not go ahead.
-fn close_cancel_window(id: u64) -> bool {
-    let mut slot = active();
-    if slot.as_ref().is_some_and(|active| active.id == id) {
-        slot.take();
-        true
-    } else {
-        false
-    }
+    Ok(())
 }
 
 /// Run `work` unless `cancel` fires first, in which case `work` is **dropped** — and dropping the
@@ -330,21 +392,27 @@ pub async fn cadre_update_check(app: tauri::AppHandle) -> Result<UpdateStatus, S
 /// — which is exactly what it does internally, signature check included (`download` verifies before
 /// it returns the bytes). The split is what makes the download cancellable: it runs under
 /// [`unless_cancelled`] against the switch [`cadre_update_cancel`] fires, while the install, which
-/// cannot be stopped halfway safely, runs only once [`close_cancel_window`] has taken that switch
-/// away. Chunks are reported as [`PROGRESS_EVENT`]s, throttled by [`Throttle`].
+/// cannot be stopped halfway safely, runs only once [`Switchboard::start_installing`] has taken that
+/// switch away. Chunks are reported as [`PROGRESS_EVENT`]s, throttled by [`Throttle`].
 ///
 /// The daemon is left alone. See the module note.
 #[tauri::command]
 pub async fn cadre_update_install(
     app: tauri::AppHandle,
-    attempt: u32,
+    attempt: String,
 ) -> Result<InstallOutcome, String> {
-    let (id, cancel, _guard) = begin();
+    check_attempt(&attempt)?;
+    let begun = switchboard().begin(&attempt)?;
+    let cancel = match begun {
+        Begin::CancelledAlready => return Ok(InstallOutcome::Cancelled),
+        Begin::Started(cancel) => cancel,
+    };
+    let _finish = Finish(attempt.clone());
     let report = |phase: Phase, downloaded: u64, total: Option<u64>| {
         let _ = app.emit(
             PROGRESS_EVENT,
             UpdateProgress {
-                attempt,
+                attempt: attempt.clone(),
                 phase,
                 downloaded,
                 total,
@@ -380,7 +448,7 @@ pub async fn cadre_update_install(
         None => return Ok(InstallOutcome::Cancelled),
         Some(result) => result?,
     };
-    if !close_cancel_window(id) {
+    if !switchboard().start_installing(&attempt) {
         return Ok(InstallOutcome::Cancelled);
     }
     report(
@@ -406,18 +474,20 @@ pub async fn cadre_update_install(
     app.restart();
 }
 
-/// Stop the update download in progress (#1477). Returns whether there was one to stop; `false`
-/// also covers a download that finished a moment ago and is already being installed.
+/// Stop the update download the page started as `attempt` (#1477). `false` when it is too late — the
+/// download finished and is being installed. A cancel that arrives before its install command is
+/// honoured when that command does. See [`Switchboard`].
 #[tauri::command]
-pub fn cadre_update_cancel() -> bool {
-    cancel_active()
+pub fn cadre_update_cancel(attempt: String) -> Result<bool, String> {
+    check_attempt(&attempt)?;
+    Ok(switchboard().cancel(&attempt))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        begin, cancel_active, close_cancel_window, pair, release_page, unless_cancelled, Phase,
-        Throttle, UpdateProgress, UpdateStatus, PROGRESS_INTERVAL,
+        check_attempt, pair, release_page, unless_cancelled, Begin, Phase, Switchboard, Throttle,
+        UpdateProgress, UpdateStatus, PROGRESS_INTERVAL,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -556,7 +626,7 @@ mod tests {
     #[test]
     fn an_unknown_total_is_sent_as_null() {
         let json = serde_json::to_value(UpdateProgress {
-            attempt: 3,
+            attempt: "a-1".into(),
             phase: Phase::Downloading,
             downloaded: 42,
             total: None,
@@ -564,7 +634,7 @@ mod tests {
         .expect("serialize");
         assert_eq!(
             json,
-            serde_json::json!({"attempt": 3, "phase": "downloading", "downloaded": 42, "total": null})
+            serde_json::json!({"attempt": "a-1", "phase": "downloading", "downloaded": 42, "total": null})
         );
     }
 
@@ -604,55 +674,93 @@ mod tests {
         assert_eq!(outcome, Some(7));
     }
 
-    /// The one test that touches the process-wide slot, so the cases cannot race each other: cancel
-    /// reaches the download, the slot frees itself, a cancel after the point of no return is refused
-    /// rather than reported as having worked, and a second install replaces the first — cancelling it
-    /// — without the first's exit clearing the second's switch.
-    #[test]
-    fn the_cancel_switch_lifecycle() {
-        assert!(!cancel_active(), "nothing to cancel before a download");
+    fn started(board: &mut Switchboard, attempt: &str) -> tokio::sync::oneshot::Receiver<()> {
+        match board.begin(attempt).expect("begin") {
+            Begin::Started(receiver) => receiver,
+            Begin::CancelledAlready => panic!("{attempt} was already cancelled"),
+        }
+    }
 
-        let (_, mut receiver, guard) = begin();
-        assert!(cancel_active());
+    /// Cancel reaches the download it names, and the slot frees itself when the command ends.
+    #[test]
+    fn cancel_stops_its_own_download() {
+        let mut board = Switchboard::default();
+        let mut receiver = started(&mut board, "a");
+        assert!(board.cancel("a"));
         assert!(
             receiver.try_recv().is_ok(),
             "the cancel did not reach the download"
         );
-        drop(guard);
-        assert!(!cancel_active(), "the guard left the slot taken");
+        board.finish("a");
+        assert!(board.current.is_none());
+    }
 
-        let (id, _receiver, guard) = begin();
-        assert!(close_cancel_window(id), "nothing had cancelled yet");
-        assert!(!cancel_active(), "too late to cancel once installing");
-        drop(guard);
-
-        let (id, _receiver, guard) = begin();
-        assert!(cancel_active());
+    /// Once installing, a cancel is refused rather than reported as having worked, and a new attempt
+    /// cannot start a second installer beside the first.
+    #[test]
+    fn nothing_cancels_or_replaces_an_install() {
+        let mut board = Switchboard::default();
+        let _receiver = started(&mut board, "a");
+        assert!(board.start_installing("a"));
+        assert!(!board.cancel("a"), "too late to cancel once installing");
         assert!(
-            !close_cancel_window(id),
-            "a cancel that landed first must stop the install"
+            board.begin("b").is_err(),
+            "a second installer must be refused"
         );
-        drop(guard);
+        board.finish("a");
+        let _receiver = started(&mut board, "b");
+    }
 
-        let (first, mut first_receiver, first_guard) = begin();
-        let (second, mut second_receiver, second_guard) = begin();
+    /// A cancel that lands after the download but before the install stops the install.
+    #[test]
+    fn a_cancel_after_the_download_stops_the_install() {
+        let mut board = Switchboard::default();
+        let _receiver = started(&mut board, "a");
+        assert!(board.cancel("a"));
+        assert!(!board.start_installing("a"));
+    }
+
+    /// The commands are not ordered on the way to the host, so Cancel can arrive before the install
+    /// it cancels. It must still count.
+    #[test]
+    fn a_cancel_that_arrives_first_still_counts() {
+        let mut board = Switchboard::default();
+        assert!(board.cancel("a"));
+        assert!(matches!(board.begin("a"), Ok(Begin::CancelledAlready)));
+        assert!(board.current.is_none());
+        let _receiver = started(&mut board, "a");
+    }
+
+    /// A new attempt (a reloaded page's Retry) cancels and replaces a download still running; the old
+    /// command's exit does not clear the new switch, and a late Cancel from the old page does not
+    /// stop the new download.
+    #[test]
+    fn a_new_attempt_replaces_a_download_and_old_cancels_miss_it() {
+        let mut board = Switchboard::default();
+        let mut first = started(&mut board, "a");
+        let mut second = started(&mut board, "b");
         assert!(
-            first_receiver.try_recv().is_ok(),
+            first.try_recv().is_ok(),
             "the replaced download was not cancelled"
         );
-        drop(first_guard);
+        board.finish("a");
         assert!(
-            !close_cancel_window(first),
+            !board.start_installing("a"),
             "a replaced install must not go ahead"
         );
+        board.cancel("a");
         assert!(
-            second_receiver.try_recv().is_err(),
-            "the new download was cancelled"
+            second.try_recv().is_err(),
+            "the old page's cancel stopped the new download"
         );
-        assert!(
-            close_cancel_window(second),
-            "the replaced command cleared its successor's switch"
-        );
-        drop(second_guard);
+        assert!(board.start_installing("b"));
+    }
+
+    #[test]
+    fn attempt_ids_are_short_tokens() {
+        assert!(check_attempt("3f2b8c1e-9a4d-4c7e-8f1a-2b3c4d5e6f70").is_ok());
+        for bad in ["", "a b", "../x", &"a".repeat(65)] {
+            assert!(check_attempt(bad).is_err(), "{bad:?}");
+        }
     }
 }
