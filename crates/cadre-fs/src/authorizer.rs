@@ -500,21 +500,34 @@ impl FsAuthorizer {
     /// `strip_prefix` requires a **strict descendant**, so `.except("/")`, `.except(<the root
     /// itself>)` and an unrelated path all yield `None` rather than quietly disabling the
     /// protection they were attached to.
+    ///
+    /// # Compared in one spelling
+    ///
+    /// Every path is folded and then put through [`paths::normalize_path`], which spells it with
+    /// `/` whatever the flavor — the same form [`paths::is_under_root`] compares in. Building the
+    /// prefix with a `/` against a path `lexical_resolve` had spelled with `\` never matched, so on
+    /// Windows the exemption was never trusted and every sidecar worktree was refused (#1481).
     async fn trusted_exemption(
         &self,
         protected: &FsProtectedRoot,
         except: &str,
         fold: &impl Fn(&str) -> String,
     ) -> Option<String> {
+        let spell = |path: &str| paths::normalize_path(&fold(path));
+        // `/` and `C:/` end in the separator already; every other root gets one appended.
+        let under = |root: &str| format!("{}/", root.trim_end_matches('/'));
         let root = paths::lexical_resolve(self.flavor, &protected.path);
         let except = paths::lexical_resolve(self.flavor, except);
-        let suffix = fold(&except)
-            .strip_prefix(&format!("{}/", fold(&root)))?
+        let suffix = spell(&except)
+            .strip_prefix(&under(&spell(&root)))?
             .to_string();
+        if suffix.is_empty() {
+            return None;
+        }
         let real_root = self.real_or_ancestor(&root).await?;
         let real_except = self.real_or_ancestor(&except).await?;
-        let expected = format!("{}/{suffix}", fold(&real_root));
-        (fold(&real_except) == expected).then_some(expected)
+        let expected = format!("{}{suffix}", under(&spell(&real_root)));
+        (spell(&real_except) == expected).then_some(expected)
     }
 }
 
@@ -1572,6 +1585,162 @@ mod tests {
                     .authorize(&local(), "/home/me/.cadre/user.json", FsAccess::Read)
                     .await,
                 FsDecision::denied(FsDenialReason::OutsideRoots),
+                "except({useless}) disabled the protection"
+            );
+        }
+    }
+
+    /// The rest of the state directory stays protected beside the exemption: a sibling that only
+    /// shares the exemption's name as a prefix, and a `..` that climbs back out of it.
+    #[tokio::test]
+    async fn the_posix_worktree_exemption_is_exactly_as_wide_as_the_worktree_root() {
+        let granted = vec![FsRootGrant::new(
+            "s1",
+            FsRootKind::Session,
+            "/home/me/.cadre",
+        )];
+        let authz = protecting(granted, Some(Role::Owner));
+        for refused in [
+            "/home/me/.cadre/state.json",
+            "/home/me/.cadre/worktrees-evil/x",
+            "/home/me/.cadre/worktrees/../secrets",
+        ] {
+            for access in [FsAccess::Read, FsAccess::Write] {
+                assert_eq!(
+                    authz.authorize(&local(), refused, access).await,
+                    FsDecision::denied(FsDenialReason::OutsideRoots),
+                    "{refused} was reachable for {access:?}"
+                );
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- //
+    // The floor, Windows spellings (issue #1481)
+    // ---------------------------------------------------------------- //
+
+    /// `%USERPROFILE%\.cadre` as `cadred` protects it on Windows: `PathBuf::join` spells the
+    /// exemption with `\`.
+    fn win_state_dir() -> FsProtectedRoot {
+        FsProtectedRoot::new(r"C:\Users\you\.cadre").except(r"C:\Users\you\.cadre\worktrees")
+    }
+
+    fn win_protecting(grants: Vec<FsRootGrant>) -> FsAuthorizer {
+        FsAuthorizer::new(roots_of(grants), role_of(Some(Role::Owner)))
+            .with_flavor(Flavor::Windows)
+            .with_probe(Arc::new(MapProbe::new()))
+            .with_protected_roots(vec![win_state_dir()])
+    }
+
+    /// **Issue #1481.** The exemption's prefix was built with a hard-coded `/` against a path
+    /// `lexical_resolve` had spelled with `\`, so it never matched on Windows and every sidecar
+    /// worktree was refused as "not a workspace granted to you".
+    #[tokio::test]
+    async fn a_windows_worktree_inside_the_state_directory_is_still_reachable() {
+        let authz = win_protecting(vec![FsRootGrant::new(
+            "w1",
+            FsRootKind::Worktree,
+            r"C:\Users\you\.cadre\worktrees\feat-a",
+        )]);
+        for path in [
+            r"C:\Users\you\.cadre\worktrees\feat-a\src\App.tsx",
+            // Mixed separators, as a tool or the UI may send them.
+            r"C:/Users/you/.cadre/worktrees/feat-a/src/App.tsx",
+            r"C:\Users/you\.cadre/worktrees\feat-a/src\App.tsx",
+        ] {
+            for access in [FsAccess::Read, FsAccess::Write] {
+                let decision = authz.authorize(&local(), path, access).await;
+                assert!(decision.is_allowed(), "{path} {access:?}: {decision:?}");
+            }
+        }
+    }
+
+    /// The floor folds case on Windows (see `is_protected`), so the exemption must too: a request,
+    /// a grant, or the state directory itself spelled in another case is still a worktree.
+    #[tokio::test]
+    async fn a_windows_worktree_exemption_holds_in_any_case_and_separator() {
+        let authz = win_protecting(vec![FsRootGrant::new(
+            "w1",
+            FsRootKind::Worktree,
+            r"c:\users\you\.cadre\worktrees\feat-a",
+        )]);
+        for access in [FsAccess::Read, FsAccess::Write] {
+            let path = "c:/users/you/.cadre/worktrees/feat-a/src/App.tsx";
+            let decision = authz.authorize(&local(), path, access).await;
+            assert!(decision.is_allowed(), "{path} {access:?}: {decision:?}");
+        }
+        for path in [
+            r"c:\users\you\.cadre\worktrees\feat-a\src\App.tsx",
+            "c:/users/you/.cadre/worktrees/feat-a/src/App.tsx",
+            r"C:\USERS\YOU\.CADRE\WORKTREES\feat-a",
+            r"c:\Users\You\.cadre\Worktrees",
+        ] {
+            assert!(!authz.is_protected(path).await, "{path} was protected");
+        }
+        // The protection and its exemption spelled in another case than each other.
+        let mixed = win_protecting(Vec::new())
+            .with_protected_roots(vec![FsProtectedRoot::new("c:/users/you/.CADRE")
+                .except(r"C:\Users\you\.cadre\worktrees")]);
+        assert!(
+            !mixed
+                .is_protected(r"C:\Users\you\.cadre\worktrees\feat-a\src\App.tsx")
+                .await
+        );
+        assert!(mixed.is_protected(r"C:\Users\you\.cadre\user.json").await);
+    }
+
+    /// And on Windows, too, the exemption is exactly the worktree root and nothing beside it.
+    #[tokio::test]
+    async fn the_windows_worktree_exemption_is_exactly_as_wide_as_the_worktree_root() {
+        let authz = win_protecting(vec![FsRootGrant::new(
+            "s1",
+            FsRootKind::Session,
+            r"C:\Users\you\.cadre",
+        )]);
+        for refused in [
+            r"C:\Users\you\.cadre\state.json",
+            r"C:\Users\you\.cadre\worktrees-evil\x",
+            r"C:\Users\you\.cadre\worktrees\..\secrets",
+            "c:/users/you/.cadre/worktrees/../secrets",
+            r"c:\users\you\.cadre\WORKTREES-EVIL\x",
+        ] {
+            for access in [FsAccess::Read, FsAccess::Write] {
+                assert_eq!(
+                    authz.authorize(&local(), refused, access).await,
+                    FsDecision::denied(FsDenialReason::OutsideRoots),
+                    "{refused} was reachable for {access:?}"
+                );
+            }
+        }
+        // Against a live exemption, not one that never matches: the worktree root itself is open.
+        assert!(authz
+            .authorize(
+                &local(),
+                r"C:\Users\you\.cadre\worktrees\feat-a",
+                FsAccess::Write
+            )
+            .await
+            .is_allowed());
+    }
+
+    /// An exemption that is not a strict descendant disables nothing, in Windows spelling as well.
+    #[tokio::test]
+    async fn a_windows_exemption_that_is_not_inside_the_root_disables_nothing() {
+        for useless in [
+            r"C:\",
+            r"C:\Users\you\.cadre",
+            "c:/users/you/.cadre/",
+            r"C:\Users\you\.cadre\.",
+            r"C:\Users\you\.cadre\worktrees\..",
+            r"D:\Users\you\.cadre\worktrees",
+        ] {
+            let authz =
+                win_protecting(Vec::new())
+                    .with_protected_roots(vec![
+                        FsProtectedRoot::new(r"C:\Users\you\.cadre").except(useless)
+                    ]);
+            assert!(
+                authz.is_protected(r"C:\Users\you\.cadre\user.json").await,
                 "except({useless}) disabled the protection"
             );
         }
