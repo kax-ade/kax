@@ -86,16 +86,38 @@ describe("enrolDevice", () => {
     expect(result.server.secretKey).toBe("dev-sec");
   });
 
-  it("provisions recovery on a first sign-in and hands back the one-time code", async () => {
-    // The code is shown once and never recoverable. Dropping this step is the failure that
-    // stays invisible until someone loses every device.
+  // #980: the root is still provisioned -- certificates and archive wraps need it -- but no code is
+  // shown. The sign-in completes, and the root is sealed to the password so the next machine unlocks.
+  it("provisions recovery on a first sign-in, seals it to the password, and shows no code", async () => {
     const d = deps();
-    const result = await enrolDevice(BASE, d);
+    const result = await enrolDevice({ ...BASE, password: "pw" }, d);
 
     expect(d.buildProvisioning).toHaveBeenCalled();
     expect(d.provisionRecovery).toHaveBeenCalled();
-    expect(result).toMatchObject({ kind: "show-recovery-code", recoveryCode: "ABCD-EFGH-JKLM-NPQR" });
+    expect(result.kind).toBe("complete");
+    expect(result).not.toHaveProperty("recoveryCode");
     expect(result.server).toMatchObject({ usk: "USK", recoverySecretKey: "RSK", recoveryPublicKey: "RPK" });
+    expect(d.adoptPasswordWrap).toHaveBeenCalledWith(expect.objectContaining({ usk: "USK" }), "pw", expect.anything());
+  });
+
+  // The root must not end up on this device alone: if the password cannot unlock it, the code is
+  // the only other copy and has to be shown.
+  it("falls back to showing the code when sealing the password wrap fails", async () => {
+    const d = deps({
+      adoptPasswordWrap: vi.fn(async () => {
+        throw new Error("this relay has no root-wrap route");
+      }),
+    });
+    const result = await enrolDevice({ ...BASE, password: "pw" }, d);
+    expect(result).toMatchObject({ kind: "show-recovery-code", recoveryCode: "ABCD-EFGH-JKLM-NPQR" });
+    expect(d.certifySelf).toHaveBeenCalled();
+  });
+
+  it("falls back to showing the code when there is no password to seal to", async () => {
+    const d = deps();
+    const result = await enrolDevice(BASE, d);
+    expect(result).toMatchObject({ kind: "show-recovery-code", recoveryCode: "ABCD-EFGH-JKLM-NPQR" });
+    expect(d.adoptPasswordWrap).not.toHaveBeenCalled();
   });
 
   it("does not re-provision a server that already has recovery", async () => {
@@ -460,9 +482,9 @@ describe("enrolDevice", () => {
       }),
     });
 
-    const result = await enrolDevice(BASE, d);
+    const result = await enrolDevice({ ...BASE, password: "pw" }, d);
 
-    expect(result.kind).toBe("show-recovery-code");
+    expect(result.kind).toBe("complete");
   });
 
   // Adopting the tier is a convenience, never a reason to fail a sign-in that already worked.

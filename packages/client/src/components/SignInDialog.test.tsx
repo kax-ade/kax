@@ -32,6 +32,8 @@ function enrolmentDeps(overrides: Partial<EnrolmentDeps> = {}): EnrolmentDeps {
     fetchDevices: vi.fn(async () => []),
     sealUskForDevice: vi.fn(() => ({ wrap: "sealed" })),
     postRecoveryWrap: vi.fn(async () => undefined),
+    adoptPasswordWrap: vi.fn(async () => undefined),
+    certifySelf: vi.fn(async () => undefined),
     ...overrides,
   } as EnrolmentDeps;
 }
@@ -337,7 +339,7 @@ describe("SignInDialog relay choice", () => {
      * a network round trip long, which is exactly long enough to click something.
      */
     let release: (() => void) | undefined;
-    renderDialog({
+    const { onSignedIn } = renderDialog({
       officialRelayUrl: OFFICIAL,
       enrolmentDeps: enrolmentDeps({
         registerDevice: vi.fn(async () => {
@@ -356,7 +358,7 @@ describe("SignInDialog relay choice", () => {
     expect(screen.queryByRole("button", { name: "Use a custom relay" })).toBeNull();
 
     release?.();
-    await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
     expect(screen.queryByRole("button", { name: "Use a custom relay" })).toBeNull();
   });
 });
@@ -369,21 +371,34 @@ describe("SignInDialog", () => {
    */
   beforeEach(() => localStorage.clear());
 
-  it("saves the server before showing the one-time recovery code", async () => {
+  it("finishes a first sign-in without showing a recovery code, keeping the root", async () => {
     /*
-     * The relay has already committed the provisioning by the time this screen appears. If the
-     * server is only written down after "I saved it", closing the dialog here loses the device
-     * key and the USK while the server still believes recovery is set up -- so the next sign-in
-     * asks for a code that was never recorded. A dismissed dialog must not be able to do that.
+     * #980: the root is still provisioned and persisted -- certificates and archive wraps need it
+     * -- but there is no "save your recovery code" screen. The server is persisted before the
+     * sign-in completes, for the reason the persist ordering has always had.
      */
     const { onPersist, onSignedIn } = renderDialog();
 
     await signIn();
 
-    await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
     expect(onPersist).toHaveBeenCalledTimes(1);
     expect(onPersist.mock.calls[0][0]).toMatchObject({ usk: "USK", recoverySecretKey: "RSK" });
-    // Not yet finished: the code is still on screen and unacknowledged.
+    // Persisted *before* the sign-in completes, so a dismissed dialog cannot lose the root.
+    expect(onPersist.mock.invocationCallOrder[0]).toBeLessThan(onSignedIn.mock.invocationCallOrder[0]!);
+    expect(screen.queryByText("ABCD-EFGH-JKLM-NPQR")).toBeNull();
+    expect(screen.queryByText("Save your recovery code")).toBeNull();
+  });
+
+  it("shows the recovery code when the password could not be made to unlock the root", async () => {
+    const { onPersist, onSignedIn } = renderDialog({
+      enrolmentDeps: enrolmentDeps({
+        adoptPasswordWrap: vi.fn(async () => { throw new Error("no root-wrap route"); }),
+      }),
+    });
+    await signIn();
+    await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
+    expect(onPersist).toHaveBeenCalledTimes(1);
     expect(onSignedIn).not.toHaveBeenCalled();
   });
 
@@ -559,12 +574,13 @@ describe("SignInDialog", () => {
     const deps = enrolmentDeps();
     const store = createSessionStore();
     const controller = { switchContext: vi.fn(async () => {}) } as unknown as Controller;
+    const onSignedIn = vi.fn();
     render(
       <React.StrictMode>
         <AppProvider value={{ store, controller }}>
           <SignInDialog
             onClose={() => {}}
-            onSignedIn={vi.fn()}
+            onSignedIn={onSignedIn}
             onPersist={vi.fn()}
             fetchImpl={relayFetch()}
             enrolmentDeps={deps}
@@ -576,6 +592,6 @@ describe("SignInDialog", () => {
     await signIn();
 
     await waitFor(() => expect(deps.registerDevice).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
   });
 });
