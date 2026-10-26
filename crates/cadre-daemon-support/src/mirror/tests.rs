@@ -651,6 +651,7 @@ fn build_scoped(
         machine_id: "local".into(),
         binding_id: binding_id.map(str::to_string),
         publish_scope,
+        route: None,
         tuning,
         now_ms,
     }));
@@ -685,6 +686,7 @@ fn build_with_manager_tuned(
         machine_id: "local".into(),
         binding_id: None,
         publish_scope: None,
+        route: None,
         tuning,
         now_ms: None,
     }))

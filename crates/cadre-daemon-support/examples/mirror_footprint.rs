@@ -165,6 +165,7 @@ async fn main() {
         binding_id: None,
         // Nothing is published from a measurement run; see `MirrorDiscoveryOptions::publish_scope`.
         publish_scope: None,
+        route: None,
         tuning: MirrorTuning::default(),
         now_ms: None,
     }));
