@@ -435,7 +435,7 @@ export const settings = {
     heading: "Secure mode",
     body: "This account is in Secure mode. Your password alone cannot unlock it on a new device.",
     recovery:
-      "To recover it, you need your recovery code, or another device that is signed in to this account to approve the new one.",
+      "To recover it, you need your recovery code (or an exported recovery key), or another device that holds this account's key to approve the new one.",
     docs: "How recovery works: the user guide, \"Accounts in Secure mode\" (docs/user-guide.md).",
   },
   /** Deleting this membership's account on its relay -- see `components/settings/DeleteAccount.tsx`. */
