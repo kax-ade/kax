@@ -3045,6 +3045,8 @@ pub struct EnrollMachineWithKeyRequest {
     #[serde(rename = "authKey")]
     pub auth_key: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub proof: Option<KeyProof>,
     #[serde(rename = "publicKey")]
     pub public_key: String,
 }

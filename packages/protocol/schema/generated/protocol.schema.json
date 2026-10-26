@@ -3093,6 +3093,9 @@
         "name": {
           "type": "string",
           "minLength": 1
+        },
+        "proof": {
+          "$ref": "#/$defs/KeyProof"
         }
       },
       "required": [
