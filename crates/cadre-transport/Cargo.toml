@@ -45,6 +45,9 @@ futures = { workspace = true }
 # `cadre-crypto`, so this adds no new crate to the build.
 subtle = { workspace = true }
 base64 = { workspace = true }
+# HMAC-SHA256 and the OS random source for the daemon identity challenge (#995 §1). Already
+# compiled into this crate through rustls' `ring` provider, so this adds no crate to the build.
+ring = "0.17"
 
 # Pinned here rather than in `[workspace.dependencies]`, following the precedent
 # `cadre-protocol` set for `jsonschema`: no other crate in this workspace speaks WebSocket

@@ -741,6 +741,7 @@ dependencies = [
  "cadre-protocol",
  "futures",
  "rcgen",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
