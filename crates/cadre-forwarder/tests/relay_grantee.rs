@@ -473,11 +473,20 @@ async fn a_withdrawal_is_seen_even_when_the_owner_lookup_is_concealed() {
         "an outage on /relay-key was read as a withdrawal and rotated"
     );
 
+    // A bare 404 -- a proxy, or a relay too old for the route -- is not a withdrawal either.
+    h.rest.relay_key_absent_status.store(404, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        h.relay.recorded().grants().len(),
+        before,
+        "a bare 404 on /relay-key was read as a withdrawal and rotated"
+    );
+
     // The relay answers: it holds no key for this machine. The daemon rotates, and the relay is not
     // sealed the new key.
-    h.rest.relay_key_absent_status.store(404, Ordering::SeqCst);
+    h.rest.relay_key_absent_status.store(200, Ordering::SeqCst);
     common::wait_for_log(&h, "the withdrawal line", |line| {
-        line.contains("read from /relay-key")
+        line.contains("/relay-key says the relay holds no key")
     })
     .await;
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -496,4 +505,65 @@ async fn a_withdrawal_is_seen_even_when_the_owner_lookup_is_concealed() {
         .and_then(|g| open_grant(g, &h.rest.owner.secret_key))
         .expect("the owner was sealed a rotated machine key");
     assert_ne!(rotated, held, "the machine key was not rotated");
+}
+
+/// Codex review of #980 PR 2, finding 2: with `/owner` concealed, a **replaced** relay key read from
+/// `/relay-key` rotates every key and seals the new key, exactly as a replacement through `/owner`.
+#[tokio::test]
+async fn a_replacement_is_seen_even_when_the_owner_lookup_is_concealed() {
+    use std::sync::atomic::Ordering;
+    let old_relay = generate_signing_key_pair();
+    let new_relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-concealed-replaced",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&old_relay, "w-trusted"))),
+        |options| {
+            options.workspace_id = Some("w-trusted".to_owned());
+            options.grantee_refresh_interval = Some(Duration::from_millis(25));
+        },
+    )
+    .await;
+    let recorded = h
+        .relay
+        .wait_for("the old relay key's machine grant", |r| {
+            relay_grants(r)
+                .iter()
+                .any(|g| g.scope == FrameScope::Machine)
+        })
+        .await;
+    let held = latest(
+        &recorded,
+        RELAY_GRANTEE_USER_ID,
+        FrameScope::Machine,
+        &old_relay.secret_key,
+    )
+    .expect("the old relay key holds the machine key");
+
+    *h.rest.relay_key_workspace.lock().expect("workspace") = "w-trusted".to_owned();
+    *h.rest.relay_key.lock().expect("relay key") = Some(new_relay.public_key.clone());
+    h.rest.owner_concealed.store(true, Ordering::SeqCst);
+    let recorded = h
+        .relay
+        .wait_for("a rotated machine key sealed to the new relay key", |r| {
+            latest(
+                r,
+                RELAY_GRANTEE_USER_ID,
+                FrameScope::Machine,
+                &new_relay.secret_key,
+            )
+            .is_some_and(|key| key != held)
+        })
+        .await;
+    let owners = latest(
+        &recorded,
+        "u-owner",
+        FrameScope::Machine,
+        &h.rest.owner.secret_key,
+    );
+    assert_ne!(
+        owners.as_deref(),
+        Some(held.as_str()),
+        "the retired relay key still holds the live key"
+    );
 }

@@ -253,7 +253,7 @@ func TestTheRelayKeyRouteAdmitsReadersAndTheMachineAndConcealsEverybodyElse(t *t
 		}
 		var got relayKeyResponse
 		answer.json(t, &got)
-		if got.PublicKey != world.key.PublicKey() || got.WorkspaceID != testWorkspace {
+		if !got.Held || got.PublicKey != world.key.PublicKey() || got.WorkspaceID != testWorkspace {
 			t.Fatalf("%s got %+v", token, got)
 		}
 	}
@@ -264,7 +264,8 @@ func TestTheRelayKeyRouteAdmitsReadersAndTheMachineAndConcealsEverybodyElse(t *t
 		t.Fatalf("the relay-key refusals are distinguishable:\n stranger %+v\n unknown %+v\n other %+v", stranger, unknown, other)
 	}
 	world.harness.deps.GrantKey = nil
-	if off := world.harness.call(t, http.MethodGet, "/machines/"+testMachine+"/relay-key", "u-viewer", nil); off.Status != http.StatusNotFound {
-		t.Fatalf("with no grant key the relay-key route answered %d, want 404", off.Status)
+	off := world.harness.call(t, http.MethodGet, "/machines/"+testMachine+"/relay-key", "u-viewer", nil)
+	if off.Status != http.StatusOK || off.Body != `{"held":false}` {
+		t.Fatalf("with no grant key the relay-key route answered %d %s, want 200 {\"held\":false}", off.Status, off.Body)
 	}
 }

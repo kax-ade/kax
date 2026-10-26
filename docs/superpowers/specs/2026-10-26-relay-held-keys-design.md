@@ -100,8 +100,16 @@ private-workspace machine or client never seals to, or accepts from, a relay key
   answers 401, the daemon keeps its last relay grantee, and new keys go on being sealed to the
   retired relay key until the owner signs in again. This is the same pull-only staleness
   `readOwner` already documents for the owner's own devices. **Closed in PR 2:** when `/owner` fails,
-  the daemon reads `GET /machines/{id}/relay-key` (which admits the machine itself) and withdraws the
-  relay grantee only on its explicit 404. A transport error or 5xx changes nothing.
+  the daemon reads `GET /machines/{id}/relay-key` (which admits the machine itself). It withdraws the
+  relay grantee only on the explicit `{"held": false}`, and treats a `held` answer naming another key
+  as a replacement (rotate). A transport error, a 5xx or a bare 404 changes nothing.
+- **`/relay-key` is tri-state for clients**: `held` (accept that sender), `absent` (`held:false`, or a
+  404 from a relay too old for the route), `unknown` (anything else). On `unknown` a client refuses
+  to trust-on-first-use pin, so it can never pin the relay's key as the machine's. Each grant batch
+  is judged against the answer fetched after it, and only the newest fetch updates the shared value.
+- **A malicious relay** can name any key as its relay key and so install a key of its choosing for a
+  client of a trusted workspace. That is the trusted-mode policy, not a bypass; private mode (#981)
+  must never accept a relay key.
 - **Replacing the relay key rotates every scope key** (as withdrawal does), because replacement is
   how a compromised key is retired.
 - **Republication and rotation are serialised** on the forwarder's sealing lock, so a stale key can

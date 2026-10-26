@@ -1817,6 +1817,11 @@ impl RelayForwarder {
     /// held every key published so far, so they rotate exactly as for a revoked sharee.
     fn apply_relay_grantee(&self, owner: &MachineOwnerResponse) {
         let wanted = self.relay_grantee_of(owner);
+        self.apply_relay_wanted(wanted);
+    }
+
+    /// Record the relay grantee this machine should seal to, and act on the change.
+    fn apply_relay_wanted(&self, wanted: Option<GranteeDevice>) {
         let change = self
             .inner
             .grantees
@@ -1851,23 +1856,6 @@ impl RelayForwarder {
             .expect("grantees mutex poisoned")
             .relay()
             .is_some()
-    }
-
-    /// The relay said it holds no key for this machine: stop sealing to it, and rotate.
-    fn withdraw_relay_grantee(&self) {
-        let change = self
-            .inner
-            .grantees
-            .lock()
-            .expect("grantees mutex poisoned")
-            .set_relay(None);
-        if change == crate::grants::RelayChange::Removed {
-            self.log(
-                "[cadred:relay] the relay no longer holds this machine's keys (owner lookup \
-                 unavailable; read from /relay-key); rotating them",
-            );
-            self.rotate_scope_keys();
-        }
     }
 
     /// Drop the owner device keys this machine will not seal to, and log why.
@@ -2300,9 +2288,32 @@ impl RelayForwarder {
         // `/owner` conceals an owner with no live device, so a withdrawal made then would never be
         // seen through it (design §7). Ask the machine-readable route instead, and act only on the
         // relay's explicit "I hold no key here" -- never on an error.
+        //
+        // A `held` answer for a different key is a **replacement** and rotates, for the reason it
+        // does through `/owner`; one for another workspace is not this machine's to seal to.
         if owner_error.is_some() && self.holds_relay_grantee() {
-            if let Some(true) = self.inner.rest.relay_key_withdrawn().await {
-                self.withdraw_relay_grantee();
+            match self.inner.rest.relay_key_answer().await {
+                crate::rest::RelayKeyAnswer::Absent => {
+                    self.log(
+                        "[cadred:relay] the owner lookup is unavailable and /relay-key says the \
+                         relay holds no key for this machine",
+                    );
+                    self.apply_relay_wanted(None);
+                }
+                crate::rest::RelayKeyAnswer::Held {
+                    public_key,
+                    device_id,
+                    workspace_id,
+                } => {
+                    let wanted = (self.inner.workspace_id.as_deref()
+                        == Some(workspace_id.as_str()))
+                    .then_some(GranteeDevice {
+                        device_id: Some(device_id),
+                        public_key,
+                    });
+                    self.apply_relay_wanted(wanted);
+                }
+                crate::rest::RelayKeyAnswer::NoRoute | crate::rest::RelayKeyAnswer::Unknown => {}
             }
         }
         // Inside the `Ok`, so a failed lookup leaves the last known owner in place rather than

@@ -461,12 +461,14 @@ pub struct StubRest {
     /// What `GET /machines/:id/relay-key` names (issue #980). `None` answers 404, which is every
     /// test that predates relay-held keys.
     pub relay_key: Arc<Mutex<Option<String>>>,
-    /// The status `GET /machines/:id/relay-key` answers when `relay_key` is `None`. 404 by default
-    /// (the relay holds no key); a test sets 503 to stand for an outage.
+    /// The status `GET /machines/:id/relay-key` answers when `relay_key` is `None`: 404 by default
+    /// (a relay too old for the route), 200 for the explicit `{"held":false}`, 503 for an outage.
     pub relay_key_absent_status: Arc<std::sync::atomic::AtomicU16>,
     /// When set, `GET /machines/:id/owner` answers 401, as the relay does for an owner with no
     /// live device (design §7 of the relay-held keys note).
     pub owner_concealed: Arc<std::sync::atomic::AtomicBool>,
+    /// The workspace a `held` `/relay-key` answer names.
+    pub relay_key_workspace: Arc<Mutex<String>>,
     pub shares: Arc<Mutex<Vec<MachineShareInfo>>>,
     /// Every request, so a test can assert the bearer really was attached.
     pub requests: Arc<Mutex<Vec<HttpRequest>>>,
@@ -529,6 +531,7 @@ impl StubRest {
             relay_key: Arc::new(Mutex::new(None)),
             relay_key_absent_status: Arc::new(std::sync::atomic::AtomicU16::new(404)),
             owner_concealed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            relay_key_workspace: Arc::new(Mutex::new("w-1".to_owned())),
             shares: Arc::new(Mutex::new(Vec::new())),
             requests: Arc::new(Mutex::new(Vec::new())),
             serves_shares: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -774,13 +777,22 @@ impl HttpTransport for StubRest {
                 let status = self
                     .relay_key_absent_status
                     .load(std::sync::atomic::Ordering::SeqCst);
+                if status == 200 {
+                    return json(serde_json::json!({ "held": false }));
+                }
                 return Ok(HttpResponse {
                     status,
-                    body: br#"{"error":"the relay holds no key for this machine"}"#.to_vec(),
+                    body: br#"{"error":"not found"}"#.to_vec(),
                 });
             };
+            let workspace = self
+                .relay_key_workspace
+                .lock()
+                .expect("relay key workspace mutex")
+                .clone();
             return json(serde_json::json!({
-                "publicKey": key, "deviceId": "relay:x", "workspaceId": "w-1",
+                "held": true, "publicKey": key, "deviceId": "relay:0123456789abcdef",
+                "workspaceId": workspace,
             }));
         }
         if request.url.ends_with("/keys") {
