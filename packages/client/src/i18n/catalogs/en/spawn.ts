@@ -274,6 +274,7 @@ export const spawn = {
     withReason: "{{what}}: {{reason}}",
     noConnection: "{{what}} - there is no connection to the daemon. Reconnect and send it again.",
     dismiss: "Dismiss",
+    resend: "Send again",
   },
 
   /**

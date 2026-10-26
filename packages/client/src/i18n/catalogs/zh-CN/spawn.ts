@@ -118,6 +118,7 @@ export const spawn = {
     withReason: "{{what}}：{{reason}}",
     noConnection: "{{what}}——当前没有到守护进程的连接。请重新连接后再发送一次。",
     dismiss: "关闭",
+    resend: "重新发送",
   },
 
   sendFailure: {

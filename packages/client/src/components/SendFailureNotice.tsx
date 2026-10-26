@@ -1,3 +1,4 @@
+import type { MentionRef } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
@@ -15,7 +16,17 @@ import { Button } from "./ui/button.js";
  * composer, so this is the only surviving copy of what was typed) and by the terminal (where there
  * is no transcript to carry an error line, so a refused keystroke would otherwise be silent).
  */
-export function SendFailureNotice({ sessionId, className }: { sessionId: string; className?: string }) {
+export function SendFailureNotice({ sessionId, className, onResend }: {
+  sessionId: string;
+  className?: string;
+  /**
+   * Send the reader's text again, by hand. Passed only by a surface whose sends are chat messages -
+   * the transcript - because the same notice reports a refused keystroke in the terminal, where
+   * "again" would mean something else entirely. Never automatic: a message that did arrive and only
+   * lost its answer would run the agent twice.
+   */
+  onResend?: (draft: string, mentions: readonly MentionRef[]) => void;
+}) {
   const t = useT();
   const failure = useSessionState((s) => s.sendFailures.get(sessionId));
   const setSendFailure = useSessionState((s) => s.setSendFailure);
@@ -33,6 +44,21 @@ export function SendFailureNotice({ sessionId, className }: { sessionId: string;
             ? t("spawn.sendFailureNotice.withReason", { what: failure.what, reason: failure.reason })
             : t("spawn.sendFailureNotice.noConnection", { what: failure.what })}
         </p>
+        {onResend && failure.draft ? (
+          <Button
+            type="button"
+            size="xs" variant="outline" className="shrink-0"
+            onClick={() => {
+              const draft = failure.draft as string;
+              const mentions = failure.draftMentions ?? [];
+              // Cleared first: a resend that fails again raises a fresh notice of its own.
+              setSendFailure(sessionId);
+              onResend(draft, mentions);
+            }}
+          >
+            {t("spawn.sendFailureNotice.resend")}
+          </Button>
+        ) : null}
         <Button
           type="button"
           size="xs" variant="ghost" className="shrink-0"
