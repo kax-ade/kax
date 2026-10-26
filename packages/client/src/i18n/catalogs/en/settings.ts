@@ -462,6 +462,20 @@ export const settings = {
       "The key stored on this device is not the one this account uses, so sealing it here would produce a wrap that opens nothing. Sign in again, or use a device that holds the right key.",
   },
   /** Deleting this membership's account on its relay -- see `components/settings/DeleteAccount.tsx`. */
+  /** Download everything the relay stores about the account (#992) -- see `DownloadMyData.tsx`. */
+  exportData: {
+    open: "Download my data",
+    /** Stable while the request is in flight, as `securityTier.secureAria` is. */
+    openAria: "Download my data",
+    exporting: "Preparing...",
+    /** `{{host}}` is the relay's host. */
+    hint: "A JSON file with everything {{host}} stores about your account. Password and token hashes are not included.",
+    saved: "Your data was saved.",
+    /** The web build hands the file to the browser, which cannot report whether it was kept. */
+    handedOff: "Your data was handed to the browser to download.",
+    cancelled: "Nothing was saved.",
+    signedOut: "Your sign-in on this server has expired. Sign in again, then download your data.",
+  },
   deleteAccount: {
     /** The notice once the account is gone. `{{host}}` is the relay's host. */
     deleted: "Your account on {{host}} was deleted.",
