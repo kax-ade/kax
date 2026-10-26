@@ -169,3 +169,24 @@ func TestTheOwnerRouteOffersTheRelayOnlyForATrustedWorkspace(t *testing.T) {
 		t.Fatalf("the relay offered itself for a machine in a workspace that is not trusted: %+v", got)
 	}
 }
+
+// No user can deposit a grant under the reserved relay grantee id, the machine's owner included:
+// `POST /machines/{id}/key-grants` admits only a grant for the caller, and no caller is
+// `cadre:relay`. Were this to slip, a member could plant the key the relay later re-seals to every
+// reader. Pinned here because the design leans on it (§3).
+func TestNoUserCanDepositAGrantForTheRelay(t *testing.T) {
+	harness := newMachineHarness(t)
+	for _, caller := range []string{testOwner, testAdmin, "u-keyless"} {
+		answer := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/key-grants", caller, map[string]any{
+			"scope": "machine", "machineId": testMachine, "granteeUserId": RelayGranteeUserID,
+			"granteeDeviceId": "relay:0000000000000000",
+			"boxedKey":        "k", "nonce": "n", "senderPublicKey": "s",
+		})
+		if answer.Status != http.StatusUnauthorized {
+			t.Fatalf("%s deposited a grant for the relay grantee: %d %s", caller, answer.Status, answer.Body)
+		}
+	}
+	if rows := harness.registry.listKeyGrants(testMachine, RelayGranteeUserID); len(rows) != 0 {
+		t.Fatalf("a refused deposit stored %d relay rows", len(rows))
+	}
+}
