@@ -268,6 +268,7 @@ export class RelayTransportClient implements SessionTransport {
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
+  private readonly reconnectHandlers = new Set<() => void>();
   private closeAnnounced = false;
   private readonly joinedSessions = new Set<string>();
   private refetching?: Promise<boolean>;
@@ -461,6 +462,8 @@ export class RelayTransportClient implements SessionTransport {
       // `.catch` rather than `void`: this path is not `refetchOnce`, so a relay that has become
       // unreachable would surface here as an unhandled rejection. It has already been reported.
       void this.fetchGrants().catch(() => undefined);
+      // After the joins, so a subscriber's re-attach lands in rooms this connection is already in.
+      this.notifyReconnect();
     });
 
     if (this.options.peerFactory) {
@@ -534,6 +537,47 @@ export class RelayTransportClient implements SessionTransport {
   onClose(handler: (info: TransportCloseInfo) => void): () => void {
     this.closeHandlers.add(handler);
     return () => this.closeHandlers.delete(handler);
+  }
+
+  /** See {@link SessionTransport.onReconnect}. */
+  onReconnect(handler: () => void): () => void {
+    this.reconnectHandlers.add(handler);
+    return () => this.reconnectHandlers.delete(handler);
+  }
+
+  /**
+   * See {@link SessionTransport.resume}.
+   *
+   * The relay socket probes itself; the data channel cannot be left to report its own state. A peer
+   * connection that was open when the phone went to sleep can still say `open` after the network
+   * under it changed (Wi-Fi to cellular) or the OS let it go, and `send` prefers it - so commands
+   * would go into a channel that delivers nothing. It is torn down instead and re-established, and
+   * until then every command takes the relay floor, which is known to work or about to be redialled.
+   * Costing one renegotiation per resume is the price; a resume is rare, and a silently dead channel
+   * is the alternative.
+   */
+  resume(): void {
+    const socket = this.socket;
+    if (!socket) return;
+    socket.resume?.();
+    if (this.dataPath?.isOpen && !this.dataPathClosed) {
+      this.dataPath.close();
+      this.dataPath = undefined;
+      this.dataPathAttempts = 0;
+      this.restartDataPath(socket, 0);
+      // The daemon sends events down the channel too, and a dead one swallowed them without a word.
+      // The relay socket may never have dropped, so its own reconnect will not come: report one
+      // here, and the subscriber re-attaches from the last event it holds, over the floor.
+      this.notifyReconnect();
+    }
+  }
+
+  private notifyReconnect(): void {
+    for (const handler of [...this.reconnectHandlers]) {
+      try {
+        handler();
+      } catch { /* a subscriber's problem, not this connection's */ }
+    }
   }
 
   private announceClose(info: TransportCloseInfo): void {

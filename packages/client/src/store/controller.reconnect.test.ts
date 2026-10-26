@@ -21,6 +21,8 @@ type TestEngine = Engine & {
   connectCalls: number;
   /** The socket went away on its own. */
   die(reason?: string): void;
+  /** The transport dropped and redialled by itself; the engine stayed connected throughout. */
+  comeBack(): void;
   /** Make the next `n` dials fail, the way a daemon that is not up yet does. */
   failNextDials(n: number): void;
   /** Deliver an event, as the daemon would. */
@@ -53,6 +55,7 @@ const listResult = (...sessionIds: string[]): DaemonEventMsg => ({
 function testEngine(): TestEngine {
   const eventHandlers = new Set<(event: DaemonEventMsg) => void>();
   const statusHandlers = new Set<(status: EngineStatus) => void>();
+  const reconnectHandlers = new Set<() => void>();
   let live = false;
   let closeReason: string | undefined;
   let failures = 0;
@@ -105,6 +108,13 @@ function testEngine(): TestEngine {
     onStatusChange(handler) {
       statusHandlers.add(handler);
       return () => statusHandlers.delete(handler);
+    },
+    onReconnect(handler) {
+      reconnectHandlers.add(handler);
+      return () => reconnectHandlers.delete(handler);
+    },
+    comeBack() {
+      for (const handler of [...reconnectHandlers]) handler();
     },
     lastCloseReason: () => closeReason,
     status: () => (live ? "connected" : "disconnected"),
@@ -206,6 +216,45 @@ describe("controller reconnect", () => {
       { type: "session.attach", sessionId: "s-1", fromSeq: 7 },
       { type: "session.attach", sessionId: "s-2", fromSeq: 0 },
     ]);
+  });
+
+  it("re-attaches from the last seq held when the transport came back without ever disconnecting", async () => {
+    // The relay socket's own redial: the engine stays "connected", so the status handler never
+    // runs, and the events emitted during the gap are gone unless something asks for them again.
+    const { store, engine, controller } = setup();
+    await controller.connect();
+    controller.attach("s-1");
+    controller.attach("s-2");
+    seedTranscript(store, "s-1", [0, 1, 2, 7]);
+    engine.sent.length = 0;
+
+    engine.comeBack();
+
+    expect(store.getState().connection).toBe("connected");
+    expect(engine.sent.filter((c) => c.type === "session.attach")).toEqual([
+      { type: "session.attach", sessionId: "s-1", fromSeq: 7 },
+      { type: "session.attach", sessionId: "s-2", fromSeq: 0 },
+    ]);
+    // Resumed once, now: a later list result must not re-attach the same sessions again.
+    engine.fire(listResult("s-1", "s-2"));
+    expect(engine.sent.filter((c) => c.type === "session.attach")).toHaveLength(2);
+  });
+
+  it("does not re-attach on a reconnect after the user disconnected, or after dispose", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    controller.attach("s-1");
+    await controller.disconnect();
+    engine.sent.length = 0;
+
+    engine.comeBack();
+    expect(engine.sent).toEqual([]);
+
+    await controller.connect();
+    controller.dispose?.();
+    engine.sent.length = 0;
+    engine.comeBack();
+    expect(engine.sent).toEqual([]);
   });
 
   it("waits for the list result before resuming, because a fresh fan-out cannot route yet", async () => {
