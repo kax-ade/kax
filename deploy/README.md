@@ -667,6 +667,25 @@ fails at `cadre login <relay-url>` with `key proof required`, and the fix is to 
 [Relay compatibility](../docs/releasing.md#relay-compatibility-minclientversion) in
 `docs/releasing.md` for the order.
 
+**What the proof signs (#995 §2).** From 0.3.0 a client signs
+`cadre-key-binding:v1:<route>:<publicKey>:<nonce>` rather than the bare nonce, so a binding proof
+can never be replayed as a sign-in signature, or the reverse. The relay still accepts the
+bare-nonce form older clients send, and logs `legacy key proof accepted route=…` each time it does.
+It stops accepting that form once `minClientVersion` reaches `KeyBindingProofSince` (0.3.0), so the
+floor raise in `docs/releasing.md` ends the window and needs no setting of its own. A 0.3.0 client
+talking to a relay older than this retries once with the bare form when the relay answers
+`key proof invalid`.
+
+### Machine enrolment proof (`CADRE_API_REQUIRE_ENROLL_PROOF`)
+
+`POST /enroll/machine` accepts an optional `proof` that the caller holds the machine key being
+enrolled, signed over the `enroll-machine` transcript above. `cadre-api` always checks a proof
+that is sent, before it spends the auth key. `CADRE_API_REQUIRE_ENROLL_PROOF=true` also refuses an
+enrolment that carries none. The default is `false`, because CLI and desktop builds before 0.3.0
+send no proof. This is a separate switch from `CADRE_API_REQUIRE_KEY_PROOF` on purpose: that one is
+safe for every client at 0.2.18 or later, and those clients do not send an enrolment proof. Turn it
+on only once `minClientVersion` is 0.3.0 or later.
+
 ### Secrets are checked, not trusted
 
 Every secret `.env.example` ships a value for is **refused at boot** by the binary that reads

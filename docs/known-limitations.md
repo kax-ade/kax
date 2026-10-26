@@ -557,7 +557,7 @@ name the relay stamped has been checked. DESIGN.md §10 has the exact boundary.
 
 The app and the `cadre` command make the engine prove it holds that token before they send it, so a
 program that takes over the engine's port after a crash is not handed it. One mix of versions is
-not covered: if an engine **older than 0.2.24** is started on a machine where a newer one is
+not covered: if an engine **older than 0.3.0** is started on a machine where a newer one is
 already running from the same state folder, the older one refuses to start for ten seconds, then
 treats the running engine as gone and fails to bind its port. Stop the newer engine first, or use
 one version.

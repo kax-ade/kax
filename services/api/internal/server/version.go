@@ -73,7 +73,7 @@ const (
 	// `cadre-key-binding:v1:` transcript (#995 §2). While MinClientVersion is below it, the
 	// binding routes also accept the bare-nonce form older builds send; raising the floor to it
 	// ends that window (LegacyKeyProofRefused). See docs/releasing.md, "Pending floor raises".
-	KeyBindingProofSince = "0.2.24"
+	KeyBindingProofSince = "0.3.0"
 )
 
 // LegacyKeyProofRefused reports whether the floor has passed KeyBindingProofSince, so the

@@ -223,7 +223,7 @@ func TestTheWindowClosesWhenTheFloorReachesTheFirstBuildThatSendsTheTranscript(t
 	for _, c := range []struct {
 		a, b string
 		want bool
-	}{{"0.2.18", "0.2.24", false}, {"0.2.24", "0.2.24", true}, {"0.3.0", "0.2.24", true}, {"0.2.9", "0.2.24", false}} {
+	}{{"0.2.18", "0.3.0", false}, {"0.3.0", "0.3.0", true}, {"0.3.1", "0.3.0", true}, {"0.2.99", "0.3.0", false}, {"1.0.0", "0.3.0", true}} {
 		if got := versionAtLeast(c.a, c.b); got != c.want {
 			t.Errorf("versionAtLeast(%s, %s) = %v", c.a, c.b, got)
 		}
