@@ -1306,8 +1306,13 @@ impl SessionManager {
     ) {
         let now = (self.inner.deps.now)();
         self.inner.with_state(|state| {
+            // **Claimed is asked again here, under the lock that registers** (#1476). Discovery
+            // asked before it awaited, and one of this daemon's own chats can name this transcript
+            // in between; a mirror registered after that would list the chat a second time with
+            // nothing left to retire it.
             if state.sessions.contains_key(session_id)
                 || state.deferred_mirrors.contains_key(session_id)
+                || state.is_claimed(session_id)
             {
                 return;
             }

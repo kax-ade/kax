@@ -12,6 +12,7 @@
 //! | the binding-span check removed | `a_transcript_created_outside_every_binding…` |
 //! | filed conversations dropped from the owner count | `a_chat_with_a_transcript_filed_still_counts…` |
 //! | `track_native_id` never returning the mirror to retire | `a_mirror_discovery_listed_before…` |
+//! | `register_deferred_mirror_with_origin` not asking `is_claimed` | `a_mirror_registered_after_the_agent_named…` |
 
 mod common;
 
@@ -204,6 +205,46 @@ async fn a_mirror_discovery_listed_before_the_agent_named_the_transcript_is_reti
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(listed(&chat.manager), vec!["s-1".to_string()]);
+}
+
+/// The other ordering: discovery decided before the agent named the transcript, awaited, and
+/// registers afterwards. The registration itself must refuse it, or nothing would ever retire it.
+/// (Raised by an independent review.)
+#[tokio::test]
+async fn a_mirror_registered_after_the_agent_named_the_transcript_is_refused() {
+    let chat = chat(None);
+    spawn(&chat).await;
+    chat.adapter
+        .last_session()
+        .expect("spawned")
+        .report_vendor_session_id("8d2344a8-cli-minted");
+    queue(&chat).push(NormalizedEvent::new(
+        EventKind::Status,
+        json!({ "phase": "init" }),
+    ));
+    let factory: cadre_daemon::MirrorFactory = Arc::new(|_| {
+        Box::pin(async { Err(cadre_daemon::AgentError::new("not materialised here")) })
+    });
+    chat.manager.register_deferred_mirror(
+        "8d2344a8-cli-minted",
+        "m",
+        Vendor::Claude,
+        "/elsewhere",
+        factory,
+        None,
+        None,
+        None,
+        None,
+        None,
+        cadre_protocol::generated::SessionStatus::Running,
+    );
+    let listed: Vec<String> = chat
+        .manager
+        .list_session_summaries()
+        .into_iter()
+        .map(|s| s.session_id)
+        .collect();
+    assert_eq!(listed, vec!["s-1".to_string()]);
 }
 
 /// The fixed spawn: the transcript is named after the chat, so the id is known from the start —
