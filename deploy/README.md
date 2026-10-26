@@ -809,7 +809,8 @@ Each workspace has an **`archiveRetentionDays`** setting, set by a workspace own
   was created. A session still being written to is never expired. An archive last written exactly
   N days ago is deleted on the next sweep; one written more recently is kept.
 - **`0` means keep forever.** It is the default, and a workspace that never set it loses nothing.
-  Negative values are refused with 400; any positive value is accepted.
+  Negative values are refused with 400; any positive value is accepted. A value above 106,751
+  days (about 292 years) is stored but also keeps forever.
 - **It takes effect only when `CADRE_RELAY_ARCHIVE_GC=true`.** The relay's sweep enforces it, on
   start and then every `ARCHIVE_GC_INTERVAL_MS` (default one hour). With the flag off, the value is
   still accepted and stored, but nothing deletes anything: the startup line says so, and `/health`
