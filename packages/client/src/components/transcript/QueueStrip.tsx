@@ -11,7 +11,7 @@
  * send. Only your own carry a remove control, which is the same rule the daemon enforces.
  */
 
-import { useMemo } from "react";
+import { useMemo, type JSX } from "react";
 import type { QueueEntry } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { FOCUS_RING } from "../ui/focus.js";

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { effectiveMode, startThemeBootstrap } from "./bootstrap.js";
 import { createSessionStore } from "../store/store.js";
 import { BUILTIN_THEMES } from "./builtins/index.js";
+import { BUNDLED_PLUGINS_PRESENT } from "../test-support/bundledPlugins.js";
 
 
 describe("effectiveMode", () => {
@@ -43,7 +44,7 @@ describe("startThemeBootstrap", () => {
    * choice is the person's, the plugin's absence is temporary, and turning it back on is expected
    * to restore what they picked without a second trip to Appearance.
    */
-  it("falls back to the first built-in when the active plugin theme's plugin is uninstalled, and restores it when reinstalled", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("falls back to the first built-in when the active plugin theme's plugin is uninstalled, and restores it when reinstalled", () => {
     globalThis.localStorage?.clear();
     const root = document.createElement("div");
     const mql = { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList;
@@ -75,7 +76,7 @@ describe("startThemeBootstrap", () => {
    * is the first built-in, in the person's mode, and the plugin theme replaces it the moment the
    * first roster seeds the installed set.
    */
-  it("paints the first built-in in the chosen mode on a cold start whose plugin theme is not yet resolvable", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("paints the first built-in in the chosen mode on a cold start whose plugin theme is not yet resolvable", () => {
     globalThis.localStorage?.clear();
     const root = document.createElement("div");
     const mql = { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList;

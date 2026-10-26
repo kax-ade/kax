@@ -1,9 +1,5 @@
-import { choosePluginTarget } from "./components/pluginTarget.js";
-import { chooseGodotPlayDirectory } from "./plugins/godotPlayDirectory.js";
 import React from "react";
-import { addFolder } from "./components/addFolder.js";
-import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProject } from "./plugins/gearZeroSyncTasks.js";
-import { openPanelViewForFrame, openPlugin } from "./components/openPlugin.js";
+import { openPanelViewForFrame } from "./components/openPlugin.js";
 import { setReviewTarget } from "./diff/reviewTarget.js";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
@@ -39,6 +35,7 @@ import { automatedFilterOf } from "./store/automated.js";
 import { pathStylesOf, type MachinePathStyles } from "./workbench/hostPlatform.js";
 import { createDaemonFileSystem, createDaemonFsClient } from "./fs/index.js";
 import { installPluginHost } from "./plugins/hostInstall.js";
+import { bundledPluginRuntime } from "#bundled-plugins/host";
 import { resolvePluginFrameLoader } from "./workbench/pluginFrameLoader.js";
 import "./fonts.js";
 import "./styles.css";
@@ -338,50 +335,8 @@ async function main(): Promise<void> {
       // platform's browser hop, the one Markdown links and the About page use.
       openExternal: (url) => platform.openExternal(url),
     },
-    chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
-    async chooseSyncFolder(identity, flow, environment, signal) {
-      if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
-      const current = () => !signal.aborted && store.getState().active.contextId === identity.contextId;
-      const path = await choosePluginTarget({ link: "project", pluginTitle: "Gear Zero Sync", options: [],
-        contextId: identity.contextId, directory: { machineId: identity.machineId, initialPath: identity.workspacePath } }, signal);
-      if (!path || !current()) return;
-      const state = store.getState();
-      const outcome = await addFolder({ machineId: identity.machineId, path },
-        { projects: [...state.projects.values()], org: state.org, workspaceId: state.active.workspaceId }, controller, async () => false);
-      if (outcome.kind === "cancelled") throw new Error("此目录已属于其他项目。");
-      if (!current()) return;
-      const folder = outcome.kind === "added" ? outcome.path : path;
-      const target = { ...identity, workspacePath: folder, sessionId: undefined };
-      const project = syncFolderProject(folder, path);
-      focusSyncEnvironment(target, environment);
-      const request = focusSyncProject(target, project, flow);
-      let opened;
-      try { opened = await openPlugin({ store }, { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor", title: "Gear Zero Sync" },
-        { machineId: identity.machineId, workspacePath: folder }, { contextId: identity.contextId, stillWanted: current }); }
-      finally { if (opened !== "opened") clearSyncFocus(target, request); }
-      if (opened !== "opened" && current()) throw new Error("请从项目列表打开 Gear Zero Sync。");
-    },
-    helpProjectRoots: (identity) => [...store.getState().projects.values()].filter(p => p.machineId === identity.machineId).map(p => p.path),
-    async openHelpProject(identity, path, environment) {
-      if (store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
-      const state = store.getState();
-      const outcome = await addFolder({ machineId: identity.machineId, path },
-        { projects: [...state.projects.values()], org: state.org, workspaceId: state.active.workspaceId }, controller, async () => false);
-      if (outcome.kind === "cancelled") throw new Error("此目录已属于其他项目。");
-      if (outcome.kind === "added" && outcome.path !== path) throw new Error("导入目录没有注册为独立项目。");
-      if (store.getState().active.contextId !== "local") throw new Error("项目已导入，请切回本机工作区打开。");
-      focusSyncEnvironment({ ...identity, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.delivery", workspacePath: path, sessionId: undefined }, environment);
-      const opened = await openPlugin({ store }, { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.delivery", title: "接单交付" },
-        { machineId: identity.machineId, workspacePath: path }, { contextId: identity.contextId });
-      if (opened !== "opened") throw new Error("项目已导入，请从项目列表打开接单交付。");
-    },
-    async openHelpLobby(identity, environment) {
-      const target = { ...identity, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", workspacePath: undefined, sessionId: undefined };
-      focusSyncEnvironment(target, environment);
-      const opened = await openPlugin({ store }, { pluginId: target.pluginId, contributionId: target.contributionId, title: "接单助手" },
-        { machineId: identity.machineId }, { contextId: identity.contextId });
-      if (opened !== "opened") throw new Error("请从插件商店打开接单助手。");
-    },
+    // The host callbacks only the bundled plugins call (`plugins/bundled/host.ts`); none without `plugins/` (#740).
+    ...bundledPluginRuntime({ store, controller }),
   });
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.

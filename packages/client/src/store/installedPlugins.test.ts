@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { selectAvailableThemes } from "../theme/availableThemes.js";
 import { isPluginInstalled } from "../workbench/pluginScope.js";
 import { createSessionStore, DEFAULT_INSTALLED_PLUGINS, settingsFromDocument } from "./store.js";
+import { BUNDLED_PLUGINS_PRESENT } from "../test-support/bundledPlugins.js";
 
 beforeEach(() => { globalThis.localStorage?.clear(); });
 
@@ -37,7 +38,7 @@ describe("installedPlugins", () => {
     path goes through -- the Store's rows, the plugins menu, `openPlugin`, the theme list -- rather
     than only the loader that produced it.
   */
-  it("leaves a plugin installed app-wide across the rename, so it is still offered", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("leaves a plugin installed app-wide across the rename, so it is still offered", () => {
     globalThis.localStorage?.setItem("cadre.settings", JSON.stringify({ installedPlugins: ["asset-studio", "zero-theme"] }));
     const installed = createSessionStore().getState().installedPlugins;
     expect(isPluginInstalled(installed, "cadre.asset-studio")).toBe(true);

@@ -1,4 +1,4 @@
-import { GearZeroSyncNotice } from "./GearZeroSyncNotice.js";
+import { BundledPluginNotices } from "#bundled-plugins/host";
 import { RelayOfflineBar } from "./RelayOfflineBar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
 import { PluginConfirmDialog } from "./PluginConfirmDialog.js";
@@ -830,7 +830,7 @@ export function AppShell() {
     // time, and a stylesheet that reads it cannot get into the state where two modes' rules both
     // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
     <AppProvider value={{ store, controller: backgroundController }}><div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
-      <GearZeroSyncNotice />
+      <BundledPluginNotices />
       {/*
         Above the workbench and outside it, because it explains the state of everything below: the
         sidebar's cached rows, the greyed relay controls, and the read-only conversations all point

@@ -15,6 +15,8 @@ build/
 packages/client/src-tauri/binaries/
 packages/client/src-tauri/plugin-bundles/
 packages/client/dist-plugin/
+packages/client/tsconfig.no-plugins.json
+packages/client/tsconfig.no-plugins.json
 # Each plugin's built package (manifest, icon, frame documents, service with its node_modules),
 # produced by `packages/client/scripts/build-plugin-packages.mjs`. Covered by `dist/` above, and
 # named anyway: it is what the dev daemon reads and what `pack-sidecar.mjs` copies, so a reader
