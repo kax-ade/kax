@@ -512,39 +512,41 @@ impl RelayRest {
             .collect())
     }
 
-    /// Whether the relay **says** it holds no key for this machine: `Some(true)` on an explicit 404
-    /// from `GET /machines/:id/relay-key`, `Some(false)` on a 200, `None` on anything else -- a
-    /// transport error, a 5xx, a refusal, or a relay too old to have the route. Only `Some(true)` may
-    /// withdraw the relay grantee: an outage must never read as a withdrawal (issue #980 design §7).
-    pub async fn relay_key_withdrawn(&self) -> Option<bool> {
+    /// `GET /machines/:id/relay-key` (issue #980). Never an error: see [`RelayKeyAnswer`] for which
+    /// answers may be acted on.
+    pub async fn relay_key_answer(&self) -> RelayKeyAnswer {
         const ROUTE: &str = "GET /machines/:id/relay-key";
         let url = format!("{}/machines/{}/relay-key", self.relay_url, self.machine_id);
-        let response = self.authorized_get(ROUTE, &url).await.ok()?;
-        match response.status {
-            200 => Some(false),
-            404 => serde_json::from_slice::<serde_json::Value>(&response.body)
-                .ok()
-                .filter(|body| body.get("error").is_some())
-                .map(|_| true),
-            _ => None,
+        let Ok(response) = self.authorized_get(ROUTE, &url).await else {
+            return RelayKeyAnswer::Unknown;
+        };
+        if response.status == 404 {
+            return RelayKeyAnswer::NoRoute;
         }
-    }
-
-    /// `GET /machines/:id/relay-key`: the key relay-held grants are re-sealed with (issue #980), or
-    /// `None` when the relay holds none for this machine, is too old to say, or cannot be reached.
-    /// Never an error: absence is today's behaviour, where only daemon-sealed grants are accepted.
-    pub async fn relay_key(&self) -> Option<String> {
-        const ROUTE: &str = "GET /machines/:id/relay-key";
-        let url = format!("{}/machines/{}/relay-key", self.relay_url, self.machine_id);
-        let response = self.authorized_get(ROUTE, &url).await.ok()?;
         if !response.ok() {
-            return None;
+            return RelayKeyAnswer::Unknown;
         }
-        let body: serde_json::Value = serde_json::from_slice(&response.body).ok()?;
-        body.get("publicKey")
-            .and_then(serde_json::Value::as_str)
-            .filter(|key| !key.is_empty())
-            .map(str::to_owned)
+        let Ok(body) = serde_json::from_slice::<serde_json::Value>(&response.body) else {
+            return RelayKeyAnswer::Unknown;
+        };
+        let text = |name: &str| {
+            body.get(name)
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        match body.get("held").and_then(serde_json::Value::as_bool) {
+            Some(false) => RelayKeyAnswer::Absent,
+            Some(true) => match (text("publicKey"), text("deviceId"), text("workspaceId")) {
+                (Some(public_key), Some(device_id), Some(workspace_id)) => RelayKeyAnswer::Held {
+                    public_key,
+                    device_id,
+                    workspace_id,
+                },
+                _ => RelayKeyAnswer::Unknown,
+            },
+            None => RelayKeyAnswer::Unknown,
+        }
     }
 
     /// `GET /machines` — every machine this **user** can see.
@@ -1044,4 +1046,26 @@ mod tests {
             unreachable!("this test performs no request")
         }
     }
+}
+
+/// What `GET /machines/:id/relay-key` answered (issue #980).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayKeyAnswer {
+    /// The relay holds this machine's keys under this key.
+    Held {
+        /// The relay grant key's ed25519 public half (b64).
+        public_key: String,
+        /// The grantee device id relay-held rows carry.
+        device_id: String,
+        /// The trusted workspace the relay holds them for.
+        workspace_id: String,
+    },
+    /// The relay's explicit `{"held": false}`: the only answer that may **withdraw** a relay grantee.
+    Absent,
+    /// A 404: a relay too old to have the route, which therefore re-seals nothing. A client may read
+    /// it as `Absent`; the daemon must not withdraw on it, because a proxy's 404 says nothing.
+    NoRoute,
+    /// Anything else -- a transport error, a refusal, a 5xx, a body that does not say. Nothing may be
+    /// decided on it, including a trust-on-first-use pin.
+    Unknown,
 }

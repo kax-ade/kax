@@ -804,11 +804,16 @@ func readerDevices(devices []DeviceKey, tokenDevice string) []DeviceKey {
 
 // ---- GET /machines/{id}/relay-key ----
 
-// relayKeyResponse is `GET /machines/{id}/relay-key`.
+// relayKeyResponse is `GET /machines/{id}/relay-key`. `held` is the discriminator a client acts on:
+// `false` is the relay's explicit "I hold no key for this machine", which is the only answer that
+// may withdraw the relay grantee or let a client trust-on-first-use pin a machine key. Any other
+// answer -- an error, a 404 from a relay too old for the route, a body without `held` -- is
+// indeterminate.
 type relayKeyResponse struct {
-	PublicKey   string `json:"publicKey"`
-	DeviceID    string `json:"deviceId"`
-	WorkspaceID string `json:"workspaceId"`
+	Held        bool   `json:"held"`
+	PublicKey   string `json:"publicKey,omitempty"`
+	DeviceID    string `json:"deviceId,omitempty"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
 }
 
 // readRelayKey tells a reader which key the relay re-seals with, so it can accept those grants
@@ -818,7 +823,8 @@ type relayKeyResponse struct {
 // how a daemon observes a withdrawal even when its owner has no live device and `/owner` conceals
 // (design §7). Every refusal is the concealed 401. An admitted caller on a machine whose keys the
 // relay may not hold gets **404**: the caller already proved it may read this machine, so "no
-// relay key here" discloses nothing it could not learn from `/keys`.
+// relay key here" discloses nothing it could not learn from `/keys`. It is a **200** with `held:
+// false`, not a 404, so that it cannot be confused with a route that does not exist.
 func (m *MachineRoutes) readRelayKey(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
 	ctx := r.Context()
 	machineID := r.PathValue("id")
@@ -848,11 +854,11 @@ func (m *MachineRoutes) readRelayKey(w http.ResponseWriter, r *http.Request, pri
 	}
 	offer := m.relayOffer(machine)
 	if offer == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "the relay holds no key for this machine"})
+		writeJSON(w, http.StatusOK, relayKeyResponse{Held: false})
 		return
 	}
 	writeJSON(w, http.StatusOK, relayKeyResponse{
-		PublicKey: offer.PublicKey, DeviceID: offer.DeviceID, WorkspaceID: offer.WorkspaceID,
+		Held: true, PublicKey: offer.PublicKey, DeviceID: offer.DeviceID, WorkspaceID: offer.WorkspaceID,
 	})
 }
 

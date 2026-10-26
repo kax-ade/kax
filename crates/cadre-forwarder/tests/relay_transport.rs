@@ -2806,3 +2806,32 @@ async fn a_relay_sealed_grant_is_never_pinned_on_first_use() {
         "the relay's key was pinned as the machine key"
     );
 }
+
+/// Codex review of #980 PR 2, finding 1: with nothing pinned and `/relay-key` failing, a
+/// relay-sealed grant is not pinned as the machine key.
+#[tokio::test]
+async fn nothing_is_pinned_while_the_relay_key_lookup_is_indeterminate() {
+    use std::sync::atomic::Ordering;
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let relay = generate_signing_key_pair();
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    harness
+        .rest
+        .relay_key_absent_status
+        .store(503, Ordering::SeqCst);
+    harness.rest.grants.lock().expect("grants").clear();
+    let machine_key = harness.machine_key.clone();
+    harness
+        .rest
+        .grant(&harness.grant_from(&relay, FrameScope::Machine, &machine_key, None));
+    harness.client.connect().await.expect("the client connects");
+    settle().await;
+    assert!(
+        pins.0.lock().expect("pins").get(MACHINE_ID).is_none(),
+        "a relay-sealed grant was pinned as the machine key on an indeterminate lookup"
+    );
+}

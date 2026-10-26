@@ -44,6 +44,8 @@ describe("RelayTransportClient", () => {
   let keysStatus: number;
   /** What `GET /machines/{id}/relay-key` names (issue #980); undefined answers 404. */
   let relayKeyValue: string | undefined;
+  /** The status `/relay-key` answers; 404 by default (a relay too old for the route). */
+  let relayKeyStatus: number;
   let client: RelayTransportClient;
 
   const grantFor = (scope: "machine" | "session", key: string, sessionId?: string): KeyGrant => {
@@ -64,8 +66,9 @@ describe("RelayTransportClient", () => {
       return { ok: true, status: 200, json: async () => grants };
     }
     if (url.endsWith(`/machines/${MACHINE_ID}/relay-key`)) {
-      if (relayKeyValue === undefined) return { ok: false, status: 404, json: async () => ({}) };
-      return { ok: true, status: 200, json: async () => ({ publicKey: relayKeyValue, deviceId: "relay:x", workspaceId: "w-1" }) };
+      if (relayKeyStatus !== 200) return { ok: false, status: relayKeyStatus, json: async () => ({}) };
+      if (relayKeyValue === undefined) return { ok: true, status: 200, json: async () => ({ held: false }) };
+      return { ok: true, status: 200, json: async () => ({ held: true, publicKey: relayKeyValue, deviceId: "relay:x", workspaceId: "w-1" }) };
     }
     if (url.endsWith("/ice-servers")) return { ok: true, json: async () => ({ iceServers: [{ urls: ["stun:s:3478"] }], ttlSeconds: 3600 }) };
     throw new Error(`unexpected fetch ${url}`);
@@ -103,6 +106,7 @@ describe("RelayTransportClient", () => {
     keysFetches = 0;
     keysStatus = 200;
     relayKeyValue = undefined;
+    relayKeyStatus = 404;
     uplink = { frames: [], joins: [], signals: [] };
     httpServer = createServer();
     // A relay stub speaking `docs/relay-ws-protocol.md`, not socket.io: a client migrated to
@@ -768,6 +772,7 @@ describe("RelayTransportClient", () => {
     };
 
     it("accepts a relay-sealed machine key beside an explicit machine pin, and reports no change", async () => {
+      relayKeyStatus = 200;
       relayKeyValue = relayKp.publicKey;
       grants = [sealedBy(relayKp, "machine", machineKey)];
       const changes: unknown[] = [];
@@ -778,6 +783,7 @@ describe("RelayTransportClient", () => {
     });
 
     it("never pins the relay key as the machine key on first use", async () => {
+      relayKeyStatus = 200;
       relayKeyValue = relayKp.publicKey;
       grants = [sealedBy(relayKp, "machine", machineKey)];
       const pins = new Map<string, string>();
@@ -791,6 +797,7 @@ describe("RelayTransportClient", () => {
     });
 
     it("still refuses an unpinned sender the relay did not name", async () => {
+      relayKeyStatus = 200;
       relayKeyValue = relayKp.publicKey;
       const planted = generateSymmetricKey();
       grants = [sealedBy(machineKp, "machine", machineKey), sealedBy(impostorKp, "machine", planted)];
@@ -802,6 +809,7 @@ describe("RelayTransportClient", () => {
     });
 
     it("refuses a relay-sealed grant when the relay names no key for this machine", async () => {
+      relayKeyStatus = 200;
       relayKeyValue = undefined;
       grants = [sealedBy(relayKp, "machine", machineKey)];
       const changes: unknown[] = [];
@@ -812,6 +820,57 @@ describe("RelayTransportClient", () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(uplink.frames).toHaveLength(0);
       expect(changes).toHaveLength(1);
+    });
+  });
+
+  describe("relay-sealed grants when the relay-key lookup fails", () => {
+    const relayKp = generateSigningKeyPair();
+    // Codex review of #980 PR 2, finding 1: with nothing pinned and `/relay-key` failing, a
+    // relay-sealed grant must not be pinned as the machine key -- that pin would outlive every
+    // later withdrawal of the relay key.
+    it("pins nothing while the relay-key lookup is indeterminate", async () => {
+      relayKeyStatus = 503;
+      const sealed = boxSeal(machineKey, convertPublicKey(userKp.publicKey)!, convertSecretKey(relayKp.secretKey));
+      grants = [{
+        scope: "machine", machineId: MACHINE_ID, granteeUserId: "u-1",
+        boxedKey: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: relayKp.publicKey,
+      }];
+      const pins = new Map<string, string>();
+      client = new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        machineKeyPins: {
+          get: (id: string) => pins.get(id),
+          trust: (id: string, key: string) => {
+            if (!pins.has(id)) pins.set(id, key);
+            return pins.get(id)!;
+          },
+        },
+        log: () => undefined,
+      });
+      await client.connect();
+      expect(pins.has(MACHINE_ID)).toBe(false);
+    });
+
+    it("still pins the machine key on first use against a relay too old for the route", async () => {
+      relayKeyStatus = 404;
+      const pins = new Map<string, string>();
+      client = new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        machineKeyPins: {
+          get: (id: string) => pins.get(id),
+          trust: (id: string, key: string) => {
+            if (!pins.has(id)) pins.set(id, key);
+            return pins.get(id)!;
+          },
+        },
+        log: () => undefined,
+      });
+      await client.connect();
+      expect(pins.get(MACHINE_ID)).toBe(machineKp.publicKey);
     });
   });
 
