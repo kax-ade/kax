@@ -60,6 +60,12 @@ concurrency:
 permissions:
   contents: read
 
+# Every job here fetches plugins/ with `checkout-plugins`, so a checkout without it is a broken
+# fetch, not an outside contributor's clone: fail loudly rather than build and test without the
+# bundled plugins (#740, scripts/check-plugins-submodule.mjs).
+env:
+  CADRE_REQUIRE_PLUGINS: '1'
+
 jobs:
   crates-macos:
     name: rust + client unit (macos arm64)
