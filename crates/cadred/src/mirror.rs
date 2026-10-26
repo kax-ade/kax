@@ -942,6 +942,9 @@ mod tests {
         let owners = Arc::new(crate::attribution::ProjectOwners::load(&dir));
         owners.record("C:/work/alice-repo", "b-alice");
         owners.record("C:/work/bob-repo", "b-bob");
+        // Owned, but outside every registered folder: the publish scope runs first and keeps it
+        // local, which is what proves the scope still precedes the route.
+        owners.record("C:/unregistered", "b-bob");
         let default_binding = crate::host::DefaultBinding::unset();
         default_binding.claim_if_unset("b-alice");
         let attribution = Arc::new(crate::attribution::Attribution::new(

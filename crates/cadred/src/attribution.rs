@@ -26,8 +26,9 @@
 //! # What this is not
 //!
 //! Not the §C path-ownership index: there is no canonical directory identity here (no symlink or
-//! 8.3 resolution; paths compare case-insensitively, separator-normalised, component-wise) and no
-//! refusal of a second claim. It records which binding *added* a folder, which is the one fact the
+//! 8.3 resolution; paths compare separator-normalised and component-wise with `.` and `..`
+//! resolved, case-folded on Windows only) and no refusal of a second claim -- though a folder
+//! already registered is never re-owned by a later add. It records which binding *added* a folder, which is the one fact the
 //! daemon can observe today. The index file lives in the state directory, not in an account root,
 //! because accounts have to be able to see each other's claims.
 
@@ -114,13 +115,29 @@ impl ProjectOwners {
     /// The binding that added the innermost recorded folder containing `cwd`.
     #[must_use]
     pub fn owner_of(&self, cwd: &str) -> Option<String> {
+        let cwd = key(cwd);
         self.owners
             .read()
             .expect("project owners poisoned")
             .iter()
-            .filter(|owner| crate::mirror::within(&owner.path, cwd))
-            .max_by_key(|owner| components(&owner.path))
+            .filter(|owner| {
+                let root = key(&owner.path);
+                !root.is_empty() && cwd.starts_with(&root)
+            })
+            .max_by_key(|owner| key(&owner.path).len())
             .map(|owner| owner.binding_id.clone())
+    }
+
+    /// Whether the index file exists yet -- the marker for [`migrate_legacy_owners`].
+    #[must_use]
+    pub fn is_on_disk(&self) -> bool {
+        self.path.exists()
+    }
+
+    /// Write the index as it stands, so [`Self::is_on_disk`] answers `true` from now on.
+    pub fn save(&self) {
+        let owners = self.owners.read().expect("project owners poisoned").clone();
+        self.persist(&owners);
     }
 
     fn persist(&self, owners: &[Owner]) {
@@ -147,15 +164,27 @@ impl ProjectOwners {
     }
 }
 
-fn components(path: &str) -> usize {
-    path.replace('\\', "/")
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .count()
+/// A folder as owner matching compares it: components, `.` dropped and `..` resolved lexically,
+/// case-folded only where the filesystem is (Windows). Not `crate::mirror::within`, which folds case
+/// everywhere: on a case-sensitive disk `/work/Repo` and `/work/repo` are two folders, and folding
+/// them would hand one account's folder to the other. (Raised by an independent review.)
+fn key(path: &str) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for part in path.replace('\\', "/").split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part if cfg!(windows) => parts.push(part.to_lowercase()),
+            part => parts.push(part.to_owned()),
+        }
+    }
+    parts
 }
 
 fn same_folder(a: &str, b: &str) -> bool {
-    crate::mirror::within(a, b) && crate::mirror::within(b, a)
+    key(a) == key(b)
 }
 
 /// `(binding_id, account_id)` for every binding this machine is enrolled with.
@@ -218,21 +247,51 @@ impl Attribution {
         self.unambiguous_default_of(&enrolled)
     }
 
-    /// The default binding, but only while every enrolled binding belongs to one account.
+    /// The default binding, but only while every enrolled binding belongs to one account **and**
+    /// the default is still one of them.
     #[must_use]
     pub fn unambiguous_default(&self) -> Option<String> {
         self.unambiguous_default_of(&(self.bindings)())
     }
 
+    /// The owner index, for the hosts that record and forget folders.
+    #[must_use]
+    pub fn owners(&self) -> &Arc<ProjectOwners> {
+        &self.owners
+    }
+
     fn unambiguous_default_of(&self, enrolled: &[(String, String)]) -> Option<String> {
-        let (_, first_account) = enrolled.first()?;
-        if enrolled
+        // A `--machine-only` binding has no account, and two of them are two machines' worth of
+        // enrolment, not one human -- so an empty account id stands for its own binding.
+        let human = |(binding_id, account_id): &(String, String)| {
+            if account_id.is_empty() {
+                format!("binding:{binding_id}")
+            } else {
+                account_id.clone()
+            }
+        };
+        let first = human(enrolled.first()?);
+        if !enrolled.iter().all(|entry| human(entry) == first) {
+            return None;
+        }
+        // The default is the first binding this daemon claimed; its file may since have been
+        // deleted while its uplink runs on until restart. Answering it then would route to an
+        // enrolment the machine no longer holds. (Raised by an independent review.)
+        let default = self.default_binding.get()?;
+        enrolled
             .iter()
-            .all(|(_, account_id)| account_id == first_account)
-        {
-            self.default_binding.get()
-        } else {
-            None
+            .any(|(binding_id, _)| *binding_id == default)
+            .then_some(default)
+    }
+
+    /// Record every folder in `paths` as the unambiguous default's, if there is one. For folders
+    /// registered on this machine: while it holds a single account, a folder registered here is
+    /// that account's (decision 7), and recording it keeps it so when a second account enrols.
+    pub fn claim_for_the_only_account(&self, paths: &[String]) {
+        if let Some(binding_id) = self.unambiguous_default() {
+            for path in paths {
+                self.owners.record(path, &binding_id);
+            }
         }
     }
 
@@ -242,6 +301,23 @@ impl Attribution {
         let this = Arc::clone(self);
         Arc::new(move |cwd: &str| this.route(cwd))
     }
+}
+
+/// Give every folder registered before the owner index existed an explicit owner, once.
+///
+/// #203 decision 7: state written while one account was the only one belongs to that account. The
+/// runtime fallback ([`Attribution::route`]'s rule 2) answers the same while that stays true, but
+/// it is a fact about *now*: a second account enrolling later would turn every such folder local,
+/// and removing the first would hand them to the second. Recording them here, while the answer is
+/// still unambiguous, keeps the history. With several accounts already enrolled there is no one to
+/// attribute them to and they stay unrecorded (decision 8). The file is written either way, so this
+/// runs once per state directory.
+pub fn migrate_legacy_owners(attribution: &Attribution, registered: &[String]) {
+    if attribution.owners.is_on_disk() {
+        return;
+    }
+    attribution.claim_for_the_only_account(registered);
+    attribution.owners.save();
 }
 
 #[cfg(test)]
@@ -290,7 +366,22 @@ mod tests {
             route.route("C:/work/bob-repo/src").as_deref(),
             Some("b-bob")
         );
-        assert_eq!(route.route("c:\\Work\\bob-repo").as_deref(), Some("b-bob"));
+        assert_eq!(route.route("C:\\work\\bob-repo").as_deref(), Some("b-bob"));
+        // `..` is resolved before matching, so it cannot walk into another account's folder.
+        assert_eq!(
+            route.route("C:/work/bob-repo/../alice-repo").as_deref(),
+            Some("b-alice")
+        );
+        // Case is folded only where the filesystem folds it.
+        let other_case = route.route("C:/work/BOB-REPO");
+        if cfg!(windows) {
+            assert_eq!(other_case.as_deref(), Some("b-bob"));
+        } else {
+            assert_eq!(
+                other_case, None,
+                "a different folder on a case-sensitive disk"
+            );
+        }
         assert_eq!(
             route.route("C:/work/alice-repo").as_deref(),
             Some("b-alice")
@@ -352,12 +443,78 @@ mod tests {
         assert_eq!(route.route("C:/work/bob-repo"), None);
     }
 
+    /// Raised by the independent review: the default binding is the first one claimed, and its
+    /// file may since have been deleted. The default must be enrolled to be answered.
+    #[test]
+    fn a_default_that_is_no_longer_enrolled_is_not_answered() {
+        let owners = Arc::new(ProjectOwners::load(&temp_dir("default-gone")));
+        let route = Attribution::new(
+            owners,
+            enrolled(&[("b-bob", "acc-bob")]),
+            default_of("b-alice"),
+        );
+        assert_eq!(route.route("C:/anything"), None);
+        assert_eq!(route.unambiguous_default(), None);
+    }
+
+    /// Two `--machine-only` bindings have no account between them, which is not one human.
+    #[test]
+    fn two_machine_only_bindings_are_not_one_account() {
+        let owners = Arc::new(ProjectOwners::load(&temp_dir("machine-only")));
+        let route = Attribution::new(
+            owners,
+            enrolled(&[("b-1", ""), ("b-2", "")]),
+            default_of("b-1"),
+        );
+        assert_eq!(route.unambiguous_default(), None);
+        let single = Attribution::new(
+            Arc::new(ProjectOwners::load(&temp_dir("machine-only-one"))),
+            enrolled(&[("b-1", "")]),
+            default_of("b-1"),
+        );
+        assert_eq!(single.unambiguous_default().as_deref(), Some("b-1"));
+    }
+
+    /// Decision 7, made durable: folders registered while one account was enrolled are recorded as
+    /// that account's at first start, so a second account enrolling later does not orphan them --
+    /// and the migration runs once.
+    #[test]
+    fn legacy_folders_are_claimed_once_for_the_only_account() {
+        let dir = temp_dir("migrate");
+        let single = Attribution::new(
+            Arc::new(ProjectOwners::load(&dir)),
+            enrolled(&[("b-alice", "acc-alice")]),
+            default_of("b-alice"),
+        );
+        migrate_legacy_owners(&single, &["C:/work/old".to_owned()]);
+        let later = Attribution::new(
+            Arc::new(ProjectOwners::load(&dir)),
+            enrolled(&[("b-alice", "acc-alice"), ("b-bob", "acc-bob")]),
+            default_of("b-alice"),
+        );
+        assert_eq!(later.route("C:/work/old/src").as_deref(), Some("b-alice"));
+        // Already on disk: a second run claims nothing new.
+        migrate_legacy_owners(&later, &["C:/work/new".to_owned()]);
+        assert_eq!(later.route("C:/work/new"), None);
+
+        // Already several accounts at first start: nothing to attribute to, but the marker is written.
+        let dir = temp_dir("migrate-ambiguous");
+        let two = Attribution::new(
+            Arc::new(ProjectOwners::load(&dir)),
+            enrolled(&[("b-alice", "acc-alice"), ("b-bob", "acc-bob")]),
+            default_of("b-alice"),
+        );
+        migrate_legacy_owners(&two, &["C:/work/old".to_owned()]);
+        assert!(project_owners_path(&dir).exists());
+        assert_eq!(two.owners().owner_of("C:/work/old"), None);
+    }
+
     #[test]
     fn forgetting_a_folder_returns_it_to_rule_two() {
         let dir = temp_dir("forget");
         let owners = Arc::new(ProjectOwners::load(&dir));
         owners.record("C:/work/repo", "b-bob");
-        owners.forget("C:/Work/Repo/");
+        owners.forget("C:/work/repo/");
         assert_eq!(owners.owner_of("C:/work/repo"), None);
         assert_eq!(ProjectOwners::load(&dir).owner_of("C:/work/repo"), None);
     }

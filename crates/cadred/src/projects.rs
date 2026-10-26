@@ -253,17 +253,6 @@ impl RelayProjectHost {
         self
     }
 
-    /// The registered folder at `path`, as the registry stored it.
-    fn registered_path(&self, path: &str) -> Option<String> {
-        self.projects
-            .list_projects()
-            .into_iter()
-            .map(|project| project.path)
-            .find(|stored| {
-                crate::mirror::within(stored, path) && crate::mirror::within(path, stored)
-            })
-    }
-
     /// The reply channel `ProjectManager` writes its answers to, for this caller alone.
     fn reply_for(&self, caller: &Caller) -> Reply {
         let for_projects = caller.clone();
@@ -332,6 +321,55 @@ fn command_request_id(command: &ClientCommand) -> Option<String> {
     }
 }
 
+/// What a `project.add` or `project.remove` actually changed in the registry, for the owner index.
+///
+/// Read as a **before/after difference** rather than from the command, for two reasons an
+/// independent review raised: an add that the registry refused, or that named a folder already
+/// registered, must not re-own anything -- only a project this command newly registered is the
+/// caller's; and an add of a subdirectory or a linked worktree registers the *repository root*, so
+/// the path to record is the stored one, not the one the caller sent.
+pub(crate) struct OwnerChanges {
+    known: std::collections::HashSet<String>,
+    removing: Option<(String, String)>,
+}
+
+impl OwnerChanges {
+    pub(crate) fn before(projects: &ProjectManager, command: &ProjectCommand) -> Self {
+        let listed = projects.list_projects();
+        let removing = match command {
+            ProjectCommand::ProjectRemove { project_id } => listed
+                .iter()
+                .find(|project| project.project_id == *project_id)
+                .map(|project| (project.project_id.clone(), project.path.clone())),
+            _ => None,
+        };
+        Self {
+            known: listed
+                .into_iter()
+                .map(|project| project.project_id)
+                .collect(),
+            removing,
+        }
+    }
+
+    /// `(newly registered paths, removed paths)`.
+    pub(crate) fn after(self, projects: &ProjectManager) -> (Vec<String>, Vec<String>) {
+        let listed = projects.list_projects();
+        let added = listed
+            .iter()
+            .filter(|project| !self.known.contains(&project.project_id))
+            .map(|project| project.path.clone())
+            .collect();
+        let removed = self
+            .removing
+            .filter(|(id, _)| !listed.iter().any(|project| project.project_id == *id))
+            .map(|(_, path)| path)
+            .into_iter()
+            .collect();
+        (added, removed)
+    }
+}
+
 impl ForwarderHost for RelayProjectHost {
     fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
         self.inner.list_sessions()
@@ -390,35 +428,19 @@ impl ForwarderHost for RelayProjectHost {
                 caller.reply(vcs_error(message, command_request_id(&command), &self.now));
                 return;
             }
-            // What an add or a remove is about, read before the registry changes it.
-            let added = match &project_command {
-                ProjectCommand::ProjectAdd { path, .. } => Some(path.clone()),
-                _ => None,
-            };
-            let removed = match &project_command {
-                ProjectCommand::ProjectRemove { project_id } => self
-                    .projects
-                    .list_projects()
-                    .into_iter()
-                    .find(|project| project.project_id == *project_id)
-                    .map(|project| project.path),
-                _ => None,
-            };
+            let changes = OwnerChanges::before(&self.projects, &project_command);
             self.projects
                 .handle(project_command, &self.reply_for(caller))
                 .await;
-            let (Some(owners), Some(binding_id)) =
+            if let (Some(owners), Some(binding_id)) =
                 (&self.owners, caller.ctx().binding_id.as_deref())
-            else {
-                return;
-            };
-            // Recorded only once the registry holds it, so a refused add claims nothing.
-            if let Some(stored) = added.and_then(|path: String| self.registered_path(&path)) {
-                owners.record(&stored, binding_id);
-            }
-            if let Some(path) = removed {
-                if self.registered_path(&path).is_none() {
-                    owners.forget(&path);
+            {
+                let (added, removed) = changes.after(&self.projects);
+                for path in &added {
+                    owners.record(path, binding_id);
+                }
+                for path in &removed {
+                    owners.forget(path);
                 }
             }
         })
@@ -757,6 +779,44 @@ mod tests {
         .await;
         assert!(projects.list_projects().is_empty());
         assert_eq!(owners.owner_of(&inside), None, "forgotten with the folder");
+    }
+
+    /// Raised by the independent review: a second add of a folder already registered -- over
+    /// another binding, or one the registry refuses -- must not re-own it. Only a project this add
+    /// newly registered is the caller's.
+    #[tokio::test]
+    async fn adding_an_already_registered_folder_over_another_binding_does_not_steal_it() {
+        let state = tempdir("owner-steal");
+        let project_dir = tempdir("owner-steal-project");
+        let manager = manager();
+        let projects = project_manager(&state);
+        let owners = Arc::new(crate::attribution::ProjectOwners::load(&state));
+        manager.set_machine_owner("u-owner");
+        let wire = Arc::new(Wire::default());
+
+        host(&manager, &projects)
+            .with_owners(Arc::clone(&owners))
+            .handle(add(&project_dir, "req-1"), &wire.caller("u-owner"))
+            .await;
+        let other = RelayProjectHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b2")),
+            Arc::clone(&projects),
+            machine_role_resolver(&manager),
+            cadre_daemon_support::projects::iso_clock(),
+        )
+        .with_owners(Arc::clone(&owners));
+        let mut over_b2 = (*wire.caller("u-owner").ctx()).clone();
+        over_b2.binding_id = Some("b2".to_owned());
+        let caller = Caller::new(over_b2, Arc::new(|_: &BinaryFrameHeader, _: &[u8]| {}));
+        other.handle(add(&project_dir, "req-2"), &caller).await;
+
+        assert_eq!(
+            owners
+                .owner_of(&project_dir.display().to_string())
+                .as_deref(),
+            Some("b1"),
+            "the first binding keeps the folder it added"
+        );
     }
 
     /// A loopback caller is this machine's own user, exactly as `local_owner_role_resolver` has it.

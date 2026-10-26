@@ -815,6 +815,16 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         },
         default_binding.clone(),
     ));
+    // Folders registered before the owner index existed are recorded as the one account's, once
+    // (decision 7). After `projects.hydrate()` above, so the registry is the real one.
+    crate::attribution::migrate_legacy_owners(
+        &attribution,
+        &projects
+            .list_projects()
+            .into_iter()
+            .map(|project| project.path)
+            .collect::<Vec<_>>(),
+    );
     // The user-added half of the model advertisement. Built here, shared by all three readers --
     // `daemon.info`, every binding's `uplink.hello`, and the `machine.models.*` commands -- because
     // a machine that described its models differently on two channels is the defect
