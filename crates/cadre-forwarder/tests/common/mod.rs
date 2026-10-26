@@ -461,6 +461,12 @@ pub struct StubRest {
     /// What `GET /machines/:id/relay-key` names (issue #980). `None` answers 404, which is every
     /// test that predates relay-held keys.
     pub relay_key: Arc<Mutex<Option<String>>>,
+    /// The status `GET /machines/:id/relay-key` answers when `relay_key` is `None`. 404 by default
+    /// (the relay holds no key); a test sets 503 to stand for an outage.
+    pub relay_key_absent_status: Arc<std::sync::atomic::AtomicU16>,
+    /// When set, `GET /machines/:id/owner` answers 401, as the relay does for an owner with no
+    /// live device (design §7 of the relay-held keys note).
+    pub owner_concealed: Arc<std::sync::atomic::AtomicBool>,
     pub shares: Arc<Mutex<Vec<MachineShareInfo>>>,
     /// Every request, so a test can assert the bearer really was attached.
     pub requests: Arc<Mutex<Vec<HttpRequest>>>,
@@ -521,6 +527,8 @@ impl StubRest {
             owner_second_device: Arc::new(Mutex::new(None)),
             owner_answer: Arc::new(Mutex::new(None)),
             relay_key: Arc::new(Mutex::new(None)),
+            relay_key_absent_status: Arc::new(std::sync::atomic::AtomicU16::new(404)),
+            owner_concealed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shares: Arc::new(Mutex::new(Vec::new())),
             requests: Arc::new(Mutex::new(Vec::new())),
             serves_shares: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -717,6 +725,15 @@ impl HttpTransport for StubRest {
             if !self.admits(&request, "the owner lookup") {
                 return unauthorized();
             }
+            if self
+                .owner_concealed
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Ok(HttpResponse {
+                    status: 401,
+                    body: br#"{"error":"unauthorized"}"#.to_vec(),
+                });
+            }
             if let Some(answer) = self
                 .owner_answer
                 .lock()
@@ -754,9 +771,12 @@ impl HttpTransport for StubRest {
                 return unauthorized();
             }
             let Some(key) = self.relay_key.lock().expect("relay key mutex").clone() else {
+                let status = self
+                    .relay_key_absent_status
+                    .load(std::sync::atomic::Ordering::SeqCst);
                 return Ok(HttpResponse {
-                    status: 404,
-                    body: Vec::new(),
+                    status,
+                    body: br#"{"error":"the relay holds no key for this machine"}"#.to_vec(),
                 });
             };
             return json(serde_json::json!({

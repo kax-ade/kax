@@ -1844,6 +1844,32 @@ impl RelayForwarder {
         }
     }
 
+    fn holds_relay_grantee(&self) -> bool {
+        self.inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .relay()
+            .is_some()
+    }
+
+    /// The relay said it holds no key for this machine: stop sealing to it, and rotate.
+    fn withdraw_relay_grantee(&self) {
+        let change = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .set_relay(None);
+        if change == crate::grants::RelayChange::Removed {
+            self.log(
+                "[cadred:relay] the relay no longer holds this machine's keys (owner lookup \
+                 unavailable; read from /relay-key); rotating them",
+            );
+            self.rotate_scope_keys();
+        }
+    }
+
     /// Drop the owner device keys this machine will not seal to, and log why.
     ///
     /// The judgement lives in [`crate::device_cert::admit_owner_devices`], which is a pure function
@@ -2270,6 +2296,14 @@ impl RelayForwarder {
                 self.publish_all_to(&owner.user_id, &owner_devices(&owner));
             }
             self.apply_relay_grantee(&owner);
+        }
+        // `/owner` conceals an owner with no live device, so a withdrawal made then would never be
+        // seen through it (design §7). Ask the machine-readable route instead, and act only on the
+        // relay's explicit "I hold no key here" -- never on an error.
+        if owner_error.is_some() && self.holds_relay_grantee() {
+            if let Some(true) = self.inner.rest.relay_key_withdrawn().await {
+                self.withdraw_relay_grantee();
+            }
         }
         // Inside the `Ok`, so a failed lookup leaves the last known owner in place rather than
         // clearing it: a relay that is briefly unreachable must not lock the owner out of their own
