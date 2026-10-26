@@ -1,0 +1,52 @@
+/**
+ * **What the app asks of the bundled plugins, and nothing more** (#740).
+ *
+ * `plugins/` is a private submodule, so a checkout without it must still build and run. Every place
+ * the app reaches plugin code (a manifest, a plugin's contract, a bridge written against one) goes
+ * through `#bundled-plugins/<module>`, which resolves to `bundled/<module>.ts` when `plugins/` is
+ * checked out and to `bundled/<module>.none.ts` when it is not: Vite's alias in `vite.config.ts`,
+ * and the `paths` of the tsconfig `scripts/tsc.mjs` writes for a checkout without plugins.
+ *
+ * Both halves are typed against this file, so the two cannot drift apart without one of the two
+ * typechecks failing. This file itself imports nothing from `plugins/`.
+ */
+import type { PluginManifestMsg } from "@cadre/protocol";
+import type { JSX } from "react";
+import type { StoreApi } from "zustand/vanilla";
+import type { Controller } from "../../store/controller.js";
+import type { SessionState } from "../../store/store.js";
+import type { PluginBridgeIdentity } from "../../workbench/pluginBridge.js";
+import type { PluginHostDeps, PluginWorkspaceOf, PluginWriteState } from "../hostInstall.js";
+
+/** `#bundled-plugins/manifests`: the manifests this build ships packages for. */
+export type BundledManifests = readonly PluginManifestMsg[];
+
+/** A host-managed native view kept beside a plugin frame (Godot Play's). */
+export interface BundledNativeFrame {
+  setVisible(visible: boolean): void;
+  dispose(): void;
+}
+
+/** `#bundled-plugins/nativeFrame`: the native view a frame needs, or `undefined` for one that needs none. */
+export type RegisterBundledNativeFrame = (iframe: HTMLIFrameElement, pane: HTMLElement, identity: PluginBridgeIdentity) => BundledNativeFrame | undefined;
+
+/** What the bundled plugins' bridges are registered with. */
+export interface BundledBridgeDeps {
+  store: { getState(): PluginWriteState };
+  fileSystemFor: PluginHostDeps["fileSystemFor"];
+  pluginWorkspace: PluginWorkspaceOf;
+}
+
+/** The host callbacks only bundled plugins call, built from the boot path's store and controller. */
+export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby">;
+
+/** `#bundled-plugins/host`. */
+export interface BundledPluginHost {
+  /** Every bundled plugin's bridge, against the one seam; returns the disposer. */
+  registerBundledBridges(deps: BundledBridgeDeps): () => void;
+  bundledPluginRuntime(boot: { store: StoreApi<SessionState>; controller: Controller }): BundledPluginRuntime;
+  /** The widget bridges the widget layer registers for as long as it lives. */
+  registerBundledWidgetBridges(store: StoreApi<SessionState>): () => void;
+  /** Notices a bundled plugin raises above the workbench. */
+  BundledPluginNotices(): JSX.Element | null;
+}
