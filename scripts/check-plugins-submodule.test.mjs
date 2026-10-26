@@ -71,3 +71,10 @@ test("the notice for a skipped step names the reason and the command", () => {
   assert.ok(notice.includes("the plugin packages were not built"));
   assert.ok(notice.includes(FETCH_COMMAND));
 });
+
+test("a partial plugins/ with packages but no manifest is refused, required or not", () => {
+  const partial = checkout({ plugins: { "frame-runtime": "package.json" } });
+  for (const env of [{}, { CADRE_REQUIRE_PLUGINS: "1" }]) {
+    assert.throws(() => bundledPluginsMode(partial, env), /partly checked out/);
+  }
+});

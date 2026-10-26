@@ -50,6 +50,12 @@ export function pluginsPopulated(root) {
   );
 }
 
+/** Whether any `root/plugins/<dir>/manifest.json` exists -- what the package build actually lists. */
+export function pluginManifestsPresent(root) {
+  const dir = join(root, "plugins");
+  return existsSync(dir) && readdirSync(dir, { withFileTypes: true }).some((entry) => entry.isDirectory() && existsSync(join(dir, entry.name, "manifest.json")));
+}
+
 /** The refusal for `root`, or `undefined` when plugins/ is populated or not a submodule here. */
 export function pluginsSubmoduleProblem(root) {
   const gitmodules = join(root, ".gitmodules");
@@ -86,7 +92,18 @@ export function pluginsRequiredBy(env = process.env) {
  */
 export function bundledPluginsMode(root, env = process.env) {
   const requiredBy = pluginsRequiredBy(env);
-  if (pluginsPopulated(root)) return "present";
+  if (pluginsPopulated(root)) {
+    // A directory with a package in it but no plugin manifest anywhere is a broken or partial
+    // checkout, never an outside contributor's: building from it would ship zero packages and say
+    // nothing. Refused whether or not the plugins are required.
+    if (!pluginManifestsPresent(root)) {
+      throw new Error(
+        "plugins/ is partly checked out: it holds packages but no plugin manifest.\n" +
+          `Run: ${FETCH_COMMAND}`,
+      );
+    }
+    return "present";
+  }
   if (requiredBy !== undefined) {
     throw new Error(
       "plugins/ is empty, and this build requires it because " + requiredBy + ".\n" +
