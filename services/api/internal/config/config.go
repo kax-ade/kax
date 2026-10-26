@@ -103,6 +103,9 @@ const (
 	// EnvRequireKeyProof turns on #871's mandatory proof of possession for device keys. See the
 	// field.
 	EnvRequireKeyProof = "CADRE_API_REQUIRE_KEY_PROOF"
+	// EnvRequireEnrollProof turns on #995 §2's mandatory proof of possession for machine keys at
+	// enrolment. A sibling of EnvRequireKeyProof, not the same switch. See the field.
+	EnvRequireEnrollProof = "CADRE_API_REQUIRE_ENROLL_PROOF"
 
 	// EnvAltchaHMACKey is the secret the proof-of-work challenges on POST /auth/register are
 	// signed with. Unprefixed, like WEB_BASE_URL and DATABASE_URL, because it names a
@@ -264,6 +267,10 @@ type Config struct {
 	// Off by default because clients released before #871 send no proof; see
 	// server.AccountRoutes.RequireKeyProof.
 	RequireKeyProof bool
+	// RequireEnrollProof refuses `POST /enroll/machine` without proof that the caller holds the
+	// machine key (#995 §2). Separate from RequireKeyProof on purpose: that switch is safe for
+	// every client at or above 0.2.18, and those clients send no enrolment proof.
+	RequireEnrollProof bool
 	// Deployment is DeploymentPrivate or DeploymentPublic. Public changes no behaviour of its
 	// own; it only makes Load refuse a configuration that leaves open registration unguarded.
 	Deployment string
@@ -527,6 +534,20 @@ func Load(env Env) (*Config, error) {
 		}
 	}
 
+	requireEnrollProof := false
+	if raw := read(EnvRequireEnrollProof); raw != "" {
+		switch strings.ToLower(raw) {
+		case "true":
+			requireEnrollProof = true
+		case "false":
+			requireEnrollProof = false
+		default:
+			fail(`%s=%q must be "true" or "false". True refuses to enrol a machine without proof `+
+				`that the caller holds its key, which clients released before #995 do not send`,
+				EnvRequireEnrollProof, raw)
+		}
+	}
+
 	// --- proof of work ---------------------------------------------------------------------
 	//
 	// Optional, and length-checked when present. An unset key is a deployment that has not
@@ -777,6 +798,7 @@ func Load(env Env) (*Config, error) {
 		RefreshTokenTTL:          refreshTokenTTL,
 		RequireEmailVerification: requireEmailVerification,
 		RequireKeyProof:          requireKeyProof,
+		RequireEnrollProof:       requireEnrollProof,
 		Deployment:               deployment,
 		MaxMachinesPerAccount:    maxMachinesPerAccount,
 		AltchaHMACKey:            altcha.DeriveKey([]byte(altchaHMACKeyRaw), issuer),

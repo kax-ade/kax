@@ -176,10 +176,19 @@ func unverifiedPublicWarning(cfg *config.Config) string {
 // describeKeyProof is the startup line's device-key proof posture (#871), so an operator reads
 // from the log whether CADRE_API_REQUIRE_KEY_PROOF took, rather than from a refused sign-in.
 func describeKeyProof(cfg *config.Config) string {
+	device := "optional (a device key bound without proof is accepted)"
 	if cfg.RequireKeyProof {
-		return "required"
+		device = "required"
 	}
-	return "optional (a device key bound without proof is accepted)"
+	enrol := "optional"
+	if cfg.RequireEnrollProof {
+		enrol = "required"
+	}
+	legacy := "bare-nonce binding proofs accepted and logged (#995)"
+	if server.LegacyKeyProofRefused() {
+		legacy = "bare-nonce binding proofs refused"
+	}
+	return device + "; enrolment proof " + enrol + "; " + legacy
 }
 
 // describeArchive says whether a workspace may turn archiving on at all, because the alternative to
@@ -349,6 +358,9 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	orgEvents := orgsink.New(orgCarrier)
 	defer func() { _ = orgCarrier.Close() }()
 
+	// One challenge store for every route that redeems a `POST /auth/challenge` challenge: sign-in,
+	// the device-binding routes, and machine enrolment (#995 §2).
+	challenges := challenge.New(challenge.Config{})
 	apiHandler, err := server.New(server.Config{
 		Signer: signer,
 		// The probe is the pool's own cheapest round trip. It is bounded and cached inside
@@ -391,7 +403,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			Issuer:     issuer,
 			Epoch:      epochFloor,
 			Lifecycle:  lifecycleStore,
-			Challenges: challenge.New(challenge.Config{}),
+			Challenges: challenges,
 			Writes:     accountWrites,
 			// `DELETE /auth/account` (#747): the deletion spans workspaces and machines, so it
 			// runs on the org writer, in one transaction.
@@ -402,8 +414,11 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			RefreshTokenTTL:          cfg.RefreshTokenTTL,
 			RequireEmailVerification: cfg.RequireEmailVerification,
 			RequireKeyProof:          cfg.RequireKeyProof,
-			Email:                    mailer,
-			WebBaseURL:               cfg.WebBaseURL,
+			// #995 §2: the bare-nonce binding proof is accepted until the floor passes the
+			// first build that sends the transcript; raising MinClientVersion ends the window.
+			RefuseLegacyKeyProof: server.LegacyKeyProofRefused(),
+			Email:                mailer,
+			WebBaseURL:           cfg.WebBaseURL,
 			// Already bound to cfg.Issuer by internal/config, and typed as bytes there so
 			// that there is no raw key here to pass by mistake. See altcha.DeriveKey.
 			AltchaHMACKey: cfg.AltchaHMACKey,
@@ -439,8 +454,12 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			Events:   orgEvents,
 			// The enrolment quota (#747). Zero takes server.DefaultMaxMachinesPerAccount.
 			MaxMachinesPerAccount: cfg.MaxMachinesPerAccount,
-			Presence:              presence,
-			ArchiveConfigured:     cfg.ArchiveConfigured,
+			// The enrolment proof (#995 §2) redeems a challenge from `POST /auth/challenge`,
+			// so it is the account routes' store, not a second one.
+			Challenges:         challenges,
+			RequireEnrollProof: cfg.RequireEnrollProof,
+			Presence:           presence,
+			ArchiveConfigured:  cfg.ArchiveConfigured,
 		},
 		// The per-client bound, in front of everything and before authentication. It is not
 		// optional and has no "off": see internal/ratelimit. `Trust` decides whether
