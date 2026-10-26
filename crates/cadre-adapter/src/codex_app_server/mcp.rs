@@ -72,13 +72,15 @@ pub const CADRE_TOOL_TIMEOUT_SEC: u64 = 900;
 /// request that shipped before. Field names are the vendor's (`http_headers`, not `headers`), and
 /// `type` is dropped: codex infers the transport from `command` versus `url`.
 ///
-/// **A server in `auto_allowed` asks for every tool not listed there** (`SpawnOptions::
-/// auto_allowed_tools`). Codex's own default for an MCP tool is to run it unasked even under
-/// `on-request` -- measured on 0.163.0 with the computer-use server, where a cursor move ran with
-/// no approval at all -- so the session's permission mode would never reach those calls. With
-/// `default_tools_approval_mode = "prompt"` Codex raises `mcpServer/elicitation/request` for them
-/// instead, and under `approvalPolicy: never` (no-approval mode) it still raises nothing, so the
-/// mode keeps deciding. The listed tools are `approve`: they only read.
+/// **Every tool of a server in `auto_allowed` asks** (`SpawnOptions::auto_allowed_tools`).
+/// Codex's own default for an MCP tool is to run it unasked even under `on-request` -- measured on
+/// 0.163.0 with the computer-use server, where a cursor move ran with no approval at all -- so the
+/// session's permission mode would never reach those calls. With `default_tools_approval_mode =
+/// "prompt"` Codex raises `mcpServer/elicitation/request` for them instead, and under
+/// `approvalPolicy: never` (no-approval mode) it still raises nothing, so the mode keeps deciding.
+/// The calls that only read are answered by the adapter without a prompt rather than marked
+/// `approve` here, because whether a call only reads depends on its arguments (`AutoAllow`), and a
+/// per-tool approval mode cannot see those.
 ///
 /// **`replaces_vendor_computer_use` turns Codex's own computer use off** for the thread
 /// (`features.computer_use`), so a session has one set of screen tools. The feature switch rather
@@ -86,7 +88,7 @@ pub const CADRE_TOOL_TIMEOUT_SEC: u64 = 900;
 /// latter is a half-defined server and `thread/start` refuses it ("invalid transport", measured).
 pub fn thread_config(
     servers: &BTreeMap<String, McpServerConfig>,
-    auto_allowed: &BTreeMap<String, Vec<String>>,
+    auto_allowed: &BTreeMap<String, crate::AutoAllow>,
     replaces_vendor_computer_use: bool,
 ) -> Result<Option<Value>, ConfigError> {
     if servers.is_empty() {
@@ -120,15 +122,10 @@ pub fn thread_config(
             }
         };
         let mut entry = entry;
-        if let Some(allowed) = auto_allowed.get(name) {
+        if auto_allowed.contains_key(name) {
             entry["default_tools_approval_mode"] = json!("prompt");
             // A person reading a prompt is not a 60-second process: see `CADRE_TOOL_TIMEOUT_SEC`.
             entry["tool_timeout_sec"] = json!(CADRE_TOOL_TIMEOUT_SEC);
-            let tools: serde_json::Map<String, Value> = allowed
-                .iter()
-                .map(|tool| (tool.clone(), json!({ "approval_mode": "approve" })))
-                .collect();
-            entry["tools"] = Value::Object(tools);
         }
         out.insert(name.clone(), entry);
     }
@@ -306,11 +303,11 @@ mod tests {
             .is_none());
     }
 
-    /// A server with an allowlist asks for every other tool, and the vendor's own computer use is
-    /// switched off by its feature flag -- never by a half-defined `cua_repl` entry, which a
-    /// machine without that server refuses outright.
+    /// A server with an allowlist prompts for every tool -- the adapter answers the read-only calls
+    /// -- and the vendor's own computer use is switched off by its feature flag, never by a
+    /// half-defined `cua_repl` entry, which a machine without that server refuses outright.
     #[test]
-    fn listed_tools_run_unasked_the_rest_ask_and_vendor_computer_use_goes_off() {
+    fn an_allowlisted_server_prompts_and_vendor_computer_use_goes_off() {
         let servers = BTreeMap::from([
             (
                 "cua".to_owned(),
@@ -320,7 +317,10 @@ mod tests {
         ]);
         let allowed = BTreeMap::from([(
             "cua".to_owned(),
-            vec!["list_apps".to_owned(), "zoom".to_owned()],
+            crate::AutoAllow {
+                tools: vec!["list_apps".to_owned(), "zoom".to_owned()],
+                unless_args: vec![],
+            },
         )]);
         let out = thread_config(&servers, &allowed, true).unwrap().unwrap();
         assert_eq!(
@@ -329,7 +329,6 @@ mod tests {
                 "command": "/a/cua-driver", "args": ["mcp"],
                 "default_tools_approval_mode": "prompt",
                 "tool_timeout_sec": CADRE_TOOL_TIMEOUT_SEC,
-                "tools": { "list_apps": { "approval_mode": "approve" }, "zoom": { "approval_mode": "approve" } },
             })
         );
         assert_eq!(

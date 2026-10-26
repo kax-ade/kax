@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ComputerUsePermissionState } from "@cadre/protocol";
-import { useController } from "../../react/context.js";
+import { useController, useSessionState } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
 import type { MachineComputerUseSnapshot } from "../../store/controller.js";
@@ -54,6 +54,14 @@ export function ComputerUseSection({ machineId }: { machineId: string; machineNa
   const [readNonce, setReadNonce] = useState(0);
   /** Which read or mutation is the live one; a superseded answer is dropped. */
   const generation = useRef(0);
+  /*
+    What the machine last said, from any window: the controller files every result on the machine's
+    row, broadcasts included, so another window's switch or install shows here too.
+  */
+  const filed = useSessionState((s) => s.machines.get(machineId)?.computerUse);
+  useEffect(() => {
+    if (filed !== undefined) setSnapshot(filed);
+  }, [filed]);
 
   useEffect(() => {
     const mine = ++generation.current;

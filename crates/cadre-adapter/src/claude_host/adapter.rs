@@ -847,42 +847,51 @@ mod tests {
         let mut opts = SpawnOptions::new(".");
         let plain = start_frame(&opts, "claude", serde_json::Map::new(), None);
         assert_eq!(plain["autoAllowedTools"], serde_json::json!({}));
-        opts.auto_allowed_tools
-            .insert("cua".into(), vec!["list_apps".into()]);
+        opts.auto_allowed_tools.insert(
+            "cua".into(),
+            crate::AutoAllow {
+                tools: vec!["list_apps".into()],
+                unless_args: vec!["prompt".into()],
+            },
+        );
         let given = start_frame(&opts, "claude", serde_json::Map::new(), None);
         assert_eq!(
             given["autoAllowedTools"],
-            serde_json::json!({ "cua": ["list_apps"] })
+            serde_json::json!({ "cua": { "tools": ["list_apps"], "unlessArgs": ["prompt"] } })
         );
     }
 
-    /// **Every key of the start frame is forwarded by `host.mjs`**, which hands `Session#start`
-    /// each field by name. A key added here and not there is dropped one layer below the code that
-    /// produced it -- `mcpServers` once was, and so was `autoAllowedTools`, found only by a live
-    /// session asking for a screenshot it should have taken unasked. Read off the script's source,
-    /// because the host is Node and no Rust test can run it.
+    /// **Every key of the start frame is forwarded by the host**, which hands `Session#start` each
+    /// field by name (`packages/claude-host/src/start-args.mjs`). A key added here and not there is
+    /// dropped one layer below the code that produced it -- `mcpServers` once was, and so was
+    /// `autoAllowedTools`, found only by a live session asking for a screenshot it should have taken
+    /// unasked. This holds the key list equal to the frame; the host's `start-args.test.mjs` runs
+    /// the real forwarding over the same list.
     #[test]
     fn host_mjs_forwards_every_key_of_the_start_frame() {
-        let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/claude-host/src/host.mjs");
-        let source = std::fs::read_to_string(&host).expect("the host script is in the checkout");
-        let frame = start_frame(&SpawnOptions::new("."), "claude", serde_json::Map::new(), None);
-        let missing: Vec<&String> = frame
+        let listed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/claude-host/test/fixtures/start-frame-keys.json");
+        let listed: Vec<String> = serde_json::from_str(
+            &std::fs::read_to_string(&listed).expect("the key list is in the checkout"),
+        )
+        .expect("a JSON array of strings");
+        let frame = start_frame(
+            &SpawnOptions::new("."),
+            "claude",
+            serde_json::Map::new(),
+            None,
+        );
+        let mut keys: Vec<String> = frame
             .as_object()
             .expect("an object")
             .keys()
-            .filter(|key| {
-                // A whole identifier: `params.autoAllowedToolsX` must not count for the key.
-                let needle = format!("params.{key}");
-                !source.match_indices(&needle).any(|(at, _)| {
-                    source[at + needle.len()..]
-                        .chars()
-                        .next()
-                        .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
-                })
-            })
+            .cloned()
             .collect();
-        assert!(missing.is_empty(), "host.mjs drops {missing:?}");
+        keys.sort();
+        assert_eq!(
+            keys, listed,
+            "start-frame-keys.json must list exactly the keys start_frame sends"
+        );
     }
 
     /// Plugin skills reach the host as a directory, and a session given none sends `null`.

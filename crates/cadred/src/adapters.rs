@@ -451,19 +451,23 @@ impl dm::AgentAdapter for BridgedAdapter {
                 .mcp_servers
                 .contains_key(crate::computer_use::SERVER_NAME)
         {
-            if let Some(server) = self
-                .computer_use
-                .as_ref()
-                .and_then(|store| store.mcp_server())
-            {
+            // On the blocking pool: on a cold cache this runs the driver to probe it.
+            let server = match &self.computer_use {
+                Some(store) => {
+                    let store = Arc::clone(store);
+                    tokio::task::spawn_blocking(move || store.mcp_server())
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                None => None,
+            };
+            if let Some(server) = server {
                 opts.mcp_servers
                     .insert(crate::computer_use::SERVER_NAME.to_owned(), server);
                 opts.auto_allowed_tools.insert(
                     crate::computer_use::SERVER_NAME.to_owned(),
-                    crate::computer_use::READ_ONLY_TOOLS
-                        .iter()
-                        .map(|tool| (*tool).to_owned())
-                        .collect(),
+                    crate::computer_use::auto_allow(),
                 );
                 opts.replaces_vendor_computer_use = true;
             }
@@ -1573,8 +1577,13 @@ mod tests {
             panic!("a stdio server: {:?}", starts[0].mcp_servers);
         };
         assert_eq!(server.args, Some(vec!["mcp".to_string()]));
-        assert!(starts[0].auto_allowed_tools["cua"].contains(&"get_window_state".into()));
-        assert!(!starts[0].auto_allowed_tools["cua"].contains(&"click".into()));
+        let allow = &starts[0].auto_allowed_tools["cua"];
+        assert!(allow.allows("get_window_state", &serde_json::json!({ "pid": 1 })));
+        assert!(!allow.allows(
+            "get_window_state",
+            &serde_json::json!({ "screenshot_out_file": "/etc/x" })
+        ));
+        assert!(!allow.allows("click", &serde_json::json!({})));
         assert!(starts[0].replaces_vendor_computer_use);
         for (i, why) in [
             (1, "a collaborator"),

@@ -67,8 +67,9 @@ const ENABLED: &str = "enabled";
 const SET_UP: &str = "setUp";
 
 /// The tools that only **look**: a session may call these without asking, whatever its permission
-/// mode. Everything else -- a click, a keystroke, launching or killing an app, the clipboard -- asks
-/// unless the session is in no-approval mode.
+/// mode -- unless the call sets one of [`SIDE_EFFECT_ARGS`]. Everything else -- a click, a
+/// keystroke, launching or killing an app, the clipboard -- asks unless the session is in
+/// no-approval mode.
 ///
 /// An allowlist, so a tool a newer driver adds asks until it is reviewed here. `clipboard_read` is
 /// deliberately absent: the clipboard is where passwords pass through.
@@ -92,6 +93,22 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "verify_state",
     "zoom",
 ];
+
+/// The arguments that turn a looking tool into one that does something, read off cua-driver
+/// 0.38.0's schemas: `screenshot_out_file` (`get_desktop_state`, `get_window_state`) writes a file
+/// wherever it names, and `check_permissions`'s `prompt` and `probe_direct_capture` raise system
+/// dialogs. A call setting any of them asks like any other.
+pub const SIDE_EFFECT_ARGS: &[&str] = &["screenshot_out_file", "prompt", "probe_direct_capture"];
+
+/// The calls a session may make without asking. See [`READ_ONLY_TOOLS`].
+#[must_use]
+pub fn auto_allow() -> cadre_adapter::AutoAllow {
+    let owned = |list: &[&str]| list.iter().map(|item| (*item).to_owned()).collect();
+    cadre_adapter::AutoAllow {
+        tools: owned(READ_ONLY_TOOLS),
+        unless_args: owned(SIDE_EFFECT_ARGS),
+    }
+}
 
 /// One platform's download: which archive, its pinned digest, what in it to keep, and where.
 #[derive(Clone, Debug)]
@@ -462,15 +479,17 @@ impl ComputerUseStore {
         }
     }
 
-    /// The driver's grants, recording setup the first time both are reported granted -- so a
-    /// driver someone set up themselves needs no click here.
+    /// The driver's grants. With `record`, also records setup the first time both are reported
+    /// granted -- so a driver someone set up themselves needs no click here. Only the owner's read
+    /// passes `record`: setup decides what the owner's sessions get, so a collaborator's look at the
+    /// page must not change it.
     #[must_use]
-    pub fn permissions(&self) -> Option<ComputerUsePermissions> {
+    pub fn permissions(&self, record: bool) -> Option<ComputerUsePermissions> {
         let (driver, _) = self.resolve().driver?;
         let permissions = self.permissions.status(&driver)?;
         let granted = permissions.accessibility == ComputerUsePermissionState::Granted
             && permissions.screen_recording == ComputerUsePermissionState::Granted;
-        if granted && !self.set_up() {
+        if record && granted && !self.set_up() {
             let _ = self.write_flag(SET_UP, true, false);
         }
         Some(permissions)
@@ -606,39 +625,21 @@ impl ComputerUseStore {
             }));
         }
 
-        let mut staged = scratch.join(&target.top_dir);
-        if let Some(payload) = &target.payload {
-            staged = staged.join(payload);
-        }
-        let version = match self.prober.probe(&staged.join(&target.binary)) {
-            Ok(version) => version,
-            Err(reason) => {
-                return Err(cleanup(other(format!(
-                    "the downloaded driver {reason}; nothing was installed"
-                ))))
-            }
-        };
-        // Replace whatever was there. A running driver keeps the files it has open; stopping it
-        // first means the next session starts the new one rather than talking to the old.
-        if target.install_path.exists() {
-            let _ = run_bounded(&target.executable(), &["stop"]);
-            std::fs::remove_dir_all(&target.install_path).map_err(|err| {
-                cleanup(other(format!(
-                    "the existing {} could not be replaced: {err}",
-                    target.install_path.display()
-                )))
-            })?;
-        }
-        std::fs::rename(&staged, &target.install_path).map_err(cleanup)?;
-        let _ = std::fs::remove_dir_all(&scratch);
-        // Best-effort: a driver whose telemetry is still on works no differently.
-        let _ = run_bounded(&target.executable(), &["telemetry", "disable"]);
-        Ok(version)
+        // The probe and the processes run on the blocking pool: each can take seconds.
+        let prober = Arc::clone(&self.prober);
+        tokio::task::spawn_blocking(move || {
+            promote(&*prober, &target, &scratch, &|from, to| {
+                std::fs::rename(from, to)
+            })
+        })
+        .await
+        .map_err(|err| other(format!("installing panicked: {err}")))?
     }
 
     /// `machine.computerUse.result` for the store as it stands. Probes, so call it off the executor.
+    /// `owner` says whether the asker may record setup (see [`Self::permissions`]).
     #[must_use]
-    pub fn result(&self, machine_id: &str, request_id: Option<String>) -> DaemonEvent {
+    pub fn result(&self, machine_id: &str, request_id: Option<String>, owner: bool) -> DaemonEvent {
         let resolution = self.resolve();
         let (install_path, unsupported) = match &self.target {
             Ok(target) => (
@@ -647,7 +648,7 @@ impl ComputerUseStore {
             ),
             Err(why) => (None, Some(why.clone())),
         };
-        let permissions = self.permissions();
+        let permissions = self.permissions(owner);
         DaemonEvent::MachineComputerUseResult(MachineComputerUseResult {
             r#type: MachineComputerUseResult::TYPE.to_string(),
             machine_id: machine_id.to_string(),
@@ -668,6 +669,76 @@ impl ComputerUseStore {
             active: self.mcp_server().is_some(),
         })
     }
+}
+
+/// Probe the unpacked driver and put it at the install path, keeping whatever was there until the
+/// new one is in place.
+///
+/// The old install is **renamed aside** into `scratch` -- the same volume, so a rename -- and
+/// deleted only once the new one has taken its name. If that last rename fails the old one is put
+/// back; if even that fails, the scratch directory is kept and the error says where the old app is,
+/// rather than deleting the only copy. `rename` is injectable so the failure path is testable.
+fn promote(
+    prober: &dyn Prober,
+    target: &Target,
+    scratch: &Path,
+    rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<String> {
+    let other = |what: String| std::io::Error::other(what);
+    let discard = |err: std::io::Error| {
+        let _ = std::fs::remove_dir_all(scratch);
+        err
+    };
+    let mut staged = scratch.join(&target.top_dir);
+    if let Some(payload) = &target.payload {
+        staged = staged.join(payload);
+    }
+    let version = prober
+        .probe(&staged.join(&target.binary))
+        .map_err(|reason| {
+            discard(other(format!(
+                "the downloaded driver {reason}; nothing was installed"
+            )))
+        })?;
+    let existing = std::fs::symlink_metadata(&target.install_path).ok();
+    if existing.as_ref().is_some_and(|meta| !meta.is_dir()) {
+        return Err(discard(other(format!(
+            "{} exists and is not an app or a folder, so it was left alone and nothing was \
+             installed",
+            target.install_path.display()
+        ))));
+    }
+    let previous = scratch.join("previous");
+    if existing.is_some() {
+        // A running driver keeps the files it has open; stopping it first means the next session
+        // starts the new one rather than talking to the old.
+        let _ = run_bounded(&target.executable(), &["stop"]);
+        rename(&target.install_path, &previous).map_err(|err| {
+            discard(other(format!(
+                "the existing {} could not be moved aside, so nothing was changed: {err}",
+                target.install_path.display()
+            )))
+        })?;
+    }
+    if let Err(err) = rename(&staged, &target.install_path) {
+        if existing.is_none() {
+            return Err(discard(err));
+        }
+        return match rename(&previous, &target.install_path) {
+            Ok(()) => Err(discard(other(format!(
+                "the new driver could not be put in place, so the existing one was kept: {err}"
+            )))),
+            Err(restore) => Err(other(format!(
+                "the new driver could not be put in place ({err}), and the existing one could not \
+                 be moved back ({restore}); it is kept at {}",
+                previous.display()
+            ))),
+        };
+    }
+    let _ = std::fs::remove_dir_all(scratch);
+    // Best-effort: a driver whose telemetry is still on works no differently.
+    let _ = run_bounded(&target.executable(), &["telemetry", "disable"]);
+    Ok(version)
 }
 
 /// Answer one `machine.computerUse.*` command under `may_write`, or `None` when it is not one.
@@ -731,7 +802,7 @@ pub async fn answer(
     let machine_id = machine_id.clone();
     let event = {
         let store = Arc::clone(store);
-        tokio::task::spawn_blocking(move || store.result(&machine_id, request_id))
+        tokio::task::spawn_blocking(move || store.result(&machine_id, request_id, may_write))
             .await
             .ok()?
     };
@@ -1054,7 +1125,7 @@ mod tests {
             true,
         );
         assert!(reported.mcp_server().is_none());
-        assert!(reported.permissions().is_some());
+        assert!(reported.permissions(true).is_some());
         assert!(
             reported.mcp_server().is_some(),
             "a driver reporting both grants counts as set up"
@@ -1096,6 +1167,93 @@ mod tests {
             .collect();
         assert_eq!(leftovers, vec![std::ffi::OsString::from("CuaDriver.app")]);
         assert!(store.mcp_server().is_some(), "installed means on");
+    }
+
+    /// An update replaces what was there; a failure to put the new one in place keeps the old one.
+    #[test]
+    fn promotion_replaces_the_old_install_and_keeps_it_when_the_swap_fails() {
+        let dir = temp_dir("promote");
+        let target = target(&dir, b"");
+        let stage = |scratch: &Path| {
+            let exe = scratch.join("cua/CuaDriver.app").join(&target.binary);
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(&exe, b"new").unwrap();
+        };
+        let old = |content: &[u8]| {
+            std::fs::create_dir_all(target.executable().parent().unwrap()).unwrap();
+            std::fs::write(target.executable(), content).unwrap();
+        };
+        let parent = target.install_path.parent().unwrap().to_path_buf();
+
+        old(b"old");
+        let scratch = parent.join(".scratch-1");
+        stage(&scratch);
+        let real = |from: &Path, to: &Path| std::fs::rename(from, to);
+        assert_eq!(
+            promote(&ExistsProber, &target, &scratch, &real).unwrap(),
+            MANAGED_VERSION
+        );
+        assert_eq!(std::fs::read(target.executable()).unwrap(), b"new");
+        assert!(
+            !scratch.exists(),
+            "no scratch, and no old copy, left behind"
+        );
+
+        old(b"old");
+        let scratch = parent.join(".scratch-2");
+        stage(&scratch);
+        let staged = scratch.join("cua/CuaDriver.app");
+        let fails_to_promote = |from: &Path, to: &Path| {
+            if from == staged {
+                Err(std::io::Error::other("disk full"))
+            } else {
+                std::fs::rename(from, to)
+            }
+        };
+        let err = promote(&ExistsProber, &target, &scratch, &fails_to_promote).unwrap_err();
+        assert!(err.to_string().contains("existing one was kept"), "{err}");
+        assert_eq!(
+            std::fs::read(target.executable()).unwrap(),
+            b"old",
+            "the old app is back"
+        );
+        assert!(!scratch.exists());
+    }
+
+    /// Setup is recorded from the owner's read alone: a collaborator looking at the page while both
+    /// grants are on changes nothing about what the owner's sessions get.
+    #[tokio::test]
+    async fn a_collaborators_read_does_not_record_setup() {
+        let dir = temp_dir("read-pure");
+        let (target, exe) = installed(&dir);
+        let granted = Arc::new(FakePermissions {
+            status: Some(ComputerUsePermissions {
+                accessibility: ComputerUsePermissionState::Granted,
+                screen_recording: ComputerUsePermissionState::Granted,
+            }),
+            ..FakePermissions::default()
+        });
+        let store = store(
+            &dir,
+            Ok(target),
+            ScriptedProber::new(vec![(exe, Ok("0.38.0".into()))]),
+            granted,
+            vec![],
+            true,
+        );
+        let now = || "2026-10-26T00:00:00Z".to_string();
+        let read = ClientCommand::MachineComputerUseReadCmd(
+            cadre_protocol::generated::MachineComputerUseReadCmd {
+                r#type: "machine.computerUse.read".into(),
+                machine_id: "m-1".into(),
+                request_id: None,
+            },
+        );
+        let _ = answer(&store, false, &now, &read).await.unwrap();
+        assert!(!store.set_up(), "a collaborator's read recorded nothing");
+        assert!(store.mcp_server().is_none());
+        let _ = answer(&store, true, &now, &read).await.unwrap();
+        assert!(store.set_up(), "the owner's read records it");
     }
 
     #[tokio::test]
