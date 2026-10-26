@@ -252,6 +252,8 @@ func run(logger *log.Logger, settings observe.Settings) error {
 		Grants: databases.grants,
 		Ice:    cfg.Ice,
 		Logger: logging(),
+		// Relay-held keys (issue #980). Nil leaves the feature off.
+		GrantKey: cfg.GrantKey,
 	})
 	if err != nil {
 		return err

@@ -113,3 +113,10 @@ func MoveMachineToWorkspace(t *testing.T, dsn, machineID, workspaceID string) {
 		`UPDATE public."Machine" SET "workspaceId" = $2 WHERE "id" = $1`,
 		"move a machine to another workspace", machineID, nullable(workspaceID))
 }
+
+// Exec runs one statement against a test database, for a case that has to put the schema into a
+// state no seeder describes -- dropping a constraint to hold a value production cannot yet store.
+func Exec(t *testing.T, dsn, statement string, args ...any) {
+	t.Helper()
+	execFixture(t, dsn, statement, "run a test statement", args...)
+}

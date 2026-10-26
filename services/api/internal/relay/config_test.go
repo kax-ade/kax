@@ -721,3 +721,58 @@ func TestLoadConfigRefusesPlaceholderAndWeakSecrets(t *testing.T) {
 		t.Fatalf("LoadConfig refused generated secrets: %v", err)
 	}
 }
+
+// --- the relay grant key (issue #980) -----------------------------------------------------
+
+// Unset is off; set inline or by file is parsed; both set, an unreadable file or a malformed key
+// refuses the boot -- and the refusal never quotes the key.
+func TestLoadConfigReadsTheGrantKey(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadConfig(envMap(rateLimitEnv(t)))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.GrantKey != nil {
+		t.Fatal("a relay that configured no grant key holds one")
+	}
+
+	key, seed, err := GenerateGrantKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inline := rateLimitEnv(t)
+	inline[EnvGrantKey] = seed
+	cfg, err = LoadConfig(envMap(inline))
+	if err != nil || cfg.GrantKey == nil || cfg.GrantKey.PublicKey() != key.PublicKey() {
+		t.Fatalf("an inline grant key did not load: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "grant.key")
+	if err := os.WriteFile(path, []byte(seed+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fromFile := rateLimitEnv(t)
+	fromFile[EnvGrantKeyFile] = path
+	cfg, err = LoadConfig(envMap(fromFile))
+	if err != nil || cfg.GrantKey == nil || cfg.GrantKey.PublicKey() != key.PublicKey() {
+		t.Fatalf("a grant key file did not load: %v", err)
+	}
+
+	for name, extra := range map[string]map[string]string{
+		"both":       {EnvGrantKey: seed, EnvGrantKeyFile: path},
+		"malformed":  {EnvGrantKey: "c2hvcnQ="},
+		"unreadable": {EnvGrantKeyFile: filepath.Join(t.TempDir(), "missing")},
+	} {
+		env := rateLimitEnv(t)
+		for k, v := range extra {
+			env[k] = v
+		}
+		_, err := LoadConfig(envMap(env))
+		if err == nil {
+			t.Fatalf("%s: a bad grant key configuration was accepted", name)
+		}
+		if strings.Contains(err.Error(), seed) {
+			t.Fatalf("%s: the refusal quoted the key", name)
+		}
+	}
+}
