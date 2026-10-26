@@ -52,7 +52,7 @@ export interface DeviceApprovalsProps {
   /** This device's own id, so the machine you are sitting at is not offered for approval. */
   selfDeviceId?: string;
   fetchImpl?: typeof fetch;
-  /** Injected for the reason the rest of this folder injects: see `SecurityTier`. */
+  /** Injected for the reason the rest of this folder injects: argon2id and tweetnacl do not run under jsdom. */
   listImpl?: typeof listDevices;
   approveImpl?: typeof approveDevice;
 }

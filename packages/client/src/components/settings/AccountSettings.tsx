@@ -8,7 +8,6 @@ import { toAvatarPng } from "../../lib/avatar-image.js";
 import type { JoinedServer } from "../../store/context.js";
 import { Avatar } from "../Avatar.js";
 import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./RegenerateRecoveryCode.js";
-import { SecurityTier, type SecurityTierProps } from "./SecurityTier.js";
 import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
 import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecoveryKey.js";
 import { DeleteAccount, type DeleteAccountProps } from "./DeleteAccount.js";
@@ -51,7 +50,8 @@ type RowState =
   /**
    * `secure` is `undefined` when the relay did not report a tier, which is a relay predating root
    * wraps. Carried as a third value rather than defaulted, because defaulting it either way would
-   * state a security property nobody asserted -- see `SecurityTier`'s `tierSummary`.
+   * state a security property nobody asserted. Kept for the account-status summary; the tier
+   * switch itself was retired with #980.
    */
   | {
       kind: "rotatable";
@@ -86,9 +86,6 @@ export type AccountSettingsProps = Pick<
    * owns whether the resize is correct; this seam owns whether its output is what leaves.
    */
   toAvatarPngImpl?: typeof toAvatarPng;
-  /** The two tier switches, injected for the same jsdom/argon2id reason as `rotateImpl`. */
-  secureImpl?: SecurityTierProps["secureImpl"];
-  normalImpl?: SecurityTierProps["normalImpl"];
   /** The approval list and the approval itself — see `DeviceApprovals`. */
   listImpl?: DeviceApprovalsProps["listImpl"];
   approveImpl?: DeviceApprovalsProps["approveImpl"];
@@ -303,20 +300,6 @@ function RowBody({
               now={injected.now}
             />
           </div>
-          {/*
-            Only in this arm, and that is a real constraint rather than tidiness: both directions of
-            a tier switch have to seal the root under a new passphrase, so a device that does not
-            hold the root -- or holds the wrong one -- has nothing to seal. Offering the buttons in
-            the other arms would produce a control whose only outcome is a refusal.
-          */}
-          <SecurityTier
-            server={server}
-            secure={state.secure}
-            expectedRecoveryPublicKey={state.recoveryPublicKey ?? undefined}
-            fetchImpl={injected.fetchImpl}
-            secureImpl={injected.secureImpl}
-            normalImpl={injected.normalImpl}
-          />
           {/*
             In this arm for the same reason, and one more: approving a machine seals *this account's*
             root to it, so a device holding the wrong key would produce a wrap that opens nothing --
