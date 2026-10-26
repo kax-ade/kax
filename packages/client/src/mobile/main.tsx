@@ -21,6 +21,7 @@ import { noteTransportLine } from "../diagnostics/clientLog.js";
 import { createNotifier } from "../notifications/notifier.js";
 import { MobileShell } from "./MobileShell.js";
 import { registerServiceWorker } from "./pwa.js";
+import { onForeground } from "./foreground.js";
 import "../fonts.js";
 import "../styles.css";
 // The phone shell's own styles, here rather than in `MobileShell`: CSS is imported by entry files
@@ -93,6 +94,9 @@ async function main(): Promise<void> {
   }
 
   void bootConnect(store, controller, platform);
+  // Back from the background: check the connection now rather than at the next heartbeat. A
+  // reconnect it triggers re-attaches every open chat from the last event it holds.
+  onForeground(() => engine.resume?.());
 
   const host = document.getElementById("root");
   if (!host) throw new Error("mobile.html has no #root to mount into");
