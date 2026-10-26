@@ -166,6 +166,43 @@ describe("the settings boundary", () => {
     expect(state.options.forkSession).toBe(true);
     expect(state.options.resumeSessionAt).toBe("def");
   });
+
+  /*
+    #1476: the transcript has to be filed under CADRE's own id, or nothing links the chat to it --
+    discovery lists it a second time, and history and a provider switch report no transcript.
+  */
+  it("names a fresh session with the daemon's id, and a fork too", async () => {
+    const fresh = fakeQuery();
+    await new Session(collector().emit, fresh.query).start({
+      executable: "/usr/bin/claude",
+      sessionId: "0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10",
+      // What the Rust side sends when it has no resume: `null`, not an absent key.
+      resume: null,
+    });
+    expect(fresh.state.options.sessionId).toBe("0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10");
+
+    const fork = fakeQuery();
+    await new Session(collector().emit, fork.query).start({
+      executable: "/usr/bin/claude",
+      sessionId: "0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10",
+      resume: "abc",
+      forkSession: true,
+    });
+    expect(fork.state.options.sessionId).toBe("0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10");
+  });
+
+  it("does not name a plain resume, which keeps the id it resumes", async () => {
+    // The SDK refuses `sessionId` beside `resume` without `forkSession`.
+    const { query, state } = fakeQuery();
+    await new Session(collector().emit, query).start({
+      executable: "/usr/bin/claude",
+      sessionId: "0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10",
+      resume: "abc",
+      forkSession: false,
+    });
+    expect("sessionId" in state.options).toBe(false);
+    expect(state.options.resume).toBe("abc");
+  });
 });
 
 describe("the permission bridge", () => {
