@@ -61,10 +61,13 @@ export function SubagentHeader({
   const askParent = () => {
     // `aria-disabled` stops nothing on its own.
     if (askBlocked !== undefined) return;
-    const vendor = storeApi.getState().sessions.get(sessionId)?.vendor;
+    const child = storeApi.getState().sessions.get(sessionId);
     // Seeded, then the parent is opened: its pane puts the draft in its composer and focuses it.
     // Nothing is sent - the writer edits it and presses Send.
-    storeApi.getState().seedComposer(parentSessionId, askParentDraft(t, { vendor, run }));
+    storeApi.getState().seedComposer(
+      parentSessionId,
+      askParentDraft(t, { vendor: child?.vendor, sessionId, title: child?.name, run }),
+    );
     onOpenParent();
   };
   const status =
@@ -231,20 +234,31 @@ export function askParentBlock(
  */
 export function askParentDraft(
   t: (key: MessageKey, options?: Record<string, unknown>) => string,
-  { vendor, run }: {
+  { vendor, sessionId, title, run }: {
     vendor: string | undefined;
+    /** The child's own session id, which is always known and always *this* child. */
+    sessionId: string;
+    /** The child session's title, for when the parent's transcript is not loaded. */
+    title?: string;
     run: { name: string; description: string; agentId?: string; subagentId?: string } | undefined;
   },
 ): string {
-  const name = run === undefined ? t("session.subagents.askParentUnnamed") : `${run.name} – ${run.description}`;
-  const id = run?.agentId ?? run?.subagentId;
+  /*
+    Always addressed to **this** child. With the parent's transcript not loaded there is no `run`,
+    and the session id still names it: discovery files a Claude child under its transcript's stem,
+    `agent-<agentId>` (`claude_tail`), and a Codex child under its thread id, which is what
+    `send_input` takes. Guessing "the latest one" instead could address a sibling.
+  */
+  const name = run === undefined ? (title ?? sessionId) : `${run.name} – ${run.description}`;
+  const id = run?.agentId ?? run?.subagentId ?? vendorChildId(vendor, sessionId);
   const tool = vendor === "codex" ? "send_input" : vendor === "claude" ? "SendMessage" : undefined;
   const line = tool === undefined
-    ? id === undefined
-      ? t("session.subagents.askParentDraftNoToolNoId", { name })
-      : t("session.subagents.askParentDraftNoTool", { name, id })
-    : id === undefined
-      ? t("session.subagents.askParentDraftNoId", { name, tool })
-      : t("session.subagents.askParentDraft", { name, id, tool });
+    ? t("session.subagents.askParentDraftNoTool", { name, id })
+    : t("session.subagents.askParentDraft", { name, id, tool });
   return `${line}\n\n`;
+}
+
+/** The id the vendor knows a child by, read off its CADRE session id. */
+export function vendorChildId(vendor: string | undefined, sessionId: string): string {
+  return vendor === "claude" && sessionId.startsWith("agent-") ? sessionId.slice("agent-".length) : sessionId;
 }

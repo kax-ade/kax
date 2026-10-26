@@ -153,14 +153,22 @@ describe("askParentBlock / askParentDraft", () => {
     expect(askParentBlock(undefined, false)).toBe("session.subagents.askParentEnded");
   });
 
-  it("names each vendor's own tool, and the id when it is known", () => {
+  it("names each vendor's own tool, and the id the parent knows", () => {
     const run = { name: "Nova", description: "Fix the tests", agentId: "019a-thread" };
-    expect(askParentDraft(t, { vendor: "codex", run })).toContain('"tool":"send_input"');
-    expect(askParentDraft(t, { vendor: "codex", run })).toContain('"id":"019a-thread"');
-    expect(askParentDraft(t, { vendor: "claude", run })).toContain('"tool":"SendMessage"');
-    expect(askParentDraft(t, { vendor: "claude", run: { name: "Agent", description: "x" } }))
-      .toMatch(/^session\.subagents\.askParentDraftNoId /);
-    expect(askParentDraft(t, { vendor: "gemini", run })).toMatch(/^session\.subagents\.askParentDraftNoTool /);
-    expect(askParentDraft(t, { vendor: "claude", run })).toMatch(/\n\n$/);
+    expect(askParentDraft(t, { vendor: "codex", sessionId: "019a-thread", run })).toContain('"tool":"send_input"');
+    expect(askParentDraft(t, { vendor: "codex", sessionId: "019a-thread", run })).toContain('"id":"019a-thread"');
+    expect(askParentDraft(t, { vendor: "claude", sessionId: "agent-x", run })).toContain('"tool":"SendMessage"');
+    expect(askParentDraft(t, { vendor: "gemini", sessionId: "g-1", run })).toMatch(/^session\.subagents\.askParentDraftNoTool /);
+    expect(askParentDraft(t, { vendor: "claude", sessionId: "agent-x", run })).toMatch(/\n\n$/);
+  });
+
+  it("still addresses this child, never a guess, when the parent's transcript is not loaded", () => {
+    const claude = askParentDraft(t, { vendor: "claude", sessionId: "agent-a1d1f85", title: "Refactor the parser tests", run: undefined });
+    expect(claude).toContain('"id":"a1d1f85"');
+    expect(claude).toContain('"name":"Refactor the parser tests"');
+    expect(askParentDraft(t, { vendor: "codex", sessionId: "019ed048-1212", run: undefined })).toContain('"id":"019ed048-1212"');
+    // A run without a reported id falls back to the session's, rather than drafting an unaddressed message.
+    expect(askParentDraft(t, { vendor: "claude", sessionId: "agent-bbb", run: { name: "Agent", description: "x" } }))
+      .toContain('"id":"bbb"');
   });
 });
