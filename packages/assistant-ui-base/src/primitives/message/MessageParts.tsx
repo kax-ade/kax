@@ -71,7 +71,7 @@ export const MessagePrimitiveParts: FC<MessagePrimitiveParts.Props> = (
       }
     : webDefaultComponents;
 
-  return <MessagePrimitivePartsBase components={merged as any} {...rest} />;
+  return <MessagePrimitivePartsBase components={merged as MessagePrimitiveParts.Props["components"]} {...rest} />;
 };
 
 MessagePrimitiveParts.displayName = "MessagePrimitive.Parts";
