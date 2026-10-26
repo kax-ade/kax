@@ -977,6 +977,8 @@ impl RelayForwarder {
         if !self.owns_session(session_id) {
             return;
         }
+        // The key is read and published under the sealing lock, for `announce`'s reason.
+        let _sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
         let Some(key) = self
             .inner
             .keys
@@ -1574,6 +1576,11 @@ impl RelayForwarder {
 
     /// Everything a connect publishes, in the order it must be published in. See the module docs.
     fn announce(&self) {
+        // Read and published under the sealing lock, so a rotation cannot install a fresh key
+        // between this read and the publish and then have its grant overwritten by the stale one
+        // (the relay upserts on one primary key). Released before `to_registry_session` below,
+        // which takes the same lock to mint.
+        let sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
         self.publish_grant(&GrantScope::Machine, &self.machine_key());
 
         let summaries = self.inner.host.list_sessions();
@@ -1600,6 +1607,7 @@ impl RelayForwarder {
                 );
             }
         }
+        drop(sealing);
 
         let sessions: Vec<RegistrySession> = summaries
             .iter()
@@ -1823,6 +1831,13 @@ impl RelayForwarder {
             crate::grants::RelayChange::Removed => {
                 self.log(
                     "[cadred:relay] the relay no longer holds this machine's keys; rotating them",
+                );
+                self.rotate_scope_keys();
+            }
+            crate::grants::RelayChange::Replaced => {
+                self.log(
+                    "[cadred:relay] the relay's grant key changed; rotating this machine's keys so \
+                     the retired key opens nothing sealed from now on",
                 );
                 self.rotate_scope_keys();
             }

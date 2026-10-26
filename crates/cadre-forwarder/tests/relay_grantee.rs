@@ -15,6 +15,7 @@
 //! | `a_withdrawn_relay_offer_rotates_every_key` | `RelayChange::Removed` made a no-op |
 //! | `a_revocation_naming_the_relay_grantee_is_ignored` | `Grantees::revoke` clears the relay slot when named |
 //! | `a_sharee_revocation_rotates_keys_to_the_relay_too` | `Grantees::iter` without the relay chain |
+//! | `a_replaced_relay_key_rotates_every_key` | `RelayChange::Replaced` folded back into `Sealed` |
 
 mod common;
 
@@ -352,5 +353,79 @@ async fn a_sharee_revocation_rotates_keys_to_the_relay_too() {
     assert_eq!(
         relays, owners,
         "the relay can serve remaining readers the rotated key"
+    );
+}
+
+/// Codex review of #980 PR 1, finding 1: a **replaced** relay key is how an operator retires a
+/// compromised one, so the old key must open nothing sealed afterwards. Re-sealing the existing
+/// scope keys to the new relay key would leave them unchanged, and the old key would keep reading
+/// every frame. Mutation: `RelayChange::Replaced` folded back into `Sealed`.
+#[tokio::test]
+async fn a_replaced_relay_key_rotates_every_key() {
+    let old_relay = generate_signing_key_pair();
+    let new_relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-replaced",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&old_relay, "w-trusted"))),
+        |options| {
+            options.workspace_id = Some("w-trusted".to_owned());
+            options.grantee_refresh_interval = Some(Duration::from_millis(25));
+        },
+    )
+    .await;
+    let recorded = h
+        .relay
+        .wait_for("the old relay key's machine and session grants", |r| {
+            let grants = relay_grants(r);
+            grants.iter().any(|g| g.scope == FrameScope::Machine)
+                && grants.iter().any(|g| g.scope == FrameScope::Session)
+        })
+        .await;
+    let old_machine = latest(
+        &recorded,
+        RELAY_GRANTEE_USER_ID,
+        FrameScope::Machine,
+        &old_relay.secret_key,
+    )
+    .expect("the old relay key holds the machine key");
+    let old_session = latest(
+        &recorded,
+        RELAY_GRANTEE_USER_ID,
+        FrameScope::Session,
+        &old_relay.secret_key,
+    )
+    .expect("the old relay key holds the session key");
+
+    offer(&h.rest, Some((&new_relay, "w-trusted")));
+    let recorded = h
+        .relay
+        .wait_for("rotated keys sealed to the new relay key", |r| {
+            latest(
+                r,
+                RELAY_GRANTEE_USER_ID,
+                FrameScope::Machine,
+                &new_relay.secret_key,
+            )
+            .is_some_and(|key| key != old_machine)
+                && latest(
+                    r,
+                    RELAY_GRANTEE_USER_ID,
+                    FrameScope::Session,
+                    &new_relay.secret_key,
+                )
+                .is_some_and(|key| key != old_session)
+        })
+        .await;
+    let owners_machine = latest(
+        &recorded,
+        "u-owner",
+        FrameScope::Machine,
+        &h.rest.owner.secret_key,
+    );
+    assert_ne!(
+        owners_machine.as_deref(),
+        Some(old_machine.as_str()),
+        "the owner still uses the key the retired relay key holds"
     );
 }

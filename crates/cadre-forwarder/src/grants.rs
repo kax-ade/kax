@@ -212,6 +212,10 @@ pub enum RelayChange {
     Sealed(GranteeDevice),
     /// The relay grantee is gone: it holds every key published so far, so they must rotate.
     Removed,
+    /// The relay's key changed. The old key holds every key published so far -- a replacement is
+    /// how an operator retires a compromised one -- so they must rotate, and the rotation reaches
+    /// the new key because it is already the grantee.
+    Replaced,
 }
 
 /// What a [`Grantees::replace_shares`] changed, and therefore what the caller still owes.
@@ -330,10 +334,11 @@ impl Grantees {
             return RelayChange::Unchanged;
         }
         let previous = std::mem::replace(&mut self.relay, relay.clone());
-        match relay {
-            Some(device) => RelayChange::Sealed(device),
-            None if previous.is_some() => RelayChange::Removed,
-            None => RelayChange::Unchanged,
+        match (previous, relay) {
+            (Some(old), Some(new)) if old.public_key != new.public_key => RelayChange::Replaced,
+            (_, Some(device)) => RelayChange::Sealed(device),
+            (Some(_), None) => RelayChange::Removed,
+            (None, None) => RelayChange::Unchanged,
         }
     }
 

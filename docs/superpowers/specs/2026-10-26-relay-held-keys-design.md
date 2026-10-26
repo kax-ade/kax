@@ -93,6 +93,20 @@ provisioned silently wherever something still verifies against it (device certif
 wraps). Private mode (#981) brings back whatever it needs, and adds downgrade pinning so that a
 private-workspace machine or client never seals to, or accepts from, a relay key.
 
+### 7. Known limits (from the PR 1 review)
+
+- **Withdrawal is observed through `/owner`, and `/owner` conceals an owner with no live device.**
+  If the owner revokes their last device and the relay key is then withdrawn, every owner lookup
+  answers 401, the daemon keeps its last relay grantee, and new keys go on being sealed to the
+  retired relay key until the owner signs in again. This is the same pull-only staleness
+  `readOwner` already documents for the owner's own devices. Closing it needs a withdrawal signal
+  the machine can read independently of the owner's devices; tracked for PR 2's route work.
+- **Replacing the relay key rotates every scope key** (as withdrawal does), because replacement is
+  how a compromised key is retired.
+- **Republication and rotation are serialised** on the forwarder's sealing lock, so a stale key can
+  no longer overwrite a rotation's fresh grant. This race predates #980 (sharee revocation hit it
+  too); there is no deterministic interleaving test for it.
+
 ## Delivery
 
 1. Relay grant key, `relayGrantee` on `/owner`, and the daemon sealing to it (forwarder workspace
