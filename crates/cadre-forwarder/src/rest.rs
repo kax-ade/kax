@@ -512,6 +512,24 @@ impl RelayRest {
             .collect())
     }
 
+    /// Whether the relay **says** it holds no key for this machine: `Some(true)` on an explicit 404
+    /// from `GET /machines/:id/relay-key`, `Some(false)` on a 200, `None` on anything else -- a
+    /// transport error, a 5xx, a refusal, or a relay too old to have the route. Only `Some(true)` may
+    /// withdraw the relay grantee: an outage must never read as a withdrawal (issue #980 design §7).
+    pub async fn relay_key_withdrawn(&self) -> Option<bool> {
+        const ROUTE: &str = "GET /machines/:id/relay-key";
+        let url = format!("{}/machines/{}/relay-key", self.relay_url, self.machine_id);
+        let response = self.authorized_get(ROUTE, &url).await.ok()?;
+        match response.status {
+            200 => Some(false),
+            404 => serde_json::from_slice::<serde_json::Value>(&response.body)
+                .ok()
+                .filter(|body| body.get("error").is_some())
+                .map(|_| true),
+            _ => None,
+        }
+    }
+
     /// `GET /machines/:id/relay-key`: the key relay-held grants are re-sealed with (issue #980), or
     /// `None` when the relay holds none for this machine, is too old to say, or cannot be reached.
     /// Never an error: absence is today's behaviour, where only daemon-sealed grants are accepted.

@@ -652,6 +652,23 @@ Independent of the switch and always on: the request limiter
 (`rate-limit-store=redis` when Redis is configured, so the limit holds across replicas)
 and the relay's per-address socket cap (`sockets=`). See `.env.example` for both.
 
+### Relay-held keys (`CADRE_RELAY_GRANT_KEY`)
+
+Off by default. With an ed25519 key set (`CADRE_RELAY_GRANT_KEY`, or a file named by
+`CADRE_RELAY_GRANT_KEY_FILE`), `cadre-relay` becomes one more holder of every machine and session
+key in a **trusted** workspace (#980): daemons seal their keys to it, and `GET /machines/{id}/keys`
+re-seals them to any reader the relay's authorization admits. A reader then never sits connected
+with nothing to decrypt because a daemon missed one of their devices.
+
+What it costs: the relay can read the session traffic of trusted workspaces. That is what
+`trustMode: "trusted"` already trusts it with, but it is no longer only a policy, so update the
+privacy notice you publish before you turn it on. Every node must share one key. Changing it
+makes every daemon rotate its keys, and removing it does the same.
+
+Generate one with `openssl rand -base64 32`. A malformed value, or both variables set, stops the
+service, and the message never quotes the key. The design is
+[`2026-10-26-relay-held-keys-design.md`](../docs/superpowers/specs/2026-10-26-relay-held-keys-design.md).
+
 ### Device-key proof (`CADRE_API_REQUIRE_KEY_PROOF`)
 
 When a client binds a device key to an account (`POST /auth/devices`, `/auth/device/start`), it

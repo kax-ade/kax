@@ -429,3 +429,71 @@ async fn a_replaced_relay_key_rotates_every_key() {
         "the owner still uses the key the retired relay key holds"
     );
 }
+
+/// Design §7 / Codex finding 2: `/owner` conceals an owner with no live device, so a withdrawal made
+/// then is read from `/relay-key`. An explicit "no key here" rotates; an outage changes nothing.
+#[tokio::test]
+async fn a_withdrawal_is_seen_even_when_the_owner_lookup_is_concealed() {
+    use std::sync::atomic::Ordering;
+    let relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-concealed",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&relay, "w-trusted"))),
+        |options| {
+            options.workspace_id = Some("w-trusted".to_owned());
+            options.grantee_refresh_interval = Some(Duration::from_millis(25));
+        },
+    )
+    .await;
+    let recorded = h
+        .relay
+        .wait_for("the relay's machine grant", |r| {
+            relay_grants(r)
+                .iter()
+                .any(|g| g.scope == FrameScope::Machine)
+        })
+        .await;
+    let held = latest(
+        &recorded,
+        RELAY_GRANTEE_USER_ID,
+        FrameScope::Machine,
+        &relay.secret_key,
+    )
+    .expect("the relay holds the machine key");
+
+    // The owner revokes their last device; then the relay key is withdrawn -- during an outage.
+    h.rest.owner_concealed.store(true, Ordering::SeqCst);
+    h.rest.relay_key_absent_status.store(503, Ordering::SeqCst);
+    let before = h.relay.recorded().grants().len();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        h.relay.recorded().grants().len(),
+        before,
+        "an outage on /relay-key was read as a withdrawal and rotated"
+    );
+
+    // The relay answers: it holds no key for this machine. The daemon rotates, and the relay is not
+    // sealed the new key.
+    h.rest.relay_key_absent_status.store(404, Ordering::SeqCst);
+    common::wait_for_log(&h, "the withdrawal line", |line| {
+        line.contains("read from /relay-key")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let recorded = h.relay.recorded();
+    let after: Vec<_> = recorded.grants()[before..].to_vec();
+    assert!(
+        after
+            .iter()
+            .all(|g| g.grantee_user_id != RELAY_GRANTEE_USER_ID),
+        "the withdrawn relay key was sealed a rotated key"
+    );
+    let rotated = after
+        .iter()
+        .rev()
+        .find(|g| g.scope == FrameScope::Machine && g.grantee_user_id == "u-owner")
+        .and_then(|g| open_grant(g, &h.rest.owner.secret_key))
+        .expect("the owner was sealed a rotated machine key");
+    assert_ne!(rotated, held, "the machine key was not rotated");
+}

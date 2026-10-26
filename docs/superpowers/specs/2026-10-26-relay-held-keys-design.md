@@ -99,8 +99,9 @@ private-workspace machine or client never seals to, or accepts from, a relay key
   If the owner revokes their last device and the relay key is then withdrawn, every owner lookup
   answers 401, the daemon keeps its last relay grantee, and new keys go on being sealed to the
   retired relay key until the owner signs in again. This is the same pull-only staleness
-  `readOwner` already documents for the owner's own devices. Closing it needs a withdrawal signal
-  the machine can read independently of the owner's devices; tracked for PR 2's route work.
+  `readOwner` already documents for the owner's own devices. **Closed in PR 2:** when `/owner` fails,
+  the daemon reads `GET /machines/{id}/relay-key` (which admits the machine itself) and withdraws the
+  relay grantee only on its explicit 404. A transport error or 5xx changes nothing.
 - **Replacing the relay key rotates every scope key** (as withdrawal does), because replacement is
   how a compromised key is retired.
 - **Republication and rotation are serialised** on the forwarder's sealing lock, so a stale key can
