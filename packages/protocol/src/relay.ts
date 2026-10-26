@@ -1146,6 +1146,12 @@ export const EnrollMachineWithKeyRequest = z.object({
   authKey: z.string().min(1),
   publicKey: z.string().min(1),
   name: z.string().min(1),
+  /**
+   * Proof that the caller holds `publicKey` (#995 §2): a challenge issued for it, signed over
+   * `cadre-key-binding:v1:enroll-machine:<publicKey>:<nonce>`. Always checked when sent; required
+   * only where the relay sets `CADRE_API_REQUIRE_ENROLL_PROOF`.
+   */
+  proof: KeyProof.optional(),
 });
 export type EnrollMachineWithKeyRequest = z.infer<typeof EnrollMachineWithKeyRequest>;
 
