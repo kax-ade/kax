@@ -254,6 +254,9 @@ services:
     expose: ["8790"]
     environment:
       CADRE_RELAY_ADDR: ":8790"
+      # Relay-held keys (issue #980): unset is off. See .env.example before setting either.
+      CADRE_RELAY_GRANT_KEY: ${CADRE_RELAY_GRANT_KEY:-}
+      CADRE_RELAY_GRANT_KEY_FILE: ${CADRE_RELAY_GRANT_KEY_FILE:-}
       # Structured JSON logs and the internal metrics listener (#749). The metrics port is
       # deliberately in neither `expose:` nor `ports:` and caddy does not route it: only a
       # container on this network -- the monitoring overlay's Prometheus -- can scrape it.

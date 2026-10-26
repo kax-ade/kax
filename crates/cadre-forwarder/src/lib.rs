@@ -214,5 +214,5 @@ pub use relay_transport::{
     FileMachineKeyPins, MachineKeyPinStore, RelayEventHandler, RelayIdentity, RelayTransportClient,
     RelayTransportClientOptions,
 };
-pub use rest::{RelayRest, RelayRestError};
+pub use rest::{RelayKeyAnswer, RelayRest, RelayRestError};
 pub use root_pins::{FileRootPins, MemoryRootPins, RootPinStore};

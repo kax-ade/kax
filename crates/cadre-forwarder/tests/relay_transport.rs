@@ -2669,3 +2669,169 @@ fn without_a_state_directory_the_first_pin_still_wins_in_memory() {
         Some("key-first")
     );
 }
+
+/// Issue #980: a key the relay re-sealed is accepted beside a pinned machine key and raises no
+/// key-change warning. `relay-client.ts`'s "relay-sealed grants".
+#[tokio::test]
+async fn a_relay_sealed_grant_is_accepted_beside_the_pin() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let relay = generate_signing_key_pair();
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    *harness.rest.relay_key.lock().expect("relay key") = Some(relay.public_key.clone());
+    // The machine key is already pinned, as it is for any client that has seen the machine once:
+    // the relay-sealed grant must be accepted *beside* that pin, not only in its absence.
+    pins.set_for_test(MACHINE_ID, &harness.machine.public_key);
+    // Only relay-sealed grants on the relay: the daemon never sealed to this device.
+    harness.rest.grants.lock().expect("grants").clear();
+    let machine_key = harness.machine_key.clone();
+    harness
+        .rest
+        .grant(&harness.grant_from(&relay, FrameScope::Machine, &machine_key, None));
+    harness.client.connect().await.expect("the client connects");
+
+    harness.client.send(&session_list());
+    let frames = harness.wait_for_frames(1).await;
+    assert!(
+        open(&frames[0], &machine_key).is_some(),
+        "a relay-sealed machine key was not installed"
+    );
+    assert_eq!(
+        pins.0.lock().expect("pins").get(MACHINE_ID),
+        Some(&harness.machine.public_key),
+        "the relay's key displaced the machine key's pin"
+    );
+    assert!(
+        !harness.logged().contains("WARNING"),
+        "a relay-sealed grant raised a key-change warning: {}",
+        harness.logged()
+    );
+}
+
+/// The exemption is for the key `/relay-key` names and nothing else: with a pin, a grant from an
+/// unnamed sender is refused and warned about exactly as before.
+#[tokio::test]
+async fn a_sender_the_relay_did_not_name_is_still_refused() {
+    let relay = generate_signing_key_pair();
+    let impostor = generate_signing_key_pair();
+    let named = relay.public_key.clone();
+    let harness = built(|_| {}).await;
+    let machine_public = harness.machine.public_key.clone();
+    let harness = rebuilt_with_pin(harness, &machine_public);
+    *harness.rest.relay_key.lock().expect("relay key") = Some(named);
+    harness.rest.grants.lock().expect("grants").clear();
+    let planted = generate_symmetric_key();
+    harness
+        .rest
+        .grant(&harness.grant_from(&impostor, FrameScope::Machine, &planted, None));
+    harness.client.connect().await.expect("the client connects");
+    harness.client.send(&session_list());
+    settle().await;
+    assert!(
+        harness.frames().is_empty(),
+        "a key from a sender the relay did not name was installed"
+    );
+    assert!(harness.logged().contains("WARNING"), "{}", harness.logged());
+}
+
+/// With no relay key named (feature off, or an older relay), a relay-sealed row is just another
+/// unpinned sender: refused against the pin.
+#[tokio::test]
+async fn a_relay_sealed_grant_is_refused_when_no_relay_key_is_named() {
+    let relay = generate_signing_key_pair();
+    let harness = built(|_| {}).await;
+    let machine_public = harness.machine.public_key.clone();
+    let harness = rebuilt_with_pin(harness, &machine_public);
+    harness.rest.grants.lock().expect("grants").clear();
+    let machine_key = harness.machine_key.clone();
+    harness
+        .rest
+        .grant(&harness.grant_from(&relay, FrameScope::Machine, &machine_key, None));
+    harness.client.connect().await.expect("the client connects");
+    harness.client.send(&session_list());
+    settle().await;
+    assert!(
+        harness.frames().is_empty(),
+        "an unnamed relay key was trusted"
+    );
+}
+
+/// The same harness with a fresh client pinned to `machine_public`, before it connects.
+fn rebuilt_with_pin(mut harness: Harness, machine_public: &str) -> Harness {
+    let mut options = RelayTransportClientOptions::new(
+        harness.relay.url(),
+        MACHINE_ID,
+        RelayIdentity {
+            user_id: "u-1".to_owned(),
+            public_key: harness.user.public_key.clone(),
+            secret_key: harness.user.secret_key.clone(),
+        },
+        Arc::clone(&harness.rest) as Arc<dyn HttpTransport>,
+    );
+    options.pinned_machine_public_key = Some(machine_public.to_owned());
+    let sink = Arc::clone(&harness.logs);
+    options.log = Some(Arc::new(move |line: &str| {
+        sink.lock().expect("log mutex").push(line.to_owned());
+    }));
+    harness.client = RelayTransportClient::new(options);
+    harness
+}
+
+/// ...and with nothing pinned yet, a relay-sealed grant is installed without becoming the pin: the
+/// daemon's own grant is what a first use pins.
+#[tokio::test]
+async fn a_relay_sealed_grant_is_never_pinned_on_first_use() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let relay = generate_signing_key_pair();
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    *harness.rest.relay_key.lock().expect("relay key") = Some(relay.public_key.clone());
+    harness.rest.grants.lock().expect("grants").clear();
+    let machine_key = harness.machine_key.clone();
+    harness
+        .rest
+        .grant(&harness.grant_from(&relay, FrameScope::Machine, &machine_key, None));
+    harness.client.connect().await.expect("the client connects");
+    harness.client.send(&session_list());
+    let frames = harness.wait_for_frames(1).await;
+    assert!(open(&frames[0], &machine_key).is_some());
+    assert!(
+        pins.0.lock().expect("pins").get(MACHINE_ID).is_none(),
+        "the relay's key was pinned as the machine key"
+    );
+}
+
+/// Codex review of #980 PR 2, finding 1: with nothing pinned and `/relay-key` failing, a
+/// relay-sealed grant is not pinned as the machine key.
+#[tokio::test]
+async fn nothing_is_pinned_while_the_relay_key_lookup_is_indeterminate() {
+    use std::sync::atomic::Ordering;
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let relay = generate_signing_key_pair();
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    harness
+        .rest
+        .relay_key_absent_status
+        .store(503, Ordering::SeqCst);
+    harness.rest.grants.lock().expect("grants").clear();
+    let machine_key = harness.machine_key.clone();
+    harness
+        .rest
+        .grant(&harness.grant_from(&relay, FrameScope::Machine, &machine_key, None));
+    harness.client.connect().await.expect("the client connects");
+    settle().await;
+    assert!(
+        pins.0.lock().expect("pins").get(MACHINE_ID).is_none(),
+        "a relay-sealed grant was pinned as the machine key on an indeterminate lookup"
+    );
+}
