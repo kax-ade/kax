@@ -512,6 +512,43 @@ impl RelayRest {
             .collect())
     }
 
+    /// `GET /machines/:id/relay-key` (issue #980). Never an error: see [`RelayKeyAnswer`] for which
+    /// answers may be acted on.
+    pub async fn relay_key_answer(&self) -> RelayKeyAnswer {
+        const ROUTE: &str = "GET /machines/:id/relay-key";
+        let url = format!("{}/machines/{}/relay-key", self.relay_url, self.machine_id);
+        let Ok(response) = self.authorized_get(ROUTE, &url).await else {
+            return RelayKeyAnswer::Unknown;
+        };
+        if response.status == 404 {
+            return RelayKeyAnswer::NoRoute;
+        }
+        if !response.ok() {
+            return RelayKeyAnswer::Unknown;
+        }
+        let Ok(body) = serde_json::from_slice::<serde_json::Value>(&response.body) else {
+            return RelayKeyAnswer::Unknown;
+        };
+        let text = |name: &str| {
+            body.get(name)
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        match body.get("held").and_then(serde_json::Value::as_bool) {
+            Some(false) => RelayKeyAnswer::Absent,
+            Some(true) => match (text("publicKey"), text("deviceId"), text("workspaceId")) {
+                (Some(public_key), Some(device_id), Some(workspace_id)) => RelayKeyAnswer::Held {
+                    public_key,
+                    device_id,
+                    workspace_id,
+                },
+                _ => RelayKeyAnswer::Unknown,
+            },
+            None => RelayKeyAnswer::Unknown,
+        }
+    }
+
     /// `GET /machines` — every machine this **user** can see.
     ///
     /// The one REST call in this file a *user* principal makes: every other route here is scoped to
@@ -1009,4 +1046,26 @@ mod tests {
             unreachable!("this test performs no request")
         }
     }
+}
+
+/// What `GET /machines/:id/relay-key` answered (issue #980).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayKeyAnswer {
+    /// The relay holds this machine's keys under this key.
+    Held {
+        /// The relay grant key's ed25519 public half (b64).
+        public_key: String,
+        /// The grantee device id relay-held rows carry.
+        device_id: String,
+        /// The trusted workspace the relay holds them for.
+        workspace_id: String,
+    },
+    /// The relay's explicit `{"held": false}`: the only answer that may **withdraw** a relay grantee.
+    Absent,
+    /// A 404: a relay too old to have the route, which therefore re-seals nothing. A client may read
+    /// it as `Absent`; the daemon must not withdraw on it, because a proxy's 404 says nothing.
+    NoRoute,
+    /// Anything else -- a transport error, a refusal, a 5xx, a body that does not say. Nothing may be
+    /// decided on it, including a trust-on-first-use pin.
+    Unknown,
 }

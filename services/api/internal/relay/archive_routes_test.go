@@ -321,6 +321,10 @@ func (tokenAsPrincipal) Verify(_ context.Context, token string) (auth.Principal,
 	if token == "invalid" {
 		return auth.Principal{}, errors.New("no")
 	}
+	// `user@device` names the device a user token was minted for, the `did` a real token carries.
+	if user, device, ok := strings.Cut(token, "@"); ok {
+		return auth.Principal{Kind: tokens.KindUser, ID: user, DeviceID: device}, nil
+	}
 	return auth.Principal{Kind: tokens.KindUser, ID: token}, nil
 }
 
