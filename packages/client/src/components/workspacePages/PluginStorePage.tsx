@@ -1387,7 +1387,11 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     setBusyIds((current) => new Set(current).add(plugin.manifest.id));
     setError(undefined);
     const action = { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title };
-    // The store replaces the project sidebar: project-capable tools must survive chat switches.
+    // **Store tabs are project-scoped by design** (#998 §5, owner decision 2026-10-26). The store
+    // replaces the project sidebar, so a tool that can serve a project opens for the active project
+    // whenever it has a checkout on this machine, and survives chat switches. There is deliberately
+    // no chat-scoped "Open" beside it: a chat-scoped tab is opened from the chat, not from here.
+    // The active chat is used only when no project checkout can serve the tool.
     const projectKey = store.getState().activeProjectKey;
     const hasProject = contributionOffered(plugin, editor.id, "project", store.getState().installedPlugins)
       && projectTargets.some((target) => target.machineId === machineId

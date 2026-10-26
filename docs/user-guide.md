@@ -389,6 +389,14 @@ The chat shows the message as the agent received it. Prompts work with every age
 
 Plugin authors: see [Plugin tools, skills and prompts for agents](./plugin-agent-tools.md).
 
+### Opening a plugin from the Plugin Store
+
+**Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
+for the chat in front of you. This is deliberate: the tab stays open when you switch between the
+project's chats. If the project has several folders on the machine, CADRE asks which one to use.
+The Store has no "for this chat" option. A plugin opens for the current chat only when it cannot
+open for a project, or when the selected project has no folder on this machine.
+
 ### Generating images in 2D Asset Studio
 
 2D Asset Studio's **Image provider** sends your request to an image service such as OpenAI, which
