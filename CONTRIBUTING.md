@@ -269,6 +269,12 @@ silence it. The one-time `rustfmt` pass is listed in
 [`.git-blame-ignore-revs`](./.git-blame-ignore-revs). To have `git blame` skip it, run
 `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
 
+`@typescript-eslint/no-explicit-any` is an error in non-test TypeScript. Use a real type, or
+`unknown` and narrow it. When `any` is genuinely needed, for example for an untyped external API
+or a generic escape hatch, add a disable with its reason. Tests (`*.test`/`*.spec` files, `e2e/`,
+`test-support/` and `test/`) are exempt, and so is the `plugins/` submodule, which sets its own
+lint rules.
+
 `pnpm lint:rust` covers both Rust trees: `crates/` and the Tauri shell
 (`packages/client/src-tauri`). CI runs clippy on the shell on Windows (`tauri-shell.yml`), so the
 shell's macOS-only code is linted only when you run it on a Mac.
