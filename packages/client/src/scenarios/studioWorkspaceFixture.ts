@@ -5,7 +5,8 @@ import { createMoonlitCourierDemo } from '../../../../plugins/asset-studio/pixel
 import { serializeAseprite } from '../../../../plugins/asset-studio/pixel/ase-codec.js';
 function png(colour: string): Uint8Array { const canvas = document.createElement('canvas'); canvas.width = 128; canvas.height = 96; const c = canvas.getContext('2d')!; c.fillStyle = colour; c.fillRect(24, 20, 80, 60); c.fillStyle = '#f2d6a7'; c.fillRect(44, 25, 40, 25); c.fillStyle = '#203349'; c.fillRect(50, 36, 5, 5); c.fillRect(72, 36, 5, 5); return Uint8Array.from(atob(canvas.toDataURL().split(',')[1]!), char => char.charCodeAt(0)); }
 const fingerprint = (bytes: Uint8Array) => { let hash = 0; for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619); return `fixture-${hash >>> 0}`; };
-// What the Studio sends this fixture: every field a string, each read only by the methods that send it.
+// What the Studio sends this fixture. Each method sends only the fields it reads, so a field another
+// method reads may be absent at runtime; typed as present because every branch below reads only its own.
 type StudioParams = Record<'path' | 'query' | 'format' | 'cursor' | 'label' | 'model' | 'operationId' | 'revisionId' | 'stagedPath' | 'expectedFingerprint' | 'versionId', string>;
 type StudioRevision = { id: string; label: string; createdAt: string };
 export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRuntime {

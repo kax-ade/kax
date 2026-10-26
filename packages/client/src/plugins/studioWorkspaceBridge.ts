@@ -48,7 +48,7 @@ export function registerStudioWorkspaceBridge(): () => void {
   register('host.appearance', { handler: () => ({ dark: document.documentElement.classList.contains('dark') }) });
   register('host.bytes.put', { inputBytesLimit: CHUNK, retainOnReload: true, handler: async (raw, identity, context) => {
     const p = object(raw), id = `${scope(identity)}:${string(p.id)}`, bytes = context.bytes;
-    if (!bytes?.length || bytes.length > CHUNK || typeof p.kind !== 'string' || !['draft', 'stage', 'export'].includes(p.kind)) throw new Error('Invalid Studio transfer.');
+    if (!bytes?.length || bytes.length > CHUNK || !(['draft', 'stage', 'export'] as unknown[]).includes(p.kind)) throw new Error('Invalid Studio transfer.');
     if (p.kind === 'stage' && !context.canWrite) throw new Error('This workspace is read-only.');
     let transfer = transfers.get(id);
     if (!transfer) {
