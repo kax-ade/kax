@@ -14,7 +14,7 @@
  *   - `scripts/tsc.mjs` leaves these files out of the typechecked program;
  *   - `vite.config.ts` leaves the test files among them out of vitest's run, and says how many.
  *
- * The scan is lexical (static `import`/`export … from`, `import()` and `require()` of a string
+ * The scan is lexical (static `import`/`export … from`, `import()`, `require()` and `.resolve()` of a string
  * literal, and any literal path that climbs into `plugins/`). A file that reached plugin code some
  * other way would be kept in, and would then fail to compile in a checkout without plugins: loud,
  * which is the safe direction.
@@ -28,7 +28,7 @@ const PLUGINS_DIR = resolve(PACKAGE_DIR, "../../plugins");
 /** The directories the typechecked program and the test run are drawn from. */
 const ROOTS = ["src", "e2e"];
 const SOURCE = /\.(tsx?|mts|mjs)$/;
-const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|\bnew URL\s*\(\s*)["']([^"']+)["']/g;
+const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|\.resolve\s*\(\s*|\bnew URL\s*\(\s*)["']([^"']+)["']/g;
 const PLUGIN_PACKAGE = /^@cadre\/(?:[a-z0-9-]+-plugin|plugin-frame-runtime)(?:\/|$)/;
 /**
  * Any string literal that climbs out to a `plugins/` directory -- a fixture that `readFileSync`s a
