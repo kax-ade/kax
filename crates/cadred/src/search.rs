@@ -265,9 +265,36 @@ impl SearchService {
     /// hit; see the struct's own note on why the *envelope* still echoes `cmd.machine_id` and this
     /// does not.
     pub async fn search(&self, cmd: &SessionSearchCmd, answering: &str) -> SessionSearchResult {
+        self.search_within(cmd, answering, None).await
+    }
+
+    /// [`Self::search`], limited to the sessions in `scope` when there is one (#203).
+    ///
+    /// A relay binding is one account's enrolment of this machine, and its callers may read only
+    /// what that binding owns -- the set its `session.list` answers with. Without the scope a search
+    /// over account B's binding swept every transcript on the machine, account A's and every unbound
+    /// mirror's included, and returned their text.
+    ///
+    /// Applied twice, and both matter. The **roster** is cut before the target walk, so the lookup
+    /// cap is not spent on sessions the caller may not read, and the ring matching never sees them.
+    /// The **targets** are cut after it, because the mirror index contributes transcripts by its own
+    /// enumeration -- including ones whose session is not registered yet, which no binding owns and
+    /// which are therefore dropped: fail closed.
+    pub async fn search_within(
+        &self,
+        cmd: &SessionSearchCmd,
+        answering: &str,
+        scope: Option<&HashSet<String>>,
+    ) -> SessionSearchResult {
         let now_ms = (self.now_ms)();
-        let roster = self.manager.search_roster();
-        let (targets, missed) = self.targets(cmd, &roster, answering).await;
+        let mut roster = self.manager.search_roster();
+        if let Some(scope) = scope {
+            roster.retain(|entry| scope.contains(&entry.session_id));
+        }
+        let (mut targets, missed) = self.targets(cmd, &roster, answering).await;
+        if let Some(scope) = scope {
+            targets.retain(|target| scope.contains(&target.session_id));
+        }
 
         // The rings *before* the file scan, and handed in as a seed rather than merged afterwards:
         // `SearchOutcome`'s ranking and its `limit` cap run once, over everything. A merge after the
@@ -720,12 +747,23 @@ impl ForwarderHost for RelaySearchHost {
               dispatch, and a clone answers the same caller: both halves carry the same
               `targetUserId`, so an owned copy cannot become a broadcast by being kept.
             */
+            // What this binding owns, read now rather than inside the task: the scope is the
+            // binding's at the moment the caller asked, which is what `session.list` would answer.
+            // A loopback caller is this machine's own user and is not scoped (#203 SB).
+            let scope: Option<HashSet<String>> =
+                (!crate::history::is_loopback(caller)).then(|| {
+                    self.inner
+                        .list_sessions()
+                        .into_iter()
+                        .map(|summary| summary.session_id)
+                        .collect()
+                });
             let cmd = cmd.clone();
             let caller = caller.clone();
             let search = Arc::clone(&self.search);
             let answering = self.machine_id.clone();
             tokio::spawn(async move {
-                let result = search.search(&cmd, &answering).await;
+                let result = search.search_within(&cmd, &answering, scope.as_ref()).await;
                 caller.reply(DaemonEvent::SessionSearchResult(result));
             });
         })
@@ -809,6 +847,30 @@ mod tests {
         SessionManager::new(cadre_daemon::Deps::new(Arc::new(
             crate::adapters::create_adapter_registry(),
         )))
+    }
+
+    /// Register `session_id` as a mirror bound to `binding` (or to none), the way discovery does.
+    fn register(manager: &SessionManager, session_id: &str, binding: Option<&str>) {
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
+        });
+        manager.register_deferred_mirror(
+            session_id,
+            "m1",
+            Vendor::Claude,
+            "C:/work",
+            factory,
+            None,
+            binding.map(str::to_owned),
+            None,
+            None,
+            None,
+            cadre_protocol::generated::SessionStatus::Running,
+        );
     }
 
     fn tempdir(name: &str) -> std::path::PathBuf {
@@ -946,7 +1008,7 @@ mod tests {
             Caller::new(
                 cadre_daemon::ReplyContext {
                     binding_id: None,
-                    local: false,
+                    local: true,
                     connection_id: "local-1".to_owned(),
                     identity: None,
                     reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
@@ -1091,6 +1153,8 @@ mod tests {
         let dir = tempdir("sharee");
         let manager = manager();
         manager.set_default_role("guest", Role::Observer);
+        // Owned by this binding: a relay search reads only what its binding lists (#203).
+        register(&manager, "s-mirrored", Some("b1"));
         let host = RelaySearchHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, "the deploy is wedged")),
@@ -1117,6 +1181,67 @@ mod tests {
         assert_eq!(results[0].hits.len(), 1);
     }
 
+    /// #203: a machine enrolled by two accounts is two bindings, and a relay search over one of
+    /// them must not return the other's transcripts -- nor an unbound mirror's, nor a tracked
+    /// transcript no session has been registered for yet. The local socket still searches it all.
+    #[tokio::test]
+    async fn a_relay_search_never_returns_another_bindings_transcript() {
+        for (owner, label) in [
+            (Some("b2"), "another account's binding"),
+            (None, "an unbound mirror"),
+        ] {
+            let dir = tempdir("cross-binding");
+            let manager = manager();
+            manager.set_default_role("guest", Role::Observer);
+            register(&manager, "s-mirrored", owner);
+            let service = service(&manager, claude_transcript(&dir, "the deploy is wedged"));
+            let host = RelaySearchHost::new(
+                Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+                Arc::clone(&service),
+                &manager,
+                "m1".to_owned(),
+            );
+            let wire = Arc::new(Wire::default());
+            host.handle(
+                ClientCommand::SessionSearchCmd(cmd("deploy")),
+                &wire.relay_caller("guest"),
+            )
+            .await;
+            let results = wire.await_result().await;
+            assert_eq!(results.len(), 1, "{label}: {results:?}");
+            assert!(
+                results[0].hits.is_empty(),
+                "{label}: a relay caller on b1 read {:?}",
+                results[0].hits
+            );
+            // The same transcript is found by an unscoped (local) search, so the empty answer
+            // above is the scope and not a broken fixture.
+            assert_eq!(
+                service.search(&cmd("deploy"), "m1").await.hits.len(),
+                1,
+                "{label}"
+            );
+        }
+
+        // Tracked but not registered: no binding owns it, so a relay search drops it.
+        let dir = tempdir("unregistered");
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        let host = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service(&manager, claude_transcript(&dir, "the deploy is wedged")),
+            &manager,
+            "m1".to_owned(),
+        );
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::SessionSearchCmd(cmd("deploy")),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+        assert!(wire.await_result().await[0].hits.is_empty());
+    }
+
     /// The spawned search still answers the caller that asked for it.
     ///
     /// **What this does not assert, deliberately: that `handle` returns before the search does.**
@@ -1140,6 +1265,7 @@ mod tests {
         // and the reply is an error with no hits, which would pass `results.len() == 1` while
         // proving nothing about the spawned search.
         manager.set_default_role("owner", Role::Observer);
+        register(&manager, "s-mirrored", Some("b1"));
         let host = RelaySearchHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, "the deploy is wedged")),
