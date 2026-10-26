@@ -315,7 +315,8 @@ to stderr. The surface:
 
 **Several accounts on one machine.** Every verb that talks to a relay (`ps`, `attach`,
 `spawn --machine`, `invite`, `workspaces`, `machine add`, `login --key`) acts as the active account
-unless `--account <id>` names another; `cadre accounts list` prints the ids. With two accounts on
+unless `--account <id>` names another (or `--url` names a relay holding exactly one of your
+accounts, which selects that one); `cadre accounts list` prints the ids. With two accounts on
 one relay, `--account` is the only way to choose between them. The account is chosen once, when the
 command starts, so switching accounts in the desktop app does not move a command already running.
 Every account failure exits 1 and names the account: none signed in, an active account that was

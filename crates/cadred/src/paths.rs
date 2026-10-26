@@ -2237,6 +2237,13 @@ pub fn migrate_user_config(config_dir: &Path) -> Option<Account> {
         display_name: user.display_name,
         ..Default::default()
     };
+    // A record already sits at this id but did not parse (`read_accounts` skipped it, which is how
+    // the store looked empty). It may be a signed-out record or a later key; overwriting it with
+    // `user.json` would resurrect an identity or replace a decryption key. Leave it for the
+    // unreadable-account refusals to report. (Raised by an independent review, #203.)
+    if account_path(config_dir, &account.account_id).exists() {
+        return None;
+    }
     if let Err(err) = append_account(config_dir, &account) {
         // Returned anyway, and that is the point: [`resolve_account`] uses this value when
         // `accounts/` is empty, so a machine whose disk refused the write keeps working as the
@@ -5092,6 +5099,39 @@ mod tests {
                 .expect("migrated")
                 .user_id,
             "u"
+        );
+    }
+
+    /// Raised by an independent review: the only account file is corrupt and `user.json` is still
+    /// on disk. Migration must not overwrite the corrupt record with the legacy credential, or
+    /// naming that account would succeed as whatever `user.json` held.
+    #[test]
+    fn migration_never_overwrites_an_unreadable_record_at_the_legacy_id() {
+        let dir = temp_dir("migrate-corrupt");
+        write_user_config(
+            &dir,
+            &UserConfig {
+                relay_url: "https://r".into(),
+                user_id: "u".into(),
+                public_key: "pk".into(),
+                secret_key: "sk".into(),
+                display_name: "n".into(),
+            },
+        )
+        .expect("user.json");
+        let id = account_id_for("https://r", "u");
+        std::fs::create_dir_all(accounts_dir(&dir)).expect("dir");
+        std::fs::write(account_path(&dir, &id), "{ half-written").expect("corrupt");
+        assert_eq!(
+            resolve_named_account(&dir, Some(&id), None),
+            Err(AccountRefusal::NamedAccountUnreadable {
+                account_id: id.clone()
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(account_path(&dir, &id)).expect("kept"),
+            "{ half-written",
+            "the corrupt record is left for the operator, not replaced"
         );
     }
 }

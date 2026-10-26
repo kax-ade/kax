@@ -228,7 +228,14 @@ async fn run_login_key(
     // `read_user_config` could only ever answer about one relay, so enrolling into a second relay
     // you were signed in to still refused; with `accounts/` the question is answerable.
     cadred::paths::migrate_user_config(&config_dir);
-    let accounts = cadred::paths::read_accounts(&config_dir);
+    // Signed-in records only. A signed-out one keeps its key on disk to decrypt archives
+    // (#203 SF), and its refresh token was what sign-out revoked -- not that key -- so selecting it
+    // here would enrol the machine as an account the user had signed out of. (Raised by an
+    // independent review.)
+    let accounts: Vec<cadred::paths::Account> = cadred::paths::read_accounts(&config_dir)
+        .into_iter()
+        .filter(cadred::paths::Account::is_signed_in)
+        .collect();
     let on_this_relay: Vec<&cadred::paths::Account> = accounts
         .iter()
         .filter(|account| same_relay(&account.relay_url, url))
