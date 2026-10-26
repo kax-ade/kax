@@ -138,6 +138,9 @@ var CredentialPaths = []string{
 	// is the same work, and the same guess at a secret, that `/auth/login` is. The limiter does not
 	// look at the method, so the DELETE is covered.
 	AccountDeletionPath,
+	// The data export (#992 §5): no secret to guess, but the most expensive read on the service, so
+	// it is bounded per address here as well as per account in the handler.
+	AccountExportPath,
 	// The address-reclaim pair (#880). The request mails a link, so an unbounded one fills a
 	// mailbox; the confirm runs argon2 once its token checks out. The request also has its own
 	// per-address cap (accounts.ReclaimPerAddressMax), since this bucket is per client.

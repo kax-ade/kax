@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/AlayaGear/gear-cadre/services/api/internal/accountexport"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
@@ -106,6 +107,9 @@ type AccountRoutes struct {
 	// deletion spans workspaces, memberships and machines in one transaction. Nil mounts the
 	// route answering 501, as every unconfigured write does.
 	Erase *org.Writer
+	// Export serves `GET /auth/account/export` (account_export.go), over the read-only pool. Nil
+	// mounts the route answering 501.
+	Export *accountexport.Exporter
 	// Events carries a deletion's notices to the relay: the same sink OrgRoutes sends through.
 	// Nil drops them, with the cost OrgEventSink's doc states.
 	Events OrgEventSink
@@ -139,6 +143,9 @@ type AccountRoutes struct {
 	// claiming a key it does not hold that is in neither table, such as one freed by a deletion.
 	// Turn it on once the clients that send a proof are what users run.
 	RequireKeyProof bool
+
+	// Now is a seam for tests (the export's per-account window). Nil reads the wall clock.
+	Now func() time.Time
 
 	// Logger receives the account surface's security events -- today, one warn line per
 	// refused refresh-token reuse (issue #95). Nil discards them, which is what a test that
@@ -188,6 +195,8 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 	// Self-service deletion (#747). Its own file for the same reason: its refusals (403 on the
 	// password, 409 naming the workspaces it would orphan) are its own.
 	registerAccountDeletion(mux, routes)
+	// Self-service data export (#992 §5): a read, but with its own per-account limit.
+	registerAccountExport(mux, routes)
 }
 
 type accountHandlers struct {
