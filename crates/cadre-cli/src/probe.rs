@@ -78,52 +78,96 @@ pub async fn tcp_accepting(host: &str, port: u16, timeout_ms: u64) -> bool {
 /// wrong. The fix, when it comes, belongs in the protocol artifact both are generated from.
 pub async fn request_daemon_info(
     url: &str,
-    token: Option<&str>,
+    credentials: Option<&cadre_transport::LoopbackCredentials>,
     timeout_ms: u64,
 ) -> Option<DaemonInfoResult> {
+    match request_daemon_info_once(url, credentials, timeout_ms).await {
+        Ok(info) => info,
+        // Something answered, but not as the daemon this lock names (#995 §1): another state
+        // directory's daemon, or an impostor. Ask again on a fresh connection **without** the
+        // token, so it is still identified -- its redacted nonce then fails the lock comparison and
+        // the caller reports a foreign daemon. Returning nothing here instead made such a daemon
+        // read as *unresponsive*, which `daemon stop` answers with a forced kill.
+        Err(cadre_transport::IdentityError::NotTheDaemon { .. }) => {
+            request_daemon_info_once(url, None, timeout_ms)
+                .await
+                .ok()
+                .flatten()
+        }
+        Err(_) => None,
+    }
+}
+
+/// One connection's worth of [`request_daemon_info`]. `Err` only when the identity challenge
+/// refused the listener, in which case the token was not sent.
+async fn request_daemon_info_once(
+    url: &str,
+    credentials: Option<&cadre_transport::LoopbackCredentials>,
+    timeout_ms: u64,
+) -> Result<Option<DaemonInfoResult>, cadre_transport::IdentityError> {
     let client = TransportClient::new(
         url.to_string(),
         TransportClientOptions {
             connect_timeout_ms: timeout_ms,
         },
     );
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let tx = Arc::new(Mutex::new(Some(tx)));
-    let _subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
-        if let DaemonEvent::DaemonInfoResult(info) = event {
-            if let Some(tx) = tx.lock().expect("probe channel").take() {
-                let _ = tx.send(info.clone());
-            }
-        }
-    }));
     let answered = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-        client.connect().await.ok()?;
+        if client.connect().await.is_err() {
+            return Ok(None);
+        }
         // Without a token, no hello at all: a token-less hello to a daemon that requires one is a
         // wrong token, which ends the connection before `daemon.info` is answered — and would make
         // a healthy daemon read as a port conflict. `daemon.info` alone is answered before
-        // authentication (#868 keeps exactly one).
-        if let Some(token) = token {
-            client.send(&ClientCommand::ClientHello(ClientHello {
-                name: "cadre-probe".into(),
-                protocol_version: None,
-                token: Some(token.to_string()),
-                r#type: ClientHello::TYPE.to_string(),
-                user_id: "cadre-probe".into(),
-            }));
+        // authentication (#868 keeps exactly one), redacted by a current daemon (#995 §1).
+        //
+        // With a token, the listener proves itself first (#995 §1) and the token is sent only then.
+        if let Some(credentials) = credentials {
+            cadre_transport::present_loopback_token(
+                &client,
+                url,
+                credentials,
+                ClientHello {
+                    name: "cadre-probe".into(),
+                    protocol_version: None,
+                    token: None,
+                    r#type: ClientHello::TYPE.to_string(),
+                    user_id: "cadre-probe".into(),
+                },
+                timeout_ms,
+            )
+            .await?;
         }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        let _subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
+            if let DaemonEvent::DaemonInfoResult(info) = event {
+                if let Some(tx) = tx.lock().expect("probe channel").take() {
+                    let _ = tx.send(info.clone());
+                }
+            }
+        }));
         client.send(&ClientCommand::DaemonInfoCmd(DaemonInfoCmd {
             r#type: DaemonInfoCmd::TYPE.to_string(),
         }));
-        rx.await.ok()
+        Ok(rx.await.ok())
     })
     .await
-    .ok()
-    .flatten();
+    .unwrap_or(Ok(None));
     client.close().await;
     answered
 }
 
-/// The loopback token for `url`, when `url` is **this machine's** daemon as `daemon.lock` records it.
+/// What a direct dial of this machine's daemon presents (#746), and how it first checks that the
+/// listener is that daemon (#995 §1). See [`loopback_dial_for`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoopbackDial {
+    /// The URL being dialled. The identity challenge binds its port.
+    pub url: String,
+    /// The token and the boot nonce `daemon.lock` records.
+    pub credentials: cadre_transport::LoopbackCredentials,
+}
+
+/// The loopback dial for `url`, when `url` is **this machine's** daemon as `daemon.lock` records it.
 ///
 /// Every verb that dials the local daemon directly needs this now that the token is required by
 /// default (#746). It is handed out only for `ws://127.0.0.1:<the lock's port>` — the one address the
@@ -135,8 +179,11 @@ pub async fn request_daemon_info(
 ///   different socket that another local user may hold, and `localhost` may resolve to it first.
 ///   A `--url ws://localhost:7878` therefore dials without the token and is refused — the loud
 ///   failure, rather than a quiet leak.
+///
+/// Even then the token is not sent blind: [`cadre_transport::present_loopback_token`] makes the
+/// listener prove it holds it first (#995 §1), because something else may have taken the port.
 #[must_use]
-pub fn loopback_token_for(state_dir: &std::path::Path, url: &str) -> Option<String> {
+pub fn loopback_dial_for(state_dir: &std::path::Path, url: &str) -> Option<LoopbackDial> {
     if !url.to_ascii_lowercase().starts_with("ws://") {
         return None;
     }
@@ -145,7 +192,19 @@ pub fn loopback_token_for(state_dir: &std::path::Path, url: &str) -> Option<Stri
         return None;
     }
     let record = cadred::lock::read_lock_record(state_dir)?;
-    (record.port == port && record.port != 0 && !record.token.is_empty()).then_some(record.token)
+    (record.port == port && record.port != 0 && !record.token.is_empty()).then(|| LoopbackDial {
+        url: url.to_string(),
+        credentials: cadre_transport::LoopbackCredentials {
+            token: record.token,
+            boot_nonce: Some(record.nonce),
+        },
+    })
+}
+
+/// Just the token of [`loopback_dial_for`].
+#[must_use]
+pub fn loopback_token_for(state_dir: &std::path::Path, url: &str) -> Option<String> {
+    loopback_dial_for(state_dir, url).map(|dial| dial.credentials.token)
 }
 
 /// `ws://127.0.0.1:7878` → `("127.0.0.1", 7878)`.
@@ -311,9 +370,16 @@ pub async fn probe_daemon(options: &ProbeOptions) -> Result<ProbeResult, String>
         return Ok(ProbeResult::Stopped { url });
     }
 
+    let credentials = options
+        .token
+        .clone()
+        .map(|token| cadre_transport::LoopbackCredentials {
+            token,
+            boot_nonce: options.expected_nonce.clone(),
+        });
     let info = request_daemon_info(
         &url,
-        options.token.as_deref(),
+        credentials.as_ref(),
         options.info_timeout_ms.unwrap_or(INFO_PROBE_TIMEOUT_MS),
     )
     .await;
