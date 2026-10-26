@@ -36,8 +36,12 @@ shards by file, so one 87-case file is one worker no matter how many runners are
 **`plugins/` is a git submodule** of the private
 [AlayaGear/gear-cadre-plugins](https://github.com/AlayaGear/gear-cadre-plugins), and neither a
 plain clone nor a new worktree fetches it — `EnterWorktree` and `git worktree add` included. Run
-`git submodule update --init plugins` first; until you do, `pnpm install`, the client build and
-any `cadred` build stop and print that command. Plugin changes are made in gear-cadre-plugins
+`git submodule update --init plugins` first. Without it, install, build and tests still succeed
+for an outside contributor, skipping each plugin-dependent step with a line naming that command
+([CONTRIBUTING.md](./CONTRIBUTING.md#without-plugins)) — a skip, not a pass. Every workflow that
+fetches the submodule sets **`CADRE_REQUIRE_PLUGINS=1`**, and an official build
+(`CADRE_UPDATE_FEED_URL` set) requires the plugins too; either turns a missing `plugins/` back into
+a hard failure. Set it locally if you want that refusal as a maintainer. Plugin changes are made in gear-cadre-plugins
 (its own PRs and CI, which also publishes them to the registry) and arrive here as a bump of the
 pinned commit, which Dependabot proposes weekly. Editing files under `plugins/` in this repository
 edits the submodule's working tree, not this repository.
