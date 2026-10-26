@@ -3,7 +3,7 @@ import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { generateSigningKeyPair } from "@cadre/crypto";
 import { changeLocale } from "../../i18n/index.js";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";
-import { AccountSettings, type AccountSettingsProps } from "./AccountSettings.js";
+import { AccountSettings, choseSecureMode, type AccountSettingsProps } from "./AccountSettings.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
@@ -292,6 +292,76 @@ describe("AccountSettings", () => {
  * What this owns is the screen: offered only where this device holds the account's own key, nothing
  * exported before the warning is acknowledged, and the right account named to the host.
  */
+/**
+ * #980, owner decision 2026-10-26: an account that chose Secure tier keeps it, and Settings says so
+ * in a read-only note. An account in the default mode sees nothing new.
+ */
+describe("the Secure mode note", () => {
+  function tierStatus(over: { secure?: boolean; secureTierChosen?: boolean; provisioned?: boolean }) {
+    return vi.fn(async () => ({
+      provisioned: over.provisioned ?? true,
+      recoveryPublicKey: null,
+      devicesMissingWrap: [],
+      rootWrapKinds: over.secure === false ? ["password" as const] : [],
+      ...(over.secure === undefined ? {} : { secure: over.secure }),
+      ...(over.secureTierChosen === undefined ? {} : { secureTierChosen: over.secureTierChosen }),
+    }));
+  }
+
+  it("tells a Secure-mode account that the password alone will not unlock it, and how to recover", async () => {
+    renderSection([server()], { statusImpl: tierStatus({ secure: true, secureTierChosen: true }) });
+    const note = await screen.findByRole("note", { name: "Secure mode" });
+    expect(note.textContent).toContain("This account is in Secure mode.");
+    expect(note.textContent).toContain("Your password alone cannot unlock it on a new device.");
+    expect(note.textContent).toContain("your recovery code, or another device that is signed in");
+    expect(note.textContent).toContain("docs/user-guide.md");
+    // Read-only: nothing in the note changes the mode.
+    expect(note.querySelectorAll("button, input, a, [role=switch], [role=radio]")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /secure|normal|password unlock/i })).toBeNull();
+  });
+
+  it("is said on a device that does not hold the root, too", async () => {
+    renderSection([server({ usk: undefined, recoverySecretKey: undefined })], {
+      statusImpl: tierStatus({ secure: true, secureTierChosen: true }),
+    });
+    expect(await screen.findByText("Recovery code: configured, but not on this device")).toBeDefined();
+    expect(screen.getByRole("note", { name: "Secure mode" })).toBeDefined();
+  });
+
+  it("says nothing new for an account in the default mode", async () => {
+    renderSection([server()], { statusImpl: tierStatus({ secure: false, secureTierChosen: false }) });
+    expect(await screen.findByText("Recovery code: configured")).toBeDefined();
+    expect(screen.queryByRole("note")).toBeNull();
+    expect(screen.queryByText(/Secure mode/)).toBeNull();
+  });
+
+  it("is said in Chinese too", async () => {
+    await changeLocale("zh-CN");
+    try {
+      renderSection([server()], { statusImpl: tierStatus({ secure: true, secureTierChosen: true }) });
+      const note = await screen.findByRole("note", { name: "安全模式" });
+      expect(note.textContent).toContain("仅凭密码无法在新设备上解锁它");
+    } finally {
+      await act(async () => {
+        await changeLocale(DEFAULT_LOCALE);
+      });
+    }
+  });
+
+  it("is claimed only when the relay reports both the choice and no password wrap", () => {
+    const base = { recoveryPublicKey: null, devicesMissingWrap: [] };
+    expect(choseSecureMode({ ...base, provisioned: true, secure: true, secureTierChosen: true })).toBe(true);
+    // Secure only by default: healed to password unlock on the next password sign-in.
+    expect(choseSecureMode({ ...base, provisioned: true, secure: true, secureTierChosen: false })).toBe(false);
+    // The relay says the password reaches the root: never claim otherwise.
+    expect(choseSecureMode({ ...base, provisioned: true, secure: false, secureTierChosen: true })).toBe(false);
+    // An older relay that reports neither field: not known, so not claimed.
+    expect(choseSecureMode({ ...base, provisioned: true })).toBe(false);
+    // Vacuously secure: nothing to unlock yet.
+    expect(choseSecureMode({ ...base, provisioned: false, secure: true, secureTierChosen: true })).toBe(false);
+  });
+});
+
 describe("exporting the recovery key", () => {
   it("is offered only where this device holds the account's key", async () => {
     renderSection([server()], { statusImpl: statusImpl(true), exportKeyAvailable: true });
