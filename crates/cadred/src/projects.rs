@@ -711,6 +711,50 @@ mod tests {
         );
     }
 
+    /// #203 SD: a folder added over a binding is recorded as that binding's, so a session later
+    /// started in it is routed there rather than to the first binding; removing it over the same
+    /// binding forgets it, and a refused add records nothing.
+    #[tokio::test]
+    async fn a_folder_added_over_a_binding_is_recorded_as_that_bindings() {
+        let state = tempdir("owner-record");
+        let project_dir = tempdir("owner-record-project");
+        let manager = manager();
+        let projects = project_manager(&state);
+        let owners = Arc::new(crate::attribution::ProjectOwners::load(&state));
+        let host = host(&manager, &projects).with_owners(Arc::clone(&owners));
+        manager.set_machine_owner("u-owner");
+        let wire = Arc::new(Wire::default());
+
+        // A stranger is refused, and claims nothing.
+        host.handle(add(&project_dir, "req-refused"), &wire.caller("u-stranger"))
+            .await;
+        assert_eq!(owners.owner_of(&project_dir.display().to_string()), None);
+
+        host.handle(add(&project_dir, "req-add"), &wire.caller("u-owner"))
+            .await;
+        let inside = project_dir.join("src").display().to_string();
+        assert_eq!(owners.owner_of(&inside).as_deref(), Some("b1"));
+        assert_eq!(
+            crate::attribution::ProjectOwners::load(&state)
+                .owner_of(&inside)
+                .as_deref(),
+            Some("b1"),
+            "persisted"
+        );
+
+        let project_id = projects.list_projects()[0].project_id.clone();
+        host.handle(
+            ClientCommand::ProjectRemoveCmd(cadre_protocol::generated::ProjectRemoveCmd {
+                r#type: cadre_protocol::generated::ProjectRemoveCmd::TYPE.to_string(),
+                project_id,
+            }),
+            &wire.caller("u-owner"),
+        )
+        .await;
+        assert!(projects.list_projects().is_empty());
+        assert_eq!(owners.owner_of(&inside), None, "forgotten with the folder");
+    }
+
     /// A loopback caller is this machine's own user, exactly as `local_owner_role_resolver` has it.
     #[tokio::test]
     async fn a_local_connection_is_the_owner_without_any_share() {

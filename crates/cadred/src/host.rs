@@ -618,6 +618,26 @@ impl DaemonHost {
 /// Read from the cell **per command**, not captured once: a binding that arrives while the daemon
 /// runs has to be attributed to from the next command onwards, and a value snapshotted at
 /// construction could not be.
+/// The binding a command arriving over the local socket is attributed to (#203 SD).
+///
+/// A spawn goes to the binding owning the folder it runs in; any other command, and a spawn with no
+/// cwd, to the default binding -- which, with an attribution, is only answered while every enrolled
+/// binding is one account's. Without an attribution this is the default binding, as before.
+fn local_binding_for(
+    attribution: Option<&crate::attribution::Attribution>,
+    default_binding: &DefaultBinding,
+    command: &ClientCommand,
+) -> Option<String> {
+    match (attribution, command) {
+        (Some(attribution), ClientCommand::SessionSpawn(spawn)) => match spawn.cwd.as_deref() {
+            Some(cwd) => attribution.route(cwd),
+            None => attribution.unambiguous_default(),
+        },
+        (Some(attribution), _) => attribution.unambiguous_default(),
+        (None, _) => default_binding.get(),
+    }
+}
+
 #[cfg(test)]
 fn daemon_context(
     ctx: &Arc<ReplyContext>,
@@ -1428,14 +1448,8 @@ impl SessionHost for DaemonHost {
         // Which binding a session this command starts belongs to (#203 SD): a spawn by the folder
         // it runs in, anything else by the default -- and with an attribution, the default only
         // while every enrolled binding is one account's.
-        let binding_id = match (&self.attribution, &command) {
-            (Some(attribution), ClientCommand::SessionSpawn(spawn)) => match spawn.cwd.as_deref() {
-                Some(cwd) => attribution.route(cwd),
-                None => attribution.unambiguous_default(),
-            },
-            (Some(attribution), _) => attribution.unambiguous_default(),
-            (None, _) => self.default_binding.get(),
-        };
+        let binding_id =
+            local_binding_for(self.attribution.as_deref(), &self.default_binding, &command);
         let daemon_ctx = daemon_context_bound(ctx, binding_id);
         // **Detached: the `JoinHandle` is dropped, so no code path aborts this task.** The module
         // header already records the interleaving this buys and that the relay path does not share it.
@@ -2335,6 +2349,65 @@ mod tests {
             list_as(None, false).await,
             vec!["s-alice", "s-bob", "s-unbound"],
             "the daemon's own internal context (`ReplyContext::direct()`'s shape) is unscoped"
+        );
+    }
+
+    /// #203 SD: a local spawn on a machine enrolled by two accounts goes to the binding that owns
+    /// its folder -- not to the default, which is the first binding -- and a spawn in a folder no
+    /// account claimed stays local. Without an attribution the default binding answers, as before.
+    #[test]
+    fn a_local_spawn_is_attributed_by_the_folder_it_runs_in() {
+        let dir = std::env::temp_dir().join(format!(
+            "cadred-host-attribution-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let owners = Arc::new(crate::attribution::ProjectOwners::load(&dir));
+        owners.record("C:/work/bob-repo", "b-bob");
+        let default_binding = DefaultBinding::unset();
+        default_binding.claim_if_unset("b-alice");
+        let attribution = crate::attribution::Attribution::new(
+            owners,
+            Arc::new(|| {
+                vec![
+                    ("b-alice".to_owned(), "acc-alice".to_owned()),
+                    ("b-bob".to_owned(), "acc-bob".to_owned()),
+                ]
+            }),
+            default_binding.clone(),
+        );
+        let spawn_in = |cwd: Option<&str>| {
+            let mut value = serde_json::json!({
+                "type": "session.spawn",
+                "vendor": "claude",
+                "machineId": "m1",
+                "args": {},
+            });
+            if let Some(cwd) = cwd {
+                value["cwd"] = serde_json::json!(cwd);
+            }
+            serde_json::from_value::<ClientCommand>(value).expect("spawn")
+        };
+        let list = serde_json::from_value::<ClientCommand>(serde_json::json!({ "type": "session.list" }))
+            .expect("list");
+
+        assert_eq!(
+            local_binding_for(Some(&attribution), &default_binding, &spawn_in(Some("C:/work/bob-repo/x"))),
+            Some("b-bob".to_owned()),
+            "bob's folder, not the first binding"
+        );
+        assert_eq!(
+            local_binding_for(Some(&attribution), &default_binding, &spawn_in(Some("C:/elsewhere"))),
+            None,
+            "an unclaimed folder with two accounts enrolled stays local"
+        );
+        assert_eq!(local_binding_for(Some(&attribution), &default_binding, &spawn_in(None)), None);
+        assert_eq!(local_binding_for(Some(&attribution), &default_binding, &list), None);
+        assert_eq!(
+            local_binding_for(None, &default_binding, &spawn_in(Some("C:/work/bob-repo"))),
+            Some("b-alice".to_owned()),
+            "no attribution: the default binding, unchanged"
         );
     }
 
