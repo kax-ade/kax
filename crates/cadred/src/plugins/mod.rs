@@ -945,6 +945,9 @@ pub struct PluginsShared {
     /// first rather than race it into the same directory. See [`install`].
     installs: std::sync::Mutex<BTreeMap<String, Arc<install::InFlight>>>,
     node: std::sync::OnceLock<Arc<crate::node_runtime::NodeRuntimeStore>>,
+    /// Answers `machine.computerUse.*`, attached like [`Self::node`] and for its reason: both
+    /// surfaces -- the local socket and every relay binding -- answer from this one store.
+    computer_use: std::sync::OnceLock<Arc<crate::computer_use::ComputerUseStore>>,
     /// What an install needs from the daemon around it -- the downloader, the authorizer factory, the
     /// Node runtime, the platform, the cap. Attached like [`Self::node`] rather than taken as a
     /// constructor argument, and for the same reason: `PluginsShared` is built at boot **before** the
@@ -995,6 +998,7 @@ impl PluginsShared {
             services: std::sync::Mutex::new(BTreeMap::new()),
             installs: std::sync::Mutex::new(BTreeMap::new()),
             node: std::sync::OnceLock::new(),
+            computer_use: std::sync::OnceLock::new(),
             install_deps: std::sync::OnceLock::new(),
             manager,
             provider_gate: std::sync::OnceLock::new(),
@@ -1178,6 +1182,36 @@ impl PluginsShared {
 
     pub fn set_node_runtime(&self, node: Arc<crate::node_runtime::NodeRuntimeStore>) {
         let _ = self.node.set(node);
+    }
+
+    /// Answer `machine.computerUse.*` from `store`. First wins, as [`Self::set_node_runtime`] does.
+    pub fn set_computer_use(&self, store: Arc<crate::computer_use::ComputerUseStore>) {
+        let _ = self.computer_use.set(store);
+    }
+
+    #[must_use]
+    pub fn computer_use(&self) -> Option<&Arc<crate::computer_use::ComputerUseStore>> {
+        self.computer_use.get()
+    }
+
+    /// Answer one `machine.computerUse.*` command under `may_write`, or `None` when it is not one
+    /// or this daemon has no store -- [`Self::answer_node`]'s shape, broadcast included.
+    pub async fn answer_computer_use(
+        &self,
+        may_write: bool,
+        now: &(dyn Fn() -> String + Send + Sync),
+        command: &ClientCommand,
+    ) -> Option<Answered> {
+        let store = self.computer_use.get()?;
+        let (event, changed) = crate::computer_use::answer(store, may_write, now, command).await?;
+        if changed {
+            if let DaemonEvent::MachineComputerUseResult(mut copy) = event.clone() {
+                copy.request_id = None;
+                self.manager
+                    .broadcast(DaemonEvent::MachineComputerUseResult(copy));
+            }
+        }
+        Some(Answered { event, changed })
     }
 
     /// Let this daemon install packages. **First wins**, as [`Self::set_node_runtime`] is: the daemon
@@ -1892,6 +1926,18 @@ impl RelayPluginsHost {
             ClientCommand::MachineNodeReadCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachineNodeWriteCmd(c) => Some((&c.machine_id, c.request_id.clone())),
             ClientCommand::MachineNodeInstallCmd(c) => Some((&c.machine_id, c.request_id.clone())),
+            ClientCommand::MachineComputerUseReadCmd(c) => {
+                Some((&c.machine_id, c.request_id.clone()))
+            }
+            ClientCommand::MachineComputerUseWriteCmd(c) => {
+                Some((&c.machine_id, c.request_id.clone()))
+            }
+            ClientCommand::MachineComputerUseInstallCmd(c) => {
+                Some((&c.machine_id, c.request_id.clone()))
+            }
+            ClientCommand::MachineComputerUseGrantCmd(c) => {
+                Some((&c.machine_id, c.request_id.clone()))
+            }
             _ => None,
         }
     }
@@ -2068,6 +2114,29 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     let now = Arc::clone(&self.now);
                     tokio::spawn(async move {
                         if let Some(answered) = shared.answer_node(may_write, &*now, &command).await
+                        {
+                            caller.reply(answered.event);
+                        }
+                    });
+                    return;
+                }
+                // Computer use, under the Node commands' rule and for their reasons: claimed only
+                // with a store to answer from, and spawned because a read probes and an install
+                // downloads. Writes are refused inside for anyone but the owner.
+                if matches!(
+                    command,
+                    ClientCommand::MachineComputerUseReadCmd(_)
+                        | ClientCommand::MachineComputerUseWriteCmd(_)
+                        | ClientCommand::MachineComputerUseInstallCmd(_)
+                        | ClientCommand::MachineComputerUseGrantCmd(_)
+                ) && self.shared.computer_use().is_some()
+                {
+                    let shared = Arc::clone(&self.shared);
+                    let caller = caller.clone();
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move {
+                        if let Some(answered) =
+                            shared.answer_computer_use(may_write, &*now, &command).await
                         {
                             caller.reply(answered.event);
                         }

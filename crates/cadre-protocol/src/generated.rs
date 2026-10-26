@@ -1587,6 +1587,14 @@ pub enum ClientCommand {
     MachineNodeWriteCmd(MachineNodeWriteCmd),
     /// `type`: `machine.node.install`
     MachineNodeInstallCmd(MachineNodeInstallCmd),
+    /// `type`: `machine.computerUse.read`
+    MachineComputerUseReadCmd(MachineComputerUseReadCmd),
+    /// `type`: `machine.computerUse.write`
+    MachineComputerUseWriteCmd(MachineComputerUseWriteCmd),
+    /// `type`: `machine.computerUse.install`
+    MachineComputerUseInstallCmd(MachineComputerUseInstallCmd),
+    /// `type`: `machine.computerUse.grant`
+    MachineComputerUseGrantCmd(MachineComputerUseGrantCmd),
     /// `type`: `machine.environment.check`
     MachineEnvironmentCheckCmd(MachineEnvironmentCheckCmd),
     /// `type`: `machine.environment.fix`
@@ -1919,6 +1927,18 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("machine.node.install") => serde_json::from_value(value)
                 .map(Self::MachineNodeInstallCmd)
                 .map_err(D::Error::custom),
+            Some("machine.computerUse.read") => serde_json::from_value(value)
+                .map(Self::MachineComputerUseReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.computerUse.write") => serde_json::from_value(value)
+                .map(Self::MachineComputerUseWriteCmd)
+                .map_err(D::Error::custom),
+            Some("machine.computerUse.install") => serde_json::from_value(value)
+                .map(Self::MachineComputerUseInstallCmd)
+                .map_err(D::Error::custom),
+            Some("machine.computerUse.grant") => serde_json::from_value(value)
+                .map(Self::MachineComputerUseGrantCmd)
+                .map_err(D::Error::custom),
             Some("machine.environment.check") => serde_json::from_value(value)
                 .map(Self::MachineEnvironmentCheckCmd)
                 .map_err(D::Error::custom),
@@ -2018,6 +2038,55 @@ pub struct CommandsListResult {
 impl CommandsListResult {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "commands.list.result";
+}
+
+/// `#/$defs/ComputerUseDriver`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ComputerUseDriver {
+    pub path: String,
+    pub version: String,
+}
+
+/// `#/$defs/ComputerUsePermissionState`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ComputerUsePermissionState {
+    #[serde(rename = "granted")]
+    Granted,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+/// `#/$defs/ComputerUsePermissions`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ComputerUsePermissions {
+    pub accessibility: ComputerUsePermissionState,
+    #[serde(rename = "screenRecording")]
+    pub screen_recording: ComputerUsePermissionState,
+}
+
+/// `#/$defs/ComputerUseResolution`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ComputerUseResolution {
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub driver: Option<ComputerUseDriver>,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub error: Option<String>,
+    #[serde(rename = "installPath", deserialize_with = "crate::serde_support::required_nullable")]
+    pub install_path: Option<String>,
+    #[serde(rename = "managedVersion")]
+    pub managed_version: String,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub permissions: Option<ComputerUsePermissions>,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub unsupported: Option<String>,
 }
 
 /// `#/$defs/ConfigEdit`
@@ -2383,6 +2452,8 @@ pub enum DaemonEvent {
     PluginError(PluginError),
     /// `type`: `machine.node.result`
     MachineNodeResult(MachineNodeResult),
+    /// `type`: `machine.computerUse.result`
+    MachineComputerUseResult(MachineComputerUseResult),
     /// `type`: `machine.environment.result`
     MachineEnvironmentResult(MachineEnvironmentResult),
     /// `type`: `machine.environment.fix.result`
@@ -2590,6 +2661,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.node.result") => serde_json::from_value(value)
                 .map(Self::MachineNodeResult)
+                .map_err(D::Error::custom),
+            Some("machine.computerUse.result") => serde_json::from_value(value)
+                .map(Self::MachineComputerUseResult)
                 .map_err(D::Error::custom),
             Some("machine.environment.result") => serde_json::from_value(value)
                 .map(Self::MachineEnvironmentResult)
@@ -4791,6 +4865,96 @@ pub struct MachineCodexDaemonResult {
 impl MachineCodexDaemonResult {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.codexDaemon.result";
+}
+
+/// `#/$defs/MachineComputerUseGrantCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineComputerUseGrantCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineComputerUseGrantCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.computerUse.grant";
+}
+
+/// `#/$defs/MachineComputerUseInstallCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineComputerUseInstallCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineComputerUseInstallCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.computerUse.install";
+}
+
+/// `#/$defs/MachineComputerUseReadCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineComputerUseReadCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineComputerUseReadCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.computerUse.read";
+}
+
+/// `#/$defs/MachineComputerUseResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineComputerUseResult {
+    pub active: bool,
+    pub enabled: bool,
+    pub installing: bool,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub resolution: ComputerUseResolution,
+    pub r#type: String,
+}
+
+impl MachineComputerUseResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.computerUse.result";
+}
+
+/// `#/$defs/MachineComputerUseWriteCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineComputerUseWriteCmd {
+    pub enabled: bool,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineComputerUseWriteCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.computerUse.write";
 }
 
 /// `#/$defs/MachineEnvironmentCheckCmd`

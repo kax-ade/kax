@@ -131,6 +131,44 @@ pub struct SpawnOptions {
     /// Codex skill root. Claude loads it as a local plugin, Codex as an extra skill root; a driver
     /// with no skill mechanism ignores it. Only the daemon sets it, and only to a directory it wrote.
     pub skills_dir: Option<std::path::PathBuf>,
+    /// Which calls of an [`Self::mcp_servers`] server may run **without asking**, by server: the
+    /// calls that only read ([`AutoAllow`]). A driver lets those through and asks for every other
+    /// call of that server as the session's permission mode says; a server absent from this map is
+    /// the vendor's own default. Only the daemon sets it, and only for a server it injected
+    /// (`cadred::computer_use`).
+    pub auto_allowed_tools: std::collections::BTreeMap<String, AutoAllow>,
+    /// The session has the daemon's computer-use server, so a vendor's own computer use is
+    /// switched off for it: one set of screen tools, all behind the same permission rules. Only the
+    /// daemon sets it.
+    pub replaces_vendor_computer_use: bool,
+}
+
+/// The calls of one MCP server that only read, so may run without asking.
+///
+/// A tool is not enough to decide that: a screenshot tool that also takes an output path writes a
+/// file, and a permissions check that also takes `prompt` opens a system dialog. So a listed tool
+/// runs unasked only when the call sets none of `unless_args` -- an argument counts as set when it
+/// is present and neither `null` nor `false`. Arguments that are not a JSON object cannot be checked
+/// at all, so they ask: this fails closed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoAllow {
+    pub tools: Vec<String>,
+    pub unless_args: Vec<String>,
+}
+
+impl AutoAllow {
+    /// Whether a call of `tool` with `input` may run without asking.
+    #[must_use]
+    pub fn allows(&self, tool: &str, input: &Value) -> bool {
+        input.is_object()
+            && self.tools.iter().any(|listed| listed == tool)
+            && !self.unless_args.iter().any(|arg| {
+                input
+                    .get(arg)
+                    .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
+            })
+    }
 }
 
 impl SpawnOptions {

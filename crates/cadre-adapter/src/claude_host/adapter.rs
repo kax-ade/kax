@@ -512,6 +512,10 @@ fn start_frame(
           twice. Absent for every session the daemon gave no such server.
         */
         "daemonToolServer": opts.daemon_tool_server,
+        // The read-only tools of a server the daemon injected (`SpawnOptions::auto_allowed_tools`),
+        // by server: the host lets them run without asking. Every other tool of that server asks
+        // as the session's permission mode says.
+        "autoAllowedTools": opts.auto_allowed_tools,
         // Plugin skills (`SpawnOptions::skills_dir`), which the host hands the SDK as a local plugin.
         // `null` for a session given none.
         "skillsDir": opts.skills_dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()),
@@ -834,6 +838,60 @@ mod tests {
         opts.permission_mode = Some("plan".into());
         let planning = start_frame(&opts, "claude", serde_json::Map::new(), None);
         assert_eq!(planning["permissionMode"], "plan");
+    }
+
+    /// The read-only tools of a server the daemon injected reach the host by server, so it can
+    /// allow them unasked; a session given none sends an empty map, which allows nothing.
+    #[test]
+    fn auto_allowed_tools_reach_the_start_frame() {
+        let mut opts = SpawnOptions::new(".");
+        let plain = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(plain["autoAllowedTools"], serde_json::json!({}));
+        opts.auto_allowed_tools.insert(
+            "cua".into(),
+            crate::AutoAllow {
+                tools: vec!["list_apps".into()],
+                unless_args: vec!["prompt".into()],
+            },
+        );
+        let given = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(
+            given["autoAllowedTools"],
+            serde_json::json!({ "cua": { "tools": ["list_apps"], "unlessArgs": ["prompt"] } })
+        );
+    }
+
+    /// **Every key of the start frame is forwarded by the host**, which hands `Session#start` each
+    /// field by name (`packages/claude-host/src/start-args.mjs`). A key added here and not there is
+    /// dropped one layer below the code that produced it -- `mcpServers` once was, and so was
+    /// `autoAllowedTools`, found only by a live session asking for a screenshot it should have taken
+    /// unasked. This holds the key list equal to the frame; the host's `start-args.test.mjs` runs
+    /// the real forwarding over the same list.
+    #[test]
+    fn host_mjs_forwards_every_key_of_the_start_frame() {
+        let listed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/claude-host/test/fixtures/start-frame-keys.json");
+        let listed: Vec<String> = serde_json::from_str(
+            &std::fs::read_to_string(&listed).expect("the key list is in the checkout"),
+        )
+        .expect("a JSON array of strings");
+        let frame = start_frame(
+            &SpawnOptions::new("."),
+            "claude",
+            serde_json::Map::new(),
+            None,
+        );
+        let mut keys: Vec<String> = frame
+            .as_object()
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys, listed,
+            "start-frame-keys.json must list exactly the keys start_frame sends"
+        );
     }
 
     /// Plugin skills reach the host as a directory, and a session given none sends `null`.

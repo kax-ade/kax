@@ -375,6 +375,14 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         &state_dir,
         Arc::clone(&http),
     ));
+    // Computer use (`crate::computer_use`): one store for the adapters, which give each session the
+    // owner starts its `computer-use` server, and for the `machine.computerUse.*` commands, so what
+    // Settings shows is what a session gets. Built here for the Node store's reason: the registry
+    // needs it.
+    let computer_use = Arc::new(crate::computer_use::ComputerUseStore::new(
+        &state_dir,
+        Arc::clone(&http) as Arc<dyn crate::node_runtime::Downloader>,
+    ));
     // Built before the registry and the plugins both, because it joins them: the plugins decide
     // which providers are turned off and the registry's adapters refuse to run those.
     let provider_gate = Arc::new(crate::provider_gate::ProviderGate::new());
@@ -397,6 +405,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Some(Arc::clone(&node_runtime)),
         Some(Arc::clone(&provider_gate)),
         Some(Arc::clone(&agent_tools)),
+        Some(Arc::clone(&computer_use)),
     ));
     // One registry, shared with `vcs.status` below so a root is detected the way a project is.
     let vcs_registry = Arc::new(create_vcs_registry());
@@ -603,6 +612,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             .with_provider_gate(Arc::clone(&provider_gate)),
     );
     agent_tools.set_plugins(&plugins_shared);
+    plugins_shared.set_computer_use(Arc::clone(&computer_use));
     agent_prompts.set_plugins(&plugins_shared);
     let asset_studio = crate::asset_studio::Router::new(
         crate::asset_studio::StudioAuthorizer::new(

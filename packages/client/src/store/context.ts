@@ -8,6 +8,7 @@ import type {
   PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
   MachinePromptEnhancementResultMsg,
+  MachineComputerUseResultMsg,
   OrgTree,
   PresenceViewer,
   ProjectInfo,
@@ -188,7 +189,16 @@ export type MachineRow = MachineInfo & {
    * composer's Enhance action on a guess.
    */
   promptEnhancement?: PromptEnhancementSnapshot;
+  /**
+   * The machine's computer use, from the last `machine.computerUse.result` heard for it --
+   * including another window's switch or install, which the daemon broadcasts. Absent until one
+   * arrives.
+   */
+  computerUse?: ComputerUseSnapshot;
 };
+
+/** One reading of a machine's computer use: the result frame minus its envelope. */
+export type ComputerUseSnapshot = Pick<MachineComputerUseResultMsg, "resolution" | "enabled" | "installing" | "active">;
 
 /** One reading of a machine's prompt-enhancement settings: the result frame minus its envelope. */
 export type PromptEnhancementSnapshot = Pick<
