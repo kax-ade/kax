@@ -151,6 +151,10 @@ pub struct DaemonHost {
     /// [`DaemonHost::with_default_binding`] — issue #184 — and [`DefaultBinding`] for why it is a
     /// cell rather than an `Option<String>`.
     default_binding: DefaultBinding,
+    /// Per-folder attribution (#203 SD). When set, a local spawn goes to the binding owning its cwd
+    /// and every other local command to the default binding only while that is unambiguous; unset,
+    /// [`Self::default_binding`] answers alone, as before.
+    attribution: Option<Arc<crate::attribution::Attribution>>,
     /// Answers the `machine.models.*` pair when set. Optional for the same reason `projects` is:
     /// the tests that only exercise `daemon.info` build a host with nothing else attached.
     models: Option<Arc<crate::models::ModelsStore>>,
@@ -266,6 +270,7 @@ impl DaemonHost {
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
             }),
             default_binding: DefaultBinding::unset(),
+            attribution: None,
             models: None,
             machine_name: None,
             node_runtime: None,
@@ -463,6 +468,13 @@ impl DaemonHost {
         self
     }
 
+    /// Route local sessions by folder rather than to the first binding. See [`crate::attribution`].
+    #[must_use]
+    pub fn with_attribution(mut self, attribution: Arc<crate::attribution::Attribution>) -> Self {
+        self.attribution = Some(attribution);
+        self
+    }
+
     /// Answer `fs.*`, `request.cancel` and inbound binary frames.
     ///
     /// Absent means those commands reach the session manager and are not answered — which is what a
@@ -606,9 +618,19 @@ impl DaemonHost {
 /// Read from the cell **per command**, not captured once: a binding that arrives while the daemon
 /// runs has to be attributed to from the next command onwards, and a value snapshotted at
 /// construction could not be.
+#[cfg(test)]
 fn daemon_context(
     ctx: &Arc<ReplyContext>,
     default_binding: &DefaultBinding,
+) -> cadre_daemon::ReplyContext {
+    daemon_context_bound(ctx, default_binding.get())
+}
+
+/// [`daemon_context`] with the binding already decided -- by [`crate::attribution`] when the host
+/// has one.
+fn daemon_context_bound(
+    ctx: &Arc<ReplyContext>,
+    binding_id: Option<String>,
 ) -> cadre_daemon::ReplyContext {
     let for_reply = Arc::clone(ctx);
     cadre_daemon::ReplyContext {
@@ -621,7 +643,7 @@ fn daemon_context(
             // there were. Relay viewers get theirs stamped on the relay's own roster rows.
             avatar: None,
         }),
-        binding_id: default_binding.get(),
+        binding_id,
         // Every connection on this transport is self-asserted, loopback or not: `client.hello` is
         // the whole of its identity. So this is `true` whatever `ctx.local()` measured: a
         // non-loopback peer is no *more* verified than a loopback one (#893).
@@ -1403,7 +1425,18 @@ impl SessionHost for DaemonHost {
             command
         };
         let manager = self.manager.clone();
-        let daemon_ctx = daemon_context(ctx, &self.default_binding);
+        // Which binding a session this command starts belongs to (#203 SD): a spawn by the folder
+        // it runs in, anything else by the default -- and with an attribution, the default only
+        // while every enrolled binding is one account's.
+        let binding_id = match (&self.attribution, &command) {
+            (Some(attribution), ClientCommand::SessionSpawn(spawn)) => match spawn.cwd.as_deref() {
+                Some(cwd) => attribution.route(cwd),
+                None => attribution.unambiguous_default(),
+            },
+            (Some(attribution), _) => attribution.unambiguous_default(),
+            (None, _) => self.default_binding.get(),
+        };
+        let daemon_ctx = daemon_context_bound(ctx, binding_id);
         // **Detached: the `JoinHandle` is dropped, so no code path aborts this task.** The module
         // header already records the interleaving this buys and that the relay path does not share it.
         // What it does not record is the consequence one layer down, which nothing asserts anywhere

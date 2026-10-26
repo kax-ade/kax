@@ -175,6 +175,9 @@ pub struct RelayProjectHost {
     /// A drop clears the slot only while it still owns it. (Raised by an independent review.)
     handler: Arc<Mutex<Option<(u64, EventHandler)>>>,
     generation: std::sync::atomic::AtomicU64,
+    /// Where a folder added over this binding is recorded as this binding's (#203 SD). `None`
+    /// records nothing, which leaves every folder to `crate::attribution`'s rule 2.
+    owners: Option<Arc<crate::attribution::ProjectOwners>>,
 }
 
 impl std::fmt::Debug for RelayProjectHost {
@@ -238,7 +241,24 @@ impl RelayProjectHost {
             now,
             handler,
             generation: std::sync::atomic::AtomicU64::new(0),
+            owners: None,
         }
+    }
+
+    /// Record folders added over this binding as its own. See [`crate::attribution`].
+    #[must_use]
+    pub fn with_owners(mut self, owners: Arc<crate::attribution::ProjectOwners>) -> Self {
+        self.owners = Some(owners);
+        self
+    }
+
+    /// The registered folder at `path`, as the registry stored it.
+    fn registered_path(&self, path: &str) -> Option<String> {
+        self.projects
+            .list_projects()
+            .into_iter()
+            .map(|project| project.path)
+            .find(|stored| crate::mirror::within(stored, path) && crate::mirror::within(path, stored))
     }
 
     /// The reply channel `ProjectManager` writes its answers to, for this caller alone.
@@ -367,9 +387,36 @@ impl ForwarderHost for RelayProjectHost {
                 caller.reply(vcs_error(message, command_request_id(&command), &self.now));
                 return;
             }
+            // What an add or a remove is about, read before the registry changes it.
+            let added = match &project_command {
+                ProjectCommand::ProjectAdd { path, .. } => Some(path.clone()),
+                _ => None,
+            };
+            let removed = match &project_command {
+                ProjectCommand::ProjectRemove { project_id } => self
+                    .projects
+                    .list_projects()
+                    .into_iter()
+                    .find(|project| project.project_id == *project_id)
+                    .map(|project| project.path),
+                _ => None,
+            };
             self.projects
                 .handle(project_command, &self.reply_for(caller))
                 .await;
+            let (Some(owners), Some(binding_id)) = (&self.owners, caller.ctx().binding_id.as_deref())
+            else {
+                return;
+            };
+            // Recorded only once the registry holds it, so a refused add claims nothing.
+            if let Some(stored) = added.and_then(|path| self.registered_path(&path)) {
+                owners.record(&stored, binding_id);
+            }
+            if let Some(path) = removed {
+                if self.registered_path(&path).is_none() {
+                    owners.forget(&path);
+                }
+            }
         })
     }
 
