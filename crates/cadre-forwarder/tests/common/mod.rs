@@ -458,6 +458,9 @@ pub struct StubRest {
     /// When set, `GET /machines/:id/owner` answers exactly this, in place of the default shapes --
     /// for a test about what the owner answer carries (a root, certificates).
     pub owner_answer: Arc<Mutex<Option<serde_json::Value>>>,
+    /// What `GET /machines/:id/relay-key` names (issue #980). `None` answers 404, which is every
+    /// test that predates relay-held keys.
+    pub relay_key: Arc<Mutex<Option<String>>>,
     pub shares: Arc<Mutex<Vec<MachineShareInfo>>>,
     /// Every request, so a test can assert the bearer really was attached.
     pub requests: Arc<Mutex<Vec<HttpRequest>>>,
@@ -517,6 +520,7 @@ impl StubRest {
             owner_user_id: "u-owner".to_owned(),
             owner_second_device: Arc::new(Mutex::new(None)),
             owner_answer: Arc::new(Mutex::new(None)),
+            relay_key: Arc::new(Mutex::new(None)),
             shares: Arc::new(Mutex::new(Vec::new())),
             requests: Arc::new(Mutex::new(Vec::new())),
             serves_shares: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -743,6 +747,20 @@ impl HttpTransport for StubRest {
                     {"deviceId": device_id, "publicKey": public_key},
                 ],
                 "displayName": "Owner",
+            }));
+        }
+        if request.url.ends_with("/relay-key") {
+            if !self.admits(&request, "the relay-key read") {
+                return unauthorized();
+            }
+            let Some(key) = self.relay_key.lock().expect("relay key mutex").clone() else {
+                return Ok(HttpResponse {
+                    status: 404,
+                    body: Vec::new(),
+                });
+            };
+            return json(serde_json::json!({
+                "publicKey": key, "deviceId": "relay:x", "workspaceId": "w-1",
             }));
         }
         if request.url.ends_with("/keys") {

@@ -512,6 +512,23 @@ impl RelayRest {
             .collect())
     }
 
+    /// `GET /machines/:id/relay-key`: the key relay-held grants are re-sealed with (issue #980), or
+    /// `None` when the relay holds none for this machine, is too old to say, or cannot be reached.
+    /// Never an error: absence is today's behaviour, where only daemon-sealed grants are accepted.
+    pub async fn relay_key(&self) -> Option<String> {
+        const ROUTE: &str = "GET /machines/:id/relay-key";
+        let url = format!("{}/machines/{}/relay-key", self.relay_url, self.machine_id);
+        let response = self.authorized_get(ROUTE, &url).await.ok()?;
+        if !response.ok() {
+            return None;
+        }
+        let body: serde_json::Value = serde_json::from_slice(&response.body).ok()?;
+        body.get("publicKey")
+            .and_then(serde_json::Value::as_str)
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned)
+    }
+
     /// `GET /machines` — every machine this **user** can see.
     ///
     /// The one REST call in this file a *user* principal makes: every other route here is scoped to
