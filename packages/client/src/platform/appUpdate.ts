@@ -28,7 +28,39 @@ export type AppUpdateStatus =
   | { state: "disabled" }
   | { state: "current" }
   | { state: "failed"; reason: string }
-  | { state: "available"; version: string; notes?: string; date?: string };
+  | {
+      state: "available";
+      version: string;
+      notes?: string;
+      date?: string;
+      /**
+       * This version's GitHub Releases page, for downloading the installer by hand when the in-app
+       * download is too slow (#1477). Absent when the feed's artifact is not a GitHub release asset.
+       */
+      releasePage?: string;
+    };
+
+/** What the host emits while an update downloads. Mirrors `UpdateProgress` in `update.rs`. */
+export const UPDATE_PROGRESS_EVENT = "cadre://update-progress";
+
+/**
+ * One progress report. `total` is `null` when the server sent no `Content-Length`. `installing`
+ * means the download is complete and verified and the platform installer has it: too late to cancel.
+ */
+export type UpdateProgress = {
+  phase: "downloading" | "installing";
+  downloaded: number;
+  total: number | null;
+};
+
+/**
+ * How an install that *returned* ended. Success never returns — Windows exits inside the install and
+ * macOS restarts right after it — so the one answer left is a cancel. A failure is a rejection.
+ */
+export type InstallOutcome = { state: "cancelled" };
+
+/** Numbers the page's attempts, so a late report from a cancelled download cannot move a retry's bar. */
+let attempts = 0;
 
 /**
  * Ask whether a newer version exists.
@@ -51,21 +83,54 @@ export async function checkForAppUpdate(): Promise<AppUpdateStatus> {
 /**
  * Download and install the update, then hand over to the platform installer.
  *
- * **This does not return on Windows.** Tauri terminates the app before the install step runs, so a
- * caller must treat the call as a commit point: do anything that has to happen first *before*
- * awaiting it, and do not write code after it that matters. On macOS it resolves once the bundle has
- * been replaced, and the app still has to be restarted to be running the new one.
+ * **On success this does not return.** On Windows Tauri terminates the app inside the install step,
+ * and on macOS the host restarts it straight after. A caller must treat the call as a commit point:
+ * do anything that has to happen first *before* awaiting it. What can come back is
+ * `{ state: "cancelled" }`, after {@link cancelAppUpdate}.
+ *
+ * `onProgress` hears the host's reports for this attempt only, from the first byte to `installing`.
  *
  * Errors are thrown here rather than swallowed, unlike {@link checkForAppUpdate}. A user who clicked
- * "install" is owed an answer: silence would leave them staring at an app that did not restart with
- * no idea whether it worked.
+ * "install" is owed an answer, and the message is the host's reason, which the banner shows beside
+ * "Retry".
  */
-export async function installAppUpdate(): Promise<void> {
+export async function installAppUpdate(
+  onProgress: (progress: UpdateProgress) => void = () => {},
+): Promise<InstallOutcome> {
   if (!hasTauriBridge()) {
     throw new Error("this build cannot install updates");
   }
+  attempts += 1;
+  const attempt = attempts;
+  const [{ invoke }, { listen }] = await Promise.all([
+    import("@tauri-apps/api/core"),
+    import("@tauri-apps/api/event"),
+  ]);
+  // Listening before invoking, so the first report cannot be emitted into nobody's ear.
+  const unlisten = await listen<UpdateProgress & { attempt: number }>(UPDATE_PROGRESS_EVENT, ({ payload }) => {
+    if (payload.attempt !== attempt) return;
+    onProgress({ phase: payload.phase, downloaded: payload.downloaded, total: payload.total });
+  });
+  try {
+    return await invoke<InstallOutcome>("cadre_update_install", { attempt });
+  } catch (error: unknown) {
+    // `invoke` rejects with the command's `Err` string, not an `Error`; normalise so the banner has
+    // a message to show either way.
+    throw error instanceof Error ? error : new Error(String(error));
+  } finally {
+    unlisten();
+  }
+}
+
+/**
+ * Stop the download {@link installAppUpdate} started. Resolves `true` when there was one to stop;
+ * the pending install then resolves `{ state: "cancelled" }`. `false` when it was too late — the
+ * bytes had already reached the installer — or there was nothing downloading.
+ */
+export async function cancelAppUpdate(): Promise<boolean> {
+  if (!hasTauriBridge()) return false;
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke<void>("cadre_update_install");
+  return invoke<boolean>("cadre_update_cancel");
 }
 
 /**

@@ -9,7 +9,7 @@
  */
 
 import { StrictMode } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
@@ -17,24 +17,73 @@ import { createSessionStore } from "../store/store.js";
 import {
   APP_UPDATE_CHECK_INTERVAL_MS,
   type AppUpdateStatus,
+  type InstallOutcome,
+  type UpdateProgress,
 } from "../platform/appUpdate.js";
+import { PlatformProvider } from "../platform/context.js";
+import { platform as webPlatform } from "../platform/index.js";
+import type { Platform } from "../platform/types.js";
 import { AppUpdateNotice } from "./AppUpdateNotice.js";
 
 const AVAILABLE: AppUpdateStatus = { state: "available", version: "0.2.0" };
+const RELEASE_PAGE = "https://github.com/AlayaGear/gear-cadre-releases/releases/tag/v0.2.0";
+
+/** What a *successful* install looks like from the page: it never settles, because the app ends. */
+const neverSettles = (): Promise<InstallOutcome> => new Promise<InstallOutcome>(() => {});
+
+type Install = (onProgress: (progress: UpdateProgress) => void) => Promise<InstallOutcome>;
 
 function setup(
-  options: { status?: AppUpdateStatus; auto?: boolean; install?: () => Promise<void> } = {},
+  options: {
+    status?: AppUpdateStatus;
+    auto?: boolean;
+    install?: Install;
+    cancel?: () => Promise<boolean>;
+    now?: () => number;
+    openExternal?: (url: string) => Promise<void>;
+  } = {},
 ) {
   const store = createSessionStore();
   if (options.auto === true) store.getState().setAutoInstallUpdates(true);
   const check = vi.fn(async () => options.status ?? AVAILABLE);
-  const install = vi.fn(options.install ?? (async () => {}));
+  const install = vi.fn(options.install ?? neverSettles);
+  const cancel = vi.fn(options.cancel ?? (async () => false));
+  const openExternal = vi.fn(options.openExternal ?? (async () => {}));
+  const platform: Platform = { ...webPlatform, openExternal };
   render(
-    <AppProvider value={{ store, controller: {} as unknown as Controller }}>
-      <AppUpdateNotice check={check} install={install} />
-    </AppProvider>,
+    <PlatformProvider value={platform}>
+      <AppProvider value={{ store, controller: {} as unknown as Controller }}>
+        <AppUpdateNotice
+          check={check}
+          install={install}
+          cancel={cancel}
+          {...(options.now === undefined ? {} : { now: options.now })}
+        />
+      </AppProvider>
+    </PlatformProvider>,
   );
-  return { store, check, install };
+  return { store, check, install, cancel, openExternal };
+}
+
+/**
+ * An install the test drives by hand: it hands back the progress callback and lets the test settle
+ * the call as a cancel or a failure, the only two ways a real one returns.
+ */
+function controllableInstall() {
+  let report: (progress: UpdateProgress) => void = () => {};
+  let settle: { cancel: () => void; fail: (reason: string) => void } = { cancel: () => {}, fail: () => {} };
+  const install: Install = (onProgress) => {
+    report = onProgress;
+    return new Promise<InstallOutcome>((resolve, reject) => {
+      settle = { cancel: () => resolve({ state: "cancelled" }), fail: (reason) => reject(new Error(reason)) };
+    });
+  };
+  return {
+    install,
+    report: (progress: UpdateProgress) => act(() => report(progress)),
+    cancelled: () => act(async () => settle.cancel()),
+    fail: (reason: string) => act(async () => settle.fail(reason)),
+  };
 }
 
 describe("AppUpdateNotice", () => {
@@ -100,7 +149,7 @@ describe("AppUpdateNotice", () => {
       const check = vi.fn<[], Promise<AppUpdateStatus>>()
         .mockResolvedValueOnce({ state: "current" })
         .mockResolvedValue(AVAILABLE);
-      const install = vi.fn(async () => {});
+      const install = vi.fn(neverSettles);
       const store = createSessionStore();
       store.getState().setAutoInstallUpdates(true);
       render(
@@ -137,7 +186,7 @@ describe("AppUpdateNotice", () => {
         .fn<[], Promise<AppUpdateStatus>>()
         .mockReturnValueOnce(launch)
         .mockResolvedValue({ state: "current" });
-      const install = vi.fn(async () => {});
+      const install = vi.fn(neverSettles);
       const store = createSessionStore();
       store.getState().setAutoInstallUpdates(true);
       render(
@@ -168,7 +217,7 @@ describe("AppUpdateNotice", () => {
     const store = createSessionStore();
     store.getState().setAutoInstallUpdates(true);
     const check = vi.fn(async () => AVAILABLE);
-    const install = vi.fn(async () => {});
+    const install = vi.fn(neverSettles);
     render(
       <StrictMode>
         <AppProvider value={{ store, controller: {} as unknown as Controller }}>
@@ -217,7 +266,7 @@ describe("AppUpdateNotice", () => {
         .mockResolvedValue({ state: "failed", reason: "offline" });
       render(
         <AppProvider value={{ store: createSessionStore(), controller: {} as unknown as Controller }}>
-          <AppUpdateNotice check={check} install={vi.fn(async () => {})} />
+          <AppUpdateNotice check={check} install={vi.fn(neverSettles)} />
         </AppProvider>,
       );
       await screen.findByText(/0\.2\.0/);
@@ -238,7 +287,7 @@ describe("AppUpdateNotice", () => {
         .mockResolvedValue({ state: "failed", reason: "operation timed out" });
       render(
         <AppProvider value={{ store: createSessionStore(), controller: {} as unknown as Controller }}>
-          <AppUpdateNotice check={check} install={vi.fn(async () => {})} />
+          <AppUpdateNotice check={check} install={vi.fn(neverSettles)} />
         </AppProvider>,
       );
       await screen.findByRole("status", { name: "update check failed" });
@@ -299,7 +348,7 @@ describe("AppUpdateNotice", () => {
    * rejection is the only observable outcome, and a button stuck on "Installing..." forever would
    * be the only sign of it.
    */
-  it("reports a failed install instead of hanging on the busy state", async () => {
+  it("reports a failed install, with the reason, instead of hanging on the busy state", async () => {
     setup({
       install: async () => {
         throw new Error("nope");
@@ -309,8 +358,128 @@ describe("AppUpdateNotice", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /install and restart/i }));
 
-    await screen.findByText(/could not be installed/i);
-    const button = screen.getByRole("button", { name: /install and restart/i });
+    await screen.findByText(/could not be installed: nope/i);
+    const button = screen.getByRole("button", { name: /retry/i });
     expect((button as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  /*
+    #1477. The download used to be one "Installing..." for up to fifteen minutes. These pin what is
+    on screen while it runs, and that each way it can end leaves the banner usable.
+  */
+  it("shows the bar, the size, the speed and the time left while downloading", async () => {
+    let clock = 0;
+    const driven = controllableInstall();
+    setup({ install: driven.install, now: () => clock });
+    await screen.findByText(/0\.2\.0/);
+    fireEvent.click(screen.getByRole("button", { name: /install and restart/i }));
+
+    // Before a second has passed there is no speed to show, and it says so rather than "0 B/s".
+    driven.report({ phase: "downloading", downloaded: 0, total: 40_000_000 });
+    expect(screen.getByText(/speed unknown/)).toBeTruthy();
+    expect(screen.getByText(/time left unknown/)).toBeTruthy();
+
+    for (let second = 1; second <= 10; second += 1) {
+      clock = second * 1000;
+      driven.report({ phase: "downloading", downloaded: second * 50_000, total: 40_000_000 });
+    }
+    const bar = screen.getByRole("progressbar", { name: "update download progress" });
+    expect(bar.getAttribute("aria-valuenow")).toBe("1");
+    expect(screen.getByText(/500 KB of 40 MB/)).toBeTruthy();
+    expect(screen.getByText(/50 KB\/s/)).toBeTruthy();
+    // 39.5 MB at 50 KB/s is 790 s: about 14 minutes, rounded up.
+    expect(screen.getByText(/about 14 min left/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /install and restart/i })).toBeNull();
+  });
+
+  it("says unknown, and claims no percentage, when the server sends no size", async () => {
+    let clock = 0;
+    const driven = controllableInstall();
+    setup({ install: driven.install, now: () => clock });
+    await screen.findByText(/0\.2\.0/);
+    fireEvent.click(screen.getByRole("button", { name: /install and restart/i }));
+
+    clock = 1000;
+    driven.report({ phase: "downloading", downloaded: 2_000_000, total: null });
+    clock = 2000;
+    driven.report({ phase: "downloading", downloaded: 4_000_000, total: null });
+
+    expect(screen.getByText(/4\.0 MB of unknown size/)).toBeTruthy();
+    expect(screen.getByText(/2\.0 MB\/s/)).toBeTruthy();
+    expect(screen.getByText(/time left unknown/)).toBeTruthy();
+    expect(screen.getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(false);
+  });
+
+  it("cancels the download through the host, and can start again afterwards", async () => {
+    const driven = controllableInstall();
+    const { cancel, install } = setup({ install: driven.install, cancel: async () => true });
+    await screen.findByText(/0\.2\.0/);
+    fireEvent.click(screen.getByRole("button", { name: /install and restart/i }));
+    driven.report({ phase: "downloading", downloaded: 10, total: 100 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await driven.cancelled();
+
+    expect(screen.getByText("Download cancelled.")).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /install and restart/i }));
+    expect(install).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers Retry after a failed download, and Retry downloads again", async () => {
+    const driven = controllableInstall();
+    const { install } = setup({ install: driven.install });
+    await screen.findByText(/0\.2\.0/);
+    fireEvent.click(screen.getByRole("button", { name: /install and restart/i }));
+    driven.report({ phase: "downloading", downloaded: 10, total: 100 });
+
+    await driven.fail("the update could not be downloaded: connection reset");
+
+    expect(screen.getByText(/connection reset/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(install).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("progressbar")).toBeTruthy();
+  });
+
+  it("stops offering Cancel once the installer has the bytes", async () => {
+    const driven = controllableInstall();
+    setup({ install: driven.install });
+    await screen.findByText(/0\.2\.0/);
+    fireEvent.click(screen.getByRole("button", { name: /install and restart/i }));
+    driven.report({ phase: "installing", downloaded: 100, total: 100 });
+
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect((screen.getByRole("button", { name: /installing/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("opens this version's release page in the browser for a manual download", async () => {
+    const { openExternal } = setup({ status: { ...AVAILABLE, releasePage: RELEASE_PAGE } as AppUpdateStatus });
+    await screen.findByText(/0\.2\.0/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Download manually" }));
+
+    expect(openExternal).toHaveBeenCalledWith(RELEASE_PAGE);
+  });
+
+  it("shows the address when the browser cannot be opened", async () => {
+    setup({
+      status: { ...AVAILABLE, releasePage: RELEASE_PAGE } as AppUpdateStatus,
+      openExternal: async () => {
+        throw new Error("no browser");
+      },
+    });
+    await screen.findByText(/0\.2\.0/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Download manually" }));
+
+    await screen.findByText(new RegExp(`installer is at ${RELEASE_PAGE.replace(/[.]/g, "\\.")}`));
+  });
+
+  it("offers no manual link when the feed names no release page", async () => {
+    setup();
+    await screen.findByText(/0\.2\.0/);
+    expect(screen.queryByRole("button", { name: "Download manually" })).toBeNull();
   });
 });

@@ -180,7 +180,31 @@ export const connection = {
      */
     always: "Always install at launch",
     installing: "Installing...",
-    failed: "That update could not be installed. It will be offered again next time the app starts.",
+    /**
+     * The download's progress line (#1477). "Unknown" stands in for whatever the host cannot know -
+     * a total when the server sent no size, a speed before a second of data, a time left while the
+     * download is stalled - and is never shown as zero.
+     */
+    downloadingAria: "update download progress",
+    downloading: "Downloading the update...",
+    progressOf: "{{downloaded}} of {{total}}",
+    progressOfUnknown: "{{downloaded}} of unknown size",
+    speed: "{{speed}}/s",
+    speedUnknown: "speed unknown",
+    etaSeconds: "{{seconds}} s left",
+    etaMinutes: "about {{minutes}} min left",
+    etaHours: "about {{hours}} h {{minutes}} min left",
+    etaUnknown: "time left unknown",
+    cancel: "Cancel",
+    cancelled: "Download cancelled.",
+    failed: "The update could not be installed: {{reason}}",
+    retry: "Retry",
+    /**
+     * Opens this version's GitHub Releases page in the browser, for a download that is too slow here
+     * to finish in the app.
+     */
+    manual: "Download manually",
+    manualFailed: "Could not open the browser. The installer is at {{url}}",
     dismiss: "Later",
     /**
      * A check that failed (#750). Quiet on purpose - offline is the common cause - but said, because
