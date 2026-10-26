@@ -1293,6 +1293,15 @@ Being in a workspace does not, by itself, let somebody use your machines. Sharin
 3. In the **Workspace roles** grid, set what each role may do; in **People**, set individual
    overrides. **No access**, **Read**, **Write**, or **Use role** for the workspace default.
 
+A person's workspace role is only the **default** on your machine, not a minimum. **No access** wins
+over everything else: if you set it for a person, or for their role in the grid, they cannot use
+the machine, even if they are the workspace's owner or an admin.
+
+Only you, the machine's owner, can change these settings. Workspace owners and admins manage the
+workspace (members, invites, machine names), but they cannot change who may use your machine;
+for them the **Permissions** page says *"Only this machine's owner can see or change its
+permissions."*
+
 The app shows you what a person can do in plain words: *"You can run and type here"*, *"You can
 watch here, but not type"*, or *"no access"*.
 
