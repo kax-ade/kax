@@ -297,9 +297,9 @@ function outputText(output: unknown): string {
 
 function partText(part: unknown): string {
   if (!part || typeof part !== "object") return String(part);
-  const { text, type } = part as { text?: unknown; type?: unknown };
+  const text = (part as { text?: unknown }).text;
   if (typeof text === "string") return text;
-  return `[${String(type ?? "part")}]`;
+  return `[${String((part as { type?: unknown }).type ?? "part")}]`;
 }
 
 /** Joins the text from a Codex message `content` array. Real assistant
