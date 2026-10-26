@@ -115,8 +115,11 @@ type userPermission struct {
 // explicit grant names, with the permission they end up holding -- `none` included, so a caller
 // can tell "denied" from "never named".
 //
-// One fold rather than two because the two answers must not disagree: a user the daemon is told
-// nothing about must not be told about the machine by the registry either. Before this was shared,
+// One fold rather than two because the two answers must agree on *permission*: a person the
+// machine denies must be absent from both. They are not identical sets -- the roster additionally
+// drops anybody without a live device (it has no key to box for them), while the audience keeps
+// them, since a permitted person signing in on a new device must still hear about the machine.
+// Before this was shared,
 // registry events were addressed to `ws:`/`share:` rooms, which a workspace member and a `denied`
 // share holder both join, so a person the owner had denied kept receiving the machine's liveness
 // and session ids (issue #139, deny wins).
