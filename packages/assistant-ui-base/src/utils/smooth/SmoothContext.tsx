@@ -50,18 +50,20 @@ export const SmoothContextProvider: FC<PropsWithChildren> = ({ children }) => {
   );
 };
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- accepts a component of any props; `unknown` props would reject every concrete component
 export const withSmoothContextProvider = <C extends ComponentType<any>>(
   Component: C,
 ): C => {
-  const Wrapped = forwardRef((props, ref) => {
+  const Inner = Component as ComponentType<Record<string, unknown>>;
+  const Wrapped = forwardRef<unknown, Record<string, unknown>>((props, ref) => {
     return (
       <SmoothContextProvider>
-        <Component {...(props as any)} ref={ref} />
+        <Inner {...props} ref={ref} />
       </SmoothContextProvider>
     );
   });
   Wrapped.displayName = Component.displayName;
-  return Wrapped as any;
+  return Wrapped as unknown as C;
 };
 
 function useSmoothContext(options?: {

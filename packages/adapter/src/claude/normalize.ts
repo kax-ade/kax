@@ -1,9 +1,10 @@
 import type { NormalizedEvent } from "../types.js";
+import type { VendorRecord } from "../vendor-record.js";
 
 /** Maps one Claude Agent SDK message to zero or more normalized events. Pure. */
 export function normalizeClaude(raw: unknown): NormalizedEvent[] {
   if (!raw || typeof raw !== "object") return [];
-  const msg = raw as Record<string, any>;
+  const msg = raw as VendorRecord;
 
   switch (msg.type) {
     case "assistant":
@@ -23,19 +24,19 @@ export function normalizeClaude(raw: unknown): NormalizedEvent[] {
   }
 }
 
-function blocksOf(msg: Record<string, any>): Record<string, any>[] {
+function blocksOf(msg: VendorRecord): VendorRecord[] {
   const content = msg.message?.content;
   return Array.isArray(content) ? content : [];
 }
 
-function assistantBlock(block: Record<string, any>): NormalizedEvent[] {
+function assistantBlock(block: VendorRecord): NormalizedEvent[] {
   if (block.type === "text") return [{ kind: "assistant_text", data: { text: block.text } }];
   if (block.type === "tool_use")
     return [{ kind: "tool_call", data: { toolCallId: block.id, name: block.name, input: block.input } }];
   return [];
 }
 
-function userBlock(block: Record<string, any>): NormalizedEvent[] {
+function userBlock(block: VendorRecord): NormalizedEvent[] {
   if (block.type === "tool_result")
     return [{
       kind: "tool_result",

@@ -55,11 +55,11 @@ export default defineConfig(
       globals: { ...globals.browser, ...globals.node },
     },
     rules: {
-      // Off: whether a value may be `any` is a typing decision, made under `strict: true` and
-      // reviewed as one. Of the 134 uses this rule found when it was adopted, most are test doubles
-      // and adapters over vendor JSON, and the rule's only remedy there is `as unknown as T`, which
-      // is no safer and harder to read.
-      '@typescript-eslint/no-explicit-any': 'off',
+      // An `any` switches the compiler off for everything it touches, so non-test code takes a
+      // real type or `unknown` plus narrowing (#993, decided 2026-10-26). Where one is genuinely
+      // needed - an untyped external API, a generic escape hatch - the site takes an
+      // `eslint-disable-next-line` with its reason. Tests are exempt in the block below.
+      '@typescript-eslint/no-explicit-any': 'error',
       // `tsc` runs without `noUnusedLocals`, so this is the only check for dead bindings. A leading
       // underscore is the conventional "unused on purpose" (a positional callback argument, a
       // destructured slot); `ignoreRestSiblings` allows `const { a, ...rest } = x` to drop `a`.
@@ -85,6 +85,25 @@ export default defineConfig(
       // necessity; the option exempts exactly that shape and nothing else.
       'prefer-const': ['error', { ignoreReadBeforeAssign: true }],
     },
+  },
+  {
+    // Tests are exempt from `no-explicit-any`: test doubles and fixtures stand in for half of an
+    // interface on purpose, and an `as unknown as T` there is no safer, only noisier. These globs
+    // are every test location in the tree: colocated `*.test`/`*.spec` files, Playwright's `e2e/`,
+    // the shared `test-support/` helpers, and a package-level `test/` directory.
+    files: [
+      '**/*.{test,spec}.{ts,tsx,mts,cts}',
+      '**/e2e/**',
+      '**/test-support/**',
+      '**/test/**',
+    ],
+    rules: { '@typescript-eslint/no-explicit-any': 'off' },
+  },
+  {
+    // `plugins/` is the gear-cadre-plugins submodule, with its own repository, PRs and CI. Whether
+    // its code may use `any` is decided there, not by this repository's lint floor.
+    files: ['plugins/**'],
+    rules: { '@typescript-eslint/no-explicit-any': 'off' },
   },
   {
     // UI Studio's editor ships as the tarball in `plugins/ui-studio/vendor/`, and CI's

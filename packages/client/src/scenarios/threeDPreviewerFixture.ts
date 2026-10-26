@@ -267,12 +267,12 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
     {path:"TreeTrunk",name:"TreeTrunk",type:"MeshInstance3D",meshes:1,visible:true,materials:["bark"]},
     {path:"TreeCanopy",name:"TreeCanopy",type:"MeshInstance3D",meshes:1,visible:true,materials:["leaves"]},
   ];
-  const sceneMethod = (method:string, handler:(params:any)=>unknown) => sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{handler}));
+  const sceneMethod = (method:string, handler:(params:unknown)=>unknown) => sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{handler}));
   sceneMethod("scene.list",()=>({ok:true,value:{scenes:[{projectId:".",path:"res://scenes/garden.tscn",name:"garden.tscn",isMain:true}],truncated:false}}));
   sceneMethod("scene.preview",()=>({ok:true,value:{file:".cadre/scene-assets/fixture.glb",fingerprint:"fixture-v1",nodes:sceneNodes,total:4,next:null,warnings:[],groups:sceneGroups,scripts:[]}}));
   sceneMethod("scene.cancel",()=>({ok:true,value:{cancelled:true}}));
   sceneMethod("scene.capabilities",()=>({canWrite:true}));
-  sceneMethod("scene.group.save",(p)=>{sceneGroups.push({name:p.name,nodes:p.nodes,fingerprint:p.fingerprint,category:p.category});return {ok:true,value:{groups:sceneGroups}};});
+  sceneMethod("scene.group.save",(raw)=>{const p=raw as {name:string; nodes:string[]; fingerprint:string; category?:string};sceneGroups.push({name:p.name,nodes:p.nodes,fingerprint:p.fingerprint,category:p.category});return {ok:true,value:{groups:sceneGroups}};});
   sceneMethod("scene.improve",()=>({sent:true}));
   window.__cadreThreeDPreviewerFixture = Object.freeze({
     get rendered(): readonly ViewerRendered[] {
