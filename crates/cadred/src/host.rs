@@ -2289,6 +2289,11 @@ mod tests {
             vec!["s-alice", "s-bob", "s-unbound"],
             "the local socket is this machine's user, for whom accounts are not a boundary"
         );
+        assert_eq!(
+            list_as(None, false).await,
+            vec!["s-alice", "s-bob", "s-unbound"],
+            "the daemon's own internal context (`ReplyContext::direct()`'s shape) is unscoped"
+        );
     }
 
     #[test]
