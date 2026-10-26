@@ -647,6 +647,12 @@ export interface SessionState {
    */
   subagentsToOpen: readonly string[];
   /**
+   * Per session, text waiting to be put into that session's composer the next time its pane is on
+   * screen (#999: a subagent tab's "Ask the parent to message it"). The pane that consumes it puts it
+   * in its composer the way typing would and clears the entry; nothing here ever sends.
+   */
+  composerSeeds: ReadonlyMap<string, string>;
+  /**
    * Per session, the last `pty.activity` edge: `false` = the terminal is working now, `true` = quiet.
    *
    * **Absent means "never reported", which is not the same as either value** - a daemon that predates
@@ -1127,6 +1133,10 @@ export interface SessionState {
   queueSubagentToOpen(sessionId: string): void;
   /** Say these have been opened. Only the named ids go, so a push that races the drain is kept. */
   takeSubagentsToOpen(sessionIds: readonly string[]): void;
+  /** Leave `text` for `sessionId`'s composer. A second seed before the first is taken replaces it. */
+  seedComposer(sessionId: string, text: string): void;
+  /** Say the seed for `sessionId` was put in a composer, if it is still `text`. */
+  takeComposerSeed(sessionId: string, text: string): void;
   /** Record a `pty.activity` edge for one session. See {@link SessionState.ptyIdle}. */
   setPtyIdle(sessionId: string, idle: boolean): void;
   /**
@@ -3303,6 +3313,7 @@ export function createSessionStore(options: {
     sessionEditorActive: undefined,
     sendFailures: new Map<string, SendFailure>(),
     subagentsToOpen: [],
+    composerSeeds: new Map<string, string>(),
     machineDialFailures: new Map<string, MachineDialFailure>(),
     awaitingSessionList: new Set<string>(),
     machineKeyRefusals: new Map<string, string>(),
@@ -3615,6 +3626,19 @@ export function createSessionStore(options: {
     takeSubagentsToOpen: (sessionIds) => set((s) => {
       const next = s.subagentsToOpen.filter((id) => !sessionIds.includes(id));
       return next.length === s.subagentsToOpen.length ? s : { subagentsToOpen: next };
+    }),
+    seedComposer: (sessionId, text) => set((s) => {
+      if (s.composerSeeds.get(sessionId) === text) return s;
+      const composerSeeds = new Map(s.composerSeeds);
+      composerSeeds.set(sessionId, text);
+      return { composerSeeds };
+    }),
+    // Compared, so a newer seed that landed while the older one was being written is not lost.
+    takeComposerSeed: (sessionId, text) => set((s) => {
+      if (s.composerSeeds.get(sessionId) !== text) return s;
+      const composerSeeds = new Map(s.composerSeeds);
+      composerSeeds.delete(sessionId);
+      return { composerSeeds };
     }),
     setPtyIdle: (sessionId, idle) => set((s) => {
       // Idempotent: the daemon debounces, but a re-attach or a second daemon reporting the same edge
