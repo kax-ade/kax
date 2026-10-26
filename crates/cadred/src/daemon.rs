@@ -800,6 +800,21 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     if let Some(first) = bindings.first() {
         default_binding.claim_if_unset(&first.binding_id);
     }
+    // Which binding a session belongs to, by the folder it runs in (#203 SD). The default binding
+    // above is now only the answer when every enrolled binding is one account's; see
+    // `crate::attribution`. Bindings are read from disk on each question, so a binding enrolled
+    // while the daemon runs is routed to from then on. The owner index lives in the state dir,
+    // beside `state.json`, which is the registry it annotates.
+    let project_owners = Arc::new(crate::attribution::ProjectOwners::load(&state_dir));
+    let attribution = Arc::new(crate::attribution::Attribution::new(
+        Arc::clone(&project_owners),
+        if options.relay {
+            crate::attribution::bindings_on_disk(config_dir.clone())
+        } else {
+            Arc::new(Vec::new)
+        },
+        default_binding.clone(),
+    ));
     // The user-added half of the model advertisement. Built here, shared by all three readers --
     // `daemon.info`, every binding's `uplink.hello`, and the `machine.models.*` commands -- because
     // a machine that described its models differently on two channels is the defect
@@ -935,6 +950,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 plugins: Arc::clone(&plugins_shared),
                 default_binding: default_binding.clone(),
                 prompt_enhancer: Some(Arc::clone(&prompt_enhancer)),
+                project_owners: Some(Arc::clone(&project_owners)),
             },
         ))
     });
@@ -1158,7 +1174,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // the same reason: a session no uplink owns is a session no relay ever hears about (#184).
         // The **cell**, not a value: a daemon that gains its first binding at runtime has to start
         // attributing local spawns to it from the next command, and the reconcile is what fills it.
-        .with_default_binding_cell(default_binding.clone()),
+        .with_default_binding_cell(default_binding.clone())
+        .with_attribution(Arc::clone(&attribution)),
     );
 
     // **Before `server.start()`**, and that ordering is the point: this reads §2.2's `live_session`
@@ -1302,6 +1319,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             // unchanged.
             Some(Arc::clone(&projects)),
             mirror_config.tuning(),
+            // Per folder rather than `bindings.first()` for all (#203 SD). The static binding above
+            // is still passed, and is what an embedder without a route would use.
+            Some(attribution.mirror_route()),
         );
         discovery.start().await;
         // **Here rather than at construction**, because this is the first line at which the index
@@ -1670,6 +1690,8 @@ pub(crate) fn binding_host(
     plugins: Arc<crate::plugins::PluginsShared>,
     // The machine's one prompt-enhancement service (#1001); `None` leaves its commands unanswered.
     prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
+    // Records folders added over this binding as its own (#203 SD); `None` records nothing.
+    project_owners: Option<Arc<crate::attribution::ProjectOwners>>,
 ) -> Arc<dyn cadre_forwarder::ForwarderHost> {
     let advertising_models = Arc::clone(&models);
     let advertising_store = Arc::clone(&models);
@@ -1691,6 +1713,10 @@ pub(crate) fn binding_host(
         crate::projects::machine_role_resolver(manager),
         cadre_daemon_support::projects::iso_clock(),
     );
+    let host = match project_owners {
+        Some(owners) => host.with_owners(owners),
+        None => host,
+    };
     // `RelayFsHost` the same, one subsystem over: it answers the eight `fs.*` commands,
     // `request.cancel` and `fs.writeFile.chunk` frames, and passes everything else through.
     // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,

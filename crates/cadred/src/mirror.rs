@@ -373,6 +373,8 @@ pub fn create_discovery(
     binding_id: Option<String>,
     projects: Option<Arc<cadre_daemon_support::projects::ProjectManager>>,
     tuning: cadre_daemon_support::mirror::MirrorTuning,
+    // Per-folder attribution (#203 SD); `None` stamps every publishable mirror with `binding_id`.
+    route: Option<cadre_daemon_support::mirror::MirrorRoute>,
 ) -> Arc<MirrorDiscovery<Tail>> {
     Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
         manager: Arc::new(ManagerMirrors(manager.clone())),
@@ -383,6 +385,7 @@ pub fn create_discovery(
         machine_id,
         binding_id,
         publish_scope: publish_scope(projects),
+        route,
         tuning,
         now_ms: None,
     }))
@@ -426,7 +429,7 @@ pub fn publish_scope(
 /// reason: `C:/work/cadre-old` starts with `C:/work/cadre` as a string and is a different folder.
 /// Case-insensitively, because Windows paths are and a registered `C:/Work/Cadre` has to claim a
 /// session the vendor recorded as `c:/work/cadre`.
-fn within(root: &str, cwd: &str) -> bool {
+pub(crate) fn within(root: &str, cwd: &str) -> bool {
     let split = |p: &str| {
         p.replace('\\', "/")
             .split('/')
@@ -503,6 +506,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -653,6 +657,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -792,6 +797,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -882,6 +888,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -921,6 +928,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -976,6 +984,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -1065,6 +1074,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -1189,6 +1199,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -1277,6 +1288,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));

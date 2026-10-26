@@ -122,6 +122,9 @@ pub struct UplinkDeps {
     /// The machine's one prompt-enhancement service (#1001), shared with
     /// [`crate::host::DaemonHost`] so the in-flight cap and cancel cover every surface.
     pub prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
+    /// Where a folder added over a binding is recorded as that binding's (#203 SD). See
+    /// [`crate::attribution`].
+    pub project_owners: Option<Arc<crate::attribution::ProjectOwners>>,
 }
 
 /// The uplinks this daemon is carrying, and the directory they come from.
@@ -437,6 +440,7 @@ impl BindingUplinks {
             Arc::clone(&self.deps.history),
             Arc::clone(&self.deps.plugins),
             self.deps.prompt_enhancer.clone(),
+            self.deps.project_owners.clone(),
         );
         let mut options = crate::daemon::forwarder_options(
             binding,
@@ -700,6 +704,7 @@ mod tests {
                 history,
                 session_keys,
                 prompt_enhancer: None,
+                project_owners: None,
                 shells,
                 models: Arc::new(crate::models::ModelsStore::new(config_dir.to_path_buf())),
                 // No name configured and nothing to broadcast to: these tests drive the uplink

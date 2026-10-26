@@ -609,6 +609,14 @@ pub struct MirrorDiscoveryOptions<Tail> {
     /// attached: an out-of-scope conversation is still discovered, still tailed, still listed on the
     /// local socket. Nothing about it is hidden from the person at the keyboard.
     pub publish_scope: Option<PublishScope>,
+    /// Which binding owns a publishable conversation, decided per directory (#203 SD).
+    ///
+    /// When set it replaces [`Self::binding_id`]: one daemon can carry several accounts' bindings,
+    /// and stamping every mirror with one of them -- the first, by file name -- filed a session a
+    /// human started in account B's folder under account A. [`Self::publish_scope`] still runs
+    /// first, so a directory outside every registered folder stays local whatever this answers.
+    /// `None` keeps the single-binding behaviour, for embedders with one binding or none.
+    pub route: Option<MirrorRoute>,
     pub tuning: MirrorTuning,
     pub now_ms: Option<Clock>,
 }
@@ -620,6 +628,11 @@ pub struct MirrorDiscoveryOptions<Tail> {
 /// registered after boot has to start publishing its conversations without a restart, and a folder
 /// removed has to stop.
 pub type PublishScope = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Which binding a publishable conversation running in this directory belongs to (#203 SD).
+///
+/// `None` keeps it local. See [`MirrorDiscoveryOptions::route`].
+pub type MirrorRoute = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// One tracked transcript, as a reader outside this module sees it.
 ///
@@ -1318,6 +1331,16 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     ///
     /// Permissive when no scope was supplied, which is the previous behaviour and the right default
     /// for an embedder with no project registry to ask.
+    fn binding_for(&self, cwd: &str) -> Option<String> {
+        if !self.publishable(cwd) {
+            return None;
+        }
+        match &self.opts.route {
+            Some(route) => route(cwd),
+            None => self.opts.binding_id.clone(),
+        }
+    }
+
     fn publishable(&self, cwd: &str) -> bool {
         self.opts
             .publish_scope
@@ -1711,10 +1734,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             // registered folder gets no binding, so `list_session_summaries_for` never returns it and
             // nothing about it crosses the relay. Local listing is unaffected — see
             // [`MirrorDiscoveryOptions::publish_scope`] for why that asymmetry is the whole point.
-            binding_id: self
-                .publishable(&loc.cwd)
-                .then(|| self.opts.binding_id.clone())
-                .flatten(),
+            binding_id: self.binding_for(&loc.cwd),
             modified_at: iso_8601(modified_ms),
             status,
             // Clamped to the mtime, because a creation time can legitimately be *later*: copying
