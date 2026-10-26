@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateSigningKeyPair, verifyDetached } from "@cadre/crypto";
-import { approveDevice, defaultDeps, enrolDevice, ROOT_ALREADY_HELD, type EnrolmentDeps } from "./enrolment.js";
+import { approveDevice, defaultDeps, deviceKindFor, enrolDevice, ROOT_ALREADY_HELD, type EnrolmentDeps } from "./enrolment.js";
 import type { JoinedServer } from "../store/context.js";
 
 /**
@@ -73,7 +73,7 @@ describe("enrolDevice", () => {
     const result = await enrolDevice(BASE, d);
 
     expect(d.registerDevice).toHaveBeenCalledWith(
-      "https://relay.example.com", "tok", expect.objectContaining({ publicKey: "dev-pub" }), expect.anything(),
+      "https://relay.example.com", "tok", expect.objectContaining({ publicKey: "dev-pub" }), expect.anything(), undefined,
     );
     // "before anything else", asserted rather than implied: called-at-all passes just as well
     // when the recovery calls run first, and the order is the point -- recovery status for a
@@ -637,5 +637,43 @@ describe("defaultDeps().registerDevice", () => {
     const proof = registration.body.proof as { challengeId: string; signature: string };
     expect(proof.challengeId).toBe("ch-1");
     expect(verifyDetached(nonce, proof.signature, keys.publicKey)).toBe(true);
+  });
+
+  it("registers as the kind it is given, named after it, and as a desktop when given none", async () => {
+    const keys = generateSigningKeyPair();
+    const sent: Record<string, unknown>[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/auth/challenge")) {
+        return new Response(JSON.stringify({ challengeId: "ch-1", nonce: "bm9uY2U=" }), { status: 200 });
+      }
+      sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ deviceId: "d1", publicKey: keys.publicKey }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const register = defaultDeps(fetchImpl).registerDevice;
+
+    await register("https://relay.example.com", "tok", keys, fetchImpl, "web");
+    await register("https://relay.example.com", "tok", keys, fetchImpl, "mobile");
+    await register("https://relay.example.com", "tok", keys, fetchImpl);
+
+    expect(sent.map((body) => [body.kind, body.name])).toEqual([["web", "web"], ["mobile", "mobile"], ["desktop", "desktop"]]);
+  });
+});
+
+describe("deviceKindFor", () => {
+  it("maps each GUI platform to the device kind the relay records", () => {
+    // The browser build and the phone shell's PWA are both `web`; only the native phone app is `mobile`.
+    expect(deviceKindFor("tauri")).toBe("desktop");
+    expect(deviceKindFor("web")).toBe("web");
+    expect(deviceKindFor("capacitor")).toBe("mobile");
+  });
+});
+
+describe("enrolDevice's device kind", () => {
+  it("hands the input's kind to registerDevice", async () => {
+    const d = deps();
+    await enrolDevice({ ...BASE, deviceKind: "web" }, d);
+    expect(d.registerDevice).toHaveBeenCalledWith(
+      "https://relay.example.com", "tok", expect.anything(), expect.anything(), "web",
+    );
   });
 });

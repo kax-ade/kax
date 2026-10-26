@@ -383,7 +383,7 @@ type deviceStartRequest struct {
 // caller-asserted, as it always was: the flow's authorization rests on the user code.
 func (r deviceStartRequest) valid() bool {
 	switch r.DeviceKind {
-	case "cli", "desktop", "web":
+	case "cli", "desktop", "web", "mobile":
 	default:
 		return false
 	}
@@ -422,11 +422,11 @@ type deviceRegisterRequest struct {
 }
 
 // valid is `DeviceRegisterRequest`, including that `kind` is the closed enum
-// `["cli","desktop","web"]` -- the column is a bare `text` with no CHECK, so this validation is
+// `["cli","desktop","web","mobile"]` -- the column is a bare `text` with no CHECK, so this validation is
 // the only thing keeping an invented kind out of the table.
 func (r deviceRegisterRequest) valid() bool {
 	switch r.Kind {
-	case "cli", "desktop", "web":
+	case "cli", "desktop", "web", "mobile":
 	default:
 		return false
 	}
