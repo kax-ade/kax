@@ -303,6 +303,39 @@ active Node.js version is below the machine's minimum.
 In a narrow settings pane, choose a section from the menu at the top. Wider panes show the
 navigation rail.
 
+### Letting the agent use your screen
+
+Agents you run on a machine can see that machine's screen and use its mouse and keyboard — take
+screenshots, read windows, click, type and open apps — through
+[cua-driver](https://github.com/trycua/cua), an open-source (MIT) driver. Claude, Codex and Gemini
+all get the same tools. CADRE does not ship the driver: open **Computer use** in the machine's
+**Machine settings** dialog and click **Download cua-driver**. Nothing is downloaded until you
+click. The download is checked against a checksum built into CADRE before anything is installed.
+
+- **macOS** installs `CuaDriver.app` into `/Applications`, which is where the driver needs to be.
+  If you already installed it there yourself, CADRE uses that copy. Then click **Grant access**:
+  CuaDriver walks you through **Accessibility** and **Screen Recording** in System Settings.
+  The permissions belong to CuaDriver, not to CADRE, so they survive CADRE updates. New chats get
+  computer use only after you have clicked **Grant access** once, so starting a chat never opens a
+  permission dialog by surprise.
+- **Windows** installs the driver into CADRE's own data folder. There is nothing to grant.
+
+Computer use is **on by default** once the driver is installed. The **Give agents computer use**
+switch turns it off for every chat started on that machine afterwards. Only the machine's owner can
+change it, and only chats the owner starts on the machine itself get it — a collaborator's chat
+over a relay does not.
+
+What asks: looking at the screen — screenshots, window and app lists — never asks. Clicking, typing,
+pressing keys, launching or closing apps and reading the clipboard ask for approval, unless the chat
+is in no-approval mode. Allowing one of those **for the session** stops that tool asking again in
+that chat. While the agent is using the screen, a **Using this machine's screen** line shows under
+the chat, and the driver draws its own cursor on the screen it is driving. **Stop** ends the
+agent's turn.
+
+In Codex chats, CADRE's computer use replaces Codex's own built-in computer use, so there is one set
+of screen tools and one set of approval rules. A CADRE-installed driver has its anonymous usage
+telemetry turned off.
+
 ### File status from version control
 
 An open file's tab carries a letter for its version-control state: **M** modified (yellow), **A**

@@ -15,6 +15,10 @@ your agents say; a relay whose operator turns on relay-held keys can, for truste
 Switching provider in the chat composer opens a saved fork draft with the conversation's history.
 The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
 
+Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
+open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
+Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).
+
 > **This is an alpha.** It works, it is rough, and some things are missing. Read
 > [known limitations](./docs/known-limitations.md) before you rely on it. In particular, **a
 > session lives on the machine that runs it, and nowhere else**: if that machine's CADRE data is

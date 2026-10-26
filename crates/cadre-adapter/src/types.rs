@@ -131,6 +131,16 @@ pub struct SpawnOptions {
     /// Codex skill root. Claude loads it as a local plugin, Codex as an extra skill root; a driver
     /// with no skill mechanism ignores it. Only the daemon sets it, and only to a directory it wrote.
     pub skills_dir: Option<std::path::PathBuf>,
+    /// Tools that may run **without asking**, by the [`Self::mcp_servers`] server they belong to:
+    /// the tools of that server that only read. A driver whose vendor would ask for an MCP call
+    /// lets these through and asks for every other tool of the server as the session's permission
+    /// mode says; a server absent from this map is the vendor's own default. Only the daemon sets
+    /// it, and only for a server it injected (`cadred::computer_use`).
+    pub auto_allowed_tools: std::collections::BTreeMap<String, Vec<String>>,
+    /// The session has the daemon's computer-use server, so a vendor's own computer use is
+    /// switched off for it: one set of screen tools, all behind the same permission rules. Only the
+    /// daemon sets it.
+    pub replaces_vendor_computer_use: bool,
 }
 
 impl SpawnOptions {

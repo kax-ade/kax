@@ -280,8 +280,12 @@ impl AgentAdapter for CodexAppServerAdapter {
     ) -> Result<(Box<dyn AgentSession>, Events), AdapterError> {
         // Before anything is spawned: a server set codex cannot express is a request that cannot be
         // honoured, and the caller should hear that without a process having been started for it.
-        let mcp_config = mcp::thread_config(&opts.mcp_servers)
-            .map_err(|refused| AdapterError::BadRequest(refused.to_string()))?;
+        let mcp_config = mcp::thread_config(
+            &opts.mcp_servers,
+            &opts.auto_allowed_tools,
+            opts.replaces_vendor_computer_use,
+        )
+        .map_err(|refused| AdapterError::BadRequest(refused.to_string()))?;
         let session_mcp: Arc<BTreeSet<String>> =
             Arc::new(opts.mcp_servers.keys().cloned().collect());
 
@@ -312,6 +316,10 @@ impl AgentAdapter for CodexAppServerAdapter {
 
         let approvals: Arc<Mutex<HashMap<String, PendingApproval>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        // MCP tools a person allowed for the rest of this session -- see `McpToolApproval`.
+        let mcp_session_allows: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
+        let request_allows = Arc::clone(&mcp_session_allows);
+        let request_client = Arc::downgrade(&client);
 
         let notification_sink = sink.clone();
         let request_sink = sink.clone();
@@ -494,11 +502,26 @@ impl AgentAdapter for CodexAppServerAdapter {
                 }
             }),
             on_server_request: Box::new(move |id, method, params| {
-                if !is_approval_method(method) {
+                let mcp_tool = McpToolApproval::of(method, params);
+                if !is_approval_method(method) && mcp_tool.is_none() {
                     // A server request CADRE does not serve. Left unanswered deliberately: the
                     // vendor's own timeout is the honest outcome for a question we cannot route,
                     // and inventing a refusal would deny a capability we simply have not modelled.
                     return;
+                }
+                // A tool the person already allowed for this session is answered here, unasked:
+                // Codex has no standing allow for an MCP tool of its own to send instead.
+                if let Some(tool) = &mcp_tool {
+                    let allowed = request_allows
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains(&tool.key());
+                    if allowed {
+                        if let Some(client) = request_client.upgrade() {
+                            client.respond(id, McpToolApproval::reply(true));
+                        }
+                        return;
+                    }
                 }
                 if method == PERMISSIONS_APPROVAL && requested_profile(params).is_none() {
                     // A sandbox escalation whose reply CADRE could only get wrong. `permissions` is
@@ -529,7 +552,15 @@ impl AgentAdapter for CodexAppServerAdapter {
                             params: params.clone(),
                         },
                     );
-                let mut data = json!({ "requestId": request_id, "tool": method, "input": params });
+                // An MCP tool is asked about as the tool it is -- `mcp__<server>__<tool>` with the
+                // call's arguments, the name its call row in the chat carries -- not as the
+                // elicitation that carried the question.
+                let mut data = match &mcp_tool {
+                    Some(tool) => {
+                        json!({ "requestId": request_id, "tool": tool.name(), "input": tool.input })
+                    }
+                    None => json!({ "requestId": request_id, "tool": method, "input": params }),
+                };
                 // A sub-agent's approval arrives on this connection too, and a person must still
                 // answer it here: it is raised like any other, and names the child so that the
                 // lifecycle knows whose question it is (`cadre_protocol::lifecycle`) and a panel
@@ -551,6 +582,7 @@ impl AgentAdapter for CodexAppServerAdapter {
         let session = CodexAppServerSession {
             client: Arc::clone(&client),
             approvals,
+            mcp_session_allows,
             turns,
             turn_operation: tokio::sync::Mutex::new(()),
             thread_id: roster_thread,
@@ -752,6 +784,69 @@ async fn harvest_codex_models(
 /// rather than a verdict, and therefore the one that cannot be built from the decision alone.
 const PERMISSIONS_APPROVAL: &str = "item/permissions/requestApproval";
 
+/// How Codex asks to run an MCP tool whose `approval_mode` is `prompt` -- see
+/// [`mcp::thread_config`], which sets that for every tool of the computer-use server that is not
+/// read-only. The same method carries an MCP server's own form questions, which are not approvals
+/// and stay unanswered, as every request CADRE does not model does.
+const MCP_ELICITATION: &str = "mcpServer/elicitation/request";
+
+/// One `mcpServer/elicitation/request` that is Codex asking to run an MCP tool.
+///
+/// Measured on codex-cli 0.163.0: `params` carry `serverName`, `_meta.codex_approval_kind:
+/// "mcp_tool_call"`, the arguments as `_meta.tool_params`, and the tool's name **only** inside
+/// `message` (`Allow the cua MCP server to run tool "move_cursor"?`). The reply is MCP's
+/// `ElicitResult`, `{"action": "accept" | "decline", "content": {}}`.
+#[derive(Debug, Clone, PartialEq)]
+struct McpToolApproval {
+    server: String,
+    tool: String,
+    input: Value,
+}
+
+impl McpToolApproval {
+    fn of(method: &str, params: &Value) -> Option<Self> {
+        if method != MCP_ELICITATION
+            || params["_meta"]["codex_approval_kind"].as_str() != Some("mcp_tool_call")
+        {
+            return None;
+        }
+        let server = params["serverName"].as_str()?.to_string();
+        // Unnamed is still asked about -- under the server's name -- rather than left to hang.
+        let tool = params["message"]
+            .as_str()
+            .and_then(|message| message.split_once("run tool \""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map_or_else(|| "tool".to_string(), |(tool, _)| tool.to_string());
+        let input = params["_meta"]["tool_params"].clone();
+        Some(Self {
+            server,
+            tool,
+            input: if input.is_null() { json!({}) } else { input },
+        })
+    }
+
+    /// The name the call carries everywhere else in CADRE.
+    fn name(&self) -> String {
+        format!("mcp__{}__{}", self.server, self.tool)
+    }
+
+    /// What a session-wide allow is remembered by: the **whole tool**, not one input. An MCP tool
+    /// has no command prefix or path to narrow a rule by -- unlike the `Bash` rules
+    /// `AgentSession::session_scoped_approvals` warns about -- and Claude's own "always allow" for
+    /// an MCP tool is the same per-tool rule.
+    fn key(&self) -> String {
+        self.name()
+    }
+
+    fn reply(allow: bool) -> Value {
+        if allow {
+            json!({ "action": "accept", "content": {} })
+        } else {
+            json!({ "action": "decline" })
+        }
+    }
+}
+
 /// One approval the vendor is blocked on, kept until it is answered.
 #[derive(Debug, Clone)]
 struct PendingApproval {
@@ -814,6 +909,8 @@ pub struct CodexAppServerSession {
     turn_operation: tokio::sync::Mutex<()>,
     /// `request_id` -> the approval waiting on it.
     approvals: Arc<Mutex<HashMap<String, PendingApproval>>>,
+    /// The MCP tools (`McpToolApproval::key`) a person allowed for the rest of this session.
+    mcp_session_allows: Arc<Mutex<std::collections::HashSet<String>>>,
     /// Shared with the notification handler, which needs it to ask `mcpServerStatus/list` about
     /// *this* thread — without `threadId` the list answers from the global config alone, and the
     /// servers `thread/start` added for this session are not in it.
@@ -1699,6 +1796,14 @@ impl AgentSession for CodexAppServerSession {
             };
             // `?` leaves the entry in the map. That is the refusal path, not an oversight.
             let reply = approval_reply(entry, allow, scope, by)?;
+            if allow && scope == ApprovalScope::Session {
+                if let Some(tool) = McpToolApproval::of(&entry.method, &entry.params) {
+                    self.mcp_session_allows
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(tool.key());
+                }
+            }
             let entry = pending
                 .remove(request_id)
                 .expect("the entry just read is still there");
@@ -1906,6 +2011,11 @@ fn approval_reply(
 ) -> Result<Value, AdapterError> {
     if entry.method == PERMISSIONS_APPROVAL {
         return permissions_grant(&entry.params, allow, scope);
+    }
+    if entry.method == MCP_ELICITATION {
+        // `scope` has no MCP form; a session-wide allow is kept by the session instead (see
+        // `respond_permission`), so the reply itself is the same either way.
+        return Ok(McpToolApproval::reply(allow));
     }
     // Two reply dialects (live-validated against `codex-cli 0.133`, re-verified against the schema
     // `codex-cli 0.147` generates): the v2 `item/*/requestApproval` requests deserialize a
@@ -3495,6 +3605,91 @@ mod tests {
             start["params"].get("model").is_none(),
             "an absent model must omit the key"
         );
+    }
+
+    /// Measured on codex-cli 0.163.0 with the computer-use server: the elicitation names the tool
+    /// only in its message. It is raised as that MCP tool, answered in MCP's `ElicitResult`, and a
+    /// session-wide allow answers the next call of the same tool unasked -- but not another tool.
+    #[tokio::test]
+    async fn an_mcp_tool_approval_is_asked_as_the_tool_and_a_session_allow_sticks_to_it() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        let ask = |id: &str, tool: &str| {
+            json!({
+                "jsonrpc": "2.0", "id": id, "method": "mcpServer/elicitation/request",
+                "params": {
+                    "threadId": "t-1", "serverName": "cua", "mode": "form",
+                    "_meta": { "codex_approval_kind": "mcp_tool_call",
+                               "tool_params": { "x": 200, "y": 200 } },
+                    "message": format!("Allow the cua MCP server to run tool \"{tool}\"?"),
+                    "requestedSchema": { "type": "object", "properties": {} },
+                },
+            })
+        };
+        let replies = |transport: &ScriptedTransport| -> Vec<Value> {
+            transport
+                .sent()
+                .into_iter()
+                .filter(|m| m.get("method").is_none() && m.get("id").is_some())
+                .collect()
+        };
+
+        transport.feed(ask("e1", "move_cursor"));
+        let raised = events.recv().await.unwrap();
+        assert_eq!(raised.kind, EventKind::PermissionRequest);
+        assert_eq!(raised.data["tool"], json!("mcp__cua__move_cursor"));
+        assert_eq!(raised.data["input"], json!({ "x": 200, "y": 200 }));
+        session
+            .respond_permission("e1", false, ApprovalScope::Once, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            replies(&transport)[0]["result"],
+            json!({ "action": "decline" })
+        );
+
+        transport.feed(ask("e2", "move_cursor"));
+        assert_eq!(
+            events.recv().await.unwrap().kind,
+            EventKind::PermissionRequest
+        );
+        session
+            .respond_permission("e2", true, ApprovalScope::Session, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            replies(&transport)[1]["result"],
+            json!({ "action": "accept", "content": {} })
+        );
+
+        // The same tool again: answered by the session, no prompt.
+        transport.feed(ask("e3", "move_cursor"));
+        // A different tool still asks.
+        transport.feed(ask("e4", "click"));
+        let raised = events.recv().await.unwrap();
+        assert_eq!(raised.data["requestId"], json!("e4"));
+        assert_eq!(raised.data["tool"], json!("mcp__cua__click"));
+        let answered = replies(&transport);
+        assert_eq!(answered.len(), 3, "{answered:?}");
+        assert_eq!(answered[2]["id"], json!("e3"));
+        assert_eq!(
+            answered[2]["result"],
+            json!({ "action": "accept", "content": {} })
+        );
+    }
+
+    /// An MCP server's own form question is not an approval and is left to Codex's timeout, as
+    /// every request CADRE does not model is.
+    #[tokio::test]
+    async fn an_elicitation_that_is_not_a_tool_approval_raises_nothing() {
+        let (transport, _session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        transport.feed(json!({
+            "jsonrpc": "2.0", "id": "f1", "method": "mcpServer/elicitation/request",
+            "params": { "serverName": "forms", "mode": "form", "message": "Your name?",
+                        "requestedSchema": { "type": "object" } },
+        }));
+        let quiet =
+            tokio::time::timeout(std::time::Duration::from_millis(100), events.recv()).await;
+        assert!(quiet.is_err(), "nothing raised: {quiet:?}");
     }
 
     #[tokio::test]

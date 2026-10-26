@@ -204,6 +204,28 @@ describe("the permission bridge", () => {
     expect(plain.frames).toHaveLength(1);
   });
 
+  /**
+   * Computer use: the daemon names the tools of its injected server that only read. Those run
+   * unasked; the same server's other tools, and any other server's, still ask.
+   */
+  it("allows the named read-only tools without asking, and asks for the rest", async () => {
+    const { query, state } = fakeQuery();
+    const { frames, emit } = collector();
+    const session = new Session(emit, query);
+    await session.start({
+      executable: "/usr/bin/claude",
+      autoAllowedTools: { "cua": ["get_window_state", "list_apps"] },
+    });
+    const ask = state.options.canUseTool;
+    await expect(ask("mcp__cua__get_window_state", { pid: 1 }, { toolUseID: "t1" }))
+      .resolves.toEqual({ behavior: "allow", updatedInput: { pid: 1 } });
+    expect(frames).toHaveLength(0);
+    void ask("mcp__cua__click", { x: 1, y: 2 }, { toolUseID: "t2" });
+    void ask("mcp__other__list_apps", {}, { toolUseID: "t3" });
+    await Promise.resolve();
+    expect(frames.map((frame) => frame.params.tool)).toEqual(["mcp__cua__click", "mcp__other__list_apps"]);
+  });
+
   it("allows nothing automatically when another server's tools share the daemon's prefix", async () => {
     const { query, state } = fakeQuery();
     const { frames, emit } = collector();

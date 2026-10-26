@@ -1,5 +1,6 @@
 import type { Vendor } from "@cadre/protocol";
 import { NodeRuntimeSettings } from "../settings/NodeRuntimeSettings.js";
+import { ComputerUseSection } from "./ComputerUseSection.js";
 import { GeneralSection } from "./GeneralSection.js";
 import { LocalFoldersSection } from "./LocalFoldersSection.js";
 import { PermissionsSection } from "./PermissionsSection.js";
@@ -62,6 +63,7 @@ export function MachineSectionBody({
       {section === "promptEnhancement" ? (
         <PromptEnhancementSection machineId={machineId} machineName={machineName} />
       ) : null}
+      {section === "computerUse" ? <ComputerUseSection machineId={machineId} machineName={machineName} /> : null}
       {section === "node" ? <NodeRuntimeSettings machineId={machineId} standalone /> : null}
       {section === "permissions" ? (
         <PermissionsSection machineId={machineId} machineName={machineName} fetchImpl={fetchImpl} />

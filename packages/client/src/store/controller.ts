@@ -25,6 +25,7 @@ import type {
   PluginScopeLevelMsg,
   PluginTurnOrigin,
   NodeRuntimeResolutionMsg,
+  ComputerUseResolutionMsg,
   MachineProvider,
   PromptEnhancementSettingsMsg,
   PromptEnhanceResultMsg,
@@ -192,6 +193,19 @@ export interface MachineNodeSnapshot {
   version: string;
   /** A managed download is running on that daemon right now. */
   installing: boolean;
+}
+
+/**
+ * One machine's computer use, from one reading of `machine.computerUse.result`: the driver its
+ * sessions would get, the owner's switch, and whether a download is running.
+ */
+export interface MachineComputerUseSnapshot {
+  resolution: ComputerUseResolutionMsg;
+  /** The owner's switch -- on unless turned off. Sessions get the server only with a driver too. */
+  enabled: boolean;
+  installing: boolean;
+  /** A session started now gets computer use. See `MachineComputerUseResult.active`. */
+  active: boolean;
 }
 
 export interface MachineNameSnapshot {
@@ -899,6 +913,17 @@ export interface Controller {
    * not a file read.
    */
   installMachineNode(machineId: string): Promise<MachineNodeSnapshot>;
+  /** Read one machine's computer use. Rejects rather than hanging on a daemon that predates it. */
+  readMachineComputerUse(machineId: string): Promise<MachineComputerUseSnapshot>;
+  /** Turn computer use on or off for the sessions one machine starts from now on. Owner only. */
+  writeMachineComputerUse(machineId: string, enabled: boolean): Promise<MachineComputerUseSnapshot>;
+  /**
+   * Download and install the pinned computer-use driver on one machine. Its own deadline, as
+   * {@link installMachineNode}: a download of tens of megabytes.
+   */
+  installMachineComputerUse(machineId: string): Promise<MachineComputerUseSnapshot>;
+  /** Ask one machine's operating system for the driver's permissions (macOS). Owner only. */
+  grantMachineComputerUse(machineId: string): Promise<MachineComputerUseSnapshot>;
   /** Restart Codex's shared app-server daemon using this machine's configured Codex CLI. */
   restartMachineCodexDaemon(machineId: string): Promise<void>;
   /**
@@ -3851,6 +3876,50 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     });
   }
 
+  /** The `machine.computerUse` commands in flight, by `requestId`. Its own map, as {@link pendingNode}. */
+  const pendingComputerUse = new Map<string, Pending<MachineComputerUseSnapshot>>();
+
+  /** A correlated `machine.computerUse.result` settles its caller; a broadcast settles nobody. */
+  function settleComputerUse(requestId: string | undefined, snapshot: MachineComputerUseSnapshot) {
+    if (requestId === undefined) return;
+    const entry = pendingComputerUse.get(requestId);
+    if (!entry) return;
+    pendingComputerUse.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(snapshot);
+  }
+
+  /** A refused or failed `machine.computerUse` command. See {@link failName}. */
+  function failComputerUse(requestId: string, reason: string): boolean {
+    const entry = pendingComputerUse.get(requestId);
+    if (!entry) return false;
+    pendingComputerUse.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
+  function askComputerUse(
+    machineId: string,
+    what: string,
+    timeoutMs: number,
+    command: (requestId: string) => ClientCommandMsg,
+  ): Promise<MachineComputerUseSnapshot> {
+    return new Promise<MachineComputerUseSnapshot>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingComputerUse.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, timeoutMs);
+      pendingComputerUse.set(requestId, { resolve, reject, timer, machineId });
+      if (!engine.send(command(requestId))) {
+        pendingComputerUse.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
   /** The `machine.promptEnhancement` reads and writes in flight, by `requestId`. */
   const pendingPromptSettings = new Map<string, Pending<PromptEnhancementSnapshot>>();
   /** The `prompt.enhance` requests in flight, by `requestId`. */
@@ -4497,6 +4566,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingVet,
         pendingEnvironment,
         pendingNode,
+        pendingComputerUse,
         pendingCodexDaemon,
         pendingCliPlan,
         pendingCliUpdate,
@@ -4821,6 +4891,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         installing: event.installing,
       });
     }
+    if (event.type === "machine.computerUse.result") {
+      settleComputerUse(event.requestId, {
+        resolution: event.resolution,
+        enabled: event.enabled,
+        installing: event.installing,
+        active: event.active,
+      });
+    }
     if (event.type === "machine.providers.result") {
       settleProviders(event.requestId, {
         providers: event.providers,
@@ -4949,6 +5027,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // The Node runtime triple rides the same sentinel too (`crates/cadred/src/node_runtime.rs`
           // and a failed install both answer through `models::refusal`).
           || failNode(event.requestId, reason)
+          // Computer use answers a refusal or a failed install the same way
+          // (`crates/cadred/src/computer_use.rs`).
+          || failComputerUse(event.requestId, reason)
           // Prompt enhancement's settings pair answers a refused write through `models::refusal`
           // too (`crates/cadred/src/prompt_enhance.rs`), on the same sentinel.
           || failPromptSettings(event.requestId, reason)
@@ -6869,6 +6950,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     installMachineNode(machineId) {
       return askNode(machineId, `machine.node.install ${machineId}`, installTimeoutMs, (requestId) => ({ type: "machine.node.install", machineId, requestId }));
+    },
+    readMachineComputerUse(machineId) {
+      return askComputerUse(machineId, `machine.computerUse.read ${machineId}`, fsTimeoutMs, (requestId) => ({ type: "machine.computerUse.read", machineId, requestId }));
+    },
+    writeMachineComputerUse(machineId, enabled) {
+      return askComputerUse(machineId, `machine.computerUse.write ${machineId}`, fsTimeoutMs, (requestId) => ({ type: "machine.computerUse.write", machineId, enabled, requestId }));
+    },
+    installMachineComputerUse(machineId) {
+      return askComputerUse(machineId, `machine.computerUse.install ${machineId}`, installTimeoutMs, (requestId) => ({ type: "machine.computerUse.install", machineId, requestId }));
+    },
+    grantMachineComputerUse(machineId) {
+      return askComputerUse(machineId, `machine.computerUse.grant ${machineId}`, fsTimeoutMs, (requestId) => ({ type: "machine.computerUse.grant", machineId, requestId }));
     },
     refreshMachineModels(machineId, vendor) {
       return askModels(

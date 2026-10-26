@@ -15539,6 +15539,69 @@ export const SCENARIOS: Scenario[] = [
       );
     },
   },
+  ...(["machine-settings-computer-use-missing", "machine-settings-computer-use-needs-access", "machine-settings-computer-use-ready"] as const).map((id) => ({
+    id,
+    title: {
+      "machine-settings-computer-use-missing": "Machine settings - Computer use, no driver yet",
+      "machine-settings-computer-use-needs-access": "Machine settings - Computer use, installed, waiting for access",
+      "machine-settings-computer-use-ready": "Machine settings - Computer use, ready",
+    }[id],
+    description:
+      "Whether this machine's agents may see its screen and use its mouse and keyboard, through the "
+      + "open-source cua-driver: a download only on a click, the owner's switch, and macOS's two grants.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      store.getState().setTransportMode({ mode: "direct" });
+      const driver = { path: "/Applications/CuaDriver.app/Contents/MacOS/cua-driver", version: "0.38.0" };
+      const missing = id === "machine-settings-computer-use-missing";
+      const ready = id === "machine-settings-computer-use-ready";
+      let snapshot: Awaited<ReturnType<Controller["readMachineComputerUse"]>> = {
+        resolution: {
+          driver: missing ? null : driver,
+          error: missing ? "not installed" : null,
+          managedVersion: "0.38.0",
+          installPath: "/Applications/CuaDriver.app",
+          unsupported: null,
+          permissions: missing ? null : ready
+            ? { accessibility: "granted", screenRecording: "granted" }
+            : { accessibility: "unknown", screenRecording: "unknown" },
+        },
+        enabled: true,
+        installing: false,
+        active: ready,
+      };
+      const scenarioController: Controller = {
+        ...controller,
+        async readMachineName() {
+          return { name: null, hostname: "studio-mac", version: "v1" };
+        },
+        async readMachineComputerUse() {
+          return snapshot;
+        },
+        async writeMachineComputerUse(_machine, enabled) {
+          snapshot = { ...snapshot, enabled, active: enabled && snapshot.active };
+          return snapshot;
+        },
+        async installMachineComputerUse() {
+          snapshot = { ...snapshot, resolution: { ...snapshot.resolution, driver, error: null,
+            permissions: { accessibility: "unknown", screenRecording: "unknown" } } };
+          return snapshot;
+        },
+        async grantMachineComputerUse() {
+          snapshot = { ...snapshot, active: true, resolution: { ...snapshot.resolution,
+            permissions: { accessibility: "granted", screenRecording: "granted" } } };
+          return snapshot;
+        },
+      };
+      return renderComponent(
+        store,
+        scenarioController,
+        (openMachineSettingsDialog({ machineId: LOCAL_MACHINE.machineId, machineName: LOCAL_MACHINE.name, section: "computerUse" }), <MachineSettingsDialog />),
+        scenarioDaemon(daemonRunning("app", true)),
+      );
+    },
+  })),
   {
     id: "settings-connection-node-runtime",
     title: "Machine settings - This machine > Node.js, a system runtime",

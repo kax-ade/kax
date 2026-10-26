@@ -429,6 +429,24 @@
       "required": [
         "permissions"
       ]
+    },
+    "ServerRequest|mcpServer/elicitation/request|params": {
+      "alternatives": 4,
+      "present": true,
+      "required": [
+        "message",
+        "mode",
+        "requestedSchema",
+        "serverName",
+        "threadId"
+      ]
+    },
+    "ServerRequest|mcpServer/elicitation/request|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "action"
+      ]
     }
   },
   "paths": {
@@ -1406,6 +1424,31 @@
       "stringValues": [
         "session",
         "turn"
+      ],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerRequest|mcpServer/elicitation/request|params|message": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerRequest|mcpServer/elicitation/request|params|serverName": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerRequest|mcpServer/elicitation/request|result|action": {
+      "present": true,
+      "stringValues": [
+        "accept",
+        "cancel",
+        "decline"
       ],
       "types": [
         "string"

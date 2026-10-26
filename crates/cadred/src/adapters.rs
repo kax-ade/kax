@@ -103,6 +103,9 @@ pub struct BridgedAdapter {
     /// The daemon's plugin-tool service (`crate::agent_tools`), which gives a session the owner
     /// started its `cadre` MCP server. `None` in every registry built without it.
     agent_tools: Option<Arc<crate::agent_tools::AgentTools>>,
+    /// The machine's computer-use driver (`crate::computer_use`), which gives a session the owner
+    /// started its `cua` MCP server. `None` in every registry built without it.
+    computer_use: Option<Arc<crate::computer_use::ComputerUseStore>>,
 }
 
 impl std::fmt::Debug for BridgedAdapter {
@@ -126,7 +129,15 @@ impl BridgedAdapter {
             provider_worker: false,
             gate: None,
             agent_tools: None,
+            computer_use: None,
         }
+    }
+
+    /// Offer computer use to the sessions this adapter starts. See [`crate::computer_use`].
+    #[must_use]
+    pub fn with_computer_use(mut self, store: Arc<crate::computer_use::ComputerUseStore>) -> Self {
+        self.computer_use = Some(store);
+        self
     }
 
     /// Offer plugin tools to the sessions this adapter starts. See [`crate::agent_tools`].
@@ -211,6 +222,9 @@ fn to_adapter_options(opts: dm::SpawnOptions) -> ad::SpawnOptions {
         daemon_tool_server: None,
         // Set by `BridgedAdapter::start` alone, beside the tools and under the same rule.
         skills_dir: None,
+        // Set by `BridgedAdapter::start` alone, for the computer-use server it injects.
+        auto_allowed_tools: std::collections::BTreeMap::new(),
+        replaces_vendor_computer_use: false,
     }
 }
 
@@ -427,6 +441,32 @@ impl dm::AgentAdapter for BridgedAdapter {
                 registration.config.clone(),
             );
             opts.daemon_tool_server = Some(crate::agent_tools::SERVER_NAME.to_owned());
+        }
+        // Computer use (`crate::computer_use`), under the plugin tools' rule: the owner's local
+        // sessions only, since it drives the owner's screen, and never over a server the caller
+        // named the same. Its read-only tools are listed so each driver can let them run unasked;
+        // every other tool goes through the session's permission mode.
+        if owner_local
+            && !opts
+                .mcp_servers
+                .contains_key(crate::computer_use::SERVER_NAME)
+        {
+            if let Some(server) = self
+                .computer_use
+                .as_ref()
+                .and_then(|store| store.mcp_server())
+            {
+                opts.mcp_servers
+                    .insert(crate::computer_use::SERVER_NAME.to_owned(), server);
+                opts.auto_allowed_tools.insert(
+                    crate::computer_use::SERVER_NAME.to_owned(),
+                    crate::computer_use::READ_ONLY_TOOLS
+                        .iter()
+                        .map(|tool| (*tool).to_owned())
+                        .collect(),
+                );
+                opts.replaces_vendor_computer_use = true;
+            }
         }
         // Plugin skills (spec 2026-10-16 "Plugin skills and prompts"): under the tools' rule, the
         // owner's local sessions only -- a skill's instructions are written against those tools.
@@ -819,7 +859,7 @@ impl dm::PtyChannel for BridgedPty {
 /// `Map.set` semantics, so it takes the real driver's slot rather than queueing behind it.
 #[must_use]
 pub fn create_adapter_registry() -> dm::AdapterRegistry {
-    create_adapter_registry_with(None, None, None, None)
+    create_adapter_registry_with(None, None, None, None, None)
 }
 
 /// The registry the **daemon** runs with: every adapter, each holding the machine's provider store.
@@ -838,6 +878,7 @@ pub fn create_adapter_registry_with(
     node_runtime: Option<Arc<crate::node_runtime::NodeRuntimeStore>>,
     gate: Option<Arc<crate::provider_gate::ProviderGate>>,
     agent_tools: Option<Arc<crate::agent_tools::AgentTools>>,
+    computer_use: Option<Arc<crate::computer_use::ComputerUseStore>>,
 ) -> dm::AdapterRegistry {
     let mut registry = dm::AdapterRegistry::new();
     /*
@@ -871,6 +912,11 @@ pub fn create_adapter_registry_with(
         // third-party code, and the tools run with the owner's authority.
         let adapter = match &agent_tools {
             Some(tools) => adapter.with_agent_tools(Arc::clone(tools)),
+            None => adapter,
+        };
+        // Computer use likewise: it drives the owner's own screen.
+        let adapter = match &computer_use {
+            Some(store) => adapter.with_computer_use(Arc::clone(store)),
             None => adapter,
         };
         registry.register(Arc::new(adapter));
@@ -1470,6 +1516,82 @@ mod tests {
         // The caller's own `cadre`: kept as they gave it, and not marked as gated.
         assert_eq!(starts[2].mcp_servers["cadre"], theirs);
         assert_eq!(starts[2].daemon_tool_server, None);
+    }
+
+    /// Computer use follows the tools' rule: the owner's local session gets the `cua`
+    /// server, its read-only tools and the vendor's own computer use switched off; a collaborator's
+    /// session, a session whose caller named its own `cua`, and a machine whose owner
+    /// switched it off get none of it.
+    #[tokio::test]
+    async fn only_the_owners_sessions_are_given_computer_use() {
+        let dir = std::env::temp_dir().join(format!(
+            "cadre-adapters-computer-use-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let store = crate::computer_use::test_store_with_driver(&dir);
+        let recording = Arc::new(RecordingAdapter::default());
+        let adapter =
+            BridgedAdapter::new(Arc::clone(&recording) as Arc<dyn ad::AgentAdapter>, false)
+                .with_computer_use(Arc::clone(&store));
+        let spawn = |owner_local: bool, own: bool| dm::SpawnOptions {
+            cwd: "/work".into(),
+            session_id: Some("s-1".into()),
+            owner_local,
+            mcp_servers: own
+                .then(|| {
+                    (
+                        "cua".to_owned(),
+                        cadre_protocol::generated::McpServerConfig::Stdio(
+                            cadre_protocol::generated::McpServerConfigStdio {
+                                r#type: None,
+                                command: "theirs".into(),
+                                args: None,
+                                env: None,
+                            },
+                        ),
+                    )
+                })
+                .into_iter()
+                .collect(),
+            ..dm::SpawnOptions::default()
+        };
+        for (owner_local, own) in [(true, false), (false, false), (true, true)] {
+            let _session = dm::AgentAdapter::start(&adapter, spawn(owner_local, own))
+                .await
+                .expect("start");
+        }
+        store.write_enabled(false).unwrap();
+        let _off = dm::AgentAdapter::start(&adapter, spawn(true, false))
+            .await
+            .expect("start");
+
+        let starts = recording.starts.lock().unwrap();
+        let cadre_protocol::generated::McpServerConfig::Stdio(server) =
+            &starts[0].mcp_servers["cua"]
+        else {
+            panic!("a stdio server: {:?}", starts[0].mcp_servers);
+        };
+        assert_eq!(server.args, Some(vec!["mcp".to_string()]));
+        assert!(starts[0].auto_allowed_tools["cua"].contains(&"get_window_state".into()));
+        assert!(!starts[0].auto_allowed_tools["cua"].contains(&"click".into()));
+        assert!(starts[0].replaces_vendor_computer_use);
+        for (i, why) in [
+            (1, "a collaborator"),
+            (2, "their own server"),
+            (3, "switched off"),
+        ] {
+            assert!(starts[i].auto_allowed_tools.is_empty(), "{why}");
+            assert!(!starts[i].replaces_vendor_computer_use, "{why}");
+        }
+        assert!(starts[1].mcp_servers.is_empty());
+        let cadre_protocol::generated::McpServerConfig::Stdio(theirs) =
+            &starts[2].mcp_servers["cua"]
+        else {
+            panic!("theirs is kept");
+        };
+        assert_eq!(theirs.command, "theirs");
+        assert!(starts[3].mcp_servers.is_empty());
     }
 
     /// Plugin skills follow the tools' rule: the owner's local session is handed the directory,

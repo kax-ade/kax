@@ -122,6 +122,8 @@ export const machine = {
     node: "Node runtime",
     /** The rail entry for prompt enhancement's per-machine settings (#1001), beside Providers. */
     promptEnhancement: "Prompt enhancement",
+    /** The rail entry for computer use: agents seeing and operating this machine's screen. */
+    computerUse: "Computer use",
     /**
      * Said once at the top of a page whose controls are all disabled, because a greyed-out row with
      * no sentence beside it reads as a bug rather than as a permission.
@@ -890,6 +892,45 @@ export const machine = {
       duplicate: "{{id}} is already listed for {{vendor}}.",
       writeFailed: "The change was not saved: {{message}}",
     },
+  },
+  /**
+   * Machine settings › Computer use: whether this machine's agents may see its screen and use its
+   * mouse and keyboard, through trycua's open-source cua-driver (`crates/cadred/src/computer_use.rs`).
+   */
+  computerUse: {
+    /** Says what it does and what asks, because both decide whether a person leaves it on. */
+    hint: "Let the agents you run on this machine see its screen and use its mouse and keyboard, through the open-source cua-driver. Looking — screenshots, window and app lists — never asks; clicking, typing and launching apps ask unless the chat is in no-approval mode.",
+    checking: "Checking this machine…",
+    /** A daemon that predates the feature never answers the read. */
+    unsupportedDaemon: "This machine did not answer. Its CADRE may be too old for computer use, or the machine may be unreachable.",
+    readFailed: "Could not read this machine's computer use: {{message}}",
+    retry: "Retry",
+    denied: "Only the machine's owner can change computer use.",
+    status: "Status",
+    driver: "Driver",
+    location: "Location",
+    statusReady: "On — new chats can use the screen",
+    statusOff: "Off",
+    statusNotInstalled: "The driver is not installed",
+    statusInstalling: "Downloading the driver…",
+    /** macOS: installed and on, but access has never been requested. */
+    statusNeedsAccess: "Waiting for access — grant it below",
+    statusUnsupported: "Not available on this machine",
+    enabled: "Give agents computer use",
+    enabledAria: "give agents computer use",
+    download: "Download cua-driver {{version}}",
+    update: "Update to cua-driver {{version}}",
+    downloading: "Downloading…",
+    downloadHint: "Installs to {{path}}. Nothing is downloaded until you click.",
+    accessibility: "Accessibility",
+    screenRecording: "Screen Recording",
+    permissionGranted: "Granted",
+    permissionDenied: "Not granted",
+    /** The driver's own app is not running, so it cannot say. */
+    permissionUnknown: "Unknown until the driver runs",
+    grant: "Grant access",
+    recheck: "Check again",
+    grantHint: "Opens CuaDriver, which walks you through System Settings. The grants belong to CuaDriver, not to CADRE.",
   },
   /**
    * Settings › Prompt enhancement (#1001): whether the composer offers **Enhance prompt** for chats

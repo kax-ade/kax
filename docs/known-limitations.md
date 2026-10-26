@@ -538,10 +538,25 @@ CADRE routes a tool-call approval only when the agent CLI asks for one:
   approve what it judges safe. Those approvals are the vendor's, not CADRE's, so they do not appear
   as approval requests in the chat.
 - **Gemini**: experimental, with no detection.
+- **Computer use in Gemini** asks for every call, screenshots included, unless the chat is in
+  no-approval mode: CADRE cannot tell Gemini which of the driver's tools only look. Gemini also does
+  not get CADRE's plugin tools yet.
 
 **Do not rely on approval routing as a security control** without checking the agent's
 configuration on the machine that runs it. The details are in the
 [user guide §7](./user-guide.md#7-when-you-are-not-actually-asked-what-approvals-cover).
+
+## Computer use
+
+- **macOS and Windows only.** Linux has no download yet.
+- **An agent that can run commands can reach the screen without asking**, if it chooses to call the
+  driver itself rather than through its tools. Approvals for clicks and typing are a guard against
+  mistakes, not a security boundary — the same rule as every other approval
+  ([above](#approvals-depend-on-the-agent-asking)).
+- **The driver version is pinned** to the one CADRE was tested with. A newer cua-driver arrives with
+  a CADRE update; the Update button appears when the installed one differs.
+- **The permission status can read "Unknown"** on macOS until CuaDriver's own background app is
+  running. **Grant access** starts it; **Check again** then shows the real state.
 
 ## Local security boundary
 

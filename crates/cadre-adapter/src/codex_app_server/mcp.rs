@@ -71,8 +71,23 @@ pub const CADRE_TOOL_TIMEOUT_SEC: u64 = 900;
 /// `None` when there is nothing to say, so a thread started with no servers is the byte-identical
 /// request that shipped before. Field names are the vendor's (`http_headers`, not `headers`), and
 /// `type` is dropped: codex infers the transport from `command` versus `url`.
+///
+/// **A server in `auto_allowed` asks for every tool not listed there** (`SpawnOptions::
+/// auto_allowed_tools`). Codex's own default for an MCP tool is to run it unasked even under
+/// `on-request` -- measured on 0.163.0 with the computer-use server, where a cursor move ran with
+/// no approval at all -- so the session's permission mode would never reach those calls. With
+/// `default_tools_approval_mode = "prompt"` Codex raises `mcpServer/elicitation/request` for them
+/// instead, and under `approvalPolicy: never` (no-approval mode) it still raises nothing, so the
+/// mode keeps deciding. The listed tools are `approve`: they only read.
+///
+/// **`replaces_vendor_computer_use` turns Codex's own computer use off** for the thread
+/// (`features.computer_use`), so a session has one set of screen tools. The feature switch rather
+/// than `mcp_servers.cua_repl.enabled = false`: on a machine without that bundled server, the
+/// latter is a half-defined server and `thread/start` refuses it ("invalid transport", measured).
 pub fn thread_config(
     servers: &BTreeMap<String, McpServerConfig>,
+    auto_allowed: &BTreeMap<String, Vec<String>>,
+    replaces_vendor_computer_use: bool,
 ) -> Result<Option<Value>, ConfigError> {
     if servers.is_empty() {
         return Ok(None);
@@ -104,9 +119,24 @@ pub fn thread_config(
                 entry
             }
         };
+        let mut entry = entry;
+        if let Some(allowed) = auto_allowed.get(name) {
+            entry["default_tools_approval_mode"] = json!("prompt");
+            // A person reading a prompt is not a 60-second process: see `CADRE_TOOL_TIMEOUT_SEC`.
+            entry["tool_timeout_sec"] = json!(CADRE_TOOL_TIMEOUT_SEC);
+            let tools: serde_json::Map<String, Value> = allowed
+                .iter()
+                .map(|tool| (tool.clone(), json!({ "approval_mode": "approve" })))
+                .collect();
+            entry["tools"] = Value::Object(tools);
+        }
         out.insert(name.clone(), entry);
     }
-    Ok(Some(json!({ "mcp_servers": Value::Object(out) })))
+    let mut config = json!({ "mcp_servers": Value::Object(out) });
+    if replaces_vendor_computer_use {
+        config["features"] = json!({ "computer_use": false });
+    }
+    Ok(Some(config))
 }
 
 /// One server as the roster holds it.
@@ -264,7 +294,9 @@ mod tests {
             (CADRE_TOOL_SERVER.to_owned(), http("http://127.0.0.1:1/mcp")),
             ("other".to_owned(), http("http://example.test/mcp")),
         ]);
-        let out = thread_config(&servers).unwrap().unwrap();
+        let out = thread_config(&servers, &BTreeMap::new(), false)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             out["mcp_servers"][CADRE_TOOL_SERVER]["tool_timeout_sec"],
             json!(CADRE_TOOL_TIMEOUT_SEC)
@@ -272,6 +304,46 @@ mod tests {
         assert!(out["mcp_servers"]["other"]
             .get("tool_timeout_sec")
             .is_none());
+    }
+
+    /// A server with an allowlist asks for every other tool, and the vendor's own computer use is
+    /// switched off by its feature flag -- never by a half-defined `cua_repl` entry, which a
+    /// machine without that server refuses outright.
+    #[test]
+    fn listed_tools_run_unasked_the_rest_ask_and_vendor_computer_use_goes_off() {
+        let servers = BTreeMap::from([
+            (
+                "cua".to_owned(),
+                config(json!({ "command": "/a/cua-driver", "args": ["mcp"] })),
+            ),
+            ("other".to_owned(), config(json!({ "command": "srv" }))),
+        ]);
+        let allowed = BTreeMap::from([(
+            "cua".to_owned(),
+            vec!["list_apps".to_owned(), "zoom".to_owned()],
+        )]);
+        let out = thread_config(&servers, &allowed, true).unwrap().unwrap();
+        assert_eq!(
+            out["mcp_servers"]["cua"],
+            json!({
+                "command": "/a/cua-driver", "args": ["mcp"],
+                "default_tools_approval_mode": "prompt",
+                "tool_timeout_sec": CADRE_TOOL_TIMEOUT_SEC,
+                "tools": { "list_apps": { "approval_mode": "approve" }, "zoom": { "approval_mode": "approve" } },
+            })
+        );
+        assert_eq!(
+            out["mcp_servers"]["other"],
+            json!({ "command": "srv" }),
+            "untouched"
+        );
+        assert_eq!(out["features"], json!({ "computer_use": false }));
+        assert!(out["mcp_servers"].get("cua_repl").is_none());
+
+        let plain = thread_config(&servers, &BTreeMap::new(), false)
+            .unwrap()
+            .unwrap();
+        assert!(plain.get("features").is_none());
     }
 
     /// The field names are codex's own, and `type` does not travel: codex reads the transport off
@@ -289,7 +361,7 @@ mod tests {
         );
         servers.insert("bare".to_string(), config(json!({ "command": "srv" })));
         assert_eq!(
-            thread_config(&servers).unwrap(),
+            thread_config(&servers, &BTreeMap::new(), false).unwrap(),
             Some(json!({ "mcp_servers": {
                 "bare": { "command": "srv" },
                 "docs": { "url": "https://d/mcp", "http_headers": { "X-A": "1" } },
@@ -297,7 +369,7 @@ mod tests {
             } })),
         );
         assert_eq!(
-            thread_config(&BTreeMap::new()).unwrap(),
+            thread_config(&BTreeMap::new(), &BTreeMap::new(), false).unwrap(),
             None,
             "nothing to say, nothing sent"
         );
@@ -310,7 +382,7 @@ mod tests {
             "events".to_string(),
             config(json!({ "type": "sse", "url": "https://e/sse" })),
         );
-        let err = thread_config(&servers).unwrap_err();
+        let err = thread_config(&servers, &BTreeMap::new(), false).unwrap_err();
         assert_eq!(
             err,
             ConfigError::Sse {

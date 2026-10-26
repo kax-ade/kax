@@ -463,6 +463,9 @@ export const session = {
     agentFailed: "已失败",
   },
 
+  screenControl: {
+    active: "正在操控这台机器的屏幕 — {{tool}}",
+  },
   backgroundTasks: {
     heading: "后台任务：{{summary}}",
     count: "{{status}} {{count}}",

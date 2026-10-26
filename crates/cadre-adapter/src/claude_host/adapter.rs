@@ -512,6 +512,10 @@ fn start_frame(
           twice. Absent for every session the daemon gave no such server.
         */
         "daemonToolServer": opts.daemon_tool_server,
+        // The read-only tools of a server the daemon injected (`SpawnOptions::auto_allowed_tools`),
+        // by server: the host lets them run without asking. Every other tool of that server asks
+        // as the session's permission mode says.
+        "autoAllowedTools": opts.auto_allowed_tools,
         // Plugin skills (`SpawnOptions::skills_dir`), which the host hands the SDK as a local plugin.
         // `null` for a session given none.
         "skillsDir": opts.skills_dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()),
@@ -834,6 +838,51 @@ mod tests {
         opts.permission_mode = Some("plan".into());
         let planning = start_frame(&opts, "claude", serde_json::Map::new(), None);
         assert_eq!(planning["permissionMode"], "plan");
+    }
+
+    /// The read-only tools of a server the daemon injected reach the host by server, so it can
+    /// allow them unasked; a session given none sends an empty map, which allows nothing.
+    #[test]
+    fn auto_allowed_tools_reach_the_start_frame() {
+        let mut opts = SpawnOptions::new(".");
+        let plain = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(plain["autoAllowedTools"], serde_json::json!({}));
+        opts.auto_allowed_tools
+            .insert("cua".into(), vec!["list_apps".into()]);
+        let given = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(
+            given["autoAllowedTools"],
+            serde_json::json!({ "cua": ["list_apps"] })
+        );
+    }
+
+    /// **Every key of the start frame is forwarded by `host.mjs`**, which hands `Session#start`
+    /// each field by name. A key added here and not there is dropped one layer below the code that
+    /// produced it -- `mcpServers` once was, and so was `autoAllowedTools`, found only by a live
+    /// session asking for a screenshot it should have taken unasked. Read off the script's source,
+    /// because the host is Node and no Rust test can run it.
+    #[test]
+    fn host_mjs_forwards_every_key_of_the_start_frame() {
+        let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/claude-host/src/host.mjs");
+        let source = std::fs::read_to_string(&host).expect("the host script is in the checkout");
+        let frame = start_frame(&SpawnOptions::new("."), "claude", serde_json::Map::new(), None);
+        let missing: Vec<&String> = frame
+            .as_object()
+            .expect("an object")
+            .keys()
+            .filter(|key| {
+                // A whole identifier: `params.autoAllowedToolsX` must not count for the key.
+                let needle = format!("params.{key}");
+                !source.match_indices(&needle).any(|(at, _)| {
+                    source[at + needle.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+                })
+            })
+            .collect();
+        assert!(missing.is_empty(), "host.mjs drops {missing:?}");
     }
 
     /// Plugin skills reach the host as a directory, and a session given none sends `null`.
