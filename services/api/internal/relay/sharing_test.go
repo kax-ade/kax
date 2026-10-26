@@ -342,7 +342,9 @@ func TestAForkIsRefusedOntoAnUnsharedMachine(t *testing.T) {
 		return status
 	}
 
-	if status := fork(testAdmin, "s-fork-admin"); status != http.StatusForbidden {
+	// 404 rather than 403 since #139: the archive came from this same unshared machine, so it is
+	// concealed from the admin before the target machine is considered.
+	if status := fork(testAdmin, "s-fork-admin"); status != http.StatusNotFound {
 		t.Errorf("a workspace admin forked onto an unshared machine: %d", status)
 	}
 	// The owner still may. They are the only person who can switch it back on, and refusing them

@@ -26,8 +26,10 @@ func TestAForkIsRefusedToAnAdminTheMachineDenies(t *testing.T) {
 	if err := harness.fence.UpsertShare(context.Background(), testMachine, testAdmin, ShareDenied); err != nil {
 		t.Fatalf("cannot deny the admin: %v", err)
 	}
-	if status := forkAs(t, harness, testAdmin, "s-fork-denied"); status != http.StatusForbidden {
-		t.Fatalf("a fork by an admin the machine denies = %d, want 403", status)
+	// 404, not 403: the archive came from the machine that denies them, so since #139 the archive
+	// itself is concealed from them before the target is considered.
+	if status := forkAs(t, harness, testAdmin, "s-fork-denied"); status != http.StatusNotFound {
+		t.Fatalf("a fork by an admin the machine denies = %d, want 404", status)
 	}
 	if forks := harness.emitter.seen("session.fork"); len(forks) != 0 {
 		t.Fatalf("a refused fork still reached the machine: %+v", forks)
@@ -90,8 +92,9 @@ func TestAForkCannotReadHistoryTheSourceMachineDenies(t *testing.T) {
 	harness.replaceStore(t, store)
 	status, _ := harness.call(t, http.MethodPost, "/archives/"+testSession+"/fork", testAdmin,
 		map[string]any{"targetMachineId": testOtherMachine, "newSessionId": "s-fork-elsewhere", "cwd": "/repo"})
-	if status != http.StatusForbidden {
-		t.Fatalf("a fork of an archive whose machine denies the caller = %d, want 403", status)
+	// The concealing 404 every archive route gives a caller the producing machine denies (#139).
+	if status != http.StatusNotFound {
+		t.Fatalf("a fork of an archive whose machine denies the caller = %d, want 404", status)
 	}
 	if forks := harness.emitter.seen("session.fork"); len(forks) != 0 {
 		t.Fatalf("a refused fork still reached a machine: %+v", forks)
