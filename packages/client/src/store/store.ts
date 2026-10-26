@@ -12,6 +12,7 @@ import type {
   MachineModel,
   MachinePermission,
   MachinePluginStateMsg,
+  MentionRef,
   NodeRuntimeResolutionMsg,
   OrgEvent,
   OrgTree,
@@ -158,6 +159,11 @@ export interface SendFailure {
   what: string;
   /** The exact text that was typed, when there was one. */
   draft?: string;
+  /**
+   * The people the draft @-mentioned, so sending it again by hand mentions them again. Absent where
+   * the failed send carried none, and on every notice whose draft is not a chat message.
+   */
+  draftMentions?: readonly MentionRef[];
   /**
    * Why, when the daemon said. Present exactly for a command that *was* delivered and refused;
    * absent means it never left, which is the only case the connection can be blamed for.

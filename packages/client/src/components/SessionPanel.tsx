@@ -2057,7 +2057,7 @@ export function SessionPanel({
           send, and the card is a summary of the conversation rather than a place to report a
           failure the reader just caused.
         */}
-        <SendFailureNotice sessionId={sessionId} />
+        <SendFailureNotice sessionId={sessionId} onResend={(draft, mentions) => controller.sendInput(sessionId, draft, mentions)} />
         {/*
           **`status` is gone from this gate, and its presence was a hole.** `occupied` means a
           process CADRE does not manage is executing this conversation — a fact about a *process*,
