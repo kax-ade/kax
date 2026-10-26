@@ -146,6 +146,8 @@ type harnessOptions struct {
 	altchaKey string
 	// requireKeyProof turns on #871's mandatory device-key proof.
 	requireKeyProof bool
+	// refuseLegacyKeyProof closes #995 §2's compatibility window for bare-nonce binding proofs.
+	refuseLegacyKeyProof bool
 }
 
 // recordingMailer is the mail transport the verifying harness sends through.
@@ -281,6 +283,7 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 		RefreshTokenTTL:          30 * 24 * time.Hour,
 		RequireEmailVerification: options.requireEmailVerification,
 		RequireKeyProof:          options.requireKeyProof,
+		RefuseLegacyKeyProof:     options.refuseLegacyKeyProof,
 		Email:                    mailer,
 		WebBaseURL:               testWebBaseURL,
 		AltchaHMACKey:            []byte(options.altchaKey),

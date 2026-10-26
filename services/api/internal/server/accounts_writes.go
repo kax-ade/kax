@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -486,16 +487,24 @@ func aliasedPublicKey(publicKey string) bool {
 // (so it is single-use, exactly as a sign-in's is) and must have been issued for `publicKey`. An
 // absent proof is refused only when the relay requires one -- see AccountRoutes.RequireKeyProof
 // for why that is a switch rather than the rule.
-func (h *accountWriteHandlers) checkKeyProof(publicKey string, proof *keyProof) error {
+//
+// The proof is over the key-binding transcript for `purpose` (#995 §2), so a sign-in signature
+// cannot be replayed as one. The bare-nonce form every older client sends is accepted while
+// AccountRoutes.RefuseLegacyKeyProof is false, and logged each time it is.
+func (h *accountWriteHandlers) checkKeyProof(purpose, publicKey string, proof *keyProof) error {
 	if proof == nil {
 		if h.routes.RequireKeyProof {
 			return errRouteKeyProofRequired
 		}
 		return nil
 	}
-	proven, ok := h.routes.Challenges.Consume(proof.ChallengeID, proof.Signature)
+	proven, legacy, ok := h.routes.Challenges.ConsumeFor(
+		proof.ChallengeID, proof.Signature, purpose, !h.routes.RefuseLegacyKeyProof)
 	if !ok || proven != publicKey {
 		return errRouteKeyProofInvalid
+	}
+	if legacy {
+		h.log.Warn("legacy key proof accepted", "route", purpose)
 	}
 	return nil
 }
@@ -1145,7 +1154,7 @@ func (h *accountWriteHandlers) deviceStart(w http.ResponseWriter, r *http.Reques
 			}
 			// #871: the key is bound to the approver's account at the poll, so it is proven here,
 			// where the device that holds it is the caller.
-			if err := h.checkKeyProof(publicKey, body.Proof); err != nil {
+			if err := h.checkKeyProof(challenge.PurposeDeviceStart, publicKey, body.Proof); err != nil {
 				return err
 			}
 		}
@@ -1454,7 +1463,7 @@ func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Req
 		if aliasedPublicKey(body.PublicKey) {
 			return errRouteBadRequest
 		}
-		if err := h.checkKeyProof(body.PublicKey, body.Proof); err != nil {
+		if err := h.checkKeyProof(challenge.PurposeDeviceRegister, body.PublicKey, body.Proof); err != nil {
 			return err
 		}
 		// #871: a machine's key is never a device's. Machine keys are not secret -- every grantee

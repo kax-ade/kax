@@ -1,5 +1,10 @@
 package server
 
+import (
+	"strconv"
+	"strings"
+)
+
 // `GET /version`: the one question a client with nothing but a URL can ask.
 //
 // # Why this is not /health
@@ -63,7 +68,37 @@ const (
 	//     rather than telling them to update.
 	APIVersion       = "0.1.0"
 	MinClientVersion = "0.2.18"
+
+	// KeyBindingProofSince is the first client build that signs key-binding proofs over the
+	// `cadre-key-binding:v1:` transcript (#995 §2). While MinClientVersion is below it, the
+	// binding routes also accept the bare-nonce form older builds send; raising the floor to it
+	// ends that window (LegacyKeyProofRefused). See docs/releasing.md, "Pending floor raises".
+	KeyBindingProofSince = "0.2.24"
 )
+
+// LegacyKeyProofRefused reports whether the floor has passed KeyBindingProofSince, so the
+// binding routes refuse a bare-nonce proof. cadre-api sets AccountRoutes.RefuseLegacyKeyProof
+// from it.
+func LegacyKeyProofRefused() bool { return versionAtLeast(MinClientVersion, KeyBindingProofSince) }
+
+// versionAtLeast compares two MAJOR.MINOR.PATCH strings numerically. A part that does not parse
+// reads as zero, which keeps the window open rather than closing it by accident.
+func versionAtLeast(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < 3; i++ {
+		var x, y int
+		if i < len(pa) {
+			x, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			y, _ = strconv.Atoi(pb[i])
+		}
+		if x != y {
+			return x > y
+		}
+	}
+	return true
+}
 
 // VersionReport is the response body. The field names are the client's contract; see
 // packages/client/src/relay/version.ts.
