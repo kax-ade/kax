@@ -5326,6 +5326,33 @@
         "upk": {
           "type": "string",
           "minLength": 1
+        },
+        "relayGrantee": {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "$ref": "#/$defs/UserId"
+            },
+            "deviceId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "publicKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workspaceId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "userId",
+            "deviceId",
+            "publicKey",
+            "workspaceId"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

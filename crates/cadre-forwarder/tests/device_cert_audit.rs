@@ -21,6 +21,7 @@ use cadre_protocol::generated::{DeviceCertBody, DeviceKey, MachineOwnerResponse}
 
 fn owner(upk: Option<&str>, devices: Vec<DeviceKey>) -> MachineOwnerResponse {
     MachineOwnerResponse {
+        relay_grantee: None,
         user_id: "u-1".into(),
         public_key: devices
             .first()
@@ -221,6 +222,7 @@ fn clears_the_legacy_key_when_every_device_is_refused() {
 
 fn unenumerated(upk: &str) -> MachineOwnerResponse {
     MachineOwnerResponse {
+        relay_grantee: None,
         user_id: "u-1".into(),
         public_key: "legacy-key".into(),
         devices: None,
@@ -308,6 +310,7 @@ fn clears_the_legacy_key_for_an_empty_enumerated_list() {
         Some(&root.public_key),
         "m-1",
         &MachineOwnerResponse {
+            relay_grantee: None,
             user_id: "u-1".into(),
             public_key: "relay-chosen-key".into(),
             devices: Some(Vec::new()),
