@@ -114,6 +114,8 @@ type orgHarness struct {
 type orgHarnessOptions struct {
 	// requireEnrollProof refuses an enrolment that sends no proof (#995 §2).
 	requireEnrollProof bool
+	// noChallenges leaves OrgRoutes.Challenges nil: a deployment that wired no store.
+	noChallenges bool
 	// unconfigured leaves Writes nil -- a service with no write pool, whose mutating routes
 	// are registered and answer 501.
 	unconfigured      bool
@@ -214,6 +216,10 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 
 	events := &recordingEvents{}
 	challenges := challenge.New(challenge.Config{})
+	routeChallenges := challenges
+	if options.noChallenges {
+		routeChallenges = nil
+	}
 	inviteTTL := options.inviteTTL
 	if inviteTTL == 0 {
 		inviteTTL = time.Hour
@@ -235,7 +241,7 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 			ArchiveConfigured:     options.archiveConfigured,
 			MaxMachinesPerAccount: options.maxMachines,
 			Presence:              options.presence,
-			Challenges:            challenges,
+			Challenges:            routeChallenges,
 			RequireEnrollProof:    options.requireEnrollProof,
 		},
 	})

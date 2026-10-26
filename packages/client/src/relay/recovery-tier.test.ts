@@ -35,7 +35,7 @@ function recordingFetch(overrides: Record<string, number> = {}, racedWrap?: stri
   let stored: string | undefined;
   const impl = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/auth/challenge")) {
-      return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: "AA==" }) };
+      return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }) };
     }
     if (url.endsWith("/auth/verify")) {
       return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };

@@ -163,6 +163,24 @@ export interface MachineKeyChange {
  */
 export const KEY_BINDING_PREFIX = "cadre-key-binding:v1:";
 
+/**
+ * A relay challenge nonce, refused unless it is the canonical base64 of exactly 32 bytes, which is
+ * all the relay ever issues (`services/api/internal/challenge`, `nonceSize`).
+ *
+ * Checked before anything signs it, because the bare-nonce signature signs whatever bytes the relay
+ * sent: a relay that sent the bytes of a `cadre-key-binding:v1:` transcript instead would otherwise
+ * obtain a binding proof through a sign-in, or through the bare-nonce retry (#995 §2 review).
+ */
+export function relayChallengeNonce(nonce: unknown): string {
+  if (typeof nonce === "string") {
+    try {
+      const raw = base64Decode(nonce);
+      if (raw !== null && raw.length === 32 && base64Encode(raw) === nonce) return nonce;
+    } catch { /* not base64: refused below */ }
+  }
+  throw new Error("the relay issued a malformed challenge nonce");
+}
+
 /** The route a key is being bound on. */
 export type KeyBindingPurpose = "device-register" | "device-start" | "enroll-machine";
 
@@ -190,6 +208,7 @@ export async function relayKeyProof(
   });
   if (!challengeRes.ok) throw new Error(`relay challenge failed: ${challengeRes.status}`);
   const { challengeId, nonce } = (await challengeRes.json()) as { challengeId: string; nonce: string };
+  relayChallengeNonce(nonce);
   const message = purpose === undefined
     ? nonce
     : base64Encode(new TextEncoder().encode(keyBindingTranscript(purpose, publicKey, nonce)));
@@ -257,7 +276,7 @@ export async function relayAuthenticate(
   const { challengeId, nonce } = (await challengeRes.json()) as { challengeId: string; nonce: string };
   const verifyRes = await fetchImpl(`${relayUrl}/auth/verify`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ challengeId, signature: signDetached(nonce, secretKey) }),
+    body: JSON.stringify({ challengeId, signature: signDetached(relayChallengeNonce(nonce), secretKey) }),
   });
   if (!verifyRes.ok) throw await relayVerifyFailure(verifyRes, relayUrl);
   return ((await verifyRes.json()) as { token: string }).token;

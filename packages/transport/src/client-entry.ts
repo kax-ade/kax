@@ -11,6 +11,7 @@ export { TransportClient, type ClientSocket, type SocketFactory } from "./client
 export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 export {
   RelayTransportClient, relayAuthenticate, relayKeyProof, relayVerifyFailure, withKeyBindingProof, keyBindingTranscript, KEY_BINDING_PREFIX,
+  relayChallengeNonce,
   type KeyBindingPurpose, RelayCredentialRefusedError,
   type RelayCredentialRefusal,
   type KeyAccessFailure, type RelayIdentity, type RelayTransportClientOptions,

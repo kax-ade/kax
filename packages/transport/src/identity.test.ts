@@ -197,6 +197,61 @@ describe("TransportClient sends the loopback token only to a daemon that proved 
     });
   });
 
+  // Review of #995: the token is guarded wherever it is written, not only in the dial's handshake.
+  describe("a token-bearing hello that does not ride the handshake", () => {
+    const tokenless = () => ({ type: "client.hello" as const, userId: "u-1", name: "U" });
+
+    it("is challenged when sent after a tokenless dial, and an impostor never sees the token", async () => {
+      const listener = fakeListener(currentDaemon("some-other-token"));
+      const { client, connected } = dial(listener, { handshake: tokenless });
+      await connected;
+      client.send(hello());
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listener.sent.map((f) => f.type)).toEqual(["client.hello", "daemon.challenge", "daemon.info"]);
+      expect(tokenSent(listener.sent)).toBe(false);
+      expect(listener.isClosed()).toBe(true);
+    });
+
+    it("reaches a daemon that proves itself, behind the challenge", async () => {
+      const listener = fakeListener(currentDaemon(TOKEN));
+      const { client, connected } = dial(listener, { handshake: tokenless });
+      await connected;
+      client.send(hello());
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listener.sent.map((f) => f.type)).toEqual(["client.hello", "daemon.challenge", "daemon.info", "client.hello"]);
+      expect(listener.sent.at(-1)).toMatchObject({ token: TOKEN });
+    });
+
+    it("is challenged when it was queued while the socket was connecting", async () => {
+      const listener = fakeListener(currentDaemon("some-other-token"));
+      const socket = listener.socket as ClientSocket & { readyState?: number };
+      socket.readyState = 0;
+      const client = new TransportClient(URL, { socketFactory: () => socket, handshake: tokenless as () => never });
+      const connected = client.connect();
+      client.send(hello());
+      socket.readyState = 1;
+      listener.emit("open", {});
+      await expect(connected).rejects.toThrow(/could not prove/);
+      expect(tokenSent(listener.sent)).toBe(false);
+    });
+
+    it("goes straight out on a socket that already proved itself (a rename)", async () => {
+      const listener = fakeListener(currentDaemon(TOKEN));
+      const { client, connected } = dial(listener);
+      await connected;
+      client.send({ ...hello(), name: "Renamed" });
+      expect(listener.sent.map((f) => f.type)).toEqual(["daemon.challenge", "daemon.info", "client.hello", "client.hello"]);
+    });
+  });
+
+  it("sends no binary payload while the listener is still proving itself", async () => {
+    const listener = fakeListener(currentDaemon(TOKEN));
+    const { client, connected } = dial(listener);
+    const header = { type: "binary.frame.header" } as never;
+    expect(client.sendBinary(header, new Uint8Array([1]))).toBe(false);
+    await connected;
+  });
+
   it("dials as before when the hello carries no token: no challenge, the hello goes first", async () => {
     const listener = fakeListener(() => {});
     const { connected } = dial(listener, { handshake: () => ({ type: "client.hello", userId: "u-1", name: "U" }) });

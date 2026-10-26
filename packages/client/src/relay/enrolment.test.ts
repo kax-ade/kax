@@ -595,7 +595,7 @@ describe("approveDevice", () => {
 describe("defaultDeps().registerDevice", () => {
   it("sends a proof of possession for the key it registers", async () => {
     const keys = generateSigningKeyPair();
-    const nonce = Buffer.from("a-fresh-server-nonce").toString("base64");
+    const nonce = "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=";
     const calls: { url: string; body: Record<string, unknown> }[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;

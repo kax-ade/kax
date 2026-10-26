@@ -129,6 +129,12 @@ export class TransportClient {
    * listener that has not proved itself and nothing overtakes the hello.
    */
   private verifying = false;
+  /**
+   * The socket that proved it holds the loopback token (#995 §1). A token-bearing hello is written
+   * only to this socket, whichever path it arrives by: the dial's handshake, a command queued while
+   * connecting, or a later {@link send} such as a rename. Any other socket is challenged first.
+   */
+  private verifiedSocket: ClientSocket | undefined;
 
   /** The answers the identity check is waiting for; set only while {@link verifying}. */
   private identityWait: ((event: DaemonEventMsg) => boolean) | undefined;
@@ -207,8 +213,9 @@ export class TransportClient {
             always was: a daemon started with `CADRE_REQUIRE_TOKEN=0` accepts it, and every other
             listener refuses it.
           */
-          const token = hello?.type === "client.hello" ? hello.token : undefined;
-          if (hello !== undefined && token !== undefined && token.length > 0) {
+          // The handshake's own token, or one a command queued during the connect carries.
+          const token = helloToken(hello) ?? this.pending.map(helloToken).find((t) => t !== undefined);
+          if (token !== undefined) {
             void this.verifyThenFlush(socket, hello, token).then(
               () => resolve(),
               (err: unknown) => fail(err instanceof Error ? err : new Error(String(err))),
@@ -343,7 +350,7 @@ export class TransportClient {
    * it reports the boot nonce `daemon.lock` records. Anything else rejects, and the token is never
    * written to the socket.
    */
-  private async verifyThenFlush(socket: ClientSocket, hello: ClientCommandMsg, token: string): Promise<void> {
+  private async verifyThenFlush(socket: ClientSocket, hello: ClientCommandMsg | undefined, token: string): Promise<void> {
     const port = loopbackPort(this.url);
     if (port === undefined) throw notLoopback(this.url);
     const nonce = newChallengeNonce();
@@ -380,6 +387,7 @@ export class TransportClient {
     // `verifying` is cleared by a close or error that landed while the HMAC was being checked.
     if (verdict === undefined || !this.verifying) throw notTheDaemon(this.url);
     this.verifying = false;
+    this.verifiedSocket = socket;
     this.flushPending(socket, hello);
   }
 
@@ -399,6 +407,20 @@ export class TransportClient {
       if (state === CONNECTING) this.pending.push(command);
       return;
     }
+    const token = helloToken(command);
+    if (token !== undefined && socket !== this.verifiedSocket) {
+      // A token on a socket that never proved itself (#995 §1): the dial sent no token, so nothing
+      // checked the listener. Challenge it now; the hello is held until it answers.
+      this.pending.push(command);
+      void this.verifyThenFlush(socket, undefined, token).catch((err: unknown) => {
+        this.verifying = false;
+        this.identityAbort?.();
+        this.pending = [];
+        try { socket.close(); } catch { /* already gone */ }
+        this.announceClose({ reason: err instanceof Error ? err.message : String(err) });
+      });
+      return;
+    }
     socket.send(encodeFrame(command));
   }
 
@@ -412,6 +434,8 @@ export class TransportClient {
     if (!socket) return false;
     const state = socket.readyState;
     if (state !== undefined && state !== OPEN) return false;
+    // Not while the listener is still proving it is the daemon: an impostor gets no payloads either.
+    if (this.verifying) return false;
     (socket as unknown as BinaryCapableSocket).send(encodeBinaryFrame(header, payload));
     return true;
   }
@@ -490,4 +514,10 @@ export class TransportClient {
       socket.close();
     });
   }
+}
+
+/** The loopback token a command carries: a `client.hello` with a non-empty token, else undefined. */
+function helloToken(command: ClientCommandMsg | undefined): string | undefined {
+  if (command?.type !== "client.hello") return undefined;
+  return command.token !== undefined && command.token.length > 0 ? command.token : undefined;
 }
