@@ -36,6 +36,10 @@ use crate::session::{
     SessionOptions,
 };
 
+/// The `status` phases that end a turn — `cadre_protocol::lifecycle`'s private list, which a pump
+/// cannot reach. Claude's SDK says `result`, Codex's app-server `turn/completed`.
+const SETTLED_PHASES: &[&str] = &["result", "turn/completed"];
+
 /// Out-of-band events carry this seq rather than 0.
 ///
 /// `packages/protocol/src/events.ts:59`. Not 0, because these never enter the replay ring and are
@@ -213,6 +217,12 @@ pub(crate) struct LiveConversation {
     pub mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
     /// The vendor transcript this conversation resumes from. Known late for Codex.
     pub native_session_id: Option<String>,
+    /// The native id this conversation's `artifact` row was last filed under, by a capture pass.
+    ///
+    /// `None` until the first pass finds the transcript. Compared with [`Self::native_session_id`]
+    /// after every agent event so a settled turn wakes the capture loop while the row is still
+    /// missing, rather than leaving it to the next tick (#1476).
+    pub artifact_filed: Option<String>,
     /// Which incarnation of this row a rebind started against.
     ///
     /// The TypeScript compares object identity (`this.conversationOf.get(id) !== live`) to answer
@@ -1887,9 +1897,24 @@ impl State {
                         // task sees every one of them; and this task is already `async`, where
                         // `with_state`'s own callers include a PTY reader thread with no runtime to
                         // spawn onto.
-                        inner.with_state(|state| {
+                        let settled = event.kind == EventKind::Status
+                            && event
+                                .data
+                                .get("phase")
+                                .and_then(Value::as_str)
+                                .is_some_and(|phase| SETTLED_PHASES.contains(&phase));
+                        let bogus = inner.with_state(|state| {
                             state.on_agent_event(&session_id, epoch, event);
+                            state.track_native_id(&session_id, epoch, settled)
                         });
+                        // Our own transcript, adopted by discovery before the agent named it: one
+                        // conversation listed twice. Retired off this task, because `stop` awaits.
+                        if let Some(bogus) = bogus {
+                            let manager = crate::manager::SessionManager {
+                                inner: Arc::clone(&inner),
+                            };
+                            tokio::spawn(async move { manager.stop(&bogus).await });
+                        }
                         // Awaited, not spawned: two flushes of one session must not overlap, and
                         // the next event of the stream can wait for a send this stream's own
                         // settle asked for.
@@ -1937,6 +1962,52 @@ impl State {
             }
             inner.pump_finished(&session_id, epoch);
         });
+    }
+
+    /// Follow the id the agent files its transcript under, and get the `artifact` row written.
+    ///
+    /// **#1476.** The row linking a conversation to its transcript was written by the capture loop
+    /// alone, ten seconds after a spawn and only if the transcript could be found under the id the
+    /// daemon *expected*. A Claude chat whose CLI chose its own id never got one: discovery listed
+    /// the transcript as somebody else's conversation, and history and a provider switch found no
+    /// transcript. Run after every event, because the agent states its id in the stream (Claude's
+    /// `system/init`, Codex's thread start), so this is the earliest the daemon can know it.
+    ///
+    /// Learning a new id records it on the conversation, claims it from discovery, and wakes the
+    /// capture loop, whose pass files the row. A settled turn wakes it too while the row is still
+    /// missing — the first turn is when the vendor's file exists for certain. Returns a mirror that
+    /// discovery registered for this same transcript before the id was known, to be retired.
+    pub(crate) fn track_native_id(
+        &mut self,
+        session_id: &str,
+        epoch: u64,
+        settled: bool,
+    ) -> Option<String> {
+        let native = self
+            .sessions
+            .get(session_id)
+            .filter(|session| session.epoch == epoch)?
+            .vendor_session_id()?;
+        let live = self.conversation_of.get_mut(session_id)?;
+        let learned = live.native_session_id.as_deref() != Some(native.as_str());
+        if learned {
+            live.native_session_id = Some(native.clone());
+        }
+        let missing = live.artifact_filed.as_deref() != Some(native.as_str());
+        if !self.claimed_native_ids.contains(&native) {
+            self.claimed_native_ids.insert(native.clone());
+        }
+        if missing && (learned || settled) {
+            if let Some(capture) = self.captures.get(session_id) {
+                capture.poke();
+            }
+        }
+        if !learned || native == session_id {
+            return None;
+        }
+        let discovered = self.origins.get(&native) == Some(&Origin::Discovered)
+            && (self.sessions.contains_key(&native) || self.deferred_mirrors.contains_key(&native));
+        discovered.then_some(native)
     }
 
     fn on_agent_event(

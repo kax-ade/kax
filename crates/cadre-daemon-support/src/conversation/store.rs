@@ -27,6 +27,17 @@ pub struct ArtifactRecord {
     pub owned: bool,
 }
 
+/// A conversation with a working directory and no transcript filed for one vendor, with the spans
+/// that vendor was bound to it — what the #1476 repair matches an unclaimed transcript against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnfiledConversation {
+    pub id: String,
+    pub cwd: String,
+    /// `(started_at, ended_at)` of every binding of the vendor asked about, oldest first. `None`
+    /// is a binding never closed — still live, or left open by a daemon that did not shut down.
+    pub bindings: Vec<(String, Option<String>)>,
+}
+
 /// One row of the lineage that lets a conversation span vendors (§2.2).
 ///
 /// The TypeScript writes `interface BindingRecord extends BindingSpec`; here the spec is a field,
@@ -126,6 +137,19 @@ pub trait ConversationStore: Send + Sync {
         conversation_id: &str,
     ) -> Result<Vec<BindingRecord>, ConversationError>;
     async fn close(&self) -> Result<(), ConversationError>;
+
+    /// Conversations a `vendor` binding ran in that have a `cwd` and **no** `artifact` row for that
+    /// vendor (#1476).
+    ///
+    /// The candidates for re-linking a transcript an older daemon never filed. Defaulted to none so
+    /// a store with no history to repair — every test double — needs nothing to stay valid; the
+    /// repair then does nothing, which is what it did before it existed.
+    async fn conversations_without_artifact(
+        &self,
+        _vendor: Vendor,
+    ) -> Result<Vec<UnfiledConversation>, ConversationError> {
+        Ok(Vec::new())
+    }
 
     /// PTY-backed processes this daemon owns (§2.2's `live_session`).
     ///
@@ -980,6 +1004,45 @@ impl ConversationStore for SqliteConversationStore {
                     started_at: row.8,
                     ended_at: row.9,
                 });
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn conversations_without_artifact(
+        &self,
+        vendor: Vendor,
+    ) -> Result<Vec<UnfiledConversation>, ConversationError> {
+        let vendor = vendor_str(vendor).to_string();
+        self.with_db(move |db| {
+            let mut stmt = db.prepare(
+                "SELECT c.id, c.cwd, b.started_at, b.ended_at FROM conversation c \
+                 JOIN binding b ON b.conversation_id = c.id \
+                 WHERE b.vendor = ?1 AND c.cwd IS NOT NULL AND c.cwd != '' \
+                   AND NOT EXISTS (SELECT 1 FROM artifact a \
+                                   WHERE a.conversation_id = c.id AND a.vendor = ?1) \
+                 ORDER BY c.id, b.started_at, b.rowid",
+            )?;
+            let rows = stmt.query_map(params![vendor], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            let mut out: Vec<UnfiledConversation> = Vec::new();
+            for row in rows {
+                let (id, cwd, started, ended) = row?;
+                match out.last_mut() {
+                    Some(last) if last.id == id => last.bindings.push((started, ended)),
+                    _ => out.push(UnfiledConversation {
+                        id,
+                        cwd,
+                        bindings: vec![(started, ended)],
+                    }),
+                }
             }
             Ok(out)
         })

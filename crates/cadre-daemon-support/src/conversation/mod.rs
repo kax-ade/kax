@@ -24,7 +24,7 @@ mod tests;
 
 pub use store::{
     ArtifactRecord, BindingRecord, ConversationError, ConversationRecord, ConversationStore,
-    LiveSessionRecord, LiveSessionStore, SqliteConversationStore,
+    LiveSessionRecord, LiveSessionStore, SqliteConversationStore, UnfiledConversation,
 };
 pub use vault::{
     cleanup_threat, read_cleanup_period_days, CaptureLoop, CaptureResult, CleanupThreat,

@@ -165,6 +165,7 @@ pub mod liveness;
 pub mod manager;
 pub mod plugin_prompts;
 pub mod pty;
+pub mod reattach;
 pub mod registry;
 pub mod testing;
 
