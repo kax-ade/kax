@@ -37,7 +37,8 @@ if (mode === "absent") {
       },
       // No `e2e`: every Playwright spec drives the scenario harness (`src/scenarios/`), which is
       // built on the bundled plugins' fixtures and is not built without them, and the specs read
-      // the window globals that harness declares. A checkout without plugins/ runs no e2e.
+      // the window globals that harness declares. A checkout without plugins/ runs no e2e
+      // (`playwright.config.ts` exits with a notice).
       include: ["src", "*.ts", "*.tsx"],
       exclude: left,
     }, null, 2) + "\n",
