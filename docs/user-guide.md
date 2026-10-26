@@ -1495,7 +1495,9 @@ from, as any server does.
 
 `cadre logout [relay-url]` signs one account out of a machine: it revokes that account's refresh
 token and stops the machine acting as it. It deliberately keeps the device keypair, the machine's
-enrolment and the running sessions — so it is a sign-out, not a way to un-enrol a machine. To undo
+enrolment and the running sessions — so it is a sign-out, not a way to un-enrol a machine. On a
+machine holding several accounts, the CLI's relay commands take `--account <id>` to pick one
+([install.md](./install.md#12-joining-a-relay-from-the-cli) lists them). To undo
 an enrolment, delete `bindings/<bindingId>.json` under `~/.cadre` and restart the engine
 ([install.md §12](./install.md#12-joining-a-relay-from-the-cli)).
 

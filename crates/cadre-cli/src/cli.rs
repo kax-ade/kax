@@ -263,6 +263,10 @@ pub struct LoginArgs {
     /// Enrol the machine without joining the workspace yourself — for a headless box.
     #[arg(long = "machine-only")]
     pub machine_only: bool,
+    /// With `--key`: which of this machine's accounts on that relay joins the workspace and owns
+    /// the binding. Needed only when the machine holds several accounts on that relay.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Option<String>,
 }
 
 /// `cadre logout [relay-url]`.
@@ -365,6 +369,9 @@ pub struct InviteArgs {
     /// Override the relay recorded in `user.json`.
     #[arg(long)]
     pub url: Vec<String>,
+    /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Vec<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -406,6 +413,10 @@ pub struct MachineAddArgs {
     /// for somebody who is only a member, since minting needs owner or admin.
     #[arg(long = "key-stdin")]
     pub key_stdin: bool,
+    /// Enrol as this account -- an id from `cadre accounts list`. Defaults to the active account,
+    /// or the one account on the named relay.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -417,6 +428,9 @@ pub struct WorkspacesArgs {
     pub positionals: Vec<String>,
     #[arg(long)]
     pub url: Vec<String>,
+    /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Vec<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -438,6 +452,11 @@ pub struct SpawnArgs {
     /// Spawn on another machine, through the relay.
     #[arg(long)]
     pub machine: Option<String>,
+    /// With `--machine`: which of this machine's accounts to spawn as -- an id from
+    /// `cadre accounts list`. Defaults to the active account. Refused without `--machine`, where
+    /// no relay is involved.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Option<String>,
     #[arg(long)]
     pub permissions: Option<String>,
     #[arg(long)]
@@ -471,6 +490,9 @@ pub struct AttachArgs {
     pub name: Option<String>,
     #[arg(long = "relay-only")]
     pub relay_only: bool,
+    /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Option<String>,
 }
 
 /// `cadre run claude [flags] [-- <claude args>]`.
@@ -515,6 +537,9 @@ pub struct PsArgs {
     /// Override the relay recorded in `user.json`.
     #[arg(long)]
     pub url: Option<String>,
+    /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -717,7 +742,10 @@ pub async fn run(command: Command) -> u8 {
             DaemonVerb::Enable(args) => crate::autostart::run_enable(&args).await,
             DaemonVerb::Disable(args) => crate::autostart::run_disable(&args).await,
         },
-        Command::Ps(args) => crate::verbs::ps_verb::run_ps(args.url.as_deref(), args.json).await,
+        Command::Ps(args) => {
+            crate::verbs::ps_verb::run_ps(args.url.as_deref(), args.account.as_deref(), args.json)
+                .await
+        }
         Command::Spawn(args) => crate::verbs::spawn_verb::run_spawn(&args).await,
         Command::Attach(args) => crate::verbs::attach_verb::run_attach(&args).await,
         Command::Run(args) => crate::verbs::run_verb::run_run(&args).await,
