@@ -36,6 +36,10 @@ export default defineConfig(
       'packages/client/src-tauri/plugin-bundles/**',
       // Generated SDK host bundle copied by `pack-sidecar.mjs`; lint its upstream source instead.
       'packages/client/src-tauri/claude-host/**',
+      // The phone app's native projects. `cap sync` copies the built bundle into them (gitignored
+      // there too), and the rest is Swift, Kotlin and Gradle - nothing ESLint owns.
+      'packages/client/ios/**',
+      'packages/client/android/**',
       // Other sessions' checkouts; `eslint .` from the primary checkout would otherwise lint them.
       '.claude/**',
     ],
