@@ -592,6 +592,30 @@ export const MachineOwnerResponse = z.object({
    * recovery has no root at all.
    */
   upk: z.string().min(1).optional(),
+  /**
+   * The relay as one more grantee of this machine's keys (issue #980), present only when the relay
+   * holds a grant key **and** the machine's workspace is `trusted`.
+   *
+   * A daemon seals every machine and session key to it as well, so the relay can serve (re-seal) a
+   * key to any reader its own authorization admits. The daemon seals only when `workspaceId` equals
+   * the workspace its binding was enrolled into: a relay cannot volunteer itself for a machine by
+   * naming a workspace the operator never joined. Absent means "do not seal to the relay", and a
+   * daemon that held a relay grantee rotates its keys when it disappears.
+   *
+   * See `docs/superpowers/specs/2026-10-26-relay-held-keys-design.md`.
+   */
+  relayGrantee: z
+    .object({
+      /** Reserved, and never an account id: `cadre:relay`. */
+      userId: UserId,
+      /** `relay:<16 hex of sha256(publicKey)>`, so a rotated relay key writes new rows. */
+      deviceId: z.string().min(1),
+      /** The relay grant key's ed25519 public half (b64). */
+      publicKey: z.string().min(1),
+      /** The trusted workspace this machine belongs to, as the relay records it. */
+      workspaceId: z.string().min(1),
+    })
+    .optional(),
 });
 export type MachineOwnerResponse = z.infer<typeof MachineOwnerResponse>;
 

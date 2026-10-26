@@ -1447,6 +1447,10 @@ pub(crate) fn forwarder_options(
     // place instead of at every reader.
     options.pinned_owner_root =
         Some(binding.owner_recovery_public_key.clone()).filter(|root| !root.is_empty());
+    // The workspace the operator enrolled this machine into. The relay may hold this machine's
+    // keys only for that workspace, and only when it is trusted (issue #980); empty means a binding
+    // written before the field, which never seals to the relay.
+    options.workspace_id = Some(binding.workspace_id.clone()).filter(|id| !id.is_empty());
     options
 }
 
@@ -1907,6 +1911,36 @@ mod tests {
         // for a reason a reader recognises rather than for an identity comparison.
         keys.set_key_id("s1", 7);
         assert_eq!(options.session_key_store.key_id_of("s1"), 7);
+    }
+
+    /// The uplink learns the workspace its binding was enrolled into (issue #980): the forwarder
+    /// seals to the relay only when the relay's offer names that workspace, so an uplink that is not
+    /// told it can never take part, and one told the wrong thing would trust the relay's word.
+    #[test]
+    fn an_uplink_is_told_its_bindings_workspace_and_an_empty_one_is_none() {
+        let deps = Deps::new(Arc::new(create_adapter_registry()));
+        let keys = Arc::clone(&deps.session_key_store);
+        let manager = SessionManager::new(deps);
+        let host = Arc::new(cadre_forwarder::ManagerHost::new(manager, "b1"))
+            as Arc<dyn cadre_forwarder::ForwarderHost>;
+        let http = Arc::new(crate::http::DaemonHttpTransport::new());
+        let options = forwarder_options(
+            &binding(),
+            Arc::clone(&host),
+            http.clone(),
+            Arc::clone(&keys),
+        );
+        assert_eq!(options.workspace_id.as_deref(), Some("w1"));
+
+        let legacy = Binding {
+            workspace_id: String::new(),
+            ..binding()
+        };
+        let options = forwarder_options(&legacy, host, http, keys);
+        assert_eq!(
+            options.workspace_id, None,
+            "an empty workspace must not read as a workspace"
+        );
     }
 
     /// The host this daemon actually hands an uplink carries the manager's **broadcast**, through

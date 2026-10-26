@@ -190,6 +190,32 @@ pub struct GranteeDevice {
 pub struct Grantees {
     owner: Option<(String, Vec<GranteeDevice>)>,
     by_user: BTreeMap<String, Vec<GranteeDevice>>,
+    /// The relay, in a trusted workspace (issue #980). Kept apart from `by_user` because it is
+    /// neither the owner nor a sharee: a share snapshot must never drop it, a `share.revoked` must
+    /// never name it, and it takes no role on this machine. See [`Self::set_relay`].
+    relay: Option<GranteeDevice>,
+}
+
+/// The grantee id a relay-held grant is addressed to (issue #980).
+///
+/// Reserved: account ids are cuids, which never contain `:`, so no account can hold it, and the
+/// relay never serves a row stored under it to a user. See
+/// `docs/superpowers/specs/2026-10-26-relay-held-keys-design.md`.
+pub const RELAY_GRANTEE_USER_ID: &str = "cadre:relay";
+
+/// What [`Grantees::set_relay`] changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayChange {
+    /// The same relay grantee as before, or still none.
+    Unchanged,
+    /// A relay grantee is new, or its key changed: every current key must be sealed to it.
+    Sealed(GranteeDevice),
+    /// The relay grantee is gone: it holds every key published so far, so they must rotate.
+    Removed,
+    /// The relay's key changed. The old key holds every key published so far -- a replacement is
+    /// how an operator retires a compromised one -- so they must rotate, and the rotation reaches
+    /// the new key because it is already the grantee.
+    Replaced,
 }
 
 /// What a [`Grantees::replace_shares`] changed, and therefore what the caller still owes.
@@ -299,6 +325,29 @@ impl Grantees {
         !held
     }
 
+    /// Set or clear the relay grantee (issue #980), and say what the caller still owes.
+    ///
+    /// The caller has already decided the relay is entitled: the relay offered itself for the
+    /// workspace this machine's binding was enrolled into. This only records the answer.
+    pub fn set_relay(&mut self, relay: Option<GranteeDevice>) -> RelayChange {
+        if self.relay == relay {
+            return RelayChange::Unchanged;
+        }
+        let previous = std::mem::replace(&mut self.relay, relay.clone());
+        match (previous, relay) {
+            (Some(old), Some(new)) if old.public_key != new.public_key => RelayChange::Replaced,
+            (_, Some(device)) => RelayChange::Sealed(device),
+            (Some(_), None) => RelayChange::Removed,
+            (None, None) => RelayChange::Unchanged,
+        }
+    }
+
+    /// The relay grantee, when there is one.
+    #[must_use]
+    pub fn relay(&self) -> Option<&GranteeDevice> {
+        self.relay.as_ref()
+    }
+
     /// Keep only those of a sharee's held devices that are also in `allowed`. Never the owner's, and
     /// never adds anything.
     pub fn retain_devices(&mut self, user_id: &str, allowed: &[GranteeDevice]) {
@@ -313,6 +362,9 @@ impl Grantees {
     /// The devices held for one grantee, if they are one.
     #[must_use]
     pub fn devices_of_user(&self, user_id: &str) -> Option<Vec<GranteeDevice>> {
+        if user_id == RELAY_GRANTEE_USER_ID {
+            return self.relay.clone().map(|device| vec![device]);
+        }
         self.by_user.get(user_id).cloned()
     }
 
@@ -337,7 +389,9 @@ impl Grantees {
     pub fn admit(&mut self, share: &MachineShareInfo) -> bool {
         // The owner's entry comes from `set_owner` alone: a share naming the owner would otherwise
         // overwrite the devices the owner's pin admitted with ones it never checked (issue #924).
-        if self.owner_user_id() == Some(share.user_id.as_str()) {
+        if self.owner_user_id() == Some(share.user_id.as_str())
+            || share.user_id == RELAY_GRANTEE_USER_ID
+        {
             return false;
         }
         let devices = devices_of(share.devices.as_ref(), &share.public_key);
@@ -402,6 +456,7 @@ impl Grantees {
             // See `admit`: never the owner's entry.
             if live.contains(share.user_id.as_str())
                 || owner.as_deref() == Some(share.user_id.as_str())
+                || share.user_id == RELAY_GRANTEE_USER_ID
             {
                 continue;
             }
@@ -442,7 +497,9 @@ impl Grantees {
     /// from a share, they are seeded in by [`Self::set_owner`] at start, and applying a revocation
     /// naming them would lock the machine's own user out of it on a relay bug or a spoofed event.
     pub fn revoke(&mut self, user_id: &str) -> bool {
-        if self.owner_user_id() == Some(user_id) {
+        // Nor is the relay grantee: it is set from the owner lookup alone (see `set_relay`), so a
+        // share event naming it is a forgery or a bug, never a revocation.
+        if self.owner_user_id() == Some(user_id) || user_id == RELAY_GRANTEE_USER_ID {
             return false;
         }
         self.by_user.remove(user_id).is_some()
@@ -451,6 +508,9 @@ impl Grantees {
     /// Whether `user_id` is entitled to keys here right now: the owner, or a current grantee.
     #[must_use]
     pub fn holds(&self, user_id: &str) -> bool {
+        if user_id == RELAY_GRANTEE_USER_ID {
+            return self.relay.is_some();
+        }
         self.by_user.contains_key(user_id)
     }
 
@@ -460,6 +520,11 @@ impl Grantees {
         self.by_user
             .iter()
             .flat_map(|(user, devices)| devices.iter().map(move |device| (user.as_str(), device)))
+            .chain(
+                self.relay
+                    .iter()
+                    .map(|device| (RELAY_GRANTEE_USER_ID, device)),
+            )
     }
 
     /// How many grantees there are — **users**, not devices. Bounded by the share list, which is
@@ -547,6 +612,7 @@ mod tests {
     fn replacing_shares_keeps_the_owner_and_drops_a_withdrawn_sharee() {
         let mut grantees = Grantees::new();
         grantees.set_owner(&MachineOwnerResponse {
+            relay_grantee: None,
             devices: None,
             upk: None,
             display_name: "Owner".to_owned(),
@@ -575,6 +641,7 @@ mod tests {
     fn the_owner_cannot_be_revoked() {
         let mut grantees = Grantees::new();
         grantees.set_owner(&MachineOwnerResponse {
+            relay_grantee: None,
             devices: None,
             upk: None,
             display_name: "Owner".to_owned(),
@@ -779,6 +846,7 @@ mod tests {
     fn the_owner_is_entitled_on_every_device_the_relay_serves() {
         let mut grantees = Grantees::new();
         grantees.set_owner(&MachineOwnerResponse {
+            relay_grantee: None,
             devices: Some(vec![
                 DeviceKey {
                     device_id: Some("d-1".to_owned()),

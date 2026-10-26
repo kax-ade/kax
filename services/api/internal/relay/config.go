@@ -49,7 +49,14 @@ const (
 	// The file stays supported because two callers legitimately have a document and no endpoint:
 	// the Rust integration tests under `crates/`, and CI's image smoke test.
 	EnvJWKSFile = "CADRE_API_JWKS_FILE"
-	EnvJWKSURL  = "CADRE_API_JWKS_URL"
+	// EnvGrantKey / EnvGrantKeyFile carry the relay's ed25519 grant key (issue #980): base64 of a
+	// 32-byte seed or a 64-byte secret key. At most one may be set. **Unset turns the feature off**
+	// -- the relay offers no grantee and re-seals nothing -- and a relay never generates one, since
+	// an ephemeral key would leave every stored relay grant unopenable after a restart. Every node
+	// of a multi-node relay must share it.
+	EnvGrantKey     = "CADRE_RELAY_GRANT_KEY"
+	EnvGrantKeyFile = "CADRE_RELAY_GRANT_KEY_FILE"
+	EnvJWKSURL      = "CADRE_API_JWKS_URL"
 	// EnvDatabaseURL is the read-only Postgres the lattice reads. Mutually exclusive with
 	// EnvFixture.
 	EnvDatabaseURL = "DATABASE_URL"
@@ -253,6 +260,9 @@ type ServiceConfig struct {
 	// VisibilityInterval is how often a live socket's visibility rooms are re-derived, already
 	// defaulted to DefaultVisibilityInterval. Always positive.
 	VisibilityInterval time.Duration
+	// GrantKey is the relay's key-grant identity (issue #980), nil when the feature is off.
+	// Never logged.
+	GrantKey *GrantKey
 	// RedisURL is empty for a single-node relay. Carries a password when it is not: never logged,
 	// never quoted into an error -- the same rule DatabaseURL follows.
 	RedisURL string
@@ -456,6 +466,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	problems = append(problems, trustProblems...)
 
 	ice := loadIceConfig(read, fail)
+	grantKey := loadGrantKey(read, fail)
 
 	// Placeholder and weak secrets are refused here rather than trusted to the operator (#748):
 	// `deploy/.env.example` ships a value for each of these, and a stack brought up from an
@@ -519,8 +530,38 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		ArchiveUnconfirmedTTL: unconfirmedTTL,
 		RateLimit:             rateLimit, TrustProxy: trustProxy,
 		Sockets: sockets, MaxRunningSessionsPerMachine: maxRunningSessions,
-		Ice: ice,
+		Ice: ice, GrantKey: grantKey,
 	}, nil
+}
+
+// loadGrantKey resolves EnvGrantKey / EnvGrantKeyFile. Nil when neither is set. Problems never quote
+// the value: it is a private key.
+func loadGrantKey(read func(string) string, fail func(string, ...any)) *GrantKey {
+	inline, path := read(EnvGrantKey), read(EnvGrantKeyFile)
+	switch {
+	case inline == "" && path == "":
+		return nil
+	case inline != "" && path != "":
+		fail("%s and %s are both set; set exactly one", EnvGrantKey, EnvGrantKeyFile)
+		return nil
+	}
+	value := inline
+	name := EnvGrantKey
+	if path != "" {
+		name = EnvGrantKeyFile
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			fail("%s=%q cannot be read: %v", EnvGrantKeyFile, path, err)
+			return nil
+		}
+		value = strings.TrimSpace(string(contents))
+	}
+	key, err := ParseGrantKey(value)
+	if err != nil {
+		fail("%s is unusable: %v", name, err)
+		return nil
+	}
+	return key
 }
 
 // loadArchiveGCConfig resolves the sweep's switch and its two durations.
