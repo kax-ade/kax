@@ -120,7 +120,11 @@ mod native {
             let (info_tx, info_rx) = oneshot::channel();
             let info_tx = Arc::new(Mutex::new(Some(info_tx)));
             let events = transport.on_event(Arc::new(move |event| match event {
-                DaemonEvent::DaemonInfoResult(info) => {
+                // The pre-auth answer from a current daemon is redacted (#995 §1); only the
+                // authenticated one carries the nonce compared below.
+                DaemonEvent::DaemonInfoResult(info)
+                    if info.nonce != cadre_protocol::DAEMON_INFO_REDACTED =>
+                {
                     if let Some(tx) = info_tx.lock().unwrap().take() {
                         let _ = tx.send(info.clone());
                     }
@@ -148,13 +152,33 @@ mod native {
                 }
             }));
             transport.connect().await.map_err(|e| e.to_string())?;
-            transport.send(&ClientCommand::ClientHello(ClientHello {
-                r#type: ClientHello::TYPE.into(),
-                name: "Godot Play native view".into(),
-                user_id: "cadre-godot-native".into(),
-                protocol_version: Some(cadre_transport::PROTOCOL_VERSION.into()),
-                token: Some(lock.token),
-            }));
+            // The token only once the listener proved it is the daemon the lock names (#995 §1).
+            // Something else may hold the port; it gets neither the token nor the game.
+            let url = format!("ws://127.0.0.1:{}", lock.port);
+            let credentials = cadre_transport::LoopbackCredentials {
+                token: lock.token,
+                boot_nonce: Some(lock.nonce.clone()),
+            };
+            if let Err(err) = cadre_transport::present_loopback_token(
+                &transport,
+                &url,
+                &credentials,
+                ClientHello {
+                    r#type: ClientHello::TYPE.into(),
+                    name: "Godot Play native view".into(),
+                    user_id: "cadre-godot-native".into(),
+                    protocol_version: Some(cadre_transport::PROTOCOL_VERSION.into()),
+                    token: None,
+                },
+                cadre_transport::IDENTITY_TIMEOUT_MS,
+            )
+            .await
+            {
+                transport.close().await;
+                return Err(err.to_string());
+            }
+            // Asked again after authentication: the pre-auth answer is redacted, and the nonce
+            // compared below must be the authenticated one.
             transport.send(&ClientCommand::DaemonInfoCmd(DaemonInfoCmd {
                 r#type: DaemonInfoCmd::TYPE.into(),
             }));
