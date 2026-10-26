@@ -78,7 +78,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pluginsSubmoduleProblem } from "./check-plugins-submodule.mjs";
+import { absentPluginsNotice, bundledPluginsMode } from "./check-plugins-submodule.mjs";
 
 const OUT = "THIRD_PARTY_NOTICES";
 
@@ -599,10 +599,24 @@ function inTreeLicences() {
 const BUNDLED_AS = "../../../THIRD_PARTY_NOTICES";
 
 // An unfetched submodule has no vendored tarballs and no licences to read, and rendering anyway
-// would "regenerate" a notices file with every plugin's entry missing.
-const submoduleProblem = pluginsSubmoduleProblem(".");
-if (submoduleProblem) {
-  console.error(submoduleProblem);
+// would "regenerate" a notices file with every plugin's entry missing. So without plugins/ (#740):
+// `--check` is skipped with a notice -- the committed file describes the plugins, and there is
+// nothing here to compare it against -- and a write is refused. Where plugins/ is required
+// (`CADRE_REQUIRE_PLUGINS=1`, as in every CI workflow that fetches it, or an official build)
+// `bundledPluginsMode` throws, so CI still checks the file or fails.
+let pluginsMode;
+try {
+  pluginsMode = bundledPluginsMode(".");
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+}
+if (pluginsMode === "absent") {
+  if (process.argv.includes("--check")) {
+    console.log(absentPluginsNotice(`${OUT} is not checked: it lists the bundled plugins' notices`));
+    process.exit(0);
+  }
+  console.error(absentPluginsNotice(`${OUT} cannot be regenerated: it would drop every plugin's entry`));
   process.exit(1);
 }
 
