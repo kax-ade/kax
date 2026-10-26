@@ -28,20 +28,27 @@ html:has(.mobile-shell) body {
  * inset eat the toolbar under border-box sizing, squeezing the 44px buttons on a notched phone.
  */
 .mobile-header {
-  height: calc(3rem + env(safe-area-inset-top));
+  height: calc(3rem + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
 }
 
-/* The notch and the home indicator, from `viewport-fit=cover` in mobile.html. */
+/*
+ * The notch and the home indicator, from `viewport-fit=cover` in mobile.html.
+ *
+ * Every inset is read through `--safe-area-inset-*` first. Android WebView below 140 reports wrong
+ * values for `env(safe-area-inset-*)` (chromium issue 40699457), and the native app's
+ * `@capacitor/core` injects the corrected numbers as those variables. They are absent in a browser
+ * and on iOS, where `env()` is already right, and the `0px` covers a page with neither.
+ */
 .mobile-safe-top {
-  padding-top: env(safe-area-inset-top);
+  padding-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
 }
 .mobile-safe-bottom {
-  padding-bottom: env(safe-area-inset-bottom);
+  padding-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
 }
 .mobile-shell > main {
-  padding-bottom: env(safe-area-inset-bottom);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+  padding-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  padding-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+  padding-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
 }
 
 /* 44px: Apple's minimum hit target, which Material's 48dp rounds to on most phones. */
