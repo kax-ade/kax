@@ -1479,6 +1479,11 @@ export interface ControllerOptions {
    */
   reconnect?: { baseMs?: number; maxMs?: number; enabled?: boolean };
   /**
+   * How long a message sent before the connection dropped may go unconfirmed after it, before it is
+   * reported as not delivered. Test hook; the default is {@link UNCONFIRMED_GRACE_MS}.
+   */
+  unconfirmedGraceMs?: number;
+  /**
    * Retry policy for the workspace list. Test hook; the defaults are
    * {@link ORG_RETRY_ATTEMPTS} / {@link ORG_RETRY_BASE_MS} / {@link ORG_RETRY_MAX_MS}.
    *
@@ -1589,6 +1594,23 @@ const NO_CONNECTION_DETAIL = "There is no connection to the daemon, so nothing w
  * this defect for its mirror image - a client that is quietly disconnected forever.
  */
 export const RECONNECT_BASE_MS = 1_000;
+/**
+ * How long after a drop a message sent before it may stay unconfirmed. Long enough for a redial and
+ * the re-attach's replay, which is what confirms a message that did arrive; short enough that the
+ * reader is told while they still remember what they typed.
+ */
+export const UNCONFIRMED_GRACE_MS = 10_000;
+
+/** A message on its way that nothing has confirmed yet. See `unconfirmed` in {@link createController}. */
+interface UnconfirmedSend {
+  sessionId: string;
+  text: string;
+  mentions: readonly MentionRef[];
+  /** The highest seq the transcript held when it was sent: a replayed `user_message` at or below it is older. */
+  afterSeq: number;
+  /** When it is judged; set only once the connection has been in trouble. */
+  deadline?: number;
+}
 export const RECONNECT_MAX_MS = 30_000;
 
 /**
@@ -1885,6 +1907,54 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const MAX_REMEMBERED_SENDS = 64;
 
   /**
+   * A person's message the transport accepted and the daemon has not yet been seen to take.
+   *
+   * `engine.send` returning true means the frame left this process, not that it arrived: a relay
+   * socket that is already dead accepts a write, and its bounded outbound queue drops what does not
+   * fit, with nothing but a log line. On a phone that is the common case rather than the edge - a
+   * prompt sent just before the screen locks - and assistant-ui has already cleared the composer, so
+   * the text would be gone with no sign it never got there.
+   *
+   * Confirmed, and dropped from here, by any of the daemon's answers: `session.inputAccepted` for
+   * this id, a refusal for it (the refusal path reports that itself), our own entry in the session's
+   * `queue.state`, or our own `user_message` with this text **newer than the transcript was when it
+   * was sent** - the steer and held-mention paths send nothing else, and a replay of an older,
+   * identical message must not count. Only ever *judged* after the connection has been in trouble
+   * ({@link suspectUnconfirmed}), because a healthy connection's slow answer is not a failure.
+   */
+  const unconfirmed = new Map<string, UnconfirmedSend>();
+  const MAX_UNCONFIRMED_SENDS = 32;
+  /**
+   * Per session, the notice this mechanism raised and the sends it stands for, kept so a confirmation
+   * that arrives *after* the grace period - the daemon's `inputAccepted`, the queue, the replay - takes
+   * back exactly its own part rather than leaving a "Send again" that would run the prompt twice.
+   *
+   * Identified by the notice **object**, not its text: anything else that writes this session's
+   * notice replaces the object, and from then on the notice is not this mechanism's to change.
+   */
+  const reportedNotices = new Map<string, { failure: SendFailure; parts: { id?: string; entry: UnconfirmedSend }[] }>();
+  /**
+   * Per session, the texts of our messages the daemon has taken whose `user_message` has not been seen
+   * yet. That echo belongs to the send already confirmed, so it is consumed here instead of vouching
+   * for a second, identical message that may be the one that was lost.
+   */
+  const echoesOwed = new Map<string, string[]>();
+  /**
+   * Per session, the seqs of our own `user_message`s already weighed. A re-attach replays from the
+   * last seq held *inclusive*, so the same echo arrives twice, and the second time it must not count
+   * again - it would vouch for an identical message sent after it and lost.
+   *
+   * **What text matching cannot settle, stated.** `user_message` carries no `clientMsgId`, so two
+   * messages with the same text sent around one drop can still be told apart only by order: an
+   * accepted one whose notice the reader dismissed, or an older queued copy draining, can be taken
+   * for the lost one. Closing that needs the daemon to echo the id on `user_message` (#1503).
+   */
+  const weighedEchoSeqs = new Map<string, Set<number>>();
+  /** Per session, the queue entries already seen, so only an entry *new* since a send can confirm it. */
+  const seenQueueEntries = new Map<string, Set<string>>();
+  let unconfirmedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
    * `sessionId` -> the texts **we** have queued that the daemon still holds.
    *
    * The anti-stranding half of the feature, and the reason a non-durable daemon-side queue is an
@@ -2052,12 +2122,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * something changes, and a dead connection is worth retrying.
      */
     reason?: string,
+    /** The @-mentions the message carried, so a resend by hand carries them again. */
+    mentions?: readonly MentionRef[],
   ): SendFailure {
     return {
       sessionId,
       what: translate("spawn.sendFailure.message"),
       ...(reason === undefined ? {} : { reason }),
-      ...(pluginOrigin === undefined ? { draft: text } : { plugin: pluginNote(pluginOrigin) }),
+      ...(pluginOrigin === undefined
+        ? { draft: text, ...(mentions !== undefined && mentions.length > 0 ? { draftMentions: [...mentions] } : {}) }
+        : { plugin: pluginNote(pluginOrigin) }),
     };
   }
 
@@ -2165,8 +2239,130 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         ...(effort === undefined ? {} : { effort }),
         ...(replyLanguage === undefined ? {} : { replyLanguage }),
       },
-      { sessionId, failure: () => undelivered(sessionId, text, pluginOrigin) },
+      { sessionId, failure: () => undelivered(sessionId, text, pluginOrigin, undefined, mentions) },
     );
+    // A person's turn only: a plugin's is not theirs to resend (see `undelivered`), and a fork
+    // draft keeps its own copy until its `inputAccepted` arrives.
+    if (pluginOrigin === undefined && fork === undefined && store.getState().sendFailures.get(sessionId)?.draft !== text) {
+      unconfirmed.set(clientMsgId, {
+        sessionId,
+        text,
+        mentions: [...mentions],
+        afterSeq: resumeSeq(sessionId),
+      });
+      while (unconfirmed.size > MAX_UNCONFIRMED_SENDS) {
+        const oldest = unconfirmed.keys().next();
+        if (oldest.done === true) break;
+        unconfirmed.delete(oldest.value);
+      }
+    }
+  }
+
+  /**
+   * The connection has just been in trouble: give every message still unconfirmed a short while to
+   * be confirmed by the replay a re-attach brings, then report the rest as not delivered.
+   *
+   * Reported through the ordinary `sendFailures` notice, with the text, so the reader can send it
+   * again by hand. **Never resent automatically**: the message may have reached the daemon and only
+   * its answer been lost, and a duplicate prompt runs the agent twice.
+   */
+  function suspectUnconfirmed(): void {
+    const deadline = Date.now() + (options.unconfirmedGraceMs ?? UNCONFIRMED_GRACE_MS);
+    // Only what was outstanding *when* the trouble happened: a message sent after the connection
+    // recovered is on a healthy connection and is not judged by this drop's clock.
+    for (const entry of unconfirmed.values()) entry.deadline ??= deadline;
+    armUnconfirmedTimer();
+  }
+
+  function armUnconfirmedTimer(): void {
+    if (unconfirmedTimer !== undefined) clearTimeout(unconfirmedTimer);
+    unconfirmedTimer = undefined;
+    let next: number | undefined;
+    for (const entry of unconfirmed.values()) {
+      if (entry.deadline !== undefined && (next === undefined || entry.deadline < next)) next = entry.deadline;
+    }
+    if (next === undefined) return;
+    unconfirmedTimer = setTimeout(judgeUnconfirmed, Math.max(0, next - Date.now()));
+  }
+
+  function judgeUnconfirmed(): void {
+    unconfirmedTimer = undefined;
+    if (disposed) return;
+    const now = Date.now();
+    const due = new Map<string, { id: string; entry: UnconfirmedSend }[]>();
+    for (const [id, entry] of [...unconfirmed]) {
+      if (entry.deadline === undefined || entry.deadline > now) continue;
+      unconfirmed.delete(id);
+      due.set(entry.sessionId, [...(due.get(entry.sessionId) ?? []), { id, entry }]);
+    }
+    for (const [sessionId, lost] of due) {
+      /*
+        One notice per session, so every message lost there goes into it - each written over the last
+        would leave only the newest recoverable. A draft already on screen is kept too, whoever raised
+        it: it is the reader's text, and this must not be the thing that discards it.
+      */
+      const current = store.getState().sendFailures.get(sessionId);
+      const mine = reportedNotices.get(sessionId);
+      const parts = mine !== undefined && mine.failure === current
+        ? [...mine.parts]
+        : current?.draft !== undefined
+          ? [{ entry: { sessionId, text: current.draft, mentions: current.draftMentions ?? [], afterSeq: Number.POSITIVE_INFINITY } }]
+          : [];
+      parts.push(...lost);
+      writeReportedNotice(sessionId, parts, current?.plugin);
+    }
+    armUnconfirmedTimer();
+  }
+
+  /** Write (or clear) the notice for `parts`, and remember it as this mechanism's. */
+  function writeReportedNotice(sessionId: string, parts: { id?: string; entry: UnconfirmedSend }[], plugin?: string): void {
+    if (parts.length === 0) {
+      reportedNotices.delete(sessionId);
+      store.getState().setSendFailure(sessionId);
+      return;
+    }
+    const mentions = new Map<string, MentionRef>();
+    for (const part of parts) for (const mention of part.entry.mentions) mentions.set(JSON.stringify(mention), mention);
+    const failure: SendFailure = {
+      ...undelivered(sessionId, parts.map((part) => part.entry.text).join("\n\n"), undefined, undefined, [...mentions.values()]),
+      ...(plugin === undefined ? {} : { plugin }),
+    };
+    store.getState().setSendFailure(sessionId, failure);
+    reportedNotices.set(sessionId, { failure, parts });
+  }
+
+  /**
+   * The daemon has a message after all - `matches` says which. Stops waiting for an unconfirmed one,
+   * or takes its part out of the notice this mechanism raised for it, if that notice is still the one
+   * on screen. Returns the text it confirmed, if any.
+   */
+  function confirmDelivered(sessionId: string, matches: (id: string | undefined, entry: UnconfirmedSend) => boolean): string | undefined {
+    for (const [id, entry] of unconfirmed) {
+      if (entry.sessionId === sessionId && matches(id, entry)) {
+        unconfirmed.delete(id);
+        armUnconfirmedTimer();
+        return entry.text;
+      }
+    }
+    const mine = reportedNotices.get(sessionId);
+    if (mine === undefined) return undefined;
+    const current = store.getState().sendFailures.get(sessionId);
+    if (mine.failure !== current) {
+      reportedNotices.delete(sessionId); // dismissed, or replaced by something else: not ours now
+      return undefined;
+    }
+    const at = mine.parts.findIndex((part) => part.id !== undefined && matches(part.id, part.entry));
+    if (at < 0) return undefined;
+    const [confirmed] = mine.parts.splice(at, 1);
+    writeReportedNotice(sessionId, mine.parts, current.plugin);
+    return confirmed?.entry.text;
+  }
+
+  /** An acceptance or a queue entry confirmed `text`: its `user_message` is owed and is not evidence. */
+  function oweEcho(sessionId: string, text: string | undefined): void {
+    if (text === undefined) return;
+    const owed = [...(echoesOwed.get(sessionId) ?? []), text];
+    echoesOwed.set(sessionId, owed.slice(-MAX_UNCONFIRMED_SENDS));
   }
 
   /*
@@ -2567,6 +2763,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
     resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
+    suspectUnconfirmed();
   });
   const unsubscribeStatus = engine.onStatusChange?.((status) => {
     if (disposed) return;
@@ -2578,6 +2775,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // The connection went away without anybody asking: say so where the dot, the badge and the
     // Disconnect button are drawn from, name the reason, and start redialling.
     connectionExpected = false;
+    suspectUnconfirmed();
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     /*
       Drop the @-mention badges, because the reconnect will re-seed them and a *clear* that happened
@@ -4981,6 +5179,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const refused = !modelsRefused && correlated?.sessionId === event.sessionId ? correlated : undefined;
       if (refused !== undefined) {
         sentText.delete(event.requestId as string);
+        unconfirmed.delete(event.requestId as string);
         /*
           **The same guard the other two paths apply (#1110 review).**
 
@@ -5173,9 +5372,44 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * holding it. What that leaves behind is precisely the entries a *disconnect* strands, which
      * {@link returnQueuedDrafts} then hands back to the composer.
      */
+    if (event.type === "session.inputAccepted") {
+      oweEcho(event.sessionId, confirmDelivered(event.sessionId, (id) => id === event.clientMsgId));
+    }
+    if (event.type === "session.event" && event.event.kind === "user_message") {
+      const data = event.event.data as { userId?: string; text?: string };
+      if (data.userId === store.getState().userId && typeof data.text === "string") {
+        const text = data.text;
+        const seq = event.seq;
+        const weighed = weighedEchoSeqs.get(event.sessionId) ?? new Set<number>();
+        const replayed = weighed.has(seq);
+        weighed.add(seq);
+        if (weighed.size > MAX_REMEMBERED_SENDS) weighed.delete(weighed.values().next().value as number);
+        weighedEchoSeqs.set(event.sessionId, weighed);
+        const owed = replayed ? undefined : echoesOwed.get(event.sessionId);
+        const at = owed?.indexOf(text) ?? -1;
+        if (owed !== undefined && at >= 0) {
+          owed.splice(at, 1);
+          if (owed.length === 0) echoesOwed.delete(event.sessionId);
+        } else if (!replayed && unconfirmed.size + reportedNotices.size > 0) {
+          confirmDelivered(event.sessionId, (_id, sent) => sent.text === text && seq > sent.afterSeq);
+        }
+      }
+    }
     if (event.type === "queue.state") {
       store.getState().setQueue(event.sessionId, event.entries);
       const mine = store.getState().userId;
+      // Queued is held by the daemon: from here the queue strip and `returnQueuedDrafts` answer for it.
+      // Only an entry this client had not seen before can be a send's confirmation - an identical
+      // message queued earlier must not vouch for one that was lost.
+      const seen = seenQueueEntries.get(event.sessionId) ?? new Set<string>();
+      for (const entry of event.entries) {
+        if (entry.userId === mine && !seen.has(entry.id)) {
+          oweEcho(event.sessionId, confirmDelivered(event.sessionId, (_id, sent) => sent.text === entry.text));
+        }
+      }
+      const current = new Set(event.entries.map((entry) => entry.id));
+      if (current.size > 0) seenQueueEntries.set(event.sessionId, current);
+      else seenQueueEntries.delete(event.sessionId);
       /**
        * **The whole entry is shadowed, not just its text** (#1110 review). What a stranded message
        * becomes on the way back depends on who composed it — a person's is a draft to send again, a
@@ -5893,6 +6127,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // answer is never coming from this connection, and a `clientMsgId` that collides after a
     // reconnect would hand back a draft belonging to a command nobody refused.
     sentText.clear();
+    // Not cleared with `sentText`: these are judged by what the next connection replays, which is
+    // the one place the answer to "did it arrive" can still come from.
+    suspectUnconfirmed();
     selectOnNextCreate = false;
     dropDraftlessSendFailures();
     store.getState().clearPtyState();
@@ -7435,6 +7672,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       cancelOrgRetry();
       unsubscribeStatus?.();
       unsubscribeReconnect?.();
+      if (unconfirmedTimer !== undefined) clearTimeout(unconfirmedTimer);
       unsubscribePlugins();
       unsubscribeLocalName();
       lastConnect = undefined;
