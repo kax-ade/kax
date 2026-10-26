@@ -395,3 +395,38 @@ async fn the_challenge_is_answered_once_and_authenticates_nothing() {
     assert!(host.received().is_empty(), "{:?}", host.received());
     server.stop().await;
 }
+
+/// An unauthenticated peer cannot have an outsized nonce MACed and echoed back (#995 §1 review). A
+/// nonce outside the schema's 16..=128 characters is not answered, and does not use up the one
+/// answer the connection gets.
+#[tokio::test]
+async fn a_challenge_outside_the_schema_bounds_is_not_answered() {
+    let (server, _host, port) = real_daemon(TransportServerOptions {
+        require_token: Some(TOKEN.to_owned()),
+        ..Default::default()
+    })
+    .await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+        .await
+        .unwrap();
+    let challenge = |nonce: String| {
+        ClientCommand::DaemonChallengeCmd(cadre_protocol::generated::DaemonChallengeCmd {
+            r#type: "daemon.challenge".to_owned(),
+            nonce,
+        })
+    };
+    send(&mut socket, &challenge("A".repeat(1 << 20))).await;
+    send(&mut socket, &challenge("A".repeat(15))).await;
+    let quiet = tokio::time::timeout(Duration::from_millis(300), socket.next()).await;
+    assert!(
+        quiet.is_err() || !matches!(quiet, Ok(Some(Ok(Message::Text(_))))),
+        "an out-of-bounds nonce was answered: {quiet:?}"
+    );
+    let nonce = "A".repeat(128);
+    send(&mut socket, &challenge(nonce.clone())).await;
+    let DaemonEvent::DaemonChallengeResult(answer) = next_event(&mut socket).await else {
+        panic!("not a challenge result")
+    };
+    assert_eq!(answer.proof, identity_proof(TOKEN, port, &nonce));
+    server.stop().await;
+}

@@ -538,6 +538,11 @@ async fn key_proof(
             .to_string()
     };
     let (challenge_id, nonce) = (field("challengeId"), field("nonce"));
+    // Refused unless it is the 32 bytes the relay issues: the bare form signs the nonce's bytes as
+    // they are, so a relay that sent a binding transcript would otherwise get a proof for it.
+    if !cadre_crypto::is_challenge_nonce(&nonce) {
+        return Err("key proof challenge failed: the relay issued a malformed nonce".to_string());
+    }
     let message = match purpose {
         Some(purpose) => {
             cadre_crypto::b64_encode(key_binding_transcript(purpose, public_key, &nonce).as_bytes())
@@ -766,7 +771,7 @@ mod tests {
 
     /// `pair.test.ts`'s `vi.fn` fetch: a canned answer per URL, and a log of what was asked.
     /// The nonce the stub's default `/auth/challenge` issues (base64, as the relay's is).
-    const STUB_NONCE: &str = "YS1mcmVzaC1zZXJ2ZXItbm9uY2U=";
+    const STUB_NONCE: &str = "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=";
 
     struct StubRelay {
         routes: Vec<Route>,
