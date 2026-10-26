@@ -149,8 +149,8 @@ column is a bare `text` and the Go switch is the only guard (`accounts_writes.go
    `name` (the device model from `@capacitor/device` if adopted, else `"phone"`), since
    `DeviceApprovals.tsx:192` shows `name || kind`.
 
-Whether the PWA should send `"web"` instead of `"desktop"` is the same one-line question and should
-be decided in the same PR; it needs no server change.
+The PWA sends `"web"` instead of `"desktop"` (owner, 2026-10-26), in the same PR. `"web"` is
+already a valid kind, so that half needs no server change.
 
 ### CORS (decision 3)
 
@@ -311,8 +311,8 @@ Each step is its own PR and is useful on its own.
    Android phone, record results as a `*-findings.md` spec. **Amend DESIGN.md §4.4 and §12** in
    this PR (mobile is Capacitor 8; the 2026-08-08 spec never amended it on `main`).
 5. **Release plumbing** — signing, TestFlight / internal track, docs (`user-guide.md`,
-   `known-limitations.md` loses "There is no phone or tablet app"), and a decision on whether CI
-   builds the native app.
+   `known-limitations.md` loses "There is no phone or tablet app"). The native apps are built
+   locally for releases; CI does not build them for now (owner, 2026-10-26).
 
 ### Device checklist (step 4)
 
@@ -345,10 +345,11 @@ phone acting as a machine, the workbench / editor / file browser, plugin frames 
 project-first navigation, phone-approved desktop sign-in (the QR half of #140), and keychain
 storage on desktop (#996).
 
-## Open questions for the owner
+## Owner answers (2026-10-26)
 
-- **PWA device kind:** keep `"desktop"` or send `"web"`? (One line, step 1.)
-- **CI:** build the native apps in CI (needs a macOS runner with Xcode for iOS), or build them
-  locally for releases only?
-- **App identity:** keep `dev.cadre.mobile` from the branch, or align with the publisher's
-  domain before the first store upload — it cannot change afterwards.
+- **PWA device kind:** `"web"`. Step 1 changes `enrolment.ts` so the browser build sends it.
+- **CI:** not now. No workflow builds the iOS or Android app; release builds are made locally.
+  Revisit when the app goes to TestFlight / an internal track regularly.
+- **App identity:** `dev.cadre.mobile` is a **temporary** id for development. It must be settled
+  before the first App Store or Play Store upload, because it cannot change afterwards; step 5
+  carries that decision.
