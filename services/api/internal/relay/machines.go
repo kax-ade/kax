@@ -162,6 +162,8 @@ type machineDeps struct {
 	Ice     IceConfig
 	Logger  *slog.Logger
 	NowFunc func() time.Time
+	// GrantKey is nil when the relay holds no keys (issue #980). See GrantKey.
+	GrantKey *GrantKey
 }
 
 // MachineConfig is what NewMachineRoutes needs. Announce and Logger are optional; everything else is
@@ -181,6 +183,9 @@ type MachineConfig struct {
 	Roster rosterAnnouncer
 	Ice    IceConfig
 	Logger *slog.Logger
+	// GrantKey turns relay-held keys on (issue #980). Nil is a supported configuration: no
+	// grantee is offered and `/keys` serves only stored rows.
+	GrantKey *GrantKey
 	// Now is a seam for tests, and it is the clock a TURN credential expires by.
 	Now func() time.Time
 }
@@ -214,7 +219,7 @@ func NewMachineRoutes(config MachineConfig) (*MachineRoutes, error) {
 		Store: config.Store, Sessions: config.Sessions, Grants: config.Grants,
 		Fences: config.Fences, Writes: config.Writes, Verifier: config.Verifier,
 		Liveness: config.Liveness, Announce: config.Announce, Roster: config.Roster, Ice: config.Ice,
-		Logger: logger, NowFunc: now,
+		Logger: logger, NowFunc: now, GrantKey: config.GrantKey,
 	}}, nil
 }
 
@@ -786,6 +791,29 @@ type machineOwnerResponse struct {
 	// none, and a daemon must read that as "nothing to pin" rather than as an empty pin that every
 	// certificate then fails against.
 	UPK string `json:"upk,omitempty"`
+	// RelayGrantee is the relay offering to hold this machine's keys (issue #980), present only
+	// with a grant key configured and the machine in a trusted workspace.
+	RelayGrantee *relayGranteeOffer `json:"relayGrantee,omitempty"`
+}
+
+// relayGranteeOffer is `MachineOwnerResponse.relayGrantee`.
+type relayGranteeOffer struct {
+	UserID      string `json:"userId"`
+	DeviceID    string `json:"deviceId"`
+	PublicKey   string `json:"publicKey"`
+	WorkspaceID string `json:"workspaceId"`
+}
+
+// relayOffer is the relay's grantee for one machine, or nil when it must not hold its keys.
+func (m *MachineRoutes) relayOffer(machine Machine) *relayGranteeOffer {
+	key := m.deps.GrantKey
+	if key == nil || machine.WorkspaceID == "" || !machine.WorkspaceTrusted {
+		return nil
+	}
+	return &relayGranteeOffer{
+		UserID: RelayGranteeUserID, DeviceID: key.DeviceID(), PublicKey: key.PublicKey(),
+		WorkspaceID: machine.WorkspaceID,
+	}
 }
 
 // readOwner serves the key a daemon boxes its grants to.
@@ -820,6 +848,7 @@ func (m *MachineRoutes) readOwner(w http.ResponseWriter, r *http.Request, princi
 	writeJSON(w, http.StatusOK, machineOwnerResponse{
 		UserID: owner.ID, PublicKey: owner.PublicKey(), Devices: owner.Devices,
 		DisplayName: owner.DisplayName, UPK: owner.RootPublicKey,
+		RelayGrantee: m.relayOffer(machine),
 	})
 }
 

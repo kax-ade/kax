@@ -38,6 +38,9 @@ type Machine struct {
 	// WorkspaceID is empty when the machine belongs to no workspace, which is the common case
 	// for a personal machine shared directly.
 	WorkspaceID string
+	// WorkspaceTrusted is whether WorkspaceID names a `trustMode = 'trusted'` workspace (issue
+	// #980): the condition for the relay to hold this machine's keys. False with no workspace.
+	WorkspaceTrusted bool
 	// Name is the **default** this machine's daemon advertises: free text seeded at enrolment and
 	// kept in step by `uplink.hello`'s `defaultName` and the `uplink.machine.name` frame.
 	//
