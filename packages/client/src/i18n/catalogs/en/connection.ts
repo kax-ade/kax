@@ -197,7 +197,7 @@ export const connection = {
     etaUnknown: "time left unknown",
     cancel: "Cancel",
     cancelled: "Download cancelled.",
-    failed: "The update could not be installed: {{reason}}",
+    failed: "The update did not finish: {{reason}}",
     retry: "Retry",
     /**
      * Opens this version's GitHub Releases page in the browser, for a download that is too slow here

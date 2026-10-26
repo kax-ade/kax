@@ -123,7 +123,7 @@ export const connection = {
     etaUnknown: "剩余时间未知",
     cancel: "取消",
     cancelled: "已取消下载。",
-    failed: "该更新未能安装：{{reason}}",
+    failed: "更新未完成：{{reason}}",
     retry: "重试",
     manual: "手动下载安装包",
     manualFailed: "无法打开浏览器。安装包在 {{url}}",
