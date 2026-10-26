@@ -313,7 +313,7 @@ describe("the Secure mode note", () => {
     const note = await screen.findByRole("note", { name: "Secure mode" });
     expect(note.textContent).toContain("This account is in Secure mode.");
     expect(note.textContent).toContain("Your password alone cannot unlock it on a new device.");
-    expect(note.textContent).toContain("your recovery code, or another device that is signed in");
+    expect(note.textContent).toContain("your recovery code (or an exported recovery key), or another device that holds this account's key");
     expect(note.textContent).toContain("docs/user-guide.md");
     // Read-only: nothing in the note changes the mode.
     expect(note.querySelectorAll("button, input, a, [role=switch], [role=radio]")).toHaveLength(0);

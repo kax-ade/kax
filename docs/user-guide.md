@@ -1504,16 +1504,20 @@ account:
 
 - **Your password alone cannot unlock it on a new device.** Signing in on a new machine asks for
   your recovery code (or the exported recovery key file, under **Use a recovery key instead**).
-- **Or approve the new machine from a device that is already signed in.** On the new machine,
-  choose **Continue without recovery**. It then appears on the signed-in device under Settings →
-  Account → **Machines waiting to be added**; check that the code matches, approve, and sign in
-  again on the new machine to pick up the key.
-- **Keep your recovery code.** If you have neither the code nor another signed-in device, the
-  account root cannot be recovered. On a device that holds it, Settings → Account → **Regenerate
-  recovery code** makes a new code, and **Export recovery key** writes the key to a file.
+- **Or approve the new machine from another device that holds the account's key.** Being signed in
+  is not enough: a device that took **Continue without recovery** holds no key and cannot approve.
+  On the new machine, choose **Continue without recovery**. It then appears on the device that
+  holds the key under Settings → Account → **Machines waiting to be added**; check that the code
+  matches, approve, and sign in again on the new machine to pick up the key.
+- **Keep your recovery code or recovery key.** If you have none of the code, an exported recovery
+  key, or another device that holds the key, the account cannot be recovered. On a device that
+  holds it, Settings → Account → **Regenerate recovery code** makes a new code, and **Export
+  recovery key** writes the key to a file.
 
 The note is read-only. There is no setting that switches an account into or out of Secure mode.
-Accounts that never chose it see no note, and their password unlocks them on a new machine.
+Accounts that never chose it see no note; for them the password is normally enough on a new
+machine, and the sign-in asks for the recovery code only if the account's password copy of the key
+is missing or out of date.
 
 ## 6. What the relay can see
 
