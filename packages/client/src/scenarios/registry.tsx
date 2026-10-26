@@ -19,6 +19,7 @@ import {
 } from "@cadre/crypto";
 import type { ArchiveContentsResponse, EnvironmentIssueMsg, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
+import type { ClientCommandMsg } from "@cadre/protocol";
 import type { SessionRoundSummaryMsg } from "@cadre/protocol";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -7714,9 +7715,9 @@ function pathPickerScenario(initialPath: string, select: "directory" | "file" = 
       // intercept fs.* commands by sniffing sent[] after each command
       const proxy = new Proxy(mock, {
         get(target, prop) {
-          const v = (target as any)[prop];
+          const v: unknown = Reflect.get(target, prop);
           if (prop !== "send") return v;
-          return (cmd: any) => {
+          return (cmd: ClientCommandMsg) => {
             originalSend(cmd);
             queueMicrotask(() => {
               if (cmd.type === "fs.roots") {
@@ -7746,7 +7747,7 @@ function pathPickerScenario(initialPath: string, select: "directory" | "file" = 
       // The createScenarioContext already wired mock; nothing else needed because controller
       // routes engine.send -> mock.send. We patch mock.send via Proxy above.
       // But since `mock` was already bound, install a shim:
-      (mock as any).send = (proxy as any).send.bind(proxy);
+      mock.send = proxy.send.bind(proxy);
       return renderComponent(
         store,
         controller,

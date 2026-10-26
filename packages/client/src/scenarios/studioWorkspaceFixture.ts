@@ -5,9 +5,12 @@ import { createMoonlitCourierDemo } from '../../../../plugins/asset-studio/pixel
 import { serializeAseprite } from '../../../../plugins/asset-studio/pixel/ase-codec.js';
 function png(colour: string): Uint8Array { const canvas = document.createElement('canvas'); canvas.width = 128; canvas.height = 96; const c = canvas.getContext('2d')!; c.fillStyle = colour; c.fillRect(24, 20, 80, 60); c.fillStyle = '#f2d6a7'; c.fillRect(44, 25, 40, 25); c.fillStyle = '#203349'; c.fillRect(50, 36, 5, 5); c.fillRect(72, 36, 5, 5); return Uint8Array.from(atob(canvas.toDataURL().split(',')[1]!), char => char.charCodeAt(0)); }
 const fingerprint = (bytes: Uint8Array) => { let hash = 0; for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619); return `fixture-${hash >>> 0}`; };
+// What the Studio sends this fixture: every field a string, each read only by the methods that send it.
+type StudioParams = Record<'path' | 'query' | 'format' | 'cursor' | 'label' | 'model' | 'operationId' | 'revisionId' | 'stagedPath' | 'expectedFingerprint' | 'versionId', string>;
+type StudioRevision = { id: string; label: string; createdAt: string };
 export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRuntime {
   const files = new Map([['art/hero.png', { bytes: png('#4d8b76'), mime: 'image/png', mtime: 1 }], ['art/item.png', { bytes: png('#ac6877'), mime: 'image/png', mtime: 1 }], ['courier.aseprite', { bytes: new Uint8Array(serializeAseprite(createMoonlitCourierDemo())), mime: 'application/octet-stream', mtime: 1 }]]);
-  const staged = new Map<string, Uint8Array>(), tokens = new Map<string, Uint8Array>(), revisions = new Map<string, any[]>(), revisionBytes = new Map<string, Uint8Array>();
+  const staged = new Map<string, Uint8Array>(), tokens = new Map<string, Uint8Array>(), revisions = new Map<string, StudioRevision[]>(), revisionBytes = new Map<string, Uint8Array>();
   const unlisted = new Set<string>();
   const generations: { method: string; model?: string }[] = [];
   let id = 2000, writes = 0, resourceCalls = 0; const ok = (value: unknown) => ({ ok: true, value });
@@ -18,7 +21,7 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
     download: async (identity, t) => tokens.has(t.token) ? { filename: t.filename, mime: t.mime, bytes: new Uint8Array(tokens.get(t.token)!) } : runtime.download(identity, t),
     call: async (identity, method, raw) => {
       window.__cadre2dFixture!.identity = identity;
-      const p = (raw ?? {}) as any, file = files.get(p.path);
+      const p = (raw ?? {}) as StudioParams, file = files.get(p.path);
       if (method === 'resource.list' || method === 'resource.state') resourceCalls++;
       if (method === 'resource.list') {
         if (window.__cadre2dFixture!.scanError) return { ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: window.__cadre2dFixture!.scanError } };
@@ -65,4 +68,4 @@ const PAID_MODELS = [
   { id: 'gpt-image-2.5-sunburst', name: 'GPT Image 2.5 Sunburst', version: '2.5', positioning: 'Newest, highest quality.', usd: { low: 0.0059, medium: 0.0132, high: 0.0527 } },
   { id: 'gpt-image-2', name: 'GPT Image 2', version: '2', positioning: 'Previous generation.', usd: { low: 0.006, medium: 0.053, high: 0.211 } },
 ];
-declare global { interface Window { __cadre2dPaid?: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }; __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, any[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; scanError: string; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
+declare global { interface Window { __cadre2dPaid?: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }; __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, StudioRevision[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; scanError: string; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
