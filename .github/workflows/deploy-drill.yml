@@ -238,6 +238,13 @@ jobs:
           CADDY_BIN="$RUNNER_TEMP/caddy" TUNNEL_TEST_REQUIRE_COMPOSE=1 TUNNEL_TEST_ENV_FILE="$CADRE_ENV_FILE" \
             bash tunnel-trust.test.sh
 
+      # The relay's CORS, from the committed Caddyfile run by the same caddy: every app origin
+      # (desktop and phone) allowed exactly once on real responses, unlisted origins refused, and
+      # no second copy from the nginx vhost in front of it.
+      - name: The relay's caddy answers CORS once, for the app origins only
+        working-directory: deploy
+        run: CADDY_BIN="$RUNNER_TEMP/caddy" bash cors.test.sh
+
       - name: Build and start the stack
         working-directory: deploy
         run: |

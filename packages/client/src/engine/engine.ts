@@ -89,6 +89,18 @@ export interface Engine {
    */
   onStatusChange?(handler: (status: EngineStatus) => void): () => void;
   /**
+   * The current transport dropped and came back by itself, so events emitted while it was down
+   * never arrived - see `SessionTransport.onReconnect`. Not a status change: the engine stayed
+   * `connected` throughout, which is exactly why a subscriber holding a transcript has to be told
+   * separately. Optional on the interface so a hand-written fake is still an `Engine`.
+   */
+  onReconnect?(handler: () => void): () => void;
+  /**
+   * The page is back in the foreground after being suspended: have the transport check its
+   * connection now. A no-op on a transport with no liveness of its own (the loopback daemon).
+   */
+  resume?(): void;
+  /**
    * Why the current transport went away, when it went away by itself. Undefined after a deliberate
    * `disconnect()` and while connected - "the daemon closed the connection" and "you pressed
    * Disconnect" are the same state and must not read the same.
@@ -109,6 +121,8 @@ export function createEngine(options: EngineOptions = {}): Engine {
   // transport swap (local -> relay) without re-registering.
   const binaryHandlers = new Set<(frame: EngineBinaryFrame) => void>();
   const statusHandlers = new Set<(status: EngineStatus) => void>();
+  // Held across reconnects like the status handlers: the controller subscribes once.
+  const reconnectHandlers = new Set<() => void>();
   /** What the transport said when it went away, for a UI that has to explain the grey dot. */
   let closeReason: string | undefined;
 
@@ -143,14 +157,17 @@ export function createEngine(options: EngineOptions = {}): Engine {
   let detachEvent: (() => void) | undefined;
   let detachBinary: (() => void) | undefined;
   let detachClose: (() => void) | undefined;
+  let detachReconnect: (() => void) | undefined;
 
   function detach(): void {
     detachEvent?.();
     detachBinary?.();
     detachClose?.();
+    detachReconnect?.();
     detachEvent = undefined;
     detachBinary = undefined;
     detachClose = undefined;
+    detachReconnect = undefined;
   }
 
   function announce(next: EngineStatus): void {
@@ -215,6 +232,10 @@ export function createEngine(options: EngineOptions = {}): Engine {
       // never re-announces the close it was told about.
       void Promise.resolve(transport.close()).catch(() => {});
       announce("disconnected");
+    });
+    detachReconnect = transport.onReconnect?.(() => {
+      if (mine !== generation) return;
+      for (const h of [...reconnectHandlers]) h();
     });
     try {
       await transport.connect();
@@ -292,6 +313,13 @@ export function createEngine(options: EngineOptions = {}): Engine {
     onStatusChange(handler) {
       statusHandlers.add(handler);
       return () => statusHandlers.delete(handler);
+    },
+    onReconnect(handler) {
+      reconnectHandlers.add(handler);
+      return () => reconnectHandlers.delete(handler);
+    },
+    resume() {
+      client?.resume?.();
     },
     status() {
       return state;

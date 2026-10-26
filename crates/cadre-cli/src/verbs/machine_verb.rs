@@ -276,7 +276,12 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
     cadred::paths::migrate_user_config(&config_dir);
     // The positional relay doubles as the account selector, exactly as `--url` does for the
     // enrolment verbs: on a machine signed in to two relays, naming one names the identity too.
-    let user = match cadred::paths::resolve_account(&config_dir, args.relay_url.as_deref()) {
+    // `--account` names it outright, which is the only way to pick between two on one relay.
+    let user = match cadred::paths::resolve_named_account(
+        &config_dir,
+        args.account.as_deref(),
+        args.relay_url.as_deref(),
+    ) {
         Ok(account) => account,
         Err(refusal) => {
             eprintln!("{refusal}");
@@ -301,17 +306,18 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
 
     let http: Arc<dyn cadre_archive::HttpTransport> =
         Arc::new(cadred::http::DaemonHttpTransport::default());
-    let token = match cadre_forwarder::rest::RelayRest::new(
+    let token = match super::account_auth::authenticate_account(
+        &user,
         relay_url.strip_suffix('/').unwrap_or(&relay_url),
-        user.user_id.clone(),
-        user.public_key.clone(),
-        user.secret_key.clone(),
         http.clone(),
     )
-    .authenticate()
     .await
     {
         Ok(token) => token,
+        Err(err) if err.names_the_account() => {
+            eprintln!("{err}");
+            return 1;
+        }
         Err(err) => {
             eprintln!("error: {err}");
             return 1;

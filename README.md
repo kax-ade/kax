@@ -7,9 +7,10 @@ Think "Claude Desktop for distributed teams". Each machine runs a small backgrou
 starts and supervises agent sessions in your folders. From one window you can see every session
 on every machine you have access to, type into them, and answer their permission prompts. A
 teammate you invite can do the same, with a role that decides whether they may type or only
-watch. Session content travels end-to-end encrypted, peer to peer where the network allows. The
-relay server in the middle handles sign-in, discovery and connection set-up, and cannot read what
-your agents say.
+watch. Session content travels encrypted, peer to peer where the network allows. The relay server
+in the middle handles sign-in, discovery and connection set-up. By default it cannot read what
+your agents say; a relay whose operator turns on relay-held keys can, for trusted workspaces
+([deploy/README.md](./deploy/README.md#relay-held-keys-cadre_relay_grant_key)).
 
 Switching provider in the chat composer opens a saved fork draft with the conversation's history.
 The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
@@ -59,9 +60,9 @@ Then:
 4. **Sign in to a relay.** The desktop app is local-only out of the box: switch on
    **Settings → Experiments → Remote workspaces** first, which brings the server button and **+**
    to the workspace rail. Then open **Join a server** and choose **Sign in with the official relay**
-   (or **Use a custom relay** for one you host). Create an account, and **save the recovery code
-   it shows you**. Then press **Add this machine** so your sessions are reachable through the
-   relay.
+   (or **Use a custom relay** for one you host). Create an account; your password is enough to
+   sign in on your other machines. Then press **Add this machine** so your sessions are reachable
+   through the relay.
 5. **Invite a teammate.** Open the machine switcher at the top of the sidebar and choose
    **Invite people…** (or **Workspace settings…**, then **Invite**), choose a role and
    press **Create invite**. Send them the invite link. They install CADRE, paste the link into
@@ -115,7 +116,7 @@ The hosted relay at `cadre.tc-imba.com` is covered by an alpha
 also served at [cadre.tc-imba.com/privacy](https://cadre.tc-imba.com/privacy) and
 [cadre.tc-imba.com/terms](https://cadre.tc-imba.com/terms). Both are pre-release texts that have
 not been reviewed by a lawyer. In short: session content is end-to-end encrypted and unreadable to
-the relay, the app sends no telemetry or crash reports, you can download your data and delete your account yourself, and
+the relay (the hosted relay does not run relay-held keys), the app sends no telemetry or crash reports, you can download your data and delete your account yourself, and
 you remain responsible for your own Claude Code / Codex accounts and their terms. A relay you run
 yourself is not covered by either.
 
@@ -125,8 +126,8 @@ yourself is not covered by either.
   You and your teammates (desktop app, or the `cadre` CLI)
         │  sign-in · presence · discovery · connection set-up
    ┌────▼──────────────────────┐
-   │ relay  (cadre-api +       │  never holds a key to session content
-   │         cadre-relay)      │
+   │ relay  (cadre-api +       │  holds no key to session content unless
+   │         cadre-relay)      │  its operator turns on relay-held keys
    └────┬──────────────────────┘
         │  session data: end-to-end encrypted, peer-to-peer (WebRTC)
         │  where possible, forwarded by the relay as ciphertext where not

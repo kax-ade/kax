@@ -117,7 +117,9 @@ describe("controller", () => {
    * Issue #876: every relay client is handed the app's machine key pins, and a key change is said
    * out loud as a problem rather than left to a log line nobody can see.
    */
-  it("pins machine keys on relay clients and reports a key change as a problem", async () => {
+  // #980: the pin is still wired, but a key change is no longer a workbench problem -- the
+  // transport refuses and logs it, and a trusted workspace's relay re-seals keys itself.
+  it("pins machine keys on relay clients and raises no problem for a key change", async () => {
     const store = createSessionStore();
     activateRelayServer(store);
     const engine = fakeEngine();
@@ -135,11 +137,8 @@ describe("controller", () => {
     };
     expect(pinsAskedFor).toEqual(["http://relay.test"]);
     expect(transport.options.machineKeyPins).toBe(pinStore);
-    transport.options.onMachineKeyChanged?.({ machineId: "m-1", pinned: "PINNEDKEY-ABCDEFGH", offered: "OFFEREDKEY-12345678" });
-    expect(problems).toHaveLength(1);
-    expect(problems[0]![0]).toContain("different key");
-    expect(problems[0]![1]).toContain("PINNEDKEY-AB");
-    expect(problems[0]![1]).toContain("OFFEREDKEY-1");
+    expect(transport.options.onMachineKeyChanged).toBeUndefined();
+    expect(problems).toHaveLength(0);
     controller.dispose?.();
   });
 

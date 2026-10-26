@@ -2141,6 +2141,61 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
     }
 }
 
+/// The skip in `test_support::plugins_checkout` must never fire where plugins/ is present or
+/// required (#740): a broken check would turn every plugin-reading test into a silent `ok`.
+#[cfg(test)]
+mod plugins_checkout_tests {
+    use super::test_support::plugins_checkout_at;
+
+    #[test]
+    fn a_checkout_with_a_manifest_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("x")).unwrap();
+        std::fs::write(dir.path().join("x/manifest.json"), "{}").unwrap();
+        for required in [false, true] {
+            assert_eq!(
+                plugins_checkout_at("t", dir.path().to_path_buf(), required).as_deref(),
+                Some(dir.path())
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_checkout_skips_only_when_not_required() {
+        let dir = tempfile::tempdir().unwrap();
+        // A package with no manifest is not a checkout of the plugins either.
+        std::fs::create_dir(dir.path().join("frame-runtime")).unwrap();
+        std::fs::write(dir.path().join("frame-runtime/package.json"), "{}").unwrap();
+        assert_eq!(
+            plugins_checkout_at("t", dir.path().to_path_buf(), false),
+            None
+        );
+        let refused =
+            std::panic::catch_unwind(|| plugins_checkout_at("t", dir.path().to_path_buf(), true));
+        assert!(
+            refused.is_err(),
+            "a required, missing plugins/ must panic, not skip"
+        );
+    }
+
+    /// Where this checkout has plugins/, the real tests must run rather than skip.
+    #[test]
+    fn this_checkouts_plugins_are_found_when_present() {
+        let real = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let has_manifest = std::fs::read_dir(&real).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().join("manifest.json").is_file())
+        });
+        if has_manifest || std::env::var("CADRE_REQUIRE_PLUGINS").as_deref() == Ok("1") {
+            assert!(super::test_support::plugins_checkout(
+                "this_checkouts_plugins_are_found_when_present"
+            )
+            .is_some());
+        }
+    }
+}
+
 /// The roster the crate's tests read: the seven real manifests, in a bundled root built for one test.
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -2150,18 +2205,62 @@ pub(crate) mod test_support {
 
     use super::packages::{self, PackageRoots};
 
+    /// The checkout's `plugins/` directory, for a test that reads the real bundled manifests.
+    ///
+    /// `plugins/` is a private submodule (#740). In a checkout without it this prints a SKIPPED
+    /// line naming the test and the fetch command and returns `None`, and the caller returns early:
+    /// cargo then reports the test `ok` although **nothing was checked**, which is the same
+    /// declared opt-out shape as `CADRE_LIVE_RELAY=skip`. Where `CADRE_REQUIRE_PLUGINS=1` -- every
+    /// workflow that fetches the submodule -- a missing `plugins/` panics instead, so CI can never
+    /// take that path.
+    pub(crate) fn plugins_checkout(test: &str) -> Option<PathBuf> {
+        plugins_checkout_at(
+            test,
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"),
+            std::env::var("CADRE_REQUIRE_PLUGINS").as_deref() == Ok("1"),
+        )
+    }
+
+    /// [`plugins_checkout`]'s decision, over a given directory and requirement, so it is testable.
+    pub(crate) fn plugins_checkout_at(
+        test: &str,
+        source: PathBuf,
+        required: bool,
+    ) -> Option<PathBuf> {
+        let populated = std::fs::read_dir(&source).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().join("manifest.json").is_file())
+        });
+        if populated {
+            return Some(source);
+        }
+        assert!(
+            !required,
+            "CADRE_REQUIRE_PLUGINS=1 and plugins/ is not checked out. Run: git submodule update --init plugins"
+        );
+        eprintln!(
+            "SKIPPED {test}: plugins/ is not checked out, so nothing was checked. It is the private \
+             submodule AlayaGear/gear-cadre-plugins; with access, run: git submodule update --init plugins"
+        );
+        None
+    }
+
     /// A state dir and a bundled root holding **copies of the seven real manifests** with stand-in
     /// files for everything each one names (icon, frame documents, service scripts), so the tests
     /// exercise the loader and the shipped manifests together without needing the packages built.
     ///
     /// Copies, not the checkout's own `plugins/` root: what the roster holds must not depend on
     /// whether `plugins/*/dist/` happens to exist on the machine running the suite.
-    pub(crate) fn fixture(name: &str) -> (PathBuf, PackageRoots) {
+    ///
+    /// `None` -- and a printed SKIPPED line -- in a checkout without the private `plugins/`
+    /// submodule (#740); see [`plugins_checkout`].
+    pub(crate) fn fixture(name: &str) -> Option<(PathBuf, PackageRoots)> {
+        let source = plugins_checkout(name)?;
         let dir =
             std::env::temp_dir().join(format!("cadred-plugins-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bundled = dir.join("bundled");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         for entry in std::fs::read_dir(&source)
             .expect("the checkout's plugins/ directory")
             .flatten()
@@ -2242,14 +2341,14 @@ pub(crate) mod test_support {
         }
         let state = dir.join("state");
         std::fs::create_dir_all(&state).expect("state dir");
-        (
+        Some((
             state.clone(),
             PackageRoots {
                 builtin: None,
                 bundled: Some(bundled),
                 state_dir: state,
             },
-        )
+        ))
     }
 }
 
@@ -2264,8 +2363,9 @@ mod tests {
     }
 
     /// A store over a fresh fixture, for the cases that never look at the state dir directly.
-    fn store_for(name: &str) -> PluginsStore {
-        PluginsStore::with_roots(fixture(name).1)
+    /// `None` without plugins/ (#740): see `test_support::plugins_checkout`.
+    fn store_for(name: &str) -> Option<PluginsStore> {
+        Some(PluginsStore::with_roots(fixture(name)?.1))
     }
 
     fn read_cmd(machine_id: &str) -> ClientCommand {
@@ -2291,7 +2391,9 @@ mod tests {
 
     #[test]
     fn pixel_studio_enablement_moves_once_and_can_be_disabled_afterward() {
-        let (state, roots) = fixture("pixel-migration");
+        let Some((state, roots)) = fixture("pixel-migration") else {
+            return;
+        };
         crate::paths::set_plugin_enabled(&state, "aseprite", true).unwrap();
         let store = PluginsStore::with_roots(roots.clone());
         assert!(!store
@@ -2475,7 +2577,9 @@ mod tests {
 
     #[test]
     fn a_fresh_machine_reports_every_bundled_plugin_disabled() {
-        let (_, roots) = fixture("fresh");
+        let Some((_, roots)) = fixture("fresh") else {
+            return;
+        };
         let store = PluginsStore::with_roots(roots);
         let event = answer(&store, true, &now, &read_cmd("m-1")).expect("answered");
         let DaemonEvent::MachinePluginsResult(result) = event else {
@@ -2498,7 +2602,9 @@ mod tests {
     /// built-in providers and so run the one-time migrations.
     #[test]
     fn a_fresh_machine_with_the_real_roots_has_git_and_github_on() {
-        let (state, mut roots) = fixture("git-default");
+        let Some((state, mut roots)) = fixture("git-default") else {
+            return;
+        };
         roots.builtin = Some(crate::paths::builtin_plugins_dir(&state));
         let store = PluginsStore::with_roots(roots);
         let plugins = store.list().plugins;
@@ -2570,7 +2676,9 @@ mod tests {
 
     #[test]
     fn config_write_then_read_reports_values_and_secret_names_but_never_the_secret() {
-        let (dir, roots) = fixture("config-round-trip");
+        let Some((dir, roots)) = fixture("config-round-trip") else {
+            return;
+        };
         let store = PluginsStore::with_roots(roots);
         let written = config_of(
             answer(
@@ -2638,7 +2746,9 @@ mod tests {
 
     #[test]
     fn config_write_refuses_undeclared_keys_secrets_as_values_and_unknown_choices() {
-        let store = store_for("config-refusals");
+        let Some(store) = store_for("config-refusals") else {
+            return;
+        };
         let undeclared = error_message(
             answer(
                 &store,
@@ -2684,7 +2794,9 @@ mod tests {
 
     #[test]
     fn config_write_without_permit_is_refused_and_nothing_is_stored() {
-        let store = store_for("config-no-permit");
+        let Some(store) = store_for("config-no-permit") else {
+            return;
+        };
         let message = error_message(
             answer(
                 &store,
@@ -2700,7 +2812,9 @@ mod tests {
 
     #[test]
     fn set_enabled_true_then_a_read_reports_it_enabled() {
-        let store = store_for("enable-then-read");
+        let Some(store) = store_for("enable-then-read") else {
+            return;
+        };
         answer(
             &store,
             true,
@@ -2725,7 +2839,9 @@ mod tests {
     /// data this module holds: the manifest itself, still advertised and still `enabled: false`.
     #[test]
     fn disabling_a_plugin_still_advertises_its_manifest() {
-        let store = store_for("disable-retains");
+        let Some(store) = store_for("disable-retains") else {
+            return;
+        };
         answer(
             &store,
             true,
@@ -2758,7 +2874,9 @@ mod tests {
     /// contribution the client hosts for it. A duplicate id would make `set_enabled` ambiguous.
     #[test]
     fn the_desktop_pet_is_bundled_disabled_and_every_bundled_id_is_distinct() {
-        let store = store_for("pet-bundled");
+        let Some(store) = store_for("pet-bundled") else {
+            return;
+        };
         let listed = store.list();
         assert!(listed.broken.is_empty(), "{:?}", listed.broken);
         let ids: std::collections::BTreeSet<&str> = listed
@@ -2783,7 +2901,9 @@ mod tests {
 
     #[test]
     fn godot_play_is_bundled_disabled_with_native_service_and_engine_setting() {
-        let store = store_for("godot-play-bundled");
+        let Some(store) = store_for("godot-play-bundled") else {
+            return;
+        };
         let game = store
             .list()
             .plugins
@@ -2808,7 +2928,9 @@ mod tests {
     /// is not a hex literal, fails here rather than in a client that never sees the roster.
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
-        let store = store_for("zero-theme-bundled");
+        let Some(store) = store_for("zero-theme-bundled") else {
+            return;
+        };
         assert_eq!(store.list().plugins.len(), 24, "cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
         let zero = store
             .list()
@@ -2874,7 +2996,9 @@ mod tests {
 
     #[test]
     fn ui_studio_is_bundled_disabled_with_an_editor_a_service_and_two_settings() {
-        let store = store_for("ui-studio-bundled");
+        let Some(store) = store_for("ui-studio-bundled") else {
+            return;
+        };
         let ui_studio = store
             .list()
             .plugins
@@ -2913,7 +3037,9 @@ mod tests {
 
     #[test]
     fn three_d_previewer_is_bundled_disabled_with_one_read_only_editor() {
-        let store = store_for("3d-previewer-bundled");
+        let Some(store) = store_for("3d-previewer-bundled") else {
+            return;
+        };
         let pbr = store
             .list()
             .plugins
@@ -2940,7 +3066,9 @@ mod tests {
 
     #[test]
     fn an_unknown_plugin_id_is_answered_with_an_error_rather_than_silently_accepted() {
-        let store = store_for("unknown-id");
+        let Some(store) = store_for("unknown-id") else {
+            return;
+        };
         let event = answer(
             &store,
             true,
@@ -2956,7 +3084,9 @@ mod tests {
 
     #[test]
     fn without_write_permit_a_set_enabled_is_refused_and_nothing_is_stored() {
-        let store = store_for("no-write-permit");
+        let Some(store) = store_for("no-write-permit") else {
+            return;
+        };
         let event = answer(
             &store,
             false,
@@ -2982,7 +3112,10 @@ mod tests {
     /// Asset Studio v1 declares exactly its visible editor and supervised service.
     #[test]
     fn the_asset_studio_manifest_declares_only_editor_and_service() {
-        let manifest = store_for("asset-studio-manifest")
+        let Some(store) = store_for("asset-studio-manifest") else {
+            return;
+        };
+        let manifest = store
             .package(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID)
             .expect("cadre.asset-studio is bundled")
             .manifest;
@@ -3011,7 +3144,9 @@ mod tests {
 
     #[test]
     fn an_unrelated_command_is_not_answered() {
-        let store = store_for("unrelated");
+        let Some(store) = store_for("unrelated") else {
+            return;
+        };
         let cmd = ClientCommand::DaemonInfoCmd(cadre_protocol::generated::DaemonInfoCmd {
             r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
         });
@@ -3023,7 +3158,9 @@ mod tests {
     /// timestamp and the loader has none), and a directory that would not load is listed, not dropped.
     #[test]
     fn the_roster_reports_installed_provenance_and_broken_directories() {
-        let (_, roots) = fixture("provenance");
+        let Some((_, roots)) = fixture("provenance") else {
+            return;
+        };
         let bad = roots.bundled.clone().unwrap().join("broken-one");
         std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(bad.join("manifest.json"), "nope").unwrap();
@@ -3061,7 +3198,9 @@ mod tests {
 
     #[test]
     fn set_enabled_refuses_an_id_the_roster_does_not_hold_and_accepts_one_it_does() {
-        let (_, roots) = fixture("known-ids");
+        let Some((_, roots)) = fixture("known-ids") else {
+            return;
+        };
         let store = PluginsStore::with_roots(roots);
         assert!(is_unknown_plugin(
             &store.set_enabled("no-such-plugin", true).unwrap_err()
@@ -3074,7 +3213,9 @@ mod tests {
     /// `path`, the source that claims the least -- rather than dropped or panicked over.
     #[test]
     fn an_installed_record_with_an_unknown_source_is_listed_as_path() {
-        let (state, roots) = fixture("unknown-source");
+        let Some((state, roots)) = fixture("unknown-source") else {
+            return;
+        };
         let dir = crate::paths::plugin_package_dir(&state, "cadre.zero-theme", "9.9.9");
         std::fs::create_dir_all(&dir).unwrap();
         let bundled = roots
@@ -3471,7 +3612,9 @@ mod tests {
     async fn over_a_relay_the_owner_turns_a_plugin_on_and_the_snapshot_is_numbered_by_the_shared_counter(
     ) {
         use cadre_forwarder::ForwarderHost as _;
-        let (dir, roots) = fixture("relay-owner-write");
+        let Some((dir, roots)) = fixture("relay-owner-write") else {
+            return;
+        };
         let (host, inner, shared) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
 
@@ -3512,7 +3655,9 @@ mod tests {
     /// answers from one shared half agree, so a client comparing them never sees an install move.
     #[test]
     fn two_roster_reads_through_one_shared_half_stamp_the_same_install_moment_on_bundled_entries() {
-        let (_, roots) = fixture("stable-installed-at");
+        let Some((_, roots)) = fixture("stable-installed-at") else {
+            return;
+        };
         let (_, _, shared) = relay_host(roots, Vec::new());
         let installed_at = |answered: Answered| {
             let DaemonEvent::MachinePluginsResult(result) = answered.event else {
@@ -3544,7 +3689,9 @@ mod tests {
     /// read, a name lookup or a scope check must leave `plugins.json` exactly as it found it.
     #[test]
     fn reads_through_the_shared_half_do_not_rewrite_the_enablement_file() {
-        let (state, roots) = fixture("reads-are-pure");
+        let Some((state, roots)) = fixture("reads-are-pure") else {
+            return;
+        };
         let (_, _, shared) = relay_host(roots, Vec::new());
         // Written *after* construction, so only a read could move it.
         crate::paths::set_plugin_enabled(&state, "aseprite", true).unwrap();
@@ -3568,7 +3715,9 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_a_collaborator_reads_the_roster_but_may_not_change_it() {
         use cadre_forwarder::ForwarderHost as _;
-        let (dir, roots) = fixture("relay-mate");
+        let Some((dir, roots)) = fixture("relay-mate") else {
+            return;
+        };
         let (host, inner, _) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
 
@@ -3598,7 +3747,9 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_a_stranger_with_no_role_falls_through_to_the_inner_host() {
         use cadre_forwarder::ForwarderHost as _;
-        let (_, roots) = fixture("relay-stranger");
+        let Some((_, roots)) = fixture("relay-stranger") else {
+            return;
+        };
         let (host, inner, _) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
         host.handle(read_roster("r-1"), &wire.caller("nobody"))
@@ -3618,7 +3769,9 @@ mod tests {
     async fn over_a_relay_each_service_plugin_is_refused_while_off_and_routed_to_its_own_router_once_on(
     ) {
         use cadre_forwarder::ForwarderHost as _;
-        let (dir, roots) = fixture("relay-service-call");
+        let Some((dir, roots)) = fixture("relay-service-call") else {
+            return;
+        };
         let (studio, ui_studio) = routers(&dir, &roots);
         let (host, inner, shared) = relay_host(
             roots,
@@ -3700,7 +3853,9 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_every_call_nothing_routed_is_refused_rather_than_dropped() {
         use cadre_forwarder::ForwarderHost as _;
-        let (_, roots) = fixture("relay-no-router");
+        let Some((_, roots)) = fixture("relay-no-router") else {
+            return;
+        };
         let (host, inner, _) = relay_host(roots, Vec::new());
         let refusal = |command: ClientCommand, user: &'static str| {
             let wire = Arc::new(RelayWire::default());
@@ -3757,7 +3912,9 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_a_call_below_the_contributions_scope_is_refused_before_the_router() {
         use cadre_forwarder::ForwarderHost as _;
-        let (dir, roots) = fixture("relay-scope-fence");
+        let Some((dir, roots)) = fixture("relay-scope-fence") else {
+            return;
+        };
         let (studio, _) = routers(&dir, &roots);
         let (host, inner, shared) = relay_host(
             roots,
@@ -3823,7 +3980,9 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_anything_addressed_to_another_machine_is_refused_by_name() {
         use cadre_forwarder::ForwarderHost as _;
-        let (dir, roots) = fixture("relay-other-machine");
+        let Some((dir, roots)) = fixture("relay-other-machine") else {
+            return;
+        };
         let recorder = Arc::new(Recorder::default());
         let (host, inner, _) = relay_host(
             roots,
@@ -3980,7 +4139,9 @@ mod tests {
     async fn over_a_relay_a_disabled_plugin_is_not_routed_and_an_enabled_one_carries_its_generation(
     ) {
         use cadre_forwarder::ForwarderHost as _;
-        let (_, roots) = fixture("relay-routing-gate");
+        let Some((_, roots)) = fixture("relay-routing-gate") else {
+            return;
+        };
         let recorder = Arc::new(Recorder::default());
         let (host, _inner, shared) = relay_host(
             roots,
@@ -4029,7 +4190,9 @@ mod tests {
     #[test]
     fn attach_node_services_attaches_a_router_for_each_node_service_in_the_roster_and_nothing_else()
     {
-        let (dir, roots) = fixture("attach-node-services");
+        let Some((dir, roots)) = fixture("attach-node-services") else {
+            return;
+        };
         let (_, _, shared) = relay_host(roots, Vec::new());
         let node = Arc::new(crate::node_runtime::NodeRuntimeStore::with_parts(
             &dir,
@@ -4119,7 +4282,9 @@ mod tests {
     /// stop it, because the registry no longer holds that router to settle.
     #[test]
     fn replace_service_settles_the_router_it_displaces_and_detach_service_removes_it() {
-        let (state, roots) = fixture("swap-services");
+        let Some((state, roots)) = fixture("swap-services") else {
+            return;
+        };
         let shared = shared_for(roots);
         let first = Arc::new(Recorder::default());
         let second = Arc::new(Recorder::default());
@@ -4184,7 +4349,9 @@ mod tests {
     #[tokio::test]
     async fn a_roster_write_settles_every_attached_service_whichever_surface_answered_it() {
         use cadre_forwarder::ForwarderHost as _;
-        let (_, roots) = fixture("relay-settle");
+        let Some((_, roots)) = fixture("relay-settle") else {
+            return;
+        };
         let studio = Arc::new(Recorder::default());
         let ui_studio = Arc::new(Recorder::default());
         let (host, _inner, shared) = relay_host(
@@ -4235,7 +4402,9 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_a_collaborator_reads_the_node_runtime_but_may_not_change_or_install_it() {
         use cadre_forwarder::ForwarderHost as _;
-        let (dir, roots) = fixture("relay-node-role");
+        let Some((dir, roots)) = fixture("relay-node-role") else {
+            return;
+        };
         let (host, _inner, shared) = relay_host(roots, Vec::new());
         // A store that finds no Node and can download none: this case is about *who may ask*, and a
         // real prober would make the answer depend on the machine the suite runs on.
@@ -4390,7 +4559,9 @@ mod tests {
     /// consulted: the Store shows a disabled plugin's icon.
     #[tokio::test]
     async fn an_asset_read_streams_a_named_file_in_chunks_and_refuses_an_unnamed_path() {
-        let (_, roots) = fixture("asset-read");
+        let Some((_, roots)) = fixture("asset-read") else {
+            return;
+        };
         let frame = roots
             .bundled
             .clone()
@@ -4489,7 +4660,9 @@ mod tests {
     /// `final` must hear it, and zero frames would be indistinguishable from a dropped read.
     #[tokio::test]
     async fn an_empty_asset_is_one_final_frame_with_no_payload() {
-        let (_, roots) = fixture("asset-read-empty");
+        let Some((_, roots)) = fixture("asset-read-empty") else {
+            return;
+        };
         // The fixture writes every entry file empty; the pet's frame is one of them.
         let shared = shared_for(roots);
         let wire = Arc::new(BinaryWire::default());
@@ -4514,7 +4687,9 @@ mod tests {
     /// `no-binary-channel` rule, for the same reason.
     #[tokio::test]
     async fn an_asset_read_on_a_text_only_connection_is_refused_not_dropped() {
-        let (_, roots) = fixture("asset-read-text");
+        let Some((_, roots)) = fixture("asset-read-text") else {
+            return;
+        };
         let shared = shared_for(roots);
         let wire = Arc::new(TextWire::default());
         shared
@@ -4631,16 +4806,17 @@ mod tests {
         ))
     }
 
-    /// A shared half whose broadcasts are recorded -- `manager.broadcast` is where the uncorrelated
-    /// copy of a roster write goes, so this is how the local socket's second copy is observed.
-    fn shared_and_broadcasts(
-        name: &str,
-    ) -> (
+    /// A state dir, the shared plugin state over it, and every event the daemon broadcast.
+    type SharedAndBroadcasts = (
         PathBuf,
         Arc<PluginsShared>,
         Arc<std::sync::Mutex<Vec<DaemonEvent>>>,
-    ) {
-        let (state, roots) = fixture(name);
+    );
+
+    /// A shared half whose broadcasts are recorded -- `manager.broadcast` is where the uncorrelated
+    /// copy of a roster write goes, so this is how the local socket's second copy is observed.
+    fn shared_and_broadcasts(name: &str) -> Option<SharedAndBroadcasts> {
+        let (state, roots) = fixture(name)?;
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let broadcasts = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -4650,7 +4826,7 @@ mod tests {
         let _unsubscribe = manager.on_event(move |event| seen.lock().unwrap().push(event));
         let shared = Arc::new(PluginsShared::with_roots(roots, manager));
         shared.set_install_deps(deps_for(&state));
-        (state, shared, broadcasts)
+        Some((state, shared, broadcasts))
     }
 
     /// The local socket's install: the caller gets the roster the install produced, **and** every
@@ -4662,7 +4838,10 @@ mod tests {
     /// promise.
     #[tokio::test]
     async fn a_local_install_replies_with_the_new_roster_and_broadcasts_an_uncorrelated_copy() {
-        let (state, shared, broadcasts) = shared_and_broadcasts("packages-local-install");
+        let Some((state, shared, broadcasts)) = shared_and_broadcasts("packages-local-install")
+        else {
+            return;
+        };
         let archive = archive_for("answer-install", hello_frame_tgz());
 
         let answered = shared
@@ -4727,7 +4906,9 @@ mod tests {
     /// uninstall, as a package it had just added.
     #[tokio::test]
     async fn only_an_installs_reply_names_a_package_and_an_upgrade_names_the_one_it_replaced() {
-        let (state, shared, _) = shared_and_broadcasts("packages-installed-field");
+        let Some((state, shared, _)) = shared_and_broadcasts("packages-installed-field") else {
+            return;
+        };
         let first = archive_for("installed-field-v1", hello_frame_tgz());
         let newer = archive_for("installed-field-v11", hello_frame_version_tgz("1.1.0"));
 
@@ -4800,7 +4981,9 @@ mod tests {
     /// learning why. And nothing is broadcast, because nothing changed.
     #[tokio::test]
     async fn a_local_install_that_cannot_be_done_is_answered_out_of_band_rather_than_dropped() {
-        let (_, shared, broadcasts) = shared_and_broadcasts("packages-local-refusal");
+        let Some((_, shared, broadcasts)) = shared_and_broadcasts("packages-local-refusal") else {
+            return;
+        };
         let absent = scratch("answer-install-absent").join("no-such-package.tgz");
 
         let answered = shared
@@ -4869,7 +5052,9 @@ mod tests {
     async fn over_a_relay_the_owner_installs_a_package_a_mate_is_refused_and_a_stranger_falls_through(
     ) {
         use cadre_forwarder::ForwarderHost as _;
-        let (state, roots) = fixture("relay-install");
+        let Some((state, roots)) = fixture("relay-install") else {
+            return;
+        };
         let (host, inner, shared) = relay_host(roots, Vec::new());
         shared.set_install_deps(deps_for(&state));
         let archive = archive_for("relay-install", hello_frame_tgz());
@@ -4928,7 +5113,9 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_the_owner_uninstalls_by_id_and_by_directory_and_a_mate_may_not() {
         use cadre_forwarder::ForwarderHost as _;
-        let (state, roots) = fixture("relay-uninstall");
+        let Some((state, roots)) = fixture("relay-uninstall") else {
+            return;
+        };
         let (host, inner, shared) = relay_host(roots, Vec::new());
         shared.set_install_deps(deps_for(&state));
         let archive = archive_for("relay-uninstall", hello_frame_tgz());
@@ -5050,7 +5237,9 @@ mod tests {
     /// list names it. Asserting the id during the download would only be asserting a race.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_roster_read_during_an_install_names_the_ids_that_are_known_and_no_others() {
-        let (state, roots) = fixture("packages-installing");
+        let Some((state, roots)) = fixture("packages-installing") else {
+            return;
+        };
         let shared = shared_for(roots);
         let gate = Arc::new(tokio::sync::Mutex::new(()));
         let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
@@ -5154,7 +5343,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_asset_that_is_a_symlink_out_of_the_package_is_refused() {
-        let (state, roots) = fixture("asset-read-symlink");
+        let Some((state, roots)) = fixture("asset-read-symlink") else {
+            return;
+        };
         let secret = state.join("user.json");
         std::fs::write(&secret, b"{\"signing_key\":\"hunter2\"}").unwrap();
         let frame = roots
@@ -5210,7 +5401,9 @@ mod tests {
     /// allocation the cap exists to prevent -- a property this test cannot observe, only the refusal.)
     #[tokio::test]
     async fn an_asset_over_the_cap_is_refused() {
-        let (state, roots) = fixture("asset-read-cap");
+        let Some((state, roots)) = fixture("asset-read-cap") else {
+            return;
+        };
         let _fixture = RemoveOnDrop(state.parent().expect("the fixture root").to_path_buf());
         let frame = roots
             .bundled
@@ -5256,7 +5449,9 @@ mod tests {
     #[tokio::test]
     async fn over_a_relay_any_role_reads_an_asset_and_a_stranger_falls_through() {
         use cadre_forwarder::ForwarderHost as _;
-        let (_, roots) = fixture("relay-asset");
+        let Some((_, roots)) = fixture("relay-asset") else {
+            return;
+        };
         let (host, inner, _) = relay_host(roots, Vec::new());
         let wire = Arc::new(RelayWire::default());
         host.handle(

@@ -76,13 +76,13 @@ func (s *PostgresStore) FindMachine(ctx context.Context, machineID string) (Mach
 	// gone) reads as *not* trusted -- the relay holds keys only where a workspace says it may.
 	err := s.reader.queryRow(ctx,
 		`SELECT m."id", m."ownerUserId", m."workspaceId", m."name", m."nameOverride", m."lastSeenAt",
-		        m."shared", COALESCE(w."trustMode" = 'trusted', false)
+		        m."shared", COALESCE(w."trustMode" = 'trusted', false), m."publicKey"
 		   FROM public."Machine" m
 		   LEFT JOIN public."Workspace" w ON w."id" = m."workspaceId"
 		  WHERE m."id" = $1`,
 		machineID,
 	).Scan(&machine.ID, &machine.OwnerUserID, &workspaceID, &machine.Name, &nameOverride,
-		&machine.LastSeenAt, &machine.Shared, &machine.WorkspaceTrusted)
+		&machine.LastSeenAt, &machine.Shared, &machine.WorkspaceTrusted, &machine.PublicKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, fmt.Errorf("%w: machine %q", ErrNotFound, machineID)
 	}

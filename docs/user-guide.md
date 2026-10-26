@@ -34,8 +34,8 @@ launch. Relay accounts keep their own display names.
 
 The browser build has a phone layout at `/mobile.html` on the address your relay serves the client
 from. It works like a chat app: the conversation fills the screen, and the button at the top left
-opens a sidebar holding the **workspace** (tap its name to switch, or to sign in to another
-server), the **machine** whose chats are listed, a **New chat** row, a search box and the chats on
+opens a sidebar holding the **workspace** (tap its name to switch, to sign in to another
+server, or to sign out of the one it names), the **machine** whose chats are listed, a **New chat** row, a search box and the chats on
 that machine. Choosing a chat closes the sidebar. The pen button at the top right starts a new chat
 on the selected machine.
 
@@ -47,7 +47,9 @@ To put it on your home screen:
   **Add to Home screen** from the browser menu.
 
 Installed, it opens full screen without the browser's toolbars. Like the rest of the browser build
-it reaches machines only through the relay, so sign in to a server first.
+it reaches machines only through the relay, so sign in to a server first. It is connected only
+while it is open: when you come back to it, it reconnects and catches each open chat up on what it
+missed.
 
 ### Quick setups
 
@@ -1315,6 +1317,9 @@ A person's workspace role is only the **default** on your machine, not a minimum
 to **No access** in **People** wins over everything else: they cannot use the machine, even if they
 are the workspace's owner or an admin. Setting a role to **No access** in the grid takes the machine
 away from everyone holding that role, except people you have given **Read** or **Write** by name.
+The same goes for the saved, encrypted transcript archives of sessions that ran on your machine
+(when a workspace turns archiving on): someone who has no access to the machine cannot open an
+archive from it, see its details, or change its keys. To them it looks as if there is no archive.
 
 Only you, the machine's owner, can change these settings. Workspace owners and admins manage the
 workspace (members, invites, machine names), but they cannot change who may use your machine;
@@ -1429,6 +1434,9 @@ The file is your account, so store it like a password; a new device accepts it u
 key instead** when it asks for your recovery code. See
 [state-directory.md](./state-directory.md#keep-your-own-copy-of-the-recovery-key).
 
+A new account is not shown a recovery code: your account password unlocks it on your other
+machines. If you want a code as well, Settings → Account → **Regenerate recovery code** makes one.
+
 **Sessions are not backed up anywhere.** They live on the machine that runs them. If that machine,
 or that directory, is lost, the conversation's history is gone. This is deliberate in the alpha:
 durable encrypted transcript archival exists in the codebase but is switched off, and the product
@@ -1495,7 +1503,17 @@ from, as any server does.
 
 `cadre logout [relay-url]` signs one account out of a machine: it revokes that account's refresh
 token and stops the machine acting as it. It deliberately keeps the device keypair, the machine's
-enrolment and the running sessions — so it is a sign-out, not a way to un-enrol a machine. To undo
+enrolment and the running sessions — so it is a sign-out, not a way to un-enrol a machine. On a
+machine holding several accounts, the CLI's relay commands take `--account <id>` to pick one
+([install.md](./install.md#12-joining-a-relay-from-the-cli) lists them).
+
+**Which relay sees a conversation, when one machine holds several accounts.** A folder added to a
+workspace from a relay belongs to that relay enrolment, and the conversations started in it (by
+CADRE or in your own terminal) are shared there and nowhere else. A folder added only on this
+machine has no owner. While every enrolment belongs to one account it is shared as before; once
+the machine is enrolled by two different accounts, its conversations stay on this machine rather
+than being guessed onto one of them. Add the folder from the workspace it belongs to, and new
+conversations in it follow. To undo
 an enrolment, delete `bindings/<bindingId>.json` under `~/.cadre` and restart the engine
 ([install.md §12](./install.md#12-joining-a-relay-from-the-cli)).
 

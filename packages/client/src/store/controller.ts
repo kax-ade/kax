@@ -98,7 +98,7 @@ import {
   type LoopbackCredentials,
   type LoopbackTokenSource,
 } from "../daemon/loopbackToken.js";
-import type { KeyAccessFailure, MachineKeyChange, MachineKeyPinStore } from "@cadre/transport/client";
+import type { KeyAccessFailure, MachineKeyPinStore } from "@cadre/transport/client";
 import {
   SNAPSHOT_MAX_SESSIONS,
   SNAPSHOT_VERSION,
@@ -124,7 +124,7 @@ import {
  * constructed once and outlives every locale switch the reader makes.
  */
 import { t as translate } from "../i18n/index.js";
-import { keyFingerprint, localMachineKeyPins } from "../relay/machineKeyPins.js";
+import { localMachineKeyPins } from "../relay/machineKeyPins.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
 import { closeDraftPane } from "../workbench/openDraft.js";
 import {
@@ -2343,26 +2343,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const relayLog = options.onRelayLog ? { log: options.onRelayLog } : {};
 
   /**
-   * Machine key pinning for every relay client (issue #876): trust on first use, and a problem
-   * notice the moment a grant this app could open comes from a key other than the one it trusts.
-   * The transport refuses that grant either way; this is what makes the refusal visible.
+   * Machine key pinning for every relay client (issue #876): trust on first use. A grant from a key
+   * other than the pinned one is still refused by the transport and logged through its sink, but no
+   * longer raised as a workbench problem (#980): in a trusted workspace the relay re-seals keys
+   * itself, so the warning was custody UI with nothing for the reader to do.
    */
-  function machineKeyPinning(relayUrl: string): {
-    machineKeyPins: MachineKeyPinStore;
-    onMachineKeyChanged: (change: MachineKeyChange) => void;
-  } {
-    return {
-      machineKeyPins: options.machineKeyPins?.(relayUrl) ?? localMachineKeyPins(relayUrl),
-      onMachineKeyChanged: (change) => {
-        const machine = machineName(change.machineId);
-        reportProblem(
-          translate("connection.machineKeyChanged.what", { machine }),
-          translate("connection.machineKeyChanged.detail", {
-            machine, pinned: keyFingerprint(change.pinned), offered: keyFingerprint(change.offered),
-          }),
-        );
-      },
-    };
+  function machineKeyPinning(relayUrl: string): { machineKeyPins: MachineKeyPinStore } {
+    return { machineKeyPins: options.machineKeyPins?.(relayUrl) ?? localMachineKeyPins(relayUrl) };
   }
 
   /**
@@ -2559,6 +2546,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * observed from. Optional on the interface (a hand-written `Engine` in a test need not have it),
    * so a missing subscription degrades to today's behaviour rather than throwing.
    */
+  /**
+   * The transport dropped and redialled by itself, and the engine never went `disconnected` - so the
+   * status handler below, which is where every re-attach used to come from, never ran.
+   *
+   * The relay socket does exactly this on a network blip, and on every resume of a phone whose OS
+   * killed it in the background. It loses no command it had buffered, which is why the transport
+   * keeps quiet, but every *event* the daemon emitted meanwhile went to a connection that no longer
+   * existed. Without this the viewer received what came after the gap and nothing from inside it,
+   * permanently, with no sign anything was missing.
+   *
+   * Resumed directly rather than on the next list result: the pool's routing survived (it is the
+   * same transport), so the re-attach can go now. One that cannot is left on {@link pendingResume},
+   * and the next list result retries it as it does after a redial.
+   */
+  const unsubscribeReconnect = engine.onReconnect?.(() => {
+    if (disposed || !connectionExpected) return;
+    // The next attach asks from the highest seq *held*; a batch still buffered would be counted
+    // as missing and asked for again, or worse, ignored as if it had arrived.
+    flushSessionEvents();
+    for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
+    for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
+    resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
+  });
   const unsubscribeStatus = engine.onStatusChange?.((status) => {
     if (disposed) return;
     if (status === "connected") {
@@ -7432,6 +7442,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       cancelReconnect();
       cancelOrgRetry();
       unsubscribeStatus?.();
+      unsubscribeReconnect?.();
       unsubscribePlugins();
       unsubscribeLocalName();
       lastConnect = undefined;

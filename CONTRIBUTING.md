@@ -26,12 +26,15 @@ Using the product rather than changing it? Start at the [README](./README.md) an
 2. **Clone, build and test:**
 
    ```sh
-   git submodule update --init plugins   # once per clone, and in every new git worktree
    pnpm install
    pnpm build
    pnpm test
    cargo test --manifest-path crates/Cargo.toml --workspace --locked --no-fail-fast
    ```
+
+   `plugins/` is a **private** submodule, and you do not need it: without it every step above
+   still succeeds, and each step that needs the bundled plugins skips and says so. See
+   [Without `plugins/`](#without-plugins).
 
    The Rust suite is red by default until you point it at a relay or opt out; see
    [Run everything](#run-everything-it-is-cheaper-than-choosing) before you read its output.
@@ -94,12 +97,39 @@ Three toolchains, because the repo is three languages:
   rather than skipping.
 
 ```sh
-git submodule update --init plugins   # once per clone, and in every new git worktree
+git submodule update --init plugins   # maintainers only: once per clone, and in every new worktree
 pnpm install
 pnpm build        # pnpm -r build (go build ./... for services/api)
 pnpm test         # pnpm -r --workspace-concurrency=1 test
 pnpm typecheck    # tsc --noEmit, and go vet ./... for services/api
 ```
+
+### Without `plugins/`
+
+`plugins/` is a git submodule of the private
+[AlayaGear/gear-cadre-plugins](https://github.com/AlayaGear/gear-cadre-plugins), so an outside
+contributor's clone has an empty `plugins/` (#740). That is supported. Install, build and the test
+suites run without it, and the bundled plugins are left out, each with a line that starts
+`[cadre] plugins/ is not checked out` and names `git submodule update --init plugins`:
+
+- the client typechecks without the plugin-dependent files, and the build ships no bundled plugins
+  and no scenario harness;
+- vitest skips the plugin-dependent test files (it prints how many), and cases about the bundled
+  plugins themselves are reported as skipped;
+- the Playwright e2e suite does not run at all, since every spec drives the plugin-built harness;
+- `cadred` builds without the 3D Previewer's scene helper, and its plugin-reading tests return
+  early and report `ok` having checked nothing. A `cargo:warning` on every such build says so;
+  `cargo test -- --nocapture` shows a `SKIPPED <test> … nothing was checked` line per test;
+- `pnpm check:third-party-notices` is skipped, and regenerating the file is refused;
+- a packaged app carries an empty `plugin-bundles/`.
+
+A skip is not a pass, so CI never takes this path. **`CADRE_REQUIRE_PLUGINS=1`** makes a missing
+`plugins/` fail every one of those steps instead. Every workflow that fetches the submodule sets
+it, and `pnpm check:env-gates` fails if no workflow does (it checks for an assignment, not one per
+workflow). Independently of the variable, a `plugins/` holding packages but no plugin manifest is
+refused as partly checked out; a checkout missing only *some* plugins is not detected. An **official build** — one
+with `CADRE_UPDATE_FEED_URL` set, as in #1401 — requires the plugins the same way. Maintainers
+should fetch the submodule; set the variable locally too if you want the old refusal back.
 
 **A checkout installed before October 2026 needs one clean reinstall.** The Claude Agent SDK lists
 its own ~217 MB native `claude` as a per-platform optional dependency. CADRE never runs it (the

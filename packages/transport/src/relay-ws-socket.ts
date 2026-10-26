@@ -84,6 +84,12 @@ export const HEARTBEAT_SESSION_ID = "cadre.keepalive";
 export const HEARTBEAT_INTERVAL_MS = 25_000;
 /** socket.io's `pingTimeout`. A probe unanswered for this long severs the connection. */
 export const HEARTBEAT_TIMEOUT_MS = 20_000;
+/**
+ * How long {@link RelayWsSocket.resume}'s probe may go unanswered. Much shorter than the heartbeat's,
+ * because it asks a narrower question at a moment the answer is usually "no": a phone that was
+ * suspended has very likely lost this socket, and the user is looking at the screen waiting.
+ */
+export const RESUME_PROBE_TIMEOUT_MS = 3_000;
 
 /** Reconnect backoff, doubling from {@link RETRY_BASE_MS} and jittered. */
 export const RETRY_BASE_MS = 500;
@@ -167,6 +173,11 @@ export interface RelaySocket {
   emit(event: string, payload?: unknown, ack?: (result: never) => void): void;
   connect(): void;
   disconnect(): void;
+  /**
+   * The page came back to the foreground: find out now whether the connection survived, rather
+   * than at the next heartbeat. Optional, so a test's socket double need not have it.
+   */
+  resume?(probeTimeoutMs?: number): void;
 }
 
 /** A socket factory: the seam every call site injects in tests. */
@@ -302,6 +313,8 @@ class RelayWsSocket implements RelaySocket {
   private retryTimer?: ReturnType<typeof setTimeout>;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
   private heartbeatDeadline?: ReturnType<typeof setTimeout>;
+  /** The correlation id of the probe {@link heartbeatDeadline} is waiting on, so it can be retracted. */
+  private heartbeatProbeId?: string;
   private connectDeadline?: ReturnType<typeof setTimeout>;
   /** Set while a handshake is in flight, so a stale socket's callbacks are ignored. */
   private generation = 0;
@@ -425,6 +438,51 @@ class RelayWsSocket implements RelaySocket {
     // the same shape a denial has, and every call site already treats it as "did not join".
     this.settlePendingAcks();
     if (wasReady) this.emitLocal("disconnect", "io client disconnect");
+  }
+
+  /**
+   * The page has come back to the foreground: answer "is this connection alive?" now, within
+   * {@link RESUME_PROBE_TIMEOUT_MS}, instead of whenever the heartbeat next gets to it.
+   *
+   * A backgrounded phone suspends this page's timers and its OS kills the socket soon after, so on
+   * resume the heartbeat is the wrong tool three ways: its next probe may be 25s away, its deadline
+   * is 20s, and it does nothing at all unless the socket still believes it is `ready`. Each state
+   * gets the one action that ends the wait soonest:
+   *
+   * - **ready** — probe now on the short deadline, replacing any probe already outstanding (that one
+   *   was armed on the long deadline, possibly before the suspension). An answer means the socket
+   *   is fine and nothing else happens; silence severs it into the ordinary reconnect path.
+   * - **waiting to retry** — the backoff was sized for a relay that was down, not for a page that
+   *   was asleep. Dial now, with the backoff reset.
+   * - **connecting** — an attempt started before the suspension is likely talking to a socket that
+   *   no longer exists. Abandon it and dial again.
+   *
+   * A connection the caller closed, or the relay refused for good, stays as it is.
+   */
+  resume(probeTimeoutMs: number = RESUME_PROBE_TIMEOUT_MS): void {
+    if (this.closedByCaller || this.terminal) return;
+    if (this.ready) {
+      this.retractProbe();
+      this.probe(probeTimeoutMs);
+      return;
+    }
+    if (this.retryTimer !== undefined) {
+      this.clearRetry();
+      this.attempts = 0;
+      void this.open();
+      return;
+    }
+    if (this.connecting) {
+      // `open` bumps the generation, which is what makes the abandoned attempt's callbacks -
+      // including a `getToken` still in flight - fall silent.
+      const stalled = this.ws;
+      this.ws = undefined;
+      if (stalled) this.closeSocket(stalled);
+      if (this.connectDeadline !== undefined) clearTimeout(this.connectDeadline);
+      this.connectDeadline = undefined;
+      this.attempts = 0;
+      void this.open();
+    }
   }
 
   // --- connection lifecycle -------------------------------------------------
@@ -781,10 +839,12 @@ class RelayWsSocket implements RelaySocket {
       if (deadline === undefined || this.heartbeatDeadline !== deadline) return;
       clearTimeout(deadline);
       this.heartbeatDeadline = undefined;
+      this.heartbeatProbeId = undefined;
     });
     if (answered) return; // resolved synchronously (an already-severed socket): nothing to wait on
     deadline = setTimeout(() => {
       this.heartbeatDeadline = undefined;
+      this.heartbeatProbeId = undefined;
       // Retracted, not left outstanding: a probe nobody is waiting for any more must not be
       // re-sent on every subsequent reconnect, nor occupy a slot in a map that evicts at 256.
       if (id !== undefined) this.pendingAcks.delete(id);
@@ -800,7 +860,16 @@ class RelayWsSocket implements RelaySocket {
       }
     }, timeoutMs);
     this.heartbeatDeadline = deadline;
+    this.heartbeatProbeId = id;
     (this.heartbeatDeadline as unknown as { unref?: () => void }).unref?.();
+  }
+
+  /** Withdraw the outstanding probe, if any: its deadline, and its request from the resend set. */
+  private retractProbe(): void {
+    if (this.heartbeatDeadline !== undefined) clearTimeout(this.heartbeatDeadline);
+    this.heartbeatDeadline = undefined;
+    if (this.heartbeatProbeId !== undefined) this.pendingAcks.delete(this.heartbeatProbeId);
+    this.heartbeatProbeId = undefined;
   }
 
   private stopHeartbeat(): void {
@@ -808,6 +877,7 @@ class RelayWsSocket implements RelaySocket {
     this.heartbeatTimer = undefined;
     if (this.heartbeatDeadline !== undefined) clearTimeout(this.heartbeatDeadline);
     this.heartbeatDeadline = undefined;
+    this.heartbeatProbeId = undefined;
   }
 
   // --- plumbing -------------------------------------------------------------

@@ -15,7 +15,7 @@ import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
 import { RelayAuthRequired } from "../components/RelayAuthRequired.js";
 import { CredentialsStep } from "../components/signin/CredentialsStep.js";
 import { RelayStep } from "../components/signin/RelayStep.js";
-import { ShowRecoveryCode, RecoverWithCode } from "../components/signin/RecoveryStep.js";
+import { RecoverWithCode } from "../components/signin/RecoveryStep.js";
 import { AwaitApproval } from "../components/signin/AwaitApproval.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
 import type { AltchaChallenge } from "@cadre/crypto/altcha";
@@ -331,7 +331,6 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
     />
   ),
 
-  "signin-recovery-code": <ShowRecoveryCode recoveryCode="ABCD-EFGH-JKLM-NPQR" onAcknowledged={() => {}} />,
   "signin-recover-device": (
     <RecoverWithCode
       server={SERVER}
@@ -479,7 +478,6 @@ export const signInScenarioTitles: Record<string, string> = {
   "signin-register-no-proof": "Register - relay asks for no proof",
   "signin-register-stale-proof": "Register - proof expired",
   "signin-await-approval": "Waiting to be approved",
-  "signin-recovery-code": "Recovery code (shown once)",
   "signin-recover-device": "Recover this device",
   "signin-recover-with-key": "Recover this device (recovery key)",
   "relay-auth-required": "Relay sign-in required (the editor gate)",
@@ -513,7 +511,6 @@ export const signInScenarioDescriptions: Record<string, string> = {
   "signin-register-no-proof": "ALTCHA_HMAC_KEY unset on this relay: no proof, and nothing on screen about one.",
   "signin-register-stale-proof": "The challenge expired while the form was being filled in; retry is offered.",
   "signin-await-approval": "This machine's code, to compare against the machine approving it.",
-  "signin-recovery-code": "The one-time code, before anything continues.",
   "signin-recover-device": "An existing account on a new machine: the code, or continue without recovery.",
   "signin-recover-with-key": "The same prompt with the exported recovery key file pasted instead of a code.",
   "relay-auth-required": "A persisted server whose credentials stopped working - the state that needs a way back.",

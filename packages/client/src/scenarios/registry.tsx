@@ -133,7 +133,6 @@ import { MachineSwitcher } from "../components/MachineSwitcher.js";
 import { WorkspaceNav } from "../components/WorkspaceNav.js";
 import { DaemonStoppedNotice } from "../components/DaemonStoppedNotice.js";
 import { StaleEngineNotice } from "../components/StaleEngineNotice.js";
-import { KeyTrustNotice } from "../components/KeyTrustNotice.js";
 import { AppProvider, useStoreApi } from "../react/context.js";
 import { LocalDaemonContext, LocalDaemonProvider } from "../daemon/context.js";
 import { INERT_LOCAL_DAEMON } from "../daemon/useLocalDaemon.js";
@@ -6308,8 +6307,6 @@ function SidebarPanes() {
           this machine's engine is genuinely older than the app (#451), so every other scenario is
           unaffected and the one that arranges it gets the real component in the real slot. */}
       <StaleEngineNotice />
-      {/* Likewise: null unless the engine reports a refused key (#924). */}
-      <KeyTrustNotice />
       {/* Likewise: null unless the engine is stopped, failed or starting, so only the scenarios
           that arrange one of those draw it — in the slot `AppShell` gives it. */}
       <DaemonStoppedNotice onOpenSettings={() => {}} />
@@ -12446,66 +12443,6 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "settings-account-tier-normal",
-    title: "Settings - Account (normal tier)",
-    description: "An account whose password unlocks its data, with the switch to secure offered.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
-      const accountKey = generateSigningKeyPair();
-      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
-      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
-        provisioned: true,
-        recoveryPublicKey: accountKey.publicKey,
-        devicesMissingWrap: [],
-        rootWrapKinds: ["code", "password"],
-        secure: false,
-      });
-      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
-    },
-  },
-  {
-    id: "settings-account-tier-secure",
-    title: "Settings - Account (secure tier)",
-    description: "An account whose password cannot reach its root; only the switch to normal is offered.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
-      const accountKey = generateSigningKeyPair();
-      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
-      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
-        provisioned: true,
-        recoveryPublicKey: accountKey.publicKey,
-        devicesMissingWrap: [],
-        rootWrapKinds: ["code"],
-        secure: true,
-      });
-      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
-    },
-  },
-  {
-    id: "settings-account-tier-consent",
-    title: "Settings - Account (secure tier consent)",
-    description: "The caveat read before secure tier is adopted, while the password still works.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
-      const accountKey = generateSigningKeyPair();
-      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
-      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
-        provisioned: true,
-        recoveryPublicKey: accountKey.publicKey,
-        devicesMissingWrap: [],
-        rootWrapKinds: ["code", "password"],
-        secure: false,
-      });
-      return renderComponent(
-        store,
-        controller,
-        <AutoClickByLabel label="Switch to secure">
-          <AccountSettings statusImpl={statusImpl} />
-        </AutoClickByLabel>,
-      );
-    },
-  },
-  {
     id: "settings-account-approvals",
     title: "Settings - Account (machine waiting)",
     description: "A second machine waiting to be added, with the code to compare against its screen.",
@@ -18058,32 +17995,6 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "key-trust-notice",
-    title: "Key Trust Notice",
-    description: "The engine refused to seal session keys to a device the relay listed for a sharee, because the account root did not certify it: the sidebar says so, owner-only, from the local status poll (#924).",
-    render() {
-      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
-      seedLocalMode(store);
-      return renderComponent(
-        store,
-        controller,
-        sidebarFrame(),
-        scenarioDaemon(
-          daemonRunning("app", true, "0.1.0", [
-            {
-              bindingId: "b-1",
-              relayUrl: "https://relay.example",
-              machineId: "m-1",
-              trustAlerts: [
-                "relay: refusing to seal to a sharee device key (no certificate); it will receive no session keys until it is certified by the account root, which signing in on it does (machine=m-1 user=u-dana device=d-7f3a)",
-              ],
-            },
-          ]),
-        ),
-      );
-    },
-  },
-  {
     id: "stale-engine-notice",
     title: "Stale Engine Notice",
     description: "The engine on this machine was built from an older commit than the app: the sidebar says so, names both revisions, and offers the Restart that fixes it (#451).",
@@ -19837,6 +19748,17 @@ export const SCENARIOS: Scenario[] = [
       store.getState().setActiveMachineId("machine-studio");
       store.getState().setDraft("machine-studio", {});
       store.getState().setActiveDraft("machine-studio");
+      return renderComponent(store, controller, <MobileShell />);
+    },
+  },
+  {
+    id: "mobile-shell-signed-in",
+    title: "Mobile - signed in to a server",
+    description: "The phone shell on a joined server, so the drawer's workspace list offers Sign out.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedSidebar(store);
+      seedWorkspaceDialog(store);
       return renderComponent(store, controller, <MobileShell />);
     },
   },
