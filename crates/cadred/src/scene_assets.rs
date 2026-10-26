@@ -18,7 +18,9 @@ use std::{
 };
 
 pub const PLUGIN_ID: &str = "cadre.3d-previewer";
-const HELPER: &str = include_str!("../../../plugins/3d-previewer/scene-assets.gd");
+/// The 3D Previewer's Godot helper, staged by `build.rs` from `plugins/`. **Empty** in a daemon
+/// built without the private plugins submodule (#740), and a scene preview is then refused.
+const HELPER: &str = include_str!(concat!(env!("OUT_DIR"), "/scene-assets.gd"));
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const METHODS: &[&str] = &[
     "scene.list",
@@ -256,6 +258,11 @@ impl Router {
         };
         if call.method == "scene.groups" {
             return Ok(json!({"groups":groups}));
+        }
+        if HELPER.is_empty() {
+            return Err(error(
+                "This build has no 3D Previewer scene helper: it was built without the bundled plugins",
+            ));
         }
         let mut snapshot = Snapshot::default();
         snapshot.add(&project, scene)?;
@@ -646,6 +653,32 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The helper is staged from `plugins/` by `build.rs`. With the submodule checked out it must be
+    /// the real script, byte for byte; it is empty only in a daemon built without the plugins, and
+    /// never where `CADRE_REQUIRE_PLUGINS=1` (every CI workflow that fetches them) was set (#740).
+    #[test]
+    fn the_scene_helper_is_the_plugins_script_whenever_plugins_are_checked_out() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins/3d-previewer/scene-assets.gd");
+        match std::fs::read_to_string(&source) {
+            Ok(script) => assert_eq!(HELPER, script, "the staged helper differs from plugins/"),
+            Err(_) => {
+                assert!(
+                    std::env::var("CADRE_REQUIRE_PLUGINS").as_deref() != Ok("1"),
+                    "plugins/ is required here and is missing"
+                );
+                assert!(
+                    HELPER.is_empty(),
+                    "no plugins/, yet a helper was compiled in"
+                );
+                eprintln!(
+                    "[cadre] plugins/ is not checked out, so the scene helper is empty; \
+                     with access, run: git submodule update --init plugins"
+                );
+            }
+        }
+    }
     #[test]
     fn group_categories_round_trip_without_breaking_legacy_groups() {
         let nodes = json!(["TreeTrunk", "TreeCanopy"]);

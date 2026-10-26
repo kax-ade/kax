@@ -53,7 +53,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    require_plugins_submodule();
+    stage_scene_assets_helper();
     let (commit, committed_at) = stamp().unwrap_or_default();
     // Always emitted, even empty: `env!` in lib.rs is a compile error for an unset variable, and a
     // build outside a checkout must still compile.
@@ -78,23 +78,52 @@ fn main() {
     println!("cargo:rustc-env=CADRE_BUILD_WATCHED={}", kinds.join(","));
 }
 
-/// Refuse, by name, a checkout whose `plugins/` submodule was never fetched.
+/// Stage the 3D Previewer's Godot helper into `OUT_DIR`, which `scene_assets.rs` compiles in.
 ///
-/// This crate `include_str!`s files out of `plugins/` (`scene_assets.rs` compiles in the 3D
-/// Previewer's Godot helper), and `plugins/` is a git submodule that a plain clone or a new
-/// worktree leaves empty. Without this the failure is an `include_str!` error naming a path four
-/// directories up, which says nothing about submodules. Not watched with `rerun-if-changed`: a
-/// build script that panics is rerun on the next build anyway, which is when the fetch has happened.
-fn require_plugins_submodule() {
+/// `plugins/` is a private git submodule (#740), so a checkout without it must still build: the
+/// helper is then staged **empty**, and `scene_assets` refuses a scene preview by name rather than
+/// running Godot with no script. That is allowed only when nothing requires the plugins -- the same
+/// rule `scripts/check-plugins-submodule.mjs` applies: `CADRE_REQUIRE_PLUGINS=1` (every workflow
+/// that fetches the submodule) or `CADRE_UPDATE_FEED_URL` set (an official build, as #1401 detects
+/// it) turns a missing helper back into the refusal this function used to print unconditionally.
+fn stage_scene_assets_helper() {
     let probe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../plugins/3d-previewer/scene-assets.gd");
-    if !probe.is_file() {
+    let staged = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"))
+        .join("scene-assets.gd");
+    println!("cargo:rerun-if-changed={}", probe.display());
+    println!("cargo:rerun-if-env-changed=CADRE_REQUIRE_PLUGINS");
+    println!("cargo:rerun-if-env-changed=CADRE_UPDATE_FEED_URL");
+    if probe.is_file() {
+        std::fs::copy(&probe, &staged).expect("stage the scene-assets helper");
+        return;
+    }
+    let required = match std::env::var("CADRE_REQUIRE_PLUGINS").as_deref() {
+        Ok("1") => Some("CADRE_REQUIRE_PLUGINS=1"),
+        Ok("") | Ok("0") | Err(_) => None,
+        Ok(other) => panic!(
+            "\n\nCADRE_REQUIRE_PLUGINS={other} is not understood: set it to 1 to require plugins/, \
+             or leave it unset.\n\n"
+        ),
+    }
+    .or_else(|| {
+        std::env::var("CADRE_UPDATE_FEED_URL")
+            .is_ok_and(|url| !url.is_empty())
+            .then_some("CADRE_UPDATE_FEED_URL is set (an official build)")
+    });
+    if let Some(reason) = required {
         panic!(
-            "\n\nplugins/ is empty. It is a git submodule (AlayaGear/gear-cadre-plugins), and this \
-             checkout has not fetched it.\nRun: git submodule update --init plugins\n(A fresh clone \
-             needs it once; so does every new git worktree.)\n\n"
+            "\n\nplugins/ is empty, and this build requires it because {reason}.\nIt is a git \
+             submodule (AlayaGear/gear-cadre-plugins), and this checkout has not fetched it.\nRun: \
+             git submodule update --init plugins\n\n"
         );
     }
+    println!(
+        "cargo:warning=plugins/ is not checked out, so this daemon builds without the 3D \
+         Previewer's scene helper. It is the private submodule AlayaGear/gear-cadre-plugins; with \
+         access, run: git submodule update --init plugins"
+    );
+    std::fs::write(&staged, "").expect("stage an empty scene-assets helper");
 }
 
 /// `(abbreviated sha, RFC 3339 commit date)`, or `None` when git cannot answer.
