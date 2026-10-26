@@ -1,17 +1,36 @@
 import { useEffect, useState } from "react";
-import { deleteAccount, getToken, setToken, tokenExpired, type BlockingWorkspace } from "../api.js";
+import {
+  deleteAccount,
+  fetchAccountExport,
+  getToken,
+  saveBlob,
+  setToken,
+  tokenExpired,
+  type BlockingWorkspace,
+} from "../api.js";
 import { ApiError } from "../api.js";
 import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
 import { BusyStatus } from "./BusyStatus.js";
 
 /**
+ * The signed-in account: download its data (#992 §5), or delete it (#747).
+ *
  * Delete the signed-in account (#747): the web half of self-service deletion, beside the desktop
  * app's Settings › Account. The relay demands the account password for it, so the password field
  * *is* the confirmation, preceded by what will be deleted.
  */
-export function Account({ navigate }: { navigate: (path: string) => void }): JSX.Element {
+export function Account({
+  navigate,
+  saveImpl = saveBlob,
+}: {
+  navigate: (path: string) => void;
+  /** Saving the file, injected for tests (jsdom has no download). */
+  saveImpl?: typeof saveBlob;
+}): JSX.Element {
   const t = useT();
+  const [exporting, setExporting] = useState(false);
+  const [exportState, setExportState] = useState<"idle" | "done" | string>("idle");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,6 +48,25 @@ export function Account({ navigate }: { navigate: (path: string) => void }): JSX
       navigate(`/login?next=${encodeURIComponent("/account")}`);
     }
   }, [navigate, deleted]);
+
+  async function downloadData(): Promise<void> {
+    setExporting(true);
+    setExportState("idle");
+    try {
+      const { filename, blob } = await fetchAccountExport();
+      saveImpl(filename, blob);
+      setExportState("done");
+    } catch (err) {
+      if (err instanceof ApiError && err.failure.status === 401) {
+        setToken(null);
+        navigate(`/login?next=${encodeURIComponent("/account")}`);
+        return;
+      }
+      setExportState(describeFailure(t, err, { generic: "account.exportFailed" }));
+    } finally {
+      setExporting(false);
+    }
+  }
 
   async function submit(event: React.FormEvent): Promise<void> {
     event.preventDefault();
@@ -89,6 +127,19 @@ export function Account({ navigate }: { navigate: (path: string) => void }): JSX
     <main className="shell">
       <section className="panel">
         <h1>{t("account.title")}</h1>
+        <h2>{t("account.exportTitle")}</h2>
+        <p>{t("account.exportIntro")}</p>
+        <div className="actions">
+          <button type="button" disabled={exporting} onClick={() => void downloadData()}>
+            {exporting ? t("account.exporting") : t("account.exportSubmit")}
+          </button>
+          <BusyStatus busy={exporting} text={t("account.exporting")} />
+        </div>
+        {exportState === "done" ? <p className="success" role="status">{t("account.exported")}</p> : null}
+        {exportState !== "idle" && exportState !== "done" ? (
+          <div className="error" role="alert">{exportState}</div>
+        ) : null}
+        <h2>{t("account.deleteTitle")}</h2>
         <p>{t("account.warning")}</p>
         <form onSubmit={submit}>
           <label>
