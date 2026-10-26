@@ -176,19 +176,28 @@ func unverifiedPublicWarning(cfg *config.Config) string {
 // describeKeyProof is the startup line's device-key proof posture (#871), so an operator reads
 // from the log whether CADRE_API_REQUIRE_KEY_PROOF took, rather than from a refused sign-in.
 func describeKeyProof(cfg *config.Config) string {
-	device := "optional (a device key bound without proof is accepted)"
 	if cfg.RequireKeyProof {
-		device = "required"
+		return "required"
 	}
-	enrol := "optional"
+	return "optional (a device key bound without proof is accepted)"
+}
+
+// describeEnrollProof is the machine-enrolment proof posture (#995 §2), so CADRE_API_REQUIRE_ENROLL_PROOF
+// is read from the boot line rather than from a refused enrolment.
+func describeEnrollProof(cfg *config.Config) string {
 	if cfg.RequireEnrollProof {
-		enrol = "required"
+		return "required"
 	}
-	legacy := "bare-nonce binding proofs accepted and logged (#995)"
+	return "optional (a machine enrolled without proof is accepted)"
+}
+
+// describeLegacyKeyProof says whether the #995 §2 compatibility window is open: whether a binding
+// proof signed over the bare nonce is still accepted. It follows MinClientVersion.
+func describeLegacyKeyProof() string {
 	if server.LegacyKeyProofRefused() {
-		legacy = "bare-nonce binding proofs refused"
+		return "refused"
 	}
-	return device + "; enrolment proof " + enrol + "; " + legacy
+	return "accepted-and-logged"
 }
 
 // describeArchive says whether a workspace may turn archiving on at all, because the alternative to
@@ -523,7 +532,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q retiring-kids=%q ttl=%s refresh-ttl=%s schema=%q "+
 		"migration=%d deployment=%s register=%q bootstrap-admin=%s "+
 		"rate-limit=%d/%s auth-rate-limit=%d/%s rate-limit-store=%s trust-proxy=%s org-bus=%s archive=%s "+
-		"key-proof=%s)",
+		"key-proof=%s enroll-proof=%s legacy-key-proof=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), signer.RetiringKids(), cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
 		// deployment= decides whether an unguarded register route is a deployment or a boot
@@ -535,7 +544,8 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		// running with no carrier is invisible from every other angle, and the whole point of
 		// this seam is that its absence is a privilege leak rather than a missing convenience.
 		// The prefix is public -- it is on every message -- and the DSN is not, so it is not here.
-		describeOrgBus(cfg), describeArchive(cfg), describeKeyProof(cfg))
+		describeOrgBus(cfg), describeArchive(cfg), describeKeyProof(cfg),
+		describeEnrollProof(cfg), describeLegacyKeyProof())
 
 	// A public deployment with no mail server runs with verification off (owner decision,
 	// 2026-09-26). Said on every boot, at WARN, so it cannot pass for the guarded shape.
