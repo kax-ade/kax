@@ -2044,6 +2044,18 @@
           "$ref": "#/$defs/MachineNodeInstallCmd"
         },
         {
+          "$ref": "#/$defs/MachineComputerUseReadCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineComputerUseWriteCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineComputerUseInstallCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineComputerUseGrantCmd"
+        },
+        {
           "$ref": "#/$defs/MachineEnvironmentCheckCmd"
         },
         {
@@ -2171,6 +2183,104 @@
         "vendor",
         "cwd",
         "commands"
+      ],
+      "additionalProperties": false
+    },
+    "ComputerUseDriver": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "path",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "ComputerUsePermissionState": {
+      "type": "string",
+      "enum": [
+        "granted",
+        "denied",
+        "unknown"
+      ]
+    },
+    "ComputerUsePermissions": {
+      "type": "object",
+      "properties": {
+        "accessibility": {
+          "$ref": "#/$defs/ComputerUsePermissionState"
+        },
+        "screenRecording": {
+          "$ref": "#/$defs/ComputerUsePermissionState"
+        }
+      },
+      "required": [
+        "accessibility",
+        "screenRecording"
+      ],
+      "additionalProperties": false
+    },
+    "ComputerUseResolution": {
+      "type": "object",
+      "properties": {
+        "driver": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputerUseDriver"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "managedVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "installPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unsupported": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputerUsePermissions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "driver",
+        "error",
+        "managedVersion",
+        "installPath",
+        "unsupported",
+        "permissions"
       ],
       "additionalProperties": false
     },
@@ -2544,6 +2654,9 @@
         },
         {
           "$ref": "#/$defs/MachineNodeResult"
+        },
+        {
+          "$ref": "#/$defs/MachineComputerUseResult"
         },
         {
           "$ref": "#/$defs/MachineEnvironmentResult"
@@ -4633,6 +4746,126 @@
         "type",
         "machineId",
         "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineComputerUseGrantCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.computerUse.grant"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineComputerUseInstallCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.computerUse.install"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineComputerUseReadCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.computerUse.read"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineComputerUseResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.computerUse.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "resolution": {
+          "$ref": "#/$defs/ComputerUseResolution"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "installing": {
+          "type": "boolean"
+        },
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "resolution",
+        "enabled",
+        "installing",
+        "active"
+      ],
+      "additionalProperties": false
+    },
+    "MachineComputerUseWriteCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.computerUse.write"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "enabled"
       ],
       "additionalProperties": false
     },

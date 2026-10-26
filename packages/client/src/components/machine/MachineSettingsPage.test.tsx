@@ -358,7 +358,7 @@ describe("MachineSettingsPage - the rail", () => {
     // Providers is a heading over three agent buttons, not a button, so the button list skips it and
     // the heading is asserted by position among the text nodes instead.
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Permissions", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "View",
+      "General", "Permissions", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Computer use", "View",
     ]);
     expect(within(rail).getByText("Agents").tagName).not.toBe("BUTTON");
     expect(within(rail).getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
@@ -370,7 +370,7 @@ describe("MachineSettingsPage - the rail", () => {
     renderModal(seed({ remote: false }), stubController());
     const rail = screen.getByLabelText("machine settings sections");
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "View",
+      "General", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Computer use", "View",
     ]);
   });
 

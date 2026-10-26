@@ -174,6 +174,11 @@ export class Session {
    * daemon gave this session no such server.
    */
   #daemonToolPrefix = undefined;
+  /**
+   * Full tool name -> the arguments that make a call of it ask after all. See `start`'s
+   * `autoAllowedTools`.
+   */
+  #autoAllowed = new Map();
   #closed = false;
   #started;
   /** The options the last `start` passed to the SDK. Read by tests; never by the host. */
@@ -224,6 +229,7 @@ export class Session {
     mcpServers,
     extraArgs,
     daemonToolServer,
+    autoAllowedTools,
     skillsDir,
   }) {
     if (this.#closed) throw new Error("this session has already closed");
@@ -237,6 +243,19 @@ export class Session {
     this.#daemonToolPrefix = typeof daemonToolServer === "string" && daemonToolServer !== "" && !ambiguous
       ? `mcp__${daemonToolServer}__`
       : undefined;
+    /*
+      The calls of a server the daemon injected that only read (computer use's screenshots and window
+      lists), keyed by the full names the CLI asks about: `{ server: { tools, unlessArgs } }`
+      (`cadre_adapter::AutoAllow`). Allowed here without a prompt unless the call sets one of
+      `unlessArgs` -- a screenshot written to a path is not only reading. Everything else still
+      reaches `#onPermission`'s question, so the session's mode decides it.
+    */
+    this.#autoAllowed = new Map(
+      Object.entries(autoAllowedTools ?? {}).flatMap(([server, rule]) =>
+        Array.isArray(rule?.tools)
+          ? rule.tools.map((tool) => [`mcp__${server}__${tool}`, Array.isArray(rule.unlessArgs) ? rule.unlessArgs : []])
+          : []),
+    );
     if (executable === undefined || executable === "") {
       throw new Error("no claude executable was supplied; the host never searches for one");
     }
@@ -386,6 +405,14 @@ export class Session {
     // The daemon's own tools: already gated by the daemon, which asks before any call that changes
     // something. Asking here too would put two prompts in front of one call.
     if (this.#daemonToolPrefix !== undefined && typeof toolName === "string" && toolName.startsWith(this.#daemonToolPrefix)) {
+      return Promise.resolve({ behavior: "allow", updatedInput: input });
+    }
+    // A call that only reads, from a server the daemon injected: nothing to ask about. An argument
+    // counts as set when present and neither `null` nor `false`, as `AutoAllow::allows` reads it.
+    // Arguments that are not an object cannot be checked, so they ask: this fails closed.
+    const unless = this.#autoAllowed.get(toolName);
+    const checkable = input !== null && typeof input === "object" && !Array.isArray(input);
+    if (unless !== undefined && checkable && !unless.some((arg) => input[arg] !== undefined && input[arg] !== null && input[arg] !== false)) {
       return Promise.resolve({ behavior: "allow", updatedInput: input });
     }
     const id = `perm-${this.#nextRequestId++}`;

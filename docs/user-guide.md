@@ -234,6 +234,22 @@ Geologica text, 8px corners and comfortable controls.
 **Use theme fonts** applies its bundled Geologica heading and body fonts without changing your
 monospace choice. Selecting a theme alone preserves your font preferences; all fonts work offline.
 
+### Installing an app update
+
+When a new version is out, a banner in the side column offers **Install and restart**. While the
+installer downloads, the banner shows a progress bar, how much has arrived out of the total size,
+the download speed and an estimate of the time left. The speed and time are averaged over the last
+few seconds, so they change smoothly. If the server does not say how big the file is, the size and
+the time left read **unknown**, and the bar shows activity without a percentage.
+
+Press **Cancel** to stop the download. Nothing is installed and the banner offers the install
+again. If the download fails, the banner shows the reason and a **Retry** button.
+
+On a slow connection, **Download manually** opens that version's GitHub Releases page in your
+browser. Download the installer for your platform there, with the browser or any download tool,
+and run it. Your running sessions are not affected either way: the engine keeps running while the
+app is replaced.
+
 ### What's new after an update
 
 The first time the desktop app starts after an update, it shows **What's new**: the release notes
@@ -304,6 +320,40 @@ active Node.js version is below the machine's minimum.
 
 In a narrow settings pane, choose a section from the menu at the top. Wider panes show the
 navigation rail.
+
+### Letting the agent use your screen
+
+Agents you run on a machine can see that machine's screen and use its mouse and keyboard — take
+screenshots, read windows, click, type and open apps — through
+[cua-driver](https://github.com/trycua/cua), an open-source (MIT) driver. Claude, Codex and Gemini
+all get the same tools. CADRE does not ship the driver: open **Computer use** in the machine's
+**Machine settings** dialog and click **Download cua-driver**. Nothing is downloaded until you
+click. The download is checked against a checksum built into CADRE before anything is installed.
+
+- **macOS** installs `CuaDriver.app` into `/Applications`, which is where the driver needs to be.
+  If you already installed it there yourself, CADRE uses that copy. Then click **Grant access**:
+  CuaDriver walks you through **Accessibility** and **Screen Recording** in System Settings.
+  The permissions belong to CuaDriver, not to CADRE, so they survive CADRE updates. New chats get
+  computer use only after you have clicked **Grant access** once, so starting a chat never opens a
+  permission dialog by surprise.
+- **Windows** installs the driver into CADRE's own data folder. There is nothing to grant.
+
+Computer use is **on by default** once the driver is installed. The **Give agents computer use**
+switch turns it off for every chat started on that machine afterwards. Only the machine's owner can
+change it, and only chats the owner starts on the machine itself get it — a collaborator's chat
+over a relay does not.
+
+What asks: looking at the screen — screenshots, window and app lists — never asks, unless the agent
+wants a screenshot saved to a file or a permission dialog opened. Clicking, typing, pressing keys,
+launching or closing apps and reading the clipboard ask for approval, unless the chat is in
+no-approval mode. Allowing one of those **for the session** stops that tool asking again in
+that chat. While the agent is using the screen, a **Using this machine's screen** line shows under
+the chat, and the driver draws its own cursor on the screen it is driving. **Stop** ends the
+agent's turn.
+
+In Codex chats, CADRE's computer use replaces Codex's own built-in computer use, so there is one set
+of screen tools and one set of approval rules. A CADRE-installed driver has its anonymous usage
+telemetry turned off.
 
 ### File status from version control
 

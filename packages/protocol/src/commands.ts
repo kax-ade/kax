@@ -28,6 +28,12 @@ import {
   PluginCall,
 } from "./plugins.js";
 import { MachineNodeInstallCmd, MachineNodeReadCmd, MachineNodeWriteCmd } from "./node-runtime.js";
+import {
+  MachineComputerUseGrantCmd,
+  MachineComputerUseInstallCmd,
+  MachineComputerUseReadCmd,
+  MachineComputerUseWriteCmd,
+} from "./computer-use.js";
 import { MachineEnvironmentCheckCmd, MachineEnvironmentFixCmd, MachineEnvironmentUndoCmd } from "./environment.js";
 import { MachineCodexDaemonRestartCmd } from "./codex-daemon.js";
 import { MachineProviderCliPlanCmd, MachineProviderCliUpdateCmd } from "./provider-cli.js";
@@ -1429,6 +1435,12 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachineNodeReadCmd,
   MachineNodeWriteCmd,
   MachineNodeInstallCmd,
+  // Additive, with the same failure mode: a daemon that predates computer use drops these, and the
+  // Settings page that asked says the machine does not offer it.
+  MachineComputerUseReadCmd,
+  MachineComputerUseWriteCmd,
+  MachineComputerUseInstallCmd,
+  MachineComputerUseGrantCmd,
   // Additive (#1380): a daemon that predates them answers nothing, and Home's deadline reads that
   // as "this machine does not run the check" -- the panel it drew before they existed.
   MachineEnvironmentCheckCmd,
