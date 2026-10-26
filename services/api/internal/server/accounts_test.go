@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AlayaGear/gear-cadre/services/api/internal/accountexport"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
@@ -275,6 +276,7 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 		Challenges:               challenge.New(challenge.Config{}),
 		Writes:                   writes,
 		Erase:                    erase,
+		Export:                   accountexport.New(database.Reader, apiSchema),
 		Events:                   events,
 		RefreshTokenTTL:          30 * 24 * time.Hour,
 		RequireEmailVerification: options.requireEmailVerification,

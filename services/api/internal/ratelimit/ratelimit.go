@@ -647,6 +647,10 @@ func refuse(w http.ResponseWriter, decision Decision) {
 	_, _ = w.Write(body)
 }
 
+// Refuse writes the 429 this package's middleware writes, for a route that keeps a bucket of its
+// own (a per-account one, say) and must refuse in exactly the shape a client already backs off on.
+func Refuse(w http.ResponseWriter, decision Decision) { refuse(w, decision) }
+
 // humanizeSeconds reproduces `format(ms, true)` from `@lukeed/ms`, which is the phrasing
 // `@fastify/rate-limit` embeds in its message. Transcribed rather than approximated because the
 // message is part of what a client may have pinned; the rounding is that library's
