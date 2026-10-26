@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 )
@@ -101,6 +102,10 @@ import (
 // DefaultArchiveGCInterval is how often the sweeps run. `config.ts`'s
 // DEFAULT_ARCHIVE_GC_INTERVAL_MS, so both relays sweep on the same cadence.
 const DefaultArchiveGCInterval = time.Hour
+
+// maxRetentionDays is the longest retention window a time.Duration can represent. A larger
+// `archiveRetentionDays` is accepted and stored, and the sweep reads it as "keep forever".
+const maxRetentionDays = int(math.MaxInt64 / int64(24*time.Hour))
 
 // DefaultArchiveUnconfirmedTTL is how long an unconfirmed chunk survives.
 // `config.ts`'s DEFAULT_ARCHIVE_UNCONFIRMED_TTL_MS.
@@ -573,6 +578,12 @@ func (g *ArchiveGC) sweepExpiredArchives(ctx context.Context, sweep *ArchiveSwee
 		// only a corrupt row or a second implementation could produce -- and which read as a
 		// cutoff would place it in the *future* and expire everything.
 		if window.RetentionDays <= 0 {
+			continue
+		}
+		// A window longer than a time.Duration can hold (about 292 years) would overflow the
+		// multiplication below into a *future* cutoff and expire everything. Nothing that old
+		// exists, so such a window keeps forever -- the same answer as zero.
+		if window.RetentionDays > maxRetentionDays {
 			continue
 		}
 		cutoff := g.config.Now().Add(-time.Duration(window.RetentionDays) * 24 * time.Hour)

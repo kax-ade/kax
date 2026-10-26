@@ -476,6 +476,34 @@ func TestRetentionExpiresAnArchiveAtExactlyNDaysAndNotBefore(t *testing.T) {
 	}
 }
 
+// A retention window too long for a time.Duration must not overflow into a future cutoff, which
+// would expire every archive the workspace has, including one written a second ago.
+func TestAnUnrepresentablyLongRetentionKeepsEverything(t *testing.T) {
+	store := newMemoryGCStore()
+	store.addArchive(SessionArchive{ID: "fresh", WorkspaceID: "ws-1", UpdatedAt: ageMillis(time.Second)})
+	store.addChunk(ArchiveChunk{ArchiveID: "fresh", Index: 0, ObjectKey: "ws/1/fresh-0", Confirmed: true})
+	objects := newMemoryObjects()
+
+	gc := newTestGC(t, ArchiveGCConfig{
+		Enabled: true, UnconfirmedTTL: 24 * time.Hour,
+		Archives: store,
+		Workspaces: &memoryRetention{windows: []ArchiveRetentionWindow{
+			{WorkspaceID: "ws-1", RetentionDays: maxRetentionDays + 1},
+			{WorkspaceID: "ws-1", RetentionDays: 2147483647},
+		}},
+		Storage: objects,
+	})
+
+	gc.Sweep(context.Background())
+
+	if got, want := store.archiveIDs(), []string{"fresh"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("surviving archives = %v, want %v", got, want)
+	}
+	if got := objects.deletedKeys(); len(got) != 0 {
+		t.Errorf("objects deleted under an unrepresentably long window: %v", got)
+	}
+}
+
 // One workspace's retention never reaches another workspace's archives, however old they are:
 // a workspace with a one-day window sits beside one that keeps forever (absent from the source,
 // as `archiveRetentionDays = 0` is) and one with a longer window, and only the first loses anything.
