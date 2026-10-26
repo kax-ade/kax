@@ -32,7 +32,8 @@
 //!    conversation was named after its folder, which was invisible while adoption was capped at a
 //!    day of history and became the whole list once it was not. It runs behind adoption, never in
 //!    front of it, and never on the boot path at all — see [`MirrorDiscovery::adopt_recent`].
-//! 7. **`check_idle`** — a mirror flips to `ended` once nobody is working on it. Growth is the
+//! 7. **`check_idle`** — a mirror flips to `ended` once nobody is working on it. A live process
+//!    holding it keeps it `running` however quiet it is (#998 §4); otherwise growth is the
 //!    signal: no growth for `idleMs` ends it. But `lastActivityMs` only starts counting at
 //!    adoption, so a daemon that has *never* seen a given file grow would call every transcript it
 //!    just adopted active for a full idle window, however long it had really been sitting there —
@@ -409,6 +410,20 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// side, and deliberately silent: the value rides messages the daemon already sends.
     fn mark_modified(&self, session_id: &str, modified_at: &str);
     fn mark_status(&self, session_id: &str, status: MirrorStatus);
+    /// Whether a live process outside this daemon holds this conversation right now — the
+    /// session's derived state reads `occupied`.
+    ///
+    /// Owner decision on #998 §4 (2026-10-26): a mirrored conversation is `running` **for as long
+    /// as a live process holds it**, and only reads ended once nothing does. Growth alone used to
+    /// decide, so a terminal left open and quiet for five minutes went grey while it was still
+    /// open. [`MirrorDiscovery::check_idle`] asks this after the liveness refresh that precedes it.
+    ///
+    /// Synchronous, like the probe's own `occupant_of`: the answer is the probe's cached snapshot.
+    /// **Defaulted to `false`**, which is "no signal" and keeps growth as the only witness — the
+    /// behaviour before the decision, and the honest one for an embedder with no probe.
+    fn is_occupied(&self, _session_id: &str) -> bool {
+        false
+    }
     /// Record what a conversation is about. **Not silent, unlike [`Self::mark_modified`]**: a title
     /// arrives behind the roster, so a row that is not re-broadcast is a row that keeps its folder
     /// name on every screen until something else happens to it.
@@ -1217,7 +1232,15 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         }
     }
 
-    /// Flip mirrors with no growth within `idle` to ended.
+    /// Flip mirrors with no growth within `idle` to ended — unless a live process holds them.
+    ///
+    /// **Occupancy outranks growth** (#998 §4, owner decision 2026-10-26). A conversation a live
+    /// `claude` or `codex` process holds is `running` however long it has been quiet, and one that
+    /// had already been ended by the idle window flips back to `running` when a process is found
+    /// holding it. Only once nothing holds it does the idle window decide, as before. The question
+    /// is [`MirrorManager::is_occupied`], asked of the snapshot the liveness refresh just before
+    /// every call of this left behind, so a process that exits ends its quiet mirror on the next
+    /// pass.
     ///
     /// Phase-2 tradeoff: flipping a mirror to ended deliberately does **not** stop its tailer, so
     /// if the file grows again `scan_once` flips it back to running seamlessly. A tailer only
@@ -1225,17 +1248,40 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// one when `maxLiveMirrors` is reached, so idle polling is bounded by that cap rather than by
     /// the freshness window.
     ///
-    /// **It no longer sees every stale mirror**, and that is the point rather than a gap: a
-    /// transcript that was already quiet when it was adopted is registered ended by
-    /// [`Self::initial_status`], and the loop below skips anything not currently running. What
-    /// reaches here is what this was always for — a mirror that was live and then stopped.
+    /// A transcript that was already quiet when it was adopted is registered ended by
+    /// [`Self::initial_status`], which runs before any liveness refresh and so cannot see an
+    /// occupant; if a process does hold it, the first pass of this after the refresh puts it right.
     pub fn check_idle(&self) {
         let now = (self.now_ms)();
         let idle_ms = self.idle_ms();
-        let mut ended = Vec::new();
+        // Asked **outside** the mirror lock: the manager answers under its own state lock, and
+        // holding ours across a call into it would be the lock-order hazard the callbacks below
+        // already avoid. A mirror whose occupancy changes between the two reads is decided on the
+        // older answer and corrected on the next pass.
+        let listed: Vec<String> = {
+            let state = self.state.lock().expect("mirror state");
+            state
+                .tracked
+                .values()
+                .filter(|entry| entry.listed)
+                .map(|entry| entry.session_id.clone())
+                .collect()
+        };
+        let occupied: HashSet<String> = listed
+            .into_iter()
+            .filter(|session_id| self.opts.manager.is_occupied(session_id))
+            .collect();
+        let mut flips = Vec::new();
         {
             let mut state = self.state.lock().expect("mirror state");
             for entry in state.tracked.values_mut() {
+                if entry.listed && occupied.contains(&entry.session_id) {
+                    if entry.status == MirrorStatus::Ended {
+                        entry.status = MirrorStatus::Running;
+                        flips.push((entry.seq, entry.session_id.clone(), MirrorStatus::Running));
+                    }
+                    continue;
+                }
                 if entry.status != MirrorStatus::Running {
                     continue;
                 }
@@ -1253,7 +1299,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 let untouched = !entry.seen_growth && now - entry.modified_ms > idle_ms;
                 if unseen || untouched {
                     entry.status = MirrorStatus::Ended;
-                    ended.push((entry.seq, entry.session_id.clone()));
+                    flips.push((entry.seq, entry.session_id.clone(), MirrorStatus::Ended));
                 }
             }
         }
@@ -1261,11 +1307,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // and a roster whose `ended` events reorder between runs is a difference a client can see.
         // The status flips happen under the lock and the callbacks after it -- calling out to the
         // manager while holding it would invite a deadlock through any handler that reads back.
-        ended.sort_unstable_by_key(|(seq, _)| *seq);
-        for (_, session_id) in ended {
-            self.opts
-                .manager
-                .mark_status(&session_id, MirrorStatus::Ended);
+        flips.sort_unstable_by_key(|(seq, _, _)| *seq);
+        for (_, session_id, status) in flips {
+            self.opts.manager.mark_status(&session_id, status);
         }
     }
 

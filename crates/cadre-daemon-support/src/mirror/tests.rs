@@ -34,6 +34,9 @@ struct RecordingManager {
     /// default — is "this mirror has no tailer", which is what a deferred one really answers and
     /// what leaves the stall watchdog disarmed for every test that is not about it.
     offsets: Mutex<HashMap<String, u64>>,
+    /// Sessions a live process outside the daemon holds, as the liveness probe would report them.
+    /// Empty by default, which is "no signal" and leaves growth as the only witness.
+    occupied: Mutex<HashSet<String>>,
 }
 
 /// The adapter's session handle, opaque to discovery. A unit struct is enough: discovery never
@@ -68,6 +71,10 @@ impl MirrorManager<TestTail> for RecordingManager {
 
     fn mark_modified(&self, session_id: &str, modified_at: &str) {
         self.push(format!("modified:{session_id}:{modified_at}"));
+    }
+
+    fn is_occupied(&self, session_id: &str) -> bool {
+        self.occupied.lock().unwrap().contains(session_id)
     }
 
     fn mark_status(&self, session_id: &str, status: MirrorStatus) {
@@ -497,6 +504,116 @@ fn set_mtime(path: &Path, ms: i64) {
     let ms = u64::try_from(ms).expect("post-epoch");
     file.set_modified(UNIX_EPOCH + Duration::from_millis(ms))
         .unwrap();
+}
+
+/// **new** — #998 §4, owner decision 2026-10-26. A mirror a live process holds is `running` for as
+/// long as it is held, however quiet its transcript, and ends only once nothing holds it. Asserted
+/// for both vendors, because the rule is about occupancy and must not depend on whose file it is.
+#[tokio::test]
+async fn an_occupied_mirror_stays_running_past_the_idle_window_for_both_vendors() {
+    const ROLLOUT: &str = "019ea295-811a-7ec2-9e24-84a4b0ea0998";
+    for vendor in [Vendor::Claude, Vendor::Codex] {
+        let root = TempDir::new("cadre-disc");
+        let id = match vendor {
+            Vendor::Codex => {
+                write_rollout(&root, ROLLOUT, "/x");
+                ROLLOUT.to_string()
+            }
+            _ => {
+                write_transcript(&root, "held-1", "/x");
+                "held-1".to_string()
+            }
+        };
+        let clock = Arc::new(Mutex::new(now_ms()));
+        let read = Arc::clone(&clock);
+        let f = build(
+            |adapter| match vendor {
+                Vendor::Codex => vec![codex_source(&[root.path()], adapter)],
+                _ => vec![claude_source(&[root.path()], adapter)],
+            },
+            None,
+            MirrorTuning {
+                idle: Duration::from_millis(500),
+                ..MirrorTuning::default()
+            },
+            Some(Arc::new(move || *read.lock().unwrap())),
+        );
+        f.discovery.scan_once().await;
+        f.manager.occupied.lock().unwrap().insert(id.clone());
+
+        // An hour of silence with a process holding it: still running.
+        *clock.lock().unwrap() += 60 * 60 * 1000;
+        f.discovery.check_idle();
+        assert!(
+            !f.manager.calls().contains(&format!("ended:{id}")),
+            "{vendor:?}: a held mirror was ended by the idle window: {:?}",
+            f.manager.calls()
+        );
+
+        // The process exits: the next pass ends it.
+        f.manager.occupied.lock().unwrap().clear();
+        f.discovery.check_idle();
+        assert!(
+            f.manager.calls().contains(&format!("ended:{id}")),
+            "{vendor:?}: a mirror nothing holds stayed running: {:?}",
+            f.manager.calls()
+        );
+    }
+}
+
+/// **new** — #998 §4. The other direction: a mirror that was already ended — adopted quiet, or ended
+/// by the idle window before its process was seen — flips back to `running` when a live process is
+/// found holding it, without waiting for the transcript to grow.
+#[tokio::test]
+async fn an_ended_mirror_a_process_holds_flips_back_to_running() {
+    const ROLLOUT: &str = "019ea295-811a-7ec2-9e24-84a4b0ea1998";
+    for vendor in [Vendor::Claude, Vendor::Codex] {
+        let base = (now_ms() / 1000) * 1000;
+        let root = TempDir::new("cadre-disc");
+        let (path, id) = match vendor {
+            Vendor::Codex => (write_rollout(&root, ROLLOUT, "/x"), ROLLOUT.to_string()),
+            _ => (
+                write_transcript(&root, "quiet-1", "/x"),
+                "quiet-1".to_string(),
+            ),
+        };
+        set_mtime(&path, base - 2 * 60 * 60 * 1000);
+        let f = build(
+            |adapter| match vendor {
+                Vendor::Codex => vec![codex_source(&[root.path()], adapter)],
+                _ => vec![claude_source(&[root.path()], adapter)],
+            },
+            None,
+            MirrorTuning::default(),
+            Some(fixed_clock(base)),
+        );
+        f.discovery.scan_once().await;
+        assert_eq!(
+            f.manager.registered.lock().unwrap()[0].status,
+            MirrorStatus::Ended,
+            "{vendor:?}: precondition, a quiet transcript is adopted ended"
+        );
+
+        f.manager.occupied.lock().unwrap().insert(id.clone());
+        f.discovery.check_idle();
+        assert!(
+            f.manager.calls().contains(&format!("running:{id}")),
+            "{vendor:?}: a held mirror stayed ended: {:?}",
+            f.manager.calls()
+        );
+        // Held, it stays running on every later pass and is not flipped again.
+        f.discovery.check_idle();
+        let flips = f
+            .manager
+            .calls()
+            .iter()
+            .filter(|call| {
+                call.ends_with(&format!(":{id}"))
+                    && (call.starts_with("running:") || call.starts_with("ended:"))
+            })
+            .count();
+        assert_eq!(flips, 1, "{vendor:?}: {:?}", f.manager.calls());
+    }
 }
 
 fn fixed_clock(ms: i64) -> Clock {

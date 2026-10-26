@@ -37,12 +37,14 @@ import { useAutomatedFilter } from "./use-automated-filter.js";
 import { SessionProvenance } from "./SessionProvenance.js";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../store/automated.js";
 import { filedMachineId } from "./machine-overview.js";
+import { rowStatus } from "../store/sessionStatus.js";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
   ended: "bg-muted-foreground",
   error: "bg-destructive",
 };
+
 
 /**
  * **The conversation list: one machine's sessions, under the projects or folders they belong to.**
@@ -900,7 +902,7 @@ export const SessionRow = memo(function SessionRow({
     return (
       <li className={shell}>
         <div className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2">
-          <StatusDot status={session.status} />
+          <StatusDot status={rowStatus(session)} />
           {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
           <input
             autoFocus
@@ -983,11 +985,11 @@ export const SessionRow = memo(function SessionRow({
            urgent of the two facts. */
         aria-label={badge !== undefined
           ? t("session.chatList.openSessionMentionsAria", {
-              title, count: mentions, status: session.status, when,
+              title, count: mentions, status: rowStatus(session), when,
             })
           : session.done === true
-            ? t("session.chatList.openDoneSessionAria", { title, status: session.status, when })
-            : t("session.chatList.openSessionAria", { title, status: session.status, when })}
+            ? t("session.chatList.openDoneSessionAria", { title, status: rowStatus(session), when })
+            : t("session.chatList.openSessionAria", { title, status: rowStatus(session), when })}
         className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left ${FOCUS_RING_ROW}`}
         onClick={() => onOpenSession(session.sessionId)}
         onKeyDown={(event) => {
@@ -998,7 +1000,7 @@ export const SessionRow = memo(function SessionRow({
         }}
       >
         <span data-session-provider title={VENDOR_LABELS[session.vendor]} className="grid size-3.5 shrink-0 place-items-center text-muted-foreground">
-          <span data-session-status-dot className="col-start-1 row-start-1 flex group-hover:invisible"><StatusDot status={session.status} /></span>
+          <span data-session-status-dot className="col-start-1 row-start-1 flex group-hover:invisible"><StatusDot status={rowStatus(session)} /></span>
           <span className="invisible col-start-1 row-start-1 flex group-hover:visible"><SessionProviderIcon sessionId={session.sessionId} vendor={session.vendor} /></span>
         </span>
         {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}

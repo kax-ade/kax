@@ -557,6 +557,46 @@ func TestArchiveSettingsRefuseEnablingWithNoStorage(t *testing.T) {
 	}
 }
 
+// TestArchiveRetentionDaysIsKeptAndAcceptedWhateverTheSweepState pins #169 §D (owner decision
+// 2026-10-26): `archiveRetentionDays` is **kept and enforced**, not withdrawn. The plan it replaces
+// would have refused a non-zero value while the sweep is off; nothing may. So a non-zero value is
+// accepted and stored on a relay with no archive storage at all (where no sweep can run), zero --
+// "keep forever" -- is accepted, and only a negative value is a bad request.
+func TestArchiveRetentionDaysIsKeptAndAcceptedWhateverTheSweepState(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		name := "org_archive_retention_nostorage"
+		if configured {
+			name = "org_archive_retention_storage"
+		}
+		h := newOrgHarness(t, name, orgHarnessOptions{archiveConfigured: configured})
+		token := h.token(t, "u_owner")
+
+		for _, days := range []int{30, 1, 0} {
+			got := h.request(t, http.MethodPut, "/workspaces/w1/archive-settings", token,
+				map[string]any{"archiveRetentionDays": days})
+			if got.Code != http.StatusOK {
+				t.Fatalf("storage=%v: archiveRetentionDays %d answered %d, want 200: %s",
+					configured, days, got.Code, got.Body.String())
+			}
+			var body struct {
+				ArchiveRetentionDays int `json:"archiveRetentionDays"`
+			}
+			if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode: %v: %s", err, got.Body.String())
+			}
+			if body.ArchiveRetentionDays != days {
+				t.Errorf("storage=%v: stored archiveRetentionDays %d, want %d",
+					configured, body.ArchiveRetentionDays, days)
+			}
+		}
+		if got := h.request(t, http.MethodPut, "/workspaces/w1/archive-settings", token,
+			map[string]any{"archiveRetentionDays": -1}); got.Code != http.StatusBadRequest {
+			t.Fatalf("storage=%v: a negative retention answered %d, want 400: %s",
+				configured, got.Code, got.Body.String())
+		}
+	}
+}
+
 // TestOrgKeyModeIsCheckedTwiceForTwoDifferentReasons pins both org-key refusals, which are
 // separate rules that happen to share a body.
 //
