@@ -922,7 +922,10 @@ mod tests {
         let root = dir.join("projects");
         let transcripts = [
             ("11111111-0000-0000-0000-00000000000a", "C:/work/alice-repo"),
-            ("11111111-0000-0000-0000-00000000000b", "C:/work/bob-repo/src"),
+            (
+                "11111111-0000-0000-0000-00000000000b",
+                "C:/work/bob-repo/src",
+            ),
             ("11111111-0000-0000-0000-00000000000c", "C:/work/nobodys"),
             ("11111111-0000-0000-0000-00000000000d", "C:/unregistered"),
         ];
