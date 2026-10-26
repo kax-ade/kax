@@ -32,3 +32,7 @@ export {
 export { WebRTCDataPath, type ActiveDataPath, type WebRTCDataPathOptions } from "./webrtc/data-path.js";
 export type { PeerFactory, PeerOptions, PeerRole, RtcDataPeer, SignalingChannel } from "./webrtc/types.js";
 export { createBrowserPeer } from "./webrtc/browser-peer.js";
+export {
+  IDENTITY_TIMEOUT_MS, IDENTITY_TRANSCRIPT_PREFIX, identityProof, identityProofMatches, identityTranscript,
+  loopbackPort, newChallengeNonce, type IdentityVerdict, type LoopbackCredentials,
+} from "./identity.js";

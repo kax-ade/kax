@@ -8,6 +8,10 @@ export {
 } from "./binary-frame.js";
 export { TransportServer, isLoopbackAddress, type TransportServerOptions } from "./server.js";
 export { TransportClient, type BinaryCapableSocket, type ClientSocket, type SocketFactory } from "./client.js";
+export {
+  IDENTITY_TIMEOUT_MS, IDENTITY_TRANSCRIPT_PREFIX, identityProof, identityProofMatches, identityTranscript,
+  loopbackPort, newChallengeNonce, type IdentityVerdict, type LoopbackCredentials,
+} from "./identity.js";
 export { canReceiveBinaryFrames } from "./session-transport.js";
 export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 export {

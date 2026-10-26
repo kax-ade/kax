@@ -1,6 +1,9 @@
 import { PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_MISMATCH_HINT, type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type DaemonProtocolMismatchMsg } from "@cadre/protocol";
 import { decodeBinaryFrame, encodeBinaryFrame, toBytes, toBytesAsync } from "./binary-frame.js";
 import { decodeDaemonFrame, encodeFrame } from "./frame.js";
+import {
+  IDENTITY_TIMEOUT_MS, judgeIdentity, loopbackPort, newChallengeNonce, noIdentityAnswer, notLoopback, notTheDaemon,
+} from "./identity.js";
 import type { BinaryFrameMessage } from "./host.js";
 import type { TransportCloseInfo, TransportInfo } from "./session-transport.js";
 
@@ -109,16 +112,44 @@ export class TransportClient {
    */
   private readonly handshake: (() => ClientCommandMsg | undefined) | undefined;
 
+  /**
+   * The boot nonce `daemon.lock` records for this URL's daemon, read when the socket opens.
+   *
+   * Consulted only on the identity check's legacy path (#995 §1): a daemon that predates the
+   * challenge ignores it, and is trusted with the token only when its pre-auth `daemon.info` reports
+   * this nonce. `undefined` (or no supplier) means such a daemon is refused.
+   */
+  private readonly bootNonce: (() => string | undefined) | undefined;
+
+  private readonly identityTimeoutMs: number;
+
+  /**
+   * True from the socket's `open` until the daemon proved its identity (#995 §1). Commands sent in
+   * that window are held in {@link pending} as they are while connecting, so nothing reaches a
+   * listener that has not proved itself and nothing overtakes the hello.
+   */
+  private verifying = false;
+
+  /** The answers the identity check is waiting for; set only while {@link verifying}. */
+  private identityWait: ((event: DaemonEventMsg) => boolean) | undefined;
+
+  /** Give up on the identity check now (the socket closed or errored under it). */
+  private identityAbort: (() => void) | undefined;
+
   constructor(
     private readonly url: string,
     options: {
       socketFactory?: SocketFactory;
       connectTimeoutMs?: number;
       handshake?: () => ClientCommandMsg | undefined;
+      bootNonce?: () => string | undefined;
+      identityTimeoutMs?: number;
     } = {},
   ) {
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.handshake = options.handshake;
+    this.bootNonce = options.bootNonce;
+    this.identityTimeoutMs = options.identityTimeoutMs ?? IDENTITY_TIMEOUT_MS;
     this.socketFactory =
       options.socketFactory ??
       ((u) => {
@@ -148,12 +179,44 @@ export class TransportClient {
       }, this.connectTimeoutMs);
       const settle = () => clearTimeout(timer);
 
+      /** Refuse the dial: nothing more is sent, the socket is dropped, and `connect()` rejects. */
+      const fail = (err: Error) => {
+        this.verifying = false;
+        this.identityWait = undefined;
+        this.identityAbort = undefined;
+        this.connectErrored = true;
+        this.pending = [];
+        try { socket.close(); } catch { /* already gone */ }
+        this.announceClose({ reason: err.message });
+        reject(err);
+      };
       socket.addEventListener(
         "open",
         () => {
           settle();
+          let hello: ClientCommandMsg | undefined;
           try {
-            this.flushPending(socket);
+            hello = this.handshake?.();
+          } catch (err) {
+            fail(err instanceof Error ? err : new Error(String(err)));
+            return;
+          }
+          /*
+            A hello carrying the loopback token goes only to a listener that proved it holds that
+            token (#995 §1). Without a token there is nothing to protect, and the dial is what it
+            always was: a daemon started with `CADRE_REQUIRE_TOKEN=0` accepts it, and every other
+            listener refuses it.
+          */
+          const token = hello?.type === "client.hello" ? hello.token : undefined;
+          if (hello !== undefined && token !== undefined && token.length > 0) {
+            void this.verifyThenFlush(socket, hello, token).then(
+              () => resolve(),
+              (err: unknown) => fail(err instanceof Error ? err : new Error(String(err))),
+            );
+            return;
+          }
+          try {
+            this.flushPending(socket, hello);
           } catch (err) {
             /**
              * The first write on a socket that has just opened failed.
@@ -180,6 +243,8 @@ export class TransportClient {
         "error",
         () => {
           settle();
+          this.verifying = false;
+          this.identityAbort?.();
           this.connectErrored = true;
           // Nothing will carry these now; holding them would replay a dead session's commands onto
           // whatever socket comes next.
@@ -194,6 +259,9 @@ export class TransportClient {
         { once: true },
       );
       socket.addEventListener("close", (ev) => {
+        // Gone while it was still proving itself: the dial fails now rather than at the deadline.
+        this.verifying = false;
+        this.identityAbort?.();
         if (ev.code === PROTOCOL_MISMATCH_CLOSE_CODE && this.refusal === undefined) {
           // The event may have been lost with the close; synthesise what we know so a caller
           // watching only `protocolMismatch` still gets a legible answer rather than silence.
@@ -241,6 +309,9 @@ export class TransportClient {
   private onText(raw: string): void {
     const event = decodeDaemonFrame(raw);
     if (!event) return;
+    // The identity check's own answers are consumed, never shown to subscribers: the pre-auth
+    // `daemon.info.result` is the redacted one, and nobody else asked for it.
+    if (this.identityWait?.(event)) return;
     if (event.type === "daemon.protocol.mismatch") this.refusal = event;
     for (const handler of this.handlers) handler(event);
   }
@@ -256,17 +327,69 @@ export class TransportClient {
    * The order is the whole point; see {@link handshake}. Called from the `open` listener and
    * nowhere else, so this runs exactly once per socket, before `connect()` resolves.
    */
-  private flushPending(socket: ClientSocket): void {
-    const hello = this.handshake?.();
+  private flushPending(socket: ClientSocket, hello: ClientCommandMsg | undefined): void {
     if (hello !== undefined) socket.send(encodeFrame(hello));
     const queued = this.pending;
     this.pending = [];
     for (const command of queued) socket.send(encodeFrame(command));
   }
 
+  /**
+   * The daemon identity check (#995 §1), then the hello and the held commands.
+   *
+   * Sends `daemon.challenge` and a pre-auth `daemon.info`, and waits for whichever answer comes
+   * first. A current daemon answers the challenge first (frames are answered in order) and is held
+   * to its HMAC; an older one drops the challenge and answers only the info, which is accepted when
+   * it reports the boot nonce `daemon.lock` records. Anything else rejects, and the token is never
+   * written to the socket.
+   */
+  private async verifyThenFlush(socket: ClientSocket, hello: ClientCommandMsg, token: string): Promise<void> {
+    const port = loopbackPort(this.url);
+    if (port === undefined) throw notLoopback(this.url);
+    const nonce = newChallengeNonce();
+    this.verifying = true;
+    let proof: string | undefined;
+    const answered = new Promise<string>((resolveInfo, rejectInfo) => {
+      const timer = setTimeout(() => rejectInfo(noIdentityAnswer(this.url)), this.identityTimeoutMs);
+      this.identityAbort = () => {
+        clearTimeout(timer);
+        this.identityWait = undefined;
+        this.identityAbort = undefined;
+        rejectInfo(notTheDaemon(this.url));
+      };
+      this.identityWait = (event) => {
+        if (event.type === "daemon.challenge.result") {
+          if (event.nonce !== nonce) return false;
+          proof ??= event.proof;
+          return true;
+        }
+        if (event.type === "daemon.info.result") {
+          clearTimeout(timer);
+          this.identityWait = undefined;
+          this.identityAbort = undefined;
+          resolveInfo(event.nonce);
+          return true;
+        }
+        return false;
+      };
+    });
+    socket.send(encodeFrame({ type: "daemon.challenge", nonce }));
+    socket.send(encodeFrame({ type: "daemon.info" }));
+    const infoNonce = await answered;
+    const verdict = await judgeIdentity({ token, bootNonce: this.bootNonce?.() }, port, nonce, proof, infoNonce);
+    // `verifying` is cleared by a close or error that landed while the HMAC was being checked.
+    if (verdict === undefined || !this.verifying) throw notTheDaemon(this.url);
+    this.verifying = false;
+    this.flushPending(socket, hello);
+  }
+
   send(command: ClientCommandMsg): void {
     const socket = this.socket;
     if (!socket) return;
+    if (this.verifying) {
+      this.pending.push(command);
+      return;
+    }
     // `readyState` is optional on the structural socket type used by tests, where a fake is always
     // ready; a real WebSocket always reports it.
     const state = socket.readyState;

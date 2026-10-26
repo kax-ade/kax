@@ -472,6 +472,7 @@ export class MultiMachineTransport implements SessionTransport {
         // that can carry them. Reported as not sent, because that is what happened.
         return false;
       case "daemon.info":
+      case "daemon.challenge":
       case "daemon.shutdown":
         // Control messages for one local daemon. A relay pool has no single daemon to answer for
         // them, and shutting down a remote machine's daemon is never something a fan-out should
