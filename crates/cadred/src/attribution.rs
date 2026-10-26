@@ -168,13 +168,21 @@ impl ProjectOwners {
 /// case-folded only where the filesystem is (Windows). Not `crate::mirror::within`, which folds case
 /// everywhere: on a case-sensitive disk `/work/Repo` and `/work/repo` are two folders, and folding
 /// them would hand one account's folder to the other. (Raised by an independent review.)
-fn key(path: &str) -> Vec<String> {
+pub(crate) fn key(path: &str) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
+    // A drive (`C:`) is a root: `..` stops there rather than erasing it, as the OS resolves it.
+    let mut floor = 0;
     for part in path.replace('\\', "/").split('/') {
         match part {
             "" | "." => {}
             ".." => {
-                parts.pop();
+                if parts.len() > floor {
+                    parts.pop();
+                }
+            }
+            part if parts.is_empty() && part.len() == 2 && part.ends_with(':') => {
+                parts.push(part.to_lowercase());
+                floor = 1;
             }
             part if cfg!(windows) => parts.push(part.to_lowercase()),
             part => parts.push(part.to_owned()),
@@ -314,6 +322,12 @@ impl Attribution {
 /// runs once per state directory.
 pub fn migrate_legacy_owners(attribution: &Attribution, registered: &[String]) {
     if attribution.owners.is_on_disk() {
+        return;
+    }
+    // Nothing enrolled (or the relay is off): there is no account to ask about yet, so the
+    // migration waits for a start that has one rather than marking itself done. (Raised by an
+    // independent review.)
+    if (attribution.bindings)().is_empty() {
         return;
     }
     attribution.claim_for_the_only_account(registered);
@@ -507,6 +521,36 @@ mod tests {
         migrate_legacy_owners(&two, &["C:/work/old".to_owned()]);
         assert!(project_owners_path(&dir).exists());
         assert_eq!(two.owners().owner_of("C:/work/old"), None);
+    }
+
+    #[test]
+    fn dot_dot_stops_at_a_drive_root() {
+        assert_eq!(key("C:/../work/alice"), key("C:/work/alice"));
+        assert_eq!(key("/../work"), key("/work"));
+    }
+
+    /// Raised by an independent review: a start with nothing enrolled must not mark the migration
+    /// done, or the first account to enrol never gets its legacy folders.
+    #[test]
+    fn the_migration_waits_for_an_enrolment() {
+        let dir = temp_dir("migrate-defer");
+        let none = Attribution::new(
+            Arc::new(ProjectOwners::load(&dir)),
+            enrolled(&[]),
+            DefaultBinding::unset(),
+        );
+        migrate_legacy_owners(&none, &["C:/work/old".to_owned()]);
+        assert!(!project_owners_path(&dir).exists(), "deferred, not done");
+        let later = Attribution::new(
+            Arc::new(ProjectOwners::load(&dir)),
+            enrolled(&[("b-alice", "acc-alice")]),
+            default_of("b-alice"),
+        );
+        migrate_legacy_owners(&later, &["C:/work/old".to_owned()]);
+        assert_eq!(
+            later.owners().owner_of("C:/work/old").as_deref(),
+            Some("b-alice")
+        );
     }
 
     #[test]

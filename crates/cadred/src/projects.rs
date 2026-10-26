@@ -328,8 +328,13 @@ fn command_request_id(command: &ClientCommand) -> Option<String> {
 /// registered, must not re-own anything -- only a project this command newly registered is the
 /// caller's; and an add of a subdirectory or a linked worktree registers the *repository root*, so
 /// the path to record is the stored one, not the one the caller sent.
+///
+/// An addition is also held to **the path this command asked for**: only a newly registered
+/// project containing it is this add's. Without that, an add on another surface finishing in the
+/// same window would be recorded as this caller's too. (Raised by an independent review.)
 pub(crate) struct OwnerChanges {
     known: std::collections::HashSet<String>,
+    adding: Option<String>,
     removing: Option<(String, String)>,
 }
 
@@ -343,11 +348,16 @@ impl OwnerChanges {
                 .map(|project| (project.project_id.clone(), project.path.clone())),
             _ => None,
         };
+        let adding = match command {
+            ProjectCommand::ProjectAdd { path, .. } => Some(path.clone()),
+            _ => None,
+        };
         Self {
             known: listed
                 .into_iter()
                 .map(|project| project.project_id)
                 .collect(),
+            adding,
             removing,
         }
     }
@@ -355,11 +365,21 @@ impl OwnerChanges {
     /// `(newly registered paths, removed paths)`.
     pub(crate) fn after(self, projects: &ProjectManager) -> (Vec<String>, Vec<String>) {
         let listed = projects.list_projects();
-        let added = listed
-            .iter()
-            .filter(|project| !self.known.contains(&project.project_id))
-            .map(|project| project.path.clone())
-            .collect();
+        let added = match &self.adding {
+            Some(requested) => {
+                let requested = crate::attribution::key(requested);
+                listed
+                    .iter()
+                    .filter(|project| !self.known.contains(&project.project_id))
+                    .filter(|project| {
+                        let root = crate::attribution::key(&project.path);
+                        !root.is_empty() && requested.starts_with(&root)
+                    })
+                    .map(|project| project.path.clone())
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let removed = self
             .removing
             .filter(|(id, _)| !listed.iter().any(|project| project.project_id == *id))
@@ -779,6 +799,37 @@ mod tests {
         .await;
         assert!(projects.list_projects().is_empty());
         assert_eq!(owners.owner_of(&inside), None, "forgotten with the folder");
+    }
+
+    /// Raised by the independent review: another surface's add finishing between this command's
+    /// snapshot and its result must not be recorded as this caller's. Only the new project that
+    /// contains the path this add asked for is.
+    #[tokio::test]
+    async fn a_concurrent_add_elsewhere_is_not_recorded_as_this_callers() {
+        let state = tempdir("owner-concurrent");
+        let mine = tempdir("owner-concurrent-mine");
+        let theirs = tempdir("owner-concurrent-theirs");
+        let projects = project_manager(&state);
+        let reply = Reply::discarding();
+        let to_command = |dir: &std::path::Path| ProjectCommand::ProjectAdd {
+            machine_id: "m1".to_owned(),
+            path: dir.display().to_string(),
+            request_id: None,
+            parent_project_id: None,
+        };
+        let changes = OwnerChanges::before(&projects, &to_command(&mine));
+        // The other surface's add lands first, then this one.
+        projects.handle(to_command(&theirs), &reply).await;
+        projects.handle(to_command(&mine), &reply).await;
+        let (added, removed) = changes.after(&projects);
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert!(
+            crate::attribution::key(&added[0])
+                == crate::attribution::key(&mine.display().to_string())
+                || mine.display().to_string().starts_with(&added[0]),
+            "only this command's folder: {added:?}"
+        );
+        assert!(removed.is_empty());
     }
 
     /// Raised by the independent review: a second add of a folder already registered -- over

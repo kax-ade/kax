@@ -491,6 +491,27 @@ impl DaemonHost {
             .map(|project| project.path)
     }
 
+    /// The folder ownership is decided by: a managed worktree's project, else `cwd` itself. A
+    /// worktree lives under the state directory, outside the project root its owner recorded.
+    fn owning_folder(&self, cwd: String) -> String {
+        let Some(projects) = self.projects.as_ref() else {
+            return cwd;
+        };
+        let at = crate::attribution::key(&cwd);
+        let worktree = projects.known_worktrees().into_iter().find(|worktree| {
+            let root = crate::attribution::key(&worktree.path);
+            !root.is_empty() && at.starts_with(&root)
+        });
+        worktree
+            .and_then(|worktree| {
+                projects
+                    .list_projects()
+                    .into_iter()
+                    .find(|project| project.project_id == worktree.project_id)
+            })
+            .map_or(cwd, |project| project.path)
+    }
+
     /// Route local sessions by folder rather than to the first binding. See [`crate::attribution`].
     #[must_use]
     pub fn with_attribution(mut self, attribution: Arc<crate::attribution::Attribution>) -> Self {
@@ -651,10 +672,11 @@ impl DaemonHost {
 ///   the cwd the manager will actually use, so a `cwd` pointing elsewhere cannot pick the binding --
 ///   else its `cwd`, else the unambiguous default.
 /// * **A branch** by its own `cwd`, else its source session's.
-/// * **Anything else carries no binding.** Those commands do not create a session; one that wakes
-///   an existing session (`ops`' awaken) then keeps the session's own binding rather than being
-///   re-stamped with the default, which would undo a routing decision. (Raised by an independent
-///   review.)
+/// * **A command naming a session** by that session's folder. It can wake the session (`ops`'
+///   awaken prefers the context's binding), so this keeps a session in an owned folder on its
+///   owner, keeps one whose owner left local, and -- on a single-account machine -- gives an unbound
+///   session the default as before, so it stays attachable over the relay (#184).
+/// * **Anything else carries no binding.** (The last two raised by an independent review.)
 fn local_binding_for(
     attribution: Option<&crate::attribution::Attribution>,
     default_binding: &DefaultBinding,
@@ -664,6 +686,13 @@ fn local_binding_for(
 ) -> Option<String> {
     let Some(attribution) = attribution else {
         return default_binding.get();
+    };
+    let named_session = || {
+        serde_json::to_value(command)
+            .ok()?
+            .get("sessionId")?
+            .as_str()
+            .map(str::to_owned)
     };
     let folder = match command {
         ClientCommand::SessionSpawn(spawn) => spawn
@@ -675,7 +704,11 @@ fn local_binding_for(
             .cwd
             .clone()
             .or_else(|| session_cwd(&branch.source_session_id)),
-        _ => return None,
+        _ => {
+            return named_session()
+                .and_then(|session_id| session_cwd(&session_id))
+                .and_then(|folder| attribution.route(&folder));
+        }
     };
     match folder {
         Some(folder) => attribution.route(&folder),
@@ -1514,7 +1547,7 @@ impl SessionHost for DaemonHost {
                     .list_session_summaries()
                     .into_iter()
                     .find(|summary| summary.session_id == session_id)
-                    .map(|summary| summary.cwd)
+                    .map(|summary| self.owning_folder(summary.cwd))
             },
         );
         let daemon_ctx = daemon_context_bound(ctx, binding_id);
@@ -2525,7 +2558,18 @@ mod tests {
         assert_eq!(
             local_binding_for_test(Some(&single), &default_binding, &list),
             None,
-            "waking a session must not re-stamp it with the default"
+            "a command naming no session carries no binding"
+        );
+        // A command naming a session routes by that session's folder: bob's session stays on bob's
+        // binding even though alice's is the default, and on one account an unbound session gets
+        // the default, so it stays attachable over the relay (#184).
+        let attach = serde_json::from_value::<ClientCommand>(serde_json::json!({
+            "type": "session.attach", "sessionId": "s-bob", "fromSeq": 0,
+        }))
+        .expect("attach");
+        assert_eq!(
+            local_binding_for_test(Some(&attribution), &default_binding, &attach),
+            Some("b-bob".to_owned())
         );
         // The target's project is where the session runs, so it decides -- not a cwd elsewhere.
         let targeted = serde_json::from_value::<ClientCommand>(serde_json::json!({
