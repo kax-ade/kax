@@ -589,6 +589,13 @@ func (g *ArchiveGC) sweepExpiredArchives(ctx context.Context, sweep *ArchiveSwee
 			if ctx.Err() != nil {
 				return deleted, ctx.Err()
 			}
+			// Another workspace's archive is never this window's to expire, whatever the store
+			// returned (#169 §D). The Postgres listing already filters by workspace; this is the
+			// same belt-and-braces rule as the `<= 0` guard above, for a seam with one
+			// implementation today and two tomorrow.
+			if archive.WorkspaceID != window.WorkspaceID {
+				continue
+			}
 			if archive.UpdatedAt > cutoff.UnixMilli() {
 				continue
 			}
