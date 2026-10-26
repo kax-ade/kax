@@ -15,8 +15,14 @@
 //! `installer.nsh` renames the running one out of the way first. The old daemon keeps running from
 //! the renamed file until the user restarts it.
 
+use std::future::Future;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
 use serde::Serialize;
+use tauri::Emitter;
 use tauri_plugin_updater::UpdaterExt;
+use tokio::sync::oneshot;
 
 /// Where update manifests are fetched from, baked in at compile time.
 ///
@@ -53,7 +59,164 @@ pub enum UpdateStatus {
         notes: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         date: Option<String>,
+        /// The GitHub Releases page of this version, for downloading the installer by hand when the
+        /// in-app download is too slow (#1477). Derived from the artifact URL the feed serves, so a
+        /// feed that is not a GitHub release gets no link rather than one to somebody else's page.
+        #[serde(rename = "releasePage", skip_serializing_if = "Option::is_none")]
+        release_page: Option<String>,
     },
+}
+
+/// The Releases page a GitHub release asset belongs to, or `None` for any other URL.
+///
+/// An asset lives at `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>` and its page
+/// at `…/releases/tag/<tag>`. Only that exact shape is rewritten: the link opens in the user's browser
+/// with "download the installer here" next to it, so it must never point anywhere the feed did not
+/// already name. The page, not the asset, because the updater's macOS artifact is an `.app.tar.gz` a
+/// person cannot install by hand; the page lists the `.dmg` and `-setup.exe` beside it.
+fn release_page(download_url: &tauri::Url) -> Option<String> {
+    if download_url.scheme() != "https" || download_url.host_str() != Some("github.com") {
+        return None;
+    }
+    let segments: Vec<&str> = download_url.path_segments()?.collect();
+    match segments.as_slice() {
+        [owner, repo, "releases", "download", tag, file]
+            if [owner, repo, tag, file].iter().all(|part| !part.is_empty()) =>
+        {
+            Some(format!(
+                "https://github.com/{owner}/{repo}/releases/tag/{tag}"
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// What the page listens for while an update downloads (#1477). See [`UpdateProgress`].
+pub const PROGRESS_EVENT: &str = "cadre://update-progress";
+
+/// How often a download reports progress. A 40 MB installer arrives in thousands of chunks, and an
+/// event per chunk would be an IPC message per few kilobytes for a bar that redraws at most a few
+/// times a second anyway. The page derives speed and time left from these samples.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Phase {
+    /// Bytes are arriving; the page shows the bar and may cancel.
+    Downloading,
+    /// The download is complete and verified, and the platform installer has the bytes. Too late to
+    /// cancel: the page hides the button.
+    Installing,
+}
+
+/// One progress report. `total` is `None` when the server sent no `Content-Length`, which the page
+/// shows as an unknown size rather than as a bar that never moves.
+///
+/// `attempt` is the number the page passed to [`cadre_update_install`], echoed so that a report
+/// still in flight from a cancelled download cannot move the bar of the retry that replaced it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct UpdateProgress {
+    attempt: u32,
+    phase: Phase,
+    downloaded: u64,
+    total: Option<u64>,
+}
+
+/// Counts bytes and decides which chunks are worth an event: the first one, so the bar appears at
+/// once, and then at most one per [`PROGRESS_INTERVAL`].
+#[derive(Debug, Default)]
+struct Throttle {
+    downloaded: u64,
+    last: Option<Instant>,
+}
+
+impl Throttle {
+    fn record(&mut self, chunk: usize, now: Instant) -> bool {
+        self.downloaded = self.downloaded.saturating_add(chunk as u64);
+        let due = self
+            .last
+            .is_none_or(|last| now.saturating_duration_since(last) >= PROGRESS_INTERVAL);
+        if due {
+            self.last = Some(now);
+        }
+        due
+    }
+}
+
+/// How an install that *returned* ended. Success never returns — Windows exits inside the install
+/// and macOS restarts right after it — so the only answer left is that the user cancelled. A failure
+/// is the command's `Err`, carrying the reason the page shows beside "Retry".
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum InstallOutcome {
+    Cancelled,
+}
+
+/// The cancel switch of the download in progress, if there is one. One at a time: the banner has
+/// one button, and two concurrent downloads of the same installer would only halve each one's speed.
+static ACTIVE: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
+
+fn active() -> MutexGuard<'static, Option<oneshot::Sender<()>>> {
+    // Nothing holding this lock can panic midway through, but a poisoned lock must not turn the
+    // cancel button into a crash either.
+    ACTIVE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Clears the switch when the install command ends, by whatever path. Without it an early `?` would
+/// leave the slot taken and every later click refused as "already downloading".
+struct ActiveGuard;
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        active().take();
+    }
+}
+
+/// Claim the slot, or refuse because a download is already running.
+fn begin() -> Result<(oneshot::Receiver<()>, ActiveGuard), String> {
+    let mut slot = active();
+    if slot.is_some() {
+        return Err("an update is already downloading".to_string());
+    }
+    let (sender, receiver) = oneshot::channel();
+    *slot = Some(sender);
+    Ok((receiver, ActiveGuard))
+}
+
+/// Fire the switch. `false` when there was nothing to cancel — no download, or one that has already
+/// finished and handed its bytes to the installer.
+fn cancel_active() -> bool {
+    match active().take() {
+        Some(sender) => {
+            // The receiver may already be gone if the download ended in the same instant; either
+            // way nothing is downloading any more.
+            let _ = sender.send(());
+            true
+        }
+        None => false,
+    }
+}
+
+/// The point of no return: take the switch away before installing, so that a cancel arriving now is
+/// told it is too late instead of being reported as having worked. `false` means a cancel landed
+/// between the download completing and this call, and the install must not go ahead.
+fn close_cancel_window() -> bool {
+    active().take().is_some()
+}
+
+/// Run `work` unless `cancel` fires first, in which case `work` is **dropped** — and dropping the
+/// updater's download future drops its HTTP response stream, which closes the connection. That is
+/// what makes Cancel stop the download rather than hide it. A sender dropped without firing counts
+/// as a cancel too: the safe reading of a switch that has gone missing is "stop".
+async fn unless_cancelled<F: Future>(work: F, cancel: oneshot::Receiver<()>) -> Option<F::Output> {
+    tokio::select! {
+        biased;
+        _ = cancel => None,
+        output = work => Some(output),
+    }
 }
 
 /// The compiled-in feed, as a `(url, pubkey)` pair, or `None` when this build has no updater.
@@ -123,15 +286,17 @@ pub async fn cadre_update_check(app: tauri::AppHandle) -> Result<UpdateStatus, S
             version: update.version.clone(),
             notes: update.body.clone(),
             date: update.date.map(|date| date.to_string()),
+            release_page: release_page(&update.download_url),
         }),
     }
 }
 
 /// Download the update and hand it to the platform installer.
 ///
-/// **This call does not return on Windows.** Tauri exits the app itself before the install step, so
-/// everything after `download_and_install` is macOS-only in practice. The page must therefore treat
-/// invoking this as a commit point and not, say, expect to render a completion toast.
+/// **This call does not return on success.** On Windows Tauri exits the app inside the install
+/// step, and on macOS it is restarted right after it. What *can* come back is a cancel
+/// ([`InstallOutcome::Cancelled`]) or an error, so the page must treat invoking this as a commit
+/// point and not, say, expect to render a completion toast.
 ///
 /// It re-checks rather than reusing the `Update` from [`cadre_update_check`]. Holding one in managed
 /// state would save a few hundred milliseconds of JSON fetch and buy a whole class of staleness bug:
@@ -139,26 +304,81 @@ pub async fn cadre_update_check(app: tauri::AppHandle) -> Result<UpdateStatus, S
 /// names an artifact the feed may since have replaced. Re-resolving means the bytes installed are
 /// the ones the feed is serving *now*.
 ///
+/// # Progress and cancel (#1477)
+///
+/// `download_and_install` is split into its two halves — `Update::download`, then `Update::install`
+/// — which is exactly what it does internally, signature check included (`download` verifies before
+/// it returns the bytes). The split is what makes the download cancellable: it runs under
+/// [`unless_cancelled`] against the switch [`cadre_update_cancel`] fires, while the install, which
+/// cannot be stopped halfway safely, runs only once [`close_cancel_window`] has taken that switch
+/// away. Chunks are reported as [`PROGRESS_EVENT`]s, throttled by [`Throttle`].
+///
 /// The daemon is left alone. See the module note.
 #[tauri::command]
-pub async fn cadre_update_install(app: tauri::AppHandle) -> Result<(), String> {
-    let Some(update) = resolve(&app).await? else {
-        // Not an error the user caused: they clicked a button that was correct when it rendered and
-        // the feed moved under them. Saying so beats a silent no-op.
-        return Err("there is no update to install — the feed no longer offers one".to_string());
+pub async fn cadre_update_install(
+    app: tauri::AppHandle,
+    attempt: u32,
+) -> Result<InstallOutcome, String> {
+    let (cancel, _guard) = begin()?;
+    let report = |phase: Phase, downloaded: u64, total: Option<u64>| {
+        let _ = app.emit(
+            PROGRESS_EVENT,
+            UpdateProgress {
+                attempt,
+                phase,
+                downloaded,
+                total,
+            },
+        );
     };
+    let work = async {
+        let Some(update) = resolve(&app).await? else {
+            // Not an error the user caused: they clicked a button that was correct when it rendered
+            // and the feed moved under them. Saying so beats a silent no-op.
+            return Err(
+                "there is no update to install — the feed no longer offers one".to_string(),
+            );
+        };
+        report(Phase::Downloading, 0, None);
+        let mut throttle = Throttle::default();
+        // The signature is checked inside `download`, before it returns the bytes — the same check
+        // `download_and_install` ran, because that is all it ever called.
+        let bytes = update
+            .download(
+                |chunk, total| {
+                    if throttle.record(chunk, Instant::now()) {
+                        report(Phase::Downloading, throttle.downloaded, total);
+                    }
+                },
+                || {},
+            )
+            .await
+            .map_err(|err| format!("the update could not be downloaded: {err}"))?;
+        Ok((update, bytes))
+    };
+    let (update, bytes) = match unless_cancelled(work, cancel).await {
+        None => return Ok(InstallOutcome::Cancelled),
+        Some(result) => result?,
+    };
+    if !close_cancel_window() {
+        return Ok(InstallOutcome::Cancelled);
+    }
+    report(
+        Phase::Installing,
+        bytes.len() as u64,
+        Some(bytes.len() as u64),
+    );
     update
-        .download_and_install(|_chunk, _total| {}, || {})
-        .await
+        .install(&bytes)
         .map_err(|err| format!("the update could not be installed: {err}"))?;
 
     // Only reached on macOS: on Windows Tauri has already terminated this process above.
     //
-    // Without this the button's promise is false on exactly one platform. `download_and_install`
-    // replaces the `.app` bundle in place and returns, leaving the *old* code still running with the
-    // new version on disk — so a user who clicked "Install and restart" would see nothing happen,
-    // and would keep seeing the update offered until they quit by hand. Raised by an independent
-    // review, which caught the label and the behaviour disagreeing.
+    // Without this the button's promise is false on exactly one platform. `install` replaces the
+    // `.app` bundle in place and returns, leaving the *old* code still running with the new version
+    // on disk — so a user who clicked "Install and restart" would see nothing happen, and would keep
+    // seeing the update offered until they quit by hand. Raised by an independent review, which
+    // caught the label and the behaviour disagreeing.
     //
     // Safe for the daemon, which is the thing worth checking before restarting anything here: it is
     // detached rather than a child of this process, so it is untouched by the app exiting and every
@@ -166,9 +386,22 @@ pub async fn cadre_update_install(app: tauri::AppHandle) -> Result<(), String> {
     app.restart();
 }
 
+/// Stop the update download in progress (#1477). Returns whether there was one to stop; `false`
+/// also covers a download that finished a moment ago and is already being installed.
+#[tauri::command]
+pub fn cadre_update_cancel() -> bool {
+    cancel_active()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{pair, UpdateStatus};
+    use super::{
+        begin, cancel_active, close_cancel_window, pair, release_page, unless_cancelled, Phase,
+        Throttle, UpdateProgress, UpdateStatus, PROGRESS_INTERVAL,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     /// The default build must be inert. A fork that compiles this tree without the release
     /// workflow's environment gets a client that never contacts our servers — the property
@@ -228,5 +461,135 @@ mod tests {
         assert_ne!(disabled, current);
         assert!(disabled.contains("disabled"), "{disabled}");
         assert!(current.contains("current"), "{current}");
+    }
+
+    fn url(text: &str) -> tauri::Url {
+        tauri::Url::parse(text).expect("url")
+    }
+
+    /// The asset URL the release workflow publishes becomes its version's Releases page (#1477).
+    #[test]
+    fn a_github_release_asset_maps_to_its_release_page() {
+        assert_eq!(
+            release_page(&url(
+                "https://github.com/AlayaGear/gear-cadre-releases/releases/download/v0.2.23/Gear.Cadre_0.2.23_x64-setup.exe"
+            ))
+            .as_deref(),
+            Some("https://github.com/AlayaGear/gear-cadre-releases/releases/tag/v0.2.23"),
+        );
+    }
+
+    /// Anything that is not exactly a GitHub release asset gets no link: the page labels it "download
+    /// the installer here", so it must not lead anywhere the feed did not name.
+    #[test]
+    fn anything_else_gets_no_release_page() {
+        for other in [
+            "https://cdn.example.com/AlayaGear/x/releases/download/v1/file.exe",
+            "http://github.com/AlayaGear/x/releases/download/v1/file.exe",
+            "https://github.com/AlayaGear/x/releases/latest",
+            "https://github.com/AlayaGear/x/releases/download/v1/",
+            "https://github.com.evil.example/AlayaGear/x/releases/download/v1/f.exe",
+            "https://github.com/AlayaGear/x/archive/download/v1/f.exe",
+        ] {
+            assert_eq!(release_page(&url(other)), None, "{other}");
+        }
+    }
+
+    /// The first chunk reports at once, later ones at most once per interval, and the count is of
+    /// every byte whether or not its chunk was reported.
+    #[test]
+    fn progress_is_throttled_but_counts_every_byte() {
+        let start = Instant::now();
+        let mut throttle = Throttle::default();
+        assert!(throttle.record(1000, start));
+        assert!(!throttle.record(1000, start + Duration::from_millis(100)));
+        assert!(!throttle.record(1000, start + PROGRESS_INTERVAL - Duration::from_millis(1)));
+        assert!(throttle.record(1000, start + PROGRESS_INTERVAL));
+        assert_eq!(throttle.downloaded, 4000);
+    }
+
+    /// An unknown size goes over the wire as `null`, which is what the page reads as "unknown".
+    #[test]
+    fn an_unknown_total_is_sent_as_null() {
+        let json = serde_json::to_value(UpdateProgress {
+            attempt: 3,
+            phase: Phase::Downloading,
+            downloaded: 42,
+            total: None,
+        })
+        .expect("serialize");
+        assert_eq!(
+            json,
+            serde_json::json!({"attempt": 3, "phase": "downloading", "downloaded": 42, "total": null})
+        );
+    }
+
+    /// A future that records being dropped, standing in for the download.
+    struct Download(Arc<AtomicBool>);
+    impl Drop for Download {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// **Cancel stops the download, it does not hide it.** The download future is dropped — which for
+    /// the updater drops the HTTP response stream — and the race answers `None`.
+    #[test]
+    fn cancelling_drops_the_download() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let guard = Download(dropped.clone());
+        let work = async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        };
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        sender.send(()).expect("send");
+        let outcome = tauri::async_runtime::block_on(unless_cancelled(work, receiver));
+        assert_eq!(outcome, None);
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the download future was not dropped"
+        );
+    }
+
+    /// Without a cancel, the work's answer comes through untouched.
+    #[test]
+    fn an_uncancelled_download_finishes() {
+        let (_sender, receiver) = tokio::sync::oneshot::channel::<()>();
+        let outcome = tauri::async_runtime::block_on(unless_cancelled(async { 7 }, receiver));
+        assert_eq!(outcome, Some(7));
+    }
+
+    /// The one test that touches the process-wide slot, so the cases cannot race each other: one
+    /// download at a time, cancel reaches it, the slot frees itself, and a cancel after the point of
+    /// no return is refused rather than reported as having worked.
+    #[test]
+    fn the_cancel_switch_lifecycle() {
+        assert!(!cancel_active(), "nothing to cancel before a download");
+
+        let (mut receiver, guard) = begin().expect("first download");
+        assert!(
+            begin().is_err(),
+            "a second concurrent download must be refused"
+        );
+        assert!(cancel_active());
+        assert!(
+            receiver.try_recv().is_ok(),
+            "the cancel did not reach the download"
+        );
+        drop(guard);
+
+        let (_receiver, guard) = begin().expect("the slot is free again");
+        assert!(close_cancel_window(), "nothing had cancelled yet");
+        assert!(!cancel_active(), "too late to cancel once installing");
+        drop(guard);
+
+        let (_receiver, guard) = begin().expect("free after the guard");
+        assert!(cancel_active());
+        assert!(
+            !close_cancel_window(),
+            "a cancel that landed first must stop the install"
+        );
+        drop(guard);
     }
 }
