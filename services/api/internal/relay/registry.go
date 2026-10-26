@@ -208,7 +208,7 @@ var _ machineLiveness = (*machineRegistry)(nil)
 
 // broadcast is the single choke point for every registry event, and it has an address.
 //
-// An empty room list emits nothing. Callers get their rooms from machineRooms / userPresenceRooms /
+// An empty room list emits nothing. Callers get their rooms from machineAudience / userPresenceRooms /
 // machineRoomsUnknown, which decompose EffectiveRole's machine-scope layers rather than restating
 // them.
 func (s *Server) broadcast(rooms []string, payload any) {
@@ -232,7 +232,18 @@ func (s *Server) broadcastForMachine(ctx context.Context, machineID string, payl
 		s.broadcast(machineRoomsUnknown(machineID), payload)
 		return
 	}
-	s.broadcast(machineRooms(machine), payload)
+	s.broadcast(s.machineAudience(ctx, machine), payload)
+}
+
+// machineAudience resolves a machine event's audience, logging a failed read. See machineAudience
+// in registry_rooms.go for why a failure still reaches the owner.
+func (s *Server) machineAudience(ctx context.Context, machine Machine) []string {
+	rooms, err := machineAudience(ctx, s.store, machine)
+	if err != nil {
+		s.log.Warn("relay: could not resolve a machine's audience; its event reaches the owner alone",
+			"machine", machine.ID, "error", err)
+	}
+	return rooms
 }
 
 // emitPresence sends a session's merged viewer list to the session's room and to its machine.
@@ -389,7 +400,7 @@ func (s *Server) removeSession(ctx context.Context, machineID, sessionID string)
 	// was gone would leave the removal unannounced with nothing left to retry from.
 	rooms := machineRoomsUnknown(machineID)
 	if machine, err := s.store.FindMachine(ctx, machineID); err == nil {
-		rooms = machineRooms(machine)
+		rooms = s.machineAudience(ctx, machine)
 	}
 	removed, err := s.registry.RemoveSession(ctx, sessionID, machineID)
 	if err != nil {
@@ -518,7 +529,7 @@ func (s *Server) announceMachineOnline(ctx context.Context, machineID string) {
 			"machine", machineID, "error", err)
 		return
 	}
-	s.broadcast(machineRooms(machine), registryMachineOnline{
+	s.broadcast(s.machineAudience(ctx, machine), registryMachineOnline{
 		Type:    "registry.machine.online",
 		Machine: toMachineInfo(machine, s.machines.advertisement(machineID), true, newOwnerNames(s.store).of(ctx, machine)),
 	})
@@ -538,7 +549,7 @@ func (s *Server) announceMachineUpdated(ctx context.Context, machineID string) {
 			"machine", machineID, "error", err)
 		return
 	}
-	s.broadcast(machineRooms(machine), registryMachineUpdated{
+	s.broadcast(s.machineAudience(ctx, machine), registryMachineUpdated{
 		Type: "registry.machine.updated",
 		Machine: toMachineInfo(
 			machine,

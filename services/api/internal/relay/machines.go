@@ -394,12 +394,14 @@ func (m *MachineRoutes) toInfo(ctx context.Context, owners *ownerNames, machine 
 //
 // # Why this is not `ownerOnly`
 //
-// Every other write on this plane is owner-only, and this one deliberately is not. A workspace
-// manager can already grant and revoke everybody's access to this machine through
-// `PUT /machines/{id}/permissions/roles`; withholding the ability to *name* it would be a smaller
-// power gated more tightly than a larger one. So the gate is `CanManage(EffectiveRole(...))` over
-// the machine scope, which admits the owner and the managers of its workspace and nobody else --
-// the lattice's own answer, rather than a fourth opinion about access (see listAccess).
+// Every other write on this plane is owner-only, and this one deliberately is not. A name is
+// workspace administration rather than authorization: it changes what the machine is called, not
+// who may use it. Grants are the other side of that line -- the role grid, the per-person grants
+// and the sharing switch are the machine owner's alone, and a workspace manager is refused them
+// (#175, decided 2026-10-26; see #139 and role_decisions_test.go). So the gate here is
+// `CanManage(EffectiveRole(...))` over the machine scope, which admits the owner and the managers
+// of its workspace the owner has not denied -- the lattice's own answer, rather than a fourth
+// opinion about access (see listAccess).
 //
 // Authorization before body, as writeRoleGrid has it: somebody who may not rename this machine gets
 // the concealed 401, not a 400 that would confirm the machine exists.
