@@ -59,8 +59,14 @@ export type UpdateProgress = {
  */
 export type InstallOutcome = { state: "cancelled" };
 
-/** Numbers the page's attempts, so a late report from a cancelled download cannot move a retry's bar. */
-let attempts = 0;
+/**
+ * The id of the latest install this page started, or `null` before the first.
+ *
+ * A UUID, not a counter: the host can still be downloading for a page that has since been reloaded,
+ * and a counter restarting at 1 would let that download's reports — and a Cancel meant for it —
+ * pass for the new attempt's. The host keys its cancel switch by this id too.
+ */
+let currentAttempt: string | null = null;
 
 /**
  * Ask whether a newer version exists.
@@ -100,14 +106,16 @@ export async function installAppUpdate(
   if (!hasTauriBridge()) {
     throw new Error("this build cannot install updates");
   }
-  attempts += 1;
-  const attempt = attempts;
+  // Set before the first `await`, so a Cancel clicked while the bridge loads still names this
+  // attempt; the host honours a cancel that reaches it before the install does.
+  const attempt = crypto.randomUUID();
+  currentAttempt = attempt;
   const [{ invoke }, { listen }] = await Promise.all([
     import("@tauri-apps/api/core"),
     import("@tauri-apps/api/event"),
   ]);
   // Listening before invoking, so the first report cannot be emitted into nobody's ear.
-  const unlisten = await listen<UpdateProgress & { attempt: number }>(UPDATE_PROGRESS_EVENT, ({ payload }) => {
+  const unlisten = await listen<UpdateProgress & { attempt: string }>(UPDATE_PROGRESS_EVENT, ({ payload }) => {
     if (payload.attempt !== attempt) return;
     onProgress({ phase: payload.phase, downloaded: payload.downloaded, total: payload.total });
   });
@@ -123,14 +131,15 @@ export async function installAppUpdate(
 }
 
 /**
- * Stop the download {@link installAppUpdate} started. Resolves `true` when there was one to stop;
+ * Stop the download the latest {@link installAppUpdate} started. Resolves `true` when it will stop;
  * the pending install then resolves `{ state: "cancelled" }`. `false` when it was too late — the
- * bytes had already reached the installer — or there was nothing downloading.
+ * bytes had already reached the installer — or nothing was started.
  */
 export async function cancelAppUpdate(): Promise<boolean> {
-  if (!hasTauriBridge()) return false;
+  const attempt = currentAttempt;
+  if (!hasTauriBridge() || attempt === null) return false;
   const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<boolean>("cadre_update_cancel");
+  return invoke<boolean>("cadre_update_cancel", { attempt });
 }
 
 /**
