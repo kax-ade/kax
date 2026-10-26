@@ -65,6 +65,19 @@ class ReplayableTransport implements SessionTransport {
     this.closes.add(handler);
     return () => { if (!this.lazyUnsubscribe) this.closes.delete(handler); };
   }
+  private readonly reconnects = new Set<() => void>();
+  resumeCalls = 0;
+  onReconnect(handler: () => void): () => void {
+    this.reconnects.add(handler);
+    return () => { if (!this.lazyUnsubscribe) this.reconnects.delete(handler); };
+  }
+  resume(): void {
+    this.resumeCalls += 1;
+  }
+  /** The socket dropped and redialled by itself. */
+  comeBack(): void {
+    for (const handler of [...this.reconnects]) handler();
+  }
   /** The socket went away on its own - nobody called `close()`. */
   die(reason = "the daemon connection closed"): void {
     for (const handler of [...this.closes]) handler({ reason });
@@ -240,6 +253,42 @@ describe("createEngine", () => {
    * that died left `status()` at "connected" - a green dot, a "Direct" badge and a Disconnect
    * button - while `send` dropped every command, including permission decisions, in silence.
    */
+  describe("a connection that came back by itself", () => {
+    it("is reported without a status change, and only for the current transport", async () => {
+      const first = new ReplayableTransport();
+      const engine = createEngine();
+      const seen: string[] = [];
+      let reconnects = 0;
+      engine.onReconnect?.(() => { reconnects += 1; });
+      await engine.connectWith(first);
+      engine.onStatusChange?.((status) => seen.push(status));
+
+      first.comeBack();
+      expect(reconnects).toBe(1);
+      expect(seen).toEqual([]); // the engine was connected throughout
+
+      // Keeps delivering after release, so it is the engine's generation guard that has to drop it.
+      first.lazyUnsubscribe = true;
+      const second = new ReplayableTransport();
+      await engine.connectWith(second);
+      first.comeBack(); // a replaced transport no longer speaks for the engine
+      expect(reconnects).toBe(1);
+      second.comeBack();
+      expect(reconnects).toBe(2);
+    });
+
+    it("hands resume to the current transport", async () => {
+      const transport = new ReplayableTransport();
+      const engine = createEngine();
+      engine.resume?.(); // nothing connected yet: nothing to do, and no throw
+      await engine.connectWith(transport);
+
+      engine.resume?.();
+
+      expect(transport.resumeCalls).toBe(1);
+    });
+  });
+
   describe("a connection lost under us", () => {
     it("announces disconnected when the transport closes itself", async () => {
       const transport = new ReplayableTransport();

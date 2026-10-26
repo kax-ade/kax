@@ -330,6 +330,75 @@ describe("RelayTransportClient", () => {
     await vi.waitFor(() => expect(peers.length).toBeGreaterThanOrEqual(2), { timeout: 10_000 });
   }, 20_000);
 
+  it("reports a connection that came back by itself, after re-joining, and not the first connect", async () => {
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      log: () => undefined,
+    });
+    // What each connection received, in wire order: one WebSocket preserves it, so a frame the
+    // reconnect handler sends lands after the re-join only if the re-join was emitted first.
+    // `relay.on` replaces the suite's handler, so this one answers the joins itself.
+    const wire: string[][] = [];
+    relay.on("connection", (socket) => {
+      const log: string[] = [];
+      wire.push(log);
+      socket.on("room", (raw, ack) => {
+        log.push(`room:${(raw as { type: string }).type}`);
+        ack({ ok: true });
+      });
+      socket.on("frame", () => log.push("frame"));
+    });
+    let reconnects = 0;
+    client.onReconnect(() => {
+      reconnects += 1;
+      client.send({ type: "session.list" }); // what the controller's re-attach stands for
+    });
+    await client.connect();
+    expect(reconnects).toBe(0); // the first connect is not a *re*connect
+
+    serverSockets.at(-1)!.drop();
+
+    await vi.waitFor(() => expect(reconnects).toBe(1), { timeout: 10_000 });
+    await vi.waitFor(() => expect(wire.at(-1)).toContain("frame"));
+    const after = wire.at(-1)!;
+    expect(after.indexOf("room:machine.join")).toBeGreaterThanOrEqual(0);
+    expect(after.indexOf("room:machine.join")).toBeLessThan(after.indexOf("frame"));
+  }, 20_000);
+
+  it("resume() drops a data channel that still says open, so commands take the relay floor", async () => {
+    const peers: ReturnType<typeof makeControllablePeer>[] = [];
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      peerFactory: () => { const p = makeControllablePeer(); peers.push(p); return p as never; },
+      dataPathRetry: { baseMs: 60_000, maxMs: 60_000 },
+      log: () => undefined,
+    });
+    await client.connect();
+    peers[0]!.fireOffer();
+    await vi.waitFor(() => expect(uplink.signals).toHaveLength(1));
+    peers[0]!.fireOpen();
+    await vi.waitFor(() => expect(client.dataPathOpen).toBe(true));
+
+    let reconnects = 0;
+    client.onReconnect(() => { reconnects += 1; });
+
+    client.resume();
+
+    // Off the channel at once - it may be dead without knowing it - and onto the floor.
+    expect(client.dataPathOpen).toBe(false);
+    // And reported like a reconnect: whatever the dead channel swallowed needs replaying too.
+    expect(reconnects).toBe(1);
+    const framesBefore = uplink.frames.length;
+    client.send({ type: "session.list" });
+    await vi.waitFor(() => expect(uplink.frames.length).toBeGreaterThan(framesBefore));
+    // And re-established straight away rather than after the (minute-long) retry backoff.
+    await vi.waitFor(() => expect(peers.length).toBe(2), { timeout: 3_000 });
+  });
+
   it("session.attach joins the room before the frame goes out", async () => {
     await client.connect();
     client.send({ type: "session.attach", sessionId: "s-1", fromSeq: 0 });
