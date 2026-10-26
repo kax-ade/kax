@@ -286,6 +286,12 @@ export const settings = {
     // which is the English string above.
     approveAria: "批准这台机器",
   },
+  secureMode: {
+    heading: "安全模式",
+    body: "这个账户处于安全模式。仅凭密码无法在新设备上解锁它。",
+    recovery: "要恢复它，你需要恢复码（或导出的恢复密钥），或者由另一台持有这个账户密钥的设备批准新设备。",
+    docs: "恢复的方法见用户指南中的“Accounts in Secure mode”一节（docs/user-guide.md）。",
+  },
   exportData: {
     open: "下载我的数据",
     openAria: "下载我的数据",
