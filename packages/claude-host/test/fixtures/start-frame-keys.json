@@ -11,5 +11,6 @@
   "permissionMode",
   "resume",
   "resumeSessionAt",
+  "sessionId",
   "skillsDir"
 ]

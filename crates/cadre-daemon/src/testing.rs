@@ -205,7 +205,9 @@ pub struct FakeSession {
     /// A `respond_permission` that neither resolves nor rejects until the test says so — the window
     /// the decision-rollback tests hold open on purpose.
     stall: Option<Arc<StallGate>>,
-    vendor_session_id: Option<String>,
+    /// Behind a lock so a test can have the agent name its transcript *after* the spawn, as a
+    /// Claude CLI does on its first `system/init`. See [`FakeSession::report_vendor_session_id`].
+    vendor_session_id: Mutex<Option<String>>,
     session_scoped_approvals: bool,
     /// When set, the per-*request* answer wins over the per-session boolean: only ids with this
     /// prefix can honour `scope: "session"`. See `session_scoped_approvals_for`.
@@ -250,6 +252,13 @@ pub struct LiveAgents {
 }
 
 impl FakeSession {
+    /// The agent names its transcript now — what a Claude CLI does on its first `system/init`,
+    /// and what a Codex session does when its thread starts. The daemon reads it after the next
+    /// event the session emits.
+    pub fn report_vendor_session_id(&self, id: &str) {
+        *self.vendor_session_id.lock().unwrap() = Some(id.to_string());
+    }
+
     #[must_use]
     pub fn sent(&self) -> Vec<String> {
         self.state.lock().unwrap().sent.clone()
@@ -462,7 +471,7 @@ impl AgentSession for FakeSession {
     }
 
     fn vendor_session_id(&self) -> Option<String> {
-        self.vendor_session_id.clone()
+        self.vendor_session_id.lock().unwrap().clone()
     }
 
     fn session_scoped_approvals(&self) -> bool {
@@ -909,7 +918,7 @@ impl AgentAdapter for FakeAdapter {
             respond_error: self.options.respond_permission_error.clone(),
             send_error: self.options.send_error.clone(),
             stall: self.options.stall.clone(),
-            vendor_session_id: self.options.vendor_session_id.clone(),
+            vendor_session_id: Mutex::new(self.options.vendor_session_id.clone()),
             session_scoped_approvals: self.options.session_scoped_approvals,
             session_scoped_request_prefix: self.options.session_scoped_request_prefix.clone(),
             keep_open: self.options.keep_open,

@@ -225,6 +225,7 @@ export class Session {
     resume,
     forkSession,
     resumeSessionAt,
+    sessionId,
     settings,
     mcpServers,
     extraArgs,
@@ -305,6 +306,19 @@ export class Session {
       ...(resume === undefined ? {} : { resume }),
       ...(forkSession === undefined ? {} : { forkSession }),
       ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
+      /*
+        **The id the transcript is filed under (#1476).** The daemon names a fresh conversation with
+        its own session id, and everything that finds the transcript again relies on the file being
+        `<that id>.jsonl`: discovery's "this one is ours" check, the artifact row in `cadre.db`, the
+        history reader and a provider switch. Without it the CLI mints its own id, so CADRE's chat and
+        its transcript are never linked and the transcript is listed a second time as somebody
+        else's conversation. The SDK refuses `sessionId` beside a plain `resume` (the resumed id is
+        the one that continues), so it is passed only for a fresh session or a fork. `resume` is
+        `null` rather than absent when the Rust side has none, so both spellings count as none.
+      */
+      ...(typeof sessionId === "string" && sessionId !== "" && (resume === undefined || resume === null || forkSession === true)
+        ? { sessionId }
+        : {}),
       ...(settings === undefined ? {} : { settings }),
       /*
         **The MCP roster, or nothing.** This was missing from the first cut, and the Rust side's

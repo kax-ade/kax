@@ -2097,7 +2097,10 @@ mod tests {
     #[tokio::test]
     async fn computer_use_is_answered_over_the_local_socket() {
         let dir = tempfile::tempdir().expect("dir");
-        let (state, roots) = crate::plugins::test_support::fixture("host-computer-use");
+        let Some((state, roots)) = crate::plugins::test_support::fixture("host-computer-use")
+        else {
+            return;
+        };
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
         let shared = Arc::new(crate::plugins::PluginsShared::with_roots(

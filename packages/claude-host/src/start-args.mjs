@@ -18,6 +18,8 @@ export function startArgs(params) {
     resume: params.resume,
     forkSession: params.forkSession,
     resumeSessionAt: params.resumeSessionAt,
+    // CADRE's own id for the conversation, so the transcript is `<sessionId>.jsonl` (#1476).
+    sessionId: params.sessionId,
     settings: params.settings,
     /*
       **Forwarded, and the omission cost a whole fix.** The Rust side merges the ambient and

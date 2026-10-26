@@ -341,6 +341,8 @@ pub struct CaptureLoop {
     interval: Duration,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     stopped: Mutex<bool>,
+    /// Wakes the timer early. See [`Self::poke`].
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl CaptureLoop {
@@ -354,7 +356,18 @@ impl CaptureLoop {
             interval,
             task: Mutex::new(None),
             stopped: Mutex::new(false),
+            wake: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+
+    /// Run the next pass now rather than at the end of the interval.
+    ///
+    /// **The pass still runs on the loop's own task**, which is the point of waking it rather than
+    /// calling the pass from outside: one task is the one writer, so an early pass can never
+    /// overlap a timed one and append the same bytes twice. A poke before [`Self::start`] is kept
+    /// and wakes the first wait; pokes that arrive while a pass runs collapse into one more pass.
+    pub fn poke(&self) {
+        self.wake.notify_one();
     }
 
     pub fn start(&self) {
@@ -364,9 +377,13 @@ impl CaptureLoop {
         }
         let pass = Arc::clone(&self.pass);
         let interval = self.interval;
+        let wake = Arc::clone(&self.wake);
         *task = Some(tokio::spawn(async move {
             loop {
-                tokio::time::sleep(interval).await;
+                tokio::select! {
+                    () = tokio::time::sleep(interval) => {}
+                    () = wake.notified() => {}
+                }
                 // The pass swallows its own failures: durability must never take the live session
                 // down with it, and the next tick retries.
                 pass().await;
