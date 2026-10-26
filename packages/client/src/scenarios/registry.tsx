@@ -266,6 +266,8 @@ declare global {
      * reached the platform, and there is no other way to see it from outside the page.
      */
     __cadreOpenExternal?: string[];
+    /** How many update downloads the #1477 scenarios have started. */
+    __cadreUpdateInstalls?: number;
     /**
      * Every package install the Plugin Store put on the wire, as the JSON of its source, in order.
      *
@@ -9005,21 +9007,33 @@ function chatImageRowScenario(): ReactElement {
 
 /**
  * #1477's update banner, mid-download: an opted-in store installs on the launch check, and the
- * scripted install reports ten seconds at about 50 KB/s on a clock it owns, so the speed and time left
- * on screen are the same on every run. `ending` makes it fail with that reason, or cancel.
+ * scripted install reports twenty seconds at 50 KiB/s on a clock it owns, so the speed and time left
+ * on screen are the same on every run. `ending` makes it fail with that reason, or cancel at once;
+ * without one it waits, and Cancel settles it as the host's cancel would. Every call is counted on
+ * `window.__cadreUpdateInstalls` so an e2e can see Retry and Install start a new download.
  */
 function scriptedUpdate(total: number | null, ending?: string) {
   let clock = 0;
+  let cancelPending: (() => void) | null = null;
   const install = async (onProgress: (progress: UpdateProgress) => void): Promise<InstallOutcome> => {
-    for (let second = 0; second <= 10; second += 1) {
+    window.__cadreUpdateInstalls = (window.__cadreUpdateInstalls ?? 0) + 1;
+    for (let second = 0; second <= 20; second += 1) {
       clock = second * 1000;
-      onProgress({ phase: "downloading", downloaded: second * 51_200 + (second > 0 ? 3_000_000 : 0), total });
+      onProgress({ phase: "downloading", downloaded: second * 51_200, total });
     }
     if (ending === "cancel") return { state: "cancelled" };
     if (ending !== undefined) throw new Error(ending);
-    return new Promise<InstallOutcome>(() => {});
+    return new Promise<InstallOutcome>((resolve) => {
+      cancelPending = () => resolve({ state: "cancelled" });
+    });
   };
-  return { install, now: () => clock };
+  const cancel = async (): Promise<boolean> => {
+    const pending = cancelPending;
+    cancelPending = null;
+    pending?.();
+    return pending !== null;
+  };
+  return { install, cancel, now: () => clock };
 }
 
 function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
@@ -9028,16 +9042,18 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
   return renderComponent(
     store,
     controller,
-    <AppUpdateNotice
-      check={async () => ({
-        state: "available",
-        version: "0.2.24",
-        releasePage: "https://github.com/AlayaGear/gear-cadre-releases/releases/tag/v0.2.24",
-      })}
-      install={update.install}
-      cancel={async () => true}
-      now={update.now}
-    />,
+    <PlatformProvider value={scenarioPlatform()}>
+      <AppUpdateNotice
+        check={async () => ({
+          state: "available",
+          version: "0.2.24",
+          releasePage: "https://github.com/AlayaGear/gear-cadre-releases/releases/tag/v0.2.24",
+        })}
+        install={update.install}
+        cancel={update.cancel}
+        now={update.now}
+      />
+    </PlatformProvider>,
   );
 }
 

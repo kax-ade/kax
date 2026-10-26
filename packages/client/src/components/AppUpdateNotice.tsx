@@ -407,7 +407,7 @@ function DownloadProgress({
         className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
       >
         {percent === null ? (
-          <div className="h-full w-1/3 animate-pulse rounded-full bg-primary/70" />
+          <div className="h-full w-full animate-pulse bg-primary/40" />
         ) : (
           <div className="h-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} />
         )}
