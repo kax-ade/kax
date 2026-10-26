@@ -5257,10 +5257,27 @@ pub struct MachineOwnerResponse {
     pub display_name: String,
     #[serde(rename = "publicKey")]
     pub public_key: String,
+    #[serde(rename = "relayGrantee", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub relay_grantee: Option<MachineOwnerResponseRelayGrantee>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub upk: Option<String>,
     #[serde(rename = "userId")]
     pub user_id: UserId,
+}
+
+/// `MachineOwnerResponse.relayGrantee`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineOwnerResponseRelayGrantee {
+    #[serde(rename = "deviceId")]
+    pub device_id: String,
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
 }
 
 /// `#/$defs/MachinePermission`
