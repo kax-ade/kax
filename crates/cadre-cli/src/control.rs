@@ -972,7 +972,15 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
         }
         let (host, port) = parse_daemon_url(&target.url).map_err(Failure::unknown)?;
         if !options.force {
-            request_shutdown(&target.url, token.as_deref()).await;
+            // The token travels with the nonce of the boot it belongs to, so the shutdown connection
+            // re-proves the listener rather than trusting the probe a moment ago (#995 §1).
+            let credentials = token
+                .clone()
+                .map(|token| cadre_transport::LoopbackCredentials {
+                    token,
+                    boot_nonce: Some(info.nonce.clone()),
+                });
+            request_shutdown(&target.url, credentials.as_ref()).await;
             if wait_for_port_free(&host, port, timeout_ms).await {
                 return Ok(StopResult {
                     stopped: true,
@@ -1133,7 +1141,7 @@ async fn release_killed_lock(state_dir: &Path, pid: i64, nonce: Option<&str>) {
 const KILLED_LOCK_WAIT_MS: u64 = 3_000;
 
 /// Best-effort: the ack is a courtesy, and the port going quiet is the actual proof.
-async fn request_shutdown(url: &str, token: Option<&str>) {
+async fn request_shutdown(url: &str, credentials: Option<&cadre_transport::LoopbackCredentials>) {
     let client = TransportClient::new(
         url.to_string(),
         TransportClientOptions {
@@ -1151,13 +1159,29 @@ async fn request_shutdown(url: &str, token: Option<&str>) {
     }));
     let _acked = tokio::time::timeout(Duration::from_millis(SHUTDOWN_ACK_TIMEOUT_MS), async {
         client.connect().await.ok()?;
-        client.send(&ClientCommand::ClientHello(ClientHello {
+        let hello = ClientHello {
             name: "cadre-control".into(),
             protocol_version: None,
-            token: token.map(str::to_string),
+            token: None,
             r#type: ClientHello::TYPE.to_string(),
             user_id: "cadre-control".into(),
-        }));
+        };
+        match credentials {
+            // A listener that cannot prove it is the daemon gets neither the token nor the
+            // shutdown; the caller's port-free wait then falls through to its forced path.
+            Some(credentials) => {
+                cadre_transport::present_loopback_token(
+                    &client,
+                    url,
+                    credentials,
+                    hello,
+                    SHUTDOWN_ACK_TIMEOUT_MS,
+                )
+                .await
+                .ok()?;
+            }
+            None => client.send(&ClientCommand::ClientHello(hello)),
+        }
         client.send(&ClientCommand::DaemonShutdownCmd(DaemonShutdownCmd {
             r#type: DaemonShutdownCmd::TYPE.to_string(),
         }));
