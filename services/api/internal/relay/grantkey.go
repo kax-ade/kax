@@ -157,3 +157,18 @@ func equalBytes(a, b []byte) bool {
 	}
 	return true
 }
+
+// String, GoString and Format redact: a GrantKey printed into a log -- `%v`, `%+v`, `%#v` -- names
+// its public half and device id and never the curve secret.
+func (k *GrantKey) String() string {
+	if k == nil {
+		return "GrantKey(nil)"
+	}
+	return fmt.Sprintf("GrantKey{publicKey:%s deviceID:%s secret:REDACTED}", k.publicKey, k.deviceID)
+}
+
+// GoString is String, for `%#v`.
+func (k *GrantKey) GoString() string { return k.String() }
+
+// Format routes every verb through String, so `%+v` cannot fall back to printing the fields.
+func (k *GrantKey) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, k.String()) }

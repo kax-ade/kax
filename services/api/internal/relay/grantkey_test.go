@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha512"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -188,5 +189,22 @@ func TestNoUserCanDepositAGrantForTheRelay(t *testing.T) {
 	}
 	if rows := harness.registry.listKeyGrants(testMachine, RelayGranteeUserID); len(rows) != 0 {
 		t.Fatalf("a refused deposit stored %d relay rows", len(rows))
+	}
+}
+
+// A grant key formatted any way a log line might format it never carries its secret.
+func TestAGrantKeyNeverFormatsItsSecret(t *testing.T) {
+	key, seed, err := GenerateGrantKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretB64 := base64.StdEncoding.EncodeToString(key.curveSecret[:])
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		out := fmt.Sprintf(verb, key)
+		raw := strings.Trim(fmt.Sprint(key.curveSecret[:4]), "[]")
+		if strings.Contains(out, secretB64) || strings.Contains(out, seed) || strings.Contains(out, raw) ||
+			strings.Contains(out, "curveSecret") {
+			t.Fatalf("%s printed the grant key's secret: %s", verb, out)
+		}
 	}
 }
