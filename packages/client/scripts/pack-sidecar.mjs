@@ -34,6 +34,7 @@ import { copyFile, cp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listPackages, verifyServiceFiles } from "./build-plugin-packages.mjs";
+import { absentPluginsNotice, bundledPluginsMode } from "../../../scripts/check-plugins-submodule.mjs";
 import {
   CLAUDE_HOST_RESOURCE_DIR,
   CLAUDE_HOST_SWITCH,
@@ -211,6 +212,15 @@ const PLUGIN_BUNDLES_DIR = join(TAURI_DIR, "plugin-bundles");
 /** Every built package into `plugin-bundles/<id>/`, which `tauri.conf.json` bundles whole. */
 async function packPlugins(tripleName) {
   await rm(PLUGIN_BUNDLES_DIR, { recursive: true, force: true });
+  // `bundle.resources` names `plugin-bundles/`, and a release build refuses a resource directory
+  // that does not exist -- so it is created even when nothing goes into it.
+  await mkdir(PLUGIN_BUNDLES_DIR, { recursive: true });
+  // Without plugins/ (#740) the app ships no bundled plugins, and says so. Where they are required
+  // -- CADRE_REQUIRE_PLUGINS=1, or CADRE_UPDATE_FEED_URL set for an official build -- this throws.
+  if (bundledPluginsMode(resolve(TAURI_DIR, "../../..")) === "absent") {
+    process.stdout.write(`${absentPluginsNotice("the app is packaged with no bundled plugins")}\n`);
+    return;
+  }
   for (const { id, dir, manifest } of listPackages()) {
     const dist = join(dir, "dist");
     if (!existsSync(join(dist, "manifest.json"))) {
