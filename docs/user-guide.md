@@ -1505,7 +1505,15 @@ from, as any server does.
 token and stops the machine acting as it. It deliberately keeps the device keypair, the machine's
 enrolment and the running sessions — so it is a sign-out, not a way to un-enrol a machine. On a
 machine holding several accounts, the CLI's relay commands take `--account <id>` to pick one
-([install.md](./install.md#12-joining-a-relay-from-the-cli) lists them). To undo
+([install.md](./install.md#12-joining-a-relay-from-the-cli) lists them).
+
+**Which relay sees a conversation, when one machine holds several accounts.** A folder added to a
+workspace from a relay belongs to that relay enrolment, and the conversations started in it (by
+CADRE or in your own terminal) are shared there and nowhere else. A folder added only on this
+machine has no owner. While every enrolment belongs to one account it is shared as before; once
+the machine is enrolled by two different accounts, its conversations stay on this machine rather
+than being guessed onto one of them. Add the folder from the workspace it belongs to, and new
+conversations in it follow. To undo
 an enrolment, delete `bindings/<bindingId>.json` under `~/.cadre` and restart the engine
 ([install.md §12](./install.md#12-joining-a-relay-from-the-cli)).
 
