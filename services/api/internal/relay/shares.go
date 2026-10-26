@@ -76,65 +76,73 @@ func computeMachineShares(ctx context.Context, store Store, machineID string) ([
 	if err != nil {
 		return nil, err
 	}
-	// **An unshared machine has no roster**, and this is the enforcement rather than a shortcut.
-	//
-	// This set is what a daemon is told and what its own authorizer keys on, so returning empty here
-	// is what makes the daemon refuse a stranger rather than trusting the relay to have refused them
-	// first. The owner is absent from it either way -- a daemon seeds its owner grantee from
-	// `GET /machines/{id}/owner`, never from a share -- so there is nothing here to preserve for them.
-	//
-	// Being an early return rather than a term inside `admit` is also what makes the sharing route's
-	// announcement work: `announceDerivedSet` diffs the set from before the write against the one
-	// after, so switching sharing off produces a `share.revoked` for every user who had access, and
-	// switching it on re-announces every one of them, with no code of its own.
-	if !machine.Shared {
-		return []MachineShareInfo{}, nil
-	}
-	grid, err := store.MachineRoleGrid(ctx, machineID)
+	permissions, err := machinePermissions(ctx, store, machine)
 	if err != nil {
 		return nil, err
 	}
-	explicit, err := store.ListShares(ctx, machineID)
+	shares := []MachineShareInfo{}
+	for _, held := range permissions {
+		// A `none` is the absence of an entry rather than an entry saying nothing: that is how a
+		// denial is expressed on the wire.
+		role, granted := held.Permission.DerivedShareRole()
+		if !granted {
+			continue
+		}
+		user, ok, err := lookupShareUser(ctx, store, held.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		shares = append(shares, MachineShareInfo{
+			MachineID: machineID, UserID: held.UserID, Role: string(role),
+			PublicKey: user.PublicKey(), Devices: user.Devices, DisplayName: user.DisplayName,
+			UPK: user.RootPublicKey,
+		})
+	}
+	return shares, nil
+}
+
+// userPermission is one person's resolved permission on one machine.
+type userPermission struct {
+	UserID     string
+	Permission Permission
+}
+
+// machinePermissions is the fold behind both the daemon roster (computeMachineShares) and the
+// registry audience (machineAudience): every person other than the owner whom the workspace or an
+// explicit grant names, with the permission they end up holding -- `none` included, so a caller
+// can tell "denied" from "never named".
+//
+// One fold rather than two because the two answers must not disagree: a user the daemon is told
+// nothing about must not be told about the machine by the registry either. Before this was shared,
+// registry events were addressed to `ws:`/`share:` rooms, which a workspace member and a `denied`
+// share holder both join, so a person the owner had denied kept receiving the machine's liveness
+// and session ids (issue #139, deny wins).
+//
+// Order is the TypeScript Map's insertion order: workspace members in the order the membership
+// list returns them, then explicit grant holders not already listed. Held to deliberately -- the
+// roster is the body of a REST route a client renders, and the sweep diffs consecutive derivations.
+//
+// **An unshared machine names nobody.** That is the enforcement, not a shortcut: the derived set is
+// what a daemon's authorizer keys on, and `announceDerivedSet` diffs the set from before a sharing
+// write against the one after, so switching sharing off revokes everybody with no code of its own.
+func machinePermissions(ctx context.Context, store Store, machine Machine) ([]userPermission, error) {
+	if !machine.Shared {
+		return []userPermission{}, nil
+	}
+	grid, err := store.MachineRoleGrid(ctx, machine.ID)
+	if err != nil {
+		return nil, err
+	}
+	explicit, err := store.ListShares(ctx, machine.ID)
 	if err != nil {
 		return nil, err
 	}
 	grants := make(map[string]ShareRole, len(explicit))
 	for _, share := range explicit {
 		grants[share.UserID] = share.Role
-	}
-
-	shares := []MachineShareInfo{}
-	positions := map[string]int{}
-	put := func(share MachineShareInfo) {
-		if at, ok := positions[share.UserID]; ok {
-			shares[at] = share
-			return
-		}
-		positions[share.UserID] = len(shares)
-		shares = append(shares, share)
-	}
-
-	// admit resolves one user and appends them **if** they end up with any access at all. A `none`
-	// is the absence of an entry rather than an entry saying nothing: that is how a denial is
-	// expressed on the wire, and it is why the deny check cannot live at the call sites.
-	admit := func(userID string, permission Permission) error {
-		role, granted := permission.DerivedShareRole()
-		if !granted {
-			return nil
-		}
-		user, ok, err := lookupShareUser(ctx, store, userID)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return nil
-		}
-		put(MachineShareInfo{
-			MachineID: machineID, UserID: userID, Role: string(role),
-			PublicKey: user.PublicKey(), Devices: user.Devices, DisplayName: user.DisplayName,
-			UPK: user.RootPublicKey,
-		})
-		return nil
 	}
 
 	// union folds a user's explicit grant into what their workspace role earned them. A `denied`
@@ -151,6 +159,7 @@ func computeMachineShares(ctx context.Context, store Store, machineID string) ([
 		return MaxPermission(PermissionOfShare(grant), fromRole)
 	}
 
+	out := []userPermission{}
 	seen := map[string]bool{}
 	if machine.WorkspaceID != "" {
 		members, err := store.ListWorkspaceMembers(ctx, machine.WorkspaceID)
@@ -158,39 +167,29 @@ func computeMachineShares(ctx context.Context, store Store, machineID string) ([
 			return nil, err
 		}
 		for _, member := range members {
-			if member.UserID == machine.OwnerUserID {
+			if member.UserID == machine.OwnerUserID || seen[member.UserID] {
 				continue
 			}
 			seen[member.UserID] = true
 			// The grid, not toDaemonShareRole. That function's `everything else -> collaborator`
 			// default is what gave a plain workspace member write access on every machine in the
-			// workspace; the grid is that mapping made per-machine and owner-controlled, and it
-			// defaults `member` to read.
-			if err := admit(member.UserID, union(member.UserID, GridPermissionFor(grid, member.Role))); err != nil {
-				return nil, err
-			}
+			// workspace; the grid is that mapping made per-machine and owner-controlled.
+			out = append(out, userPermission{member.UserID, union(member.UserID, GridPermissionFor(grid, member.Role))})
 		}
 	}
-
 	for _, share := range explicit {
-		if seen[share.UserID] {
-			continue
-		}
 		// The owner is skipped here as well as in the workspace loop. No route writes a share on a
-		// machine's owner -- both write paths refuse it -- but the column is reachable by other
-		// means, and the resolver now checks ownership *before* the share for exactly this reason:
-		// a `denied` row on an owner must never be the thing that locks them out of their own host.
-		if share.UserID == machine.OwnerUserID {
+		// machine's owner, but the column is reachable by other means, and a `denied` row on an
+		// owner must never be the thing that locks them out of their own host.
+		if seen[share.UserID] || share.UserID == machine.OwnerUserID {
 			continue
 		}
+		seen[share.UserID] = true
 		// Somebody holding a grant without being a member of the machine's workspace -- or on a
-		// machine that belongs to no workspace at all, where the grid contributes nothing and the
-		// explicit rows are the whole answer.
-		if err := admit(share.UserID, union(share.UserID, PermissionNone)); err != nil {
-			return nil, err
-		}
+		// machine that belongs to no workspace at all, where the explicit rows are the whole answer.
+		out = append(out, userPermission{share.UserID, union(share.UserID, PermissionNone)})
 	}
-	return shares, nil
+	return out, nil
 }
 
 // lookupShareUser reads the identity a share carries, reporting `false` for the two states that mean
