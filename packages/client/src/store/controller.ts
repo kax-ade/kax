@@ -3872,6 +3872,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
 
   /** The `machine.computerUse` commands in flight, by `requestId`. Its own map, as {@link pendingNode}. */
   const pendingComputerUse = new Map<string, Pending<MachineComputerUseSnapshot>>();
+  /**
+   * The order this window asked in, and the newest ask whose answer is on each machine's row. The
+   * daemon answers each command on its own task, so a slow read can land after a write sent later;
+   * filed regardless, it would put the page back on the state before the write.
+   */
+  let computerUseAsks = 0;
+  const computerUseTicket = new Map<string, number>();
+  const computerUseFiled = new Map<string, number>();
 
   /**
    * Every `machine.computerUse.result`, correlated or not, updates the machine row the page reads;
@@ -3879,7 +3887,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * is what keeps two windows' pages agreeing.
    */
   function settleComputerUse(machineId: string, requestId: string | undefined, snapshot: MachineComputerUseSnapshot) {
-    store.getState().setMachineComputerUse(machineId, snapshot);
+    // A broadcast reports a write that has finished, so it is at least as new as anything asked so
+    // far; a correlated answer is filed only when nothing newer is on the row already.
+    const ticket = requestId === undefined ? computerUseAsks : computerUseTicket.get(requestId);
+    if (requestId !== undefined) computerUseTicket.delete(requestId);
+    if (ticket === undefined || ticket >= (computerUseFiled.get(machineId) ?? 0)) {
+      if (ticket !== undefined) computerUseFiled.set(machineId, ticket);
+      store.getState().setMachineComputerUse(machineId, snapshot);
+    }
     if (requestId === undefined) return;
     const entry = pendingComputerUse.get(requestId);
     if (!entry) return;
@@ -3906,7 +3921,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   ): Promise<MachineComputerUseSnapshot> {
     return new Promise<MachineComputerUseSnapshot>((resolve, reject) => {
       const requestId = nextRequestId();
+      computerUseTicket.set(requestId, ++computerUseAsks);
       const timer = setTimeout(() => {
+        computerUseTicket.delete(requestId);
         pendingComputerUse.delete(requestId);
         reject(new Error(`${what} timeout`));
       }, timeoutMs);

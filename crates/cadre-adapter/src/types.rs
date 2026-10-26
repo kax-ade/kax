@@ -148,7 +148,8 @@ pub struct SpawnOptions {
 /// A tool is not enough to decide that: a screenshot tool that also takes an output path writes a
 /// file, and a permissions check that also takes `prompt` opens a system dialog. So a listed tool
 /// runs unasked only when the call sets none of `unless_args` -- an argument counts as set when it
-/// is present and neither `null` nor `false`.
+/// is present and neither `null` nor `false`. Arguments that are not a JSON object cannot be checked
+/// at all, so they ask: this fails closed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoAllow {
@@ -160,7 +161,8 @@ impl AutoAllow {
     /// Whether a call of `tool` with `input` may run without asking.
     #[must_use]
     pub fn allows(&self, tool: &str, input: &Value) -> bool {
-        self.tools.iter().any(|listed| listed == tool)
+        input.is_object()
+            && self.tools.iter().any(|listed| listed == tool)
             && !self.unless_args.iter().any(|arg| {
                 input
                     .get(arg)
