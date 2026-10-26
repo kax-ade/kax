@@ -36,6 +36,7 @@ import { useSummaryCard } from "./summary/useSummaryCard.js";
 import { SubagentHeader } from "./SubagentHeader.js";
 import { WaitingAgents } from "./transcript/WaitingAgents.js";
 import { BackgroundTasks } from "./transcript/BackgroundTasks.js";
+import { ScreenControl } from "./transcript/ScreenControl.js";
 import { McpStrip } from "./transcript/McpStrip.js";
 import { openMcpPane } from "../workbench/openMcp.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
@@ -1937,6 +1938,7 @@ export function SessionPanel({
             <>
               <WaitingAgents sessionId={sessionId} events={events} canStop={canStop} />
               <BackgroundTasks events={events} />
+              <ScreenControl events={events} />
               <ActivityLine sessionId={sessionId} events={events} canStop={canStop} pty={isPty} />
             </>
           }

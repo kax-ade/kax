@@ -174,6 +174,8 @@ export class Session {
    * daemon gave this session no such server.
    */
   #daemonToolPrefix = undefined;
+  /** Full tool names that run without a question -- see `start`'s `autoAllowedTools`. */
+  #autoAllowed = new Set();
   #closed = false;
   #started;
   /** The options the last `start` passed to the SDK. Read by tests; never by the host. */
@@ -224,6 +226,7 @@ export class Session {
     mcpServers,
     extraArgs,
     daemonToolServer,
+    autoAllowedTools,
     skillsDir,
   }) {
     if (this.#closed) throw new Error("this session has already closed");
@@ -237,6 +240,15 @@ export class Session {
     this.#daemonToolPrefix = typeof daemonToolServer === "string" && daemonToolServer !== "" && !ambiguous
       ? `mcp__${daemonToolServer}__`
       : undefined;
+    /*
+      The read-only tools of a server the daemon injected (computer use's screenshots and window
+      lists), as the full names the CLI asks about. Allowed here without a prompt; the server's other
+      tools still reach `#onPermission`'s question, so the session's mode decides them.
+    */
+    this.#autoAllowed = new Set(
+      Object.entries(autoAllowedTools ?? {}).flatMap(([server, tools]) =>
+        Array.isArray(tools) ? tools.map((tool) => `mcp__${server}__${tool}`) : []),
+    );
     if (executable === undefined || executable === "") {
       throw new Error("no claude executable was supplied; the host never searches for one");
     }
@@ -386,6 +398,10 @@ export class Session {
     // The daemon's own tools: already gated by the daemon, which asks before any call that changes
     // something. Asking here too would put two prompts in front of one call.
     if (this.#daemonToolPrefix !== undefined && typeof toolName === "string" && toolName.startsWith(this.#daemonToolPrefix)) {
+      return Promise.resolve({ behavior: "allow", updatedInput: input });
+    }
+    // A tool that only reads, from a server the daemon injected: nothing to ask about.
+    if (this.#autoAllowed.has(toolName)) {
       return Promise.resolve({ behavior: "allow", updatedInput: input });
     }
     const id = `perm-${this.#nextRequestId++}`;
