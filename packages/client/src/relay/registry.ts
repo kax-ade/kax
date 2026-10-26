@@ -1,6 +1,6 @@
 import { signDetached } from "@cadre/crypto";
 import { MachineInfo, RegistryEvent, type MachineInfo as MachineInfoData, type RegistryEvent as RegistryEventData } from "@cadre/protocol";
-import { RelayCredentialRefusedError, createRelayWsSocket, relayVerifyFailure } from "@cadre/transport/client";
+import { RelayCredentialRefusedError, createRelayWsSocket, relayChallengeNonce, relayVerifyFailure } from "@cadre/transport/client";
 import type { RelayIdentity, RelaySocket, RelaySocketFactory } from "@cadre/transport/client";
 import type { RelayReachability } from "../store/context.js";
 
@@ -202,7 +202,7 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
     const verifyRes = await fetchImpl(`${options.relayUrl}/auth/verify`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ challengeId, signature: sign(nonce, options.identity.secretKey) }),
+      body: JSON.stringify({ challengeId, signature: sign(relayChallengeNonce(nonce), options.identity.secretKey) }),
     });
     // The transport's mapping, not a second one: a revoked device or a suspended account has to be
     // recognised as terminal here exactly as it is on the session connection (#203 §F).

@@ -6342,7 +6342,7 @@ const shareFetch: typeof fetch = async (input, init) => {
   const method = init?.method?.toUpperCase() ?? "GET";
 
   if (url.pathname === "/auth/challenge") {
-    return jsonResponse({ challengeId: "challenge-scenario", nonce: "Y2hhbGxlbmdl" });
+    return jsonResponse({ challengeId: "challenge-scenario", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" });
   }
   if (url.pathname === "/auth/verify") {
     return jsonResponse({ token: "scenario-token" });
@@ -7803,7 +7803,7 @@ function unknownStatesScenario(mode: "light" | "dark"): ReactElement {
   store.getState().setConnection("disconnected");
   const failingShares: typeof fetch = async (input, init) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
-    if (url.pathname === "/auth/challenge") return jsonResponse({ challengeId: "c", nonce: "Y2hhbGxlbmdl" });
+    if (url.pathname === "/auth/challenge") return jsonResponse({ challengeId: "c", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" });
     if (url.pathname === "/auth/verify") return jsonResponse({ token: "scenario-token" });
     void init;
     return jsonResponse({ error: "shares index unavailable" }, 503);

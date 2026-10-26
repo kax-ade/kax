@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { signDetached, verifyDetached } from "@cadre/crypto";
-import { KEY_BINDING_PREFIX, keyBindingTranscript, relayKeyProof, withKeyBindingProof } from "./relay-client.js";
+import { KEY_BINDING_PREFIX, keyBindingTranscript, relayAuthenticate, relayChallengeNonce, relayKeyProof, withKeyBindingProof } from "./relay-client.js";
 import { base64Encode } from "./binary-frame.js";
 
 /**
@@ -84,3 +84,41 @@ describe("withKeyBindingProof", () => {
     expect(verifyDetached(NONCE, proof.signature, PUBLIC)).toBe(true);
   });
 });
+
+// Review of #995 §2: a bare-nonce signature signs the nonce's bytes as they are, so a relay that sent
+// the bytes of a binding transcript as its "nonce" would get a binding proof out of a sign-in or out
+// of the bare-nonce retry. Only the 32 random bytes a relay issues are ever signed.
+describe("relayChallengeNonce", () => {
+  const forged = utf8b64(keyBindingTranscript("device-start", PUBLIC, NONCE));
+
+  it("accepts the canonical base64 of 32 bytes and nothing else", () => {
+    expect(relayChallengeNonce(NONCE)).toBe(NONCE);
+    for (const bad of [forged, base64Encode(new Uint8Array(31)), base64Encode(new Uint8Array(33)), "not base64", "", 7]) {
+      expect(() => relayChallengeNonce(bad), String(bad)).toThrow(/malformed challenge nonce/);
+    }
+  });
+
+  it("keeps the bare-nonce retry from signing a forged transcript", async () => {
+    let challenges = 0;
+    const signatures: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/auth/challenge")) {
+        challenges += 1;
+        return new Response(JSON.stringify({ challengeId: `ch-${challenges}`, nonce: challenges === 1 ? NONCE : forged }), { status: 200 });
+      }
+      const body = JSON.parse(String(init?.body)) as { proof: { signature: string } };
+      signatures.push(body.proof.signature);
+      return new Response(JSON.stringify({ error: "key proof invalid" }), { status: 400 });
+    }) as unknown as typeof fetch;
+    await expect(withKeyBindingProof("https://r", keys, "device-register", fetchImpl, send(fetchImpl)))
+      .rejects.toThrow(/malformed challenge nonce/);
+    expect(signatures).toHaveLength(1);
+  });
+
+  it("keeps a sign-in from signing a forged transcript", async () => {
+    const fetchImpl = (async () => new Response(JSON.stringify({ challengeId: "ch", nonce: forged }), { status: 200 })) as unknown as typeof fetch;
+    await expect(relayAuthenticate("https://r", PUBLIC, SECRET, fetchImpl))
+      .rejects.toThrow(/malformed challenge nonce/);
+  });
+});
+

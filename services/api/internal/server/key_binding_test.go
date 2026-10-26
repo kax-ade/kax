@@ -232,3 +232,39 @@ func TestTheWindowClosesWhenTheFloorReachesTheFirstBuildThatSendsTheTranscript(t
 		t.Error("LegacyKeyProofRefused does not follow the floor")
 	}
 }
+
+// Review of #995 §2: with no challenge store wired, a proof that is sent cannot be checked and is
+// refused, a missing one is refused only when required, and in no case is the auth key spent.
+func TestEnrolmentWithNoChallengeStore(t *testing.T) {
+	for _, required := range []bool{false, true} {
+		name := "org_enroll_no_store_optional"
+		if required {
+			name = "org_enroll_no_store_required"
+		}
+		h := newOrgHarness(t, name, orgHarnessOptions{noChallenges: true, requireEnrollProof: required})
+		dbtest.SeedAuthKey(t, h.dsn, "k-1", hashBearerToken("key-1"), "w1", "u_owner", "member", "one",
+			10, 0, time.Now().Add(time.Hour), nil)
+		key := newBindingSigner(t)
+		// A proof from a store the routes do not hold: it cannot be checked here, so it is refused.
+		proof := h.enrollProof(t, key, func(n string) string { return key.binding(challenge.PurposeEnrollMachine, n) })
+		got := h.request(t, http.MethodPost, "/enroll/machine", "", map[string]any{
+			"authKey": "key-1", "publicKey": key.public, "name": "box", "proof": proof,
+		})
+		if got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "key proof invalid") {
+			t.Errorf("required=%v: a proof with no store answered %d %s, want 400 key proof invalid", required, got.Code, got.Body.String())
+		}
+		if n := h.scalar(t, `SELECT uses FROM public."AuthKey" WHERE id = 'k-1'`); n != 0 {
+			t.Errorf("required=%v: a refused proof spent the auth key", required)
+		}
+		got = h.request(t, http.MethodPost, "/enroll/machine", "", map[string]any{
+			"authKey": "key-1", "publicKey": key.public, "name": "box",
+		})
+		want := http.StatusOK
+		if required {
+			want = http.StatusBadRequest
+		}
+		if got.Code != want {
+			t.Errorf("required=%v: no proof and no store answered %d, want %d", required, got.Code, want)
+		}
+	}
+}

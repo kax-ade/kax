@@ -46,8 +46,8 @@
  * something a caller would misread as success.
  */
 
-/** Valid base64, because `signDetached` decodes the nonce before signing it. */
-const NONCE = "Y2FkcmUtdmlydHVhbC1yZWxheS1ub25jZQ==";
+/** 32 bytes of canonical base64, the only nonce a client signs (`relayChallengeNonce`, #995). */
+const NONCE = "Y2FkcmUtdmlydHVhbC1yZWxheS1ub25jZS0zMmJ5dGU=";
 const TOKEN = "virtual-relay-token";
 const REFRESH_TOKEN = "virtual-relay-refresh-token";
 
