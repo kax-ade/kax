@@ -198,6 +198,10 @@ func TestGrantsTheCallerSelectsCannotVouchForTheProjection(t *testing.T) {
 		})
 	}
 	harness.archives.grants["m-other\x00"+testAdmin] = grants
+	// The grant machine must admit the caller: `/contents` consults no grants from a machine that does
+	// not (#139), so an unknown one would leave this case with nothing to select.
+	harness.store.fixture.Machines = append(harness.store.fixture.Machines,
+		FixtureMachine{ID: "m-other", OwnerUserID: testOwner, WorkspaceID: testWorkspace, Shared: true})
 
 	status, contents := harness.call(t, http.MethodGet,
 		"/archives/"+testSession+"/contents?grantMachineId=m-other&grantSessionId="+other, testAdmin, nil)

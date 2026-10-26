@@ -55,7 +55,8 @@ use std::sync::{Arc, Mutex};
 
 use cadre_daemon::SessionManager;
 use cadre_daemon_support::projects::{
-    Clock, ProjectEvent, ProjectManager, Reply, SessionActivity, SessionActivityProbe,
+    Clock, ProjectCommand, ProjectEvent, ProjectManager, Reply, SessionActivity,
+    SessionActivityProbe,
 };
 use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_forwarder::Caller;
@@ -175,6 +176,9 @@ pub struct RelayProjectHost {
     /// A drop clears the slot only while it still owns it. (Raised by an independent review.)
     handler: Arc<Mutex<Option<(u64, EventHandler)>>>,
     generation: std::sync::atomic::AtomicU64,
+    /// Where a folder added over this binding is recorded as this binding's (#203 SD). `None`
+    /// records nothing, which leaves every folder to `crate::attribution`'s rule 2.
+    owners: Option<Arc<crate::attribution::ProjectOwners>>,
 }
 
 impl std::fmt::Debug for RelayProjectHost {
@@ -238,7 +242,15 @@ impl RelayProjectHost {
             now,
             handler,
             generation: std::sync::atomic::AtomicU64::new(0),
+            owners: None,
         }
+    }
+
+    /// Record folders added over this binding as its own. See [`crate::attribution`].
+    #[must_use]
+    pub fn with_owners(mut self, owners: Arc<crate::attribution::ProjectOwners>) -> Self {
+        self.owners = Some(owners);
+        self
     }
 
     /// The reply channel `ProjectManager` writes its answers to, for this caller alone.
@@ -309,6 +321,75 @@ fn command_request_id(command: &ClientCommand) -> Option<String> {
     }
 }
 
+/// What a `project.add` or `project.remove` actually changed in the registry, for the owner index.
+///
+/// Read as a **before/after difference** rather than from the command, for two reasons an
+/// independent review raised: an add that the registry refused, or that named a folder already
+/// registered, must not re-own anything -- only a project this command newly registered is the
+/// caller's; and an add of a subdirectory or a linked worktree registers the *repository root*, so
+/// the path to record is the stored one, not the one the caller sent.
+///
+/// An addition is also held to **the path this command asked for**: only a newly registered
+/// project containing it is this add's. Without that, an add on another surface finishing in the
+/// same window would be recorded as this caller's too. (Raised by an independent review.)
+pub(crate) struct OwnerChanges {
+    known: std::collections::HashSet<String>,
+    adding: Option<String>,
+    removing: Option<(String, String)>,
+}
+
+impl OwnerChanges {
+    pub(crate) fn before(projects: &ProjectManager, command: &ProjectCommand) -> Self {
+        let listed = projects.list_projects();
+        let removing = match command {
+            ProjectCommand::ProjectRemove { project_id } => listed
+                .iter()
+                .find(|project| project.project_id == *project_id)
+                .map(|project| (project.project_id.clone(), project.path.clone())),
+            _ => None,
+        };
+        let adding = match command {
+            ProjectCommand::ProjectAdd { path, .. } => Some(path.clone()),
+            _ => None,
+        };
+        Self {
+            known: listed
+                .into_iter()
+                .map(|project| project.project_id)
+                .collect(),
+            adding,
+            removing,
+        }
+    }
+
+    /// `(newly registered paths, removed paths)`.
+    pub(crate) fn after(self, projects: &ProjectManager) -> (Vec<String>, Vec<String>) {
+        let listed = projects.list_projects();
+        let added = match &self.adding {
+            Some(requested) => {
+                let requested = crate::attribution::key(requested);
+                listed
+                    .iter()
+                    .filter(|project| !self.known.contains(&project.project_id))
+                    .filter(|project| {
+                        let root = crate::attribution::key(&project.path);
+                        !root.is_empty() && requested.starts_with(&root)
+                    })
+                    .map(|project| project.path.clone())
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        let removed = self
+            .removing
+            .filter(|(id, _)| !listed.iter().any(|project| project.project_id == *id))
+            .map(|(_, path)| path)
+            .into_iter()
+            .collect();
+        (added, removed)
+    }
+}
+
 impl ForwarderHost for RelayProjectHost {
     fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
         self.inner.list_sessions()
@@ -367,9 +448,21 @@ impl ForwarderHost for RelayProjectHost {
                 caller.reply(vcs_error(message, command_request_id(&command), &self.now));
                 return;
             }
+            let changes = OwnerChanges::before(&self.projects, &project_command);
             self.projects
                 .handle(project_command, &self.reply_for(caller))
                 .await;
+            if let (Some(owners), Some(binding_id)) =
+                (&self.owners, caller.ctx().binding_id.as_deref())
+            {
+                let (added, removed) = changes.after(&self.projects);
+                for path in &added {
+                    owners.record(path, binding_id);
+                }
+                for path in &removed {
+                    owners.forget(path);
+                }
+            }
         })
     }
 
@@ -661,6 +754,119 @@ mod tests {
             wire.errors().is_empty(),
             "the owner was refused: {:?}",
             wire.errors()
+        );
+    }
+
+    /// #203 SD: a folder added over a binding is recorded as that binding's, so a session later
+    /// started in it is routed there rather than to the first binding; removing it over the same
+    /// binding forgets it, and a refused add records nothing.
+    #[tokio::test]
+    async fn a_folder_added_over_a_binding_is_recorded_as_that_bindings() {
+        let state = tempdir("owner-record");
+        let project_dir = tempdir("owner-record-project");
+        let manager = manager();
+        let projects = project_manager(&state);
+        let owners = Arc::new(crate::attribution::ProjectOwners::load(&state));
+        let host = host(&manager, &projects).with_owners(Arc::clone(&owners));
+        manager.set_machine_owner("u-owner");
+        let wire = Arc::new(Wire::default());
+
+        // A stranger is refused, and claims nothing.
+        host.handle(add(&project_dir, "req-refused"), &wire.caller("u-stranger"))
+            .await;
+        assert_eq!(owners.owner_of(&project_dir.display().to_string()), None);
+
+        host.handle(add(&project_dir, "req-add"), &wire.caller("u-owner"))
+            .await;
+        let inside = project_dir.join("src").display().to_string();
+        assert_eq!(owners.owner_of(&inside).as_deref(), Some("b1"));
+        assert_eq!(
+            crate::attribution::ProjectOwners::load(&state)
+                .owner_of(&inside)
+                .as_deref(),
+            Some("b1"),
+            "persisted"
+        );
+
+        let project_id = projects.list_projects()[0].project_id.clone();
+        host.handle(
+            ClientCommand::ProjectRemoveCmd(cadre_protocol::generated::ProjectRemoveCmd {
+                r#type: cadre_protocol::generated::ProjectRemoveCmd::TYPE.to_string(),
+                project_id,
+            }),
+            &wire.caller("u-owner"),
+        )
+        .await;
+        assert!(projects.list_projects().is_empty());
+        assert_eq!(owners.owner_of(&inside), None, "forgotten with the folder");
+    }
+
+    /// Raised by the independent review: another surface's add finishing between this command's
+    /// snapshot and its result must not be recorded as this caller's. Only the new project that
+    /// contains the path this add asked for is.
+    #[tokio::test]
+    async fn a_concurrent_add_elsewhere_is_not_recorded_as_this_callers() {
+        let state = tempdir("owner-concurrent");
+        let mine = tempdir("owner-concurrent-mine");
+        let theirs = tempdir("owner-concurrent-theirs");
+        let projects = project_manager(&state);
+        let reply = Reply::discarding();
+        let to_command = |dir: &std::path::Path| ProjectCommand::ProjectAdd {
+            machine_id: "m1".to_owned(),
+            path: dir.display().to_string(),
+            request_id: None,
+            parent_project_id: None,
+        };
+        let changes = OwnerChanges::before(&projects, &to_command(&mine));
+        // The other surface's add lands first, then this one.
+        projects.handle(to_command(&theirs), &reply).await;
+        projects.handle(to_command(&mine), &reply).await;
+        let (added, removed) = changes.after(&projects);
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert!(
+            crate::attribution::key(&added[0])
+                == crate::attribution::key(&mine.display().to_string())
+                || mine.display().to_string().starts_with(&added[0]),
+            "only this command's folder: {added:?}"
+        );
+        assert!(removed.is_empty());
+    }
+
+    /// Raised by the independent review: a second add of a folder already registered -- over
+    /// another binding, or one the registry refuses -- must not re-own it. Only a project this add
+    /// newly registered is the caller's.
+    #[tokio::test]
+    async fn adding_an_already_registered_folder_over_another_binding_does_not_steal_it() {
+        let state = tempdir("owner-steal");
+        let project_dir = tempdir("owner-steal-project");
+        let manager = manager();
+        let projects = project_manager(&state);
+        let owners = Arc::new(crate::attribution::ProjectOwners::load(&state));
+        manager.set_machine_owner("u-owner");
+        let wire = Arc::new(Wire::default());
+
+        host(&manager, &projects)
+            .with_owners(Arc::clone(&owners))
+            .handle(add(&project_dir, "req-1"), &wire.caller("u-owner"))
+            .await;
+        let other = RelayProjectHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b2")),
+            Arc::clone(&projects),
+            machine_role_resolver(&manager),
+            cadre_daemon_support::projects::iso_clock(),
+        )
+        .with_owners(Arc::clone(&owners));
+        let mut over_b2 = (*wire.caller("u-owner").ctx()).clone();
+        over_b2.binding_id = Some("b2".to_owned());
+        let caller = Caller::new(over_b2, Arc::new(|_: &BinaryFrameHeader, _: &[u8]| {}));
+        other.handle(add(&project_dir, "req-2"), &caller).await;
+
+        assert_eq!(
+            owners
+                .owner_of(&project_dir.display().to_string())
+                .as_deref(),
+            Some("b1"),
+            "the first binding keeps the folder it added"
         );
     }
 

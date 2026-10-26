@@ -31,7 +31,6 @@ use super::invite::{
     DEFAULT_INVITE_TTL_SECONDS,
 };
 use super::spawn_verb::{report_error, usage_refusal};
-use super::NOT_LOGGED_IN;
 use crate::cli::{InviteArgs, WorkspacesArgs};
 
 /// The roles an enrollment key may carry.
@@ -48,6 +47,8 @@ const MAX_INVITE_USES: i64 = 2_147_483_647;
 pub struct Scope {
     pub workspace: Option<String>,
     pub url: Option<String>,
+    /// `--account`: which of this machine's accounts acts. `None` is the active account.
+    pub account: Option<String>,
     pub json: bool,
 }
 
@@ -119,10 +120,12 @@ pub fn parse_invite_args(args: &InviteArgs) -> Result<EnrollmentCommand, String>
     let ttl = only_once(&args.ttl, "ttl")?;
     let name = only_once(&args.name, "name")?;
     let url = only_once(&args.url, "url")?;
+    let account = only_once(&args.account, "account")?;
 
     let scope = |json: bool| Scope {
         workspace: workspace.map(str::to_string),
         url: url.map(str::to_string),
+        account: account.map(str::to_string),
         json,
     };
     let verb = args.positionals.first().map(String::as_str);
@@ -240,6 +243,7 @@ pub fn parse_invite_args(args: &InviteArgs) -> Result<EnrollmentCommand, String>
 /// `parseWorkspacesArgs`' three refusals, in its words.
 pub fn parse_workspaces_args(args: &WorkspacesArgs) -> Result<EnrollmentCommand, String> {
     let url = only_once(&args.url, "url")?.map(str::to_string);
+    let account = only_once(&args.account, "account")?.map(str::to_string);
     let verb = args.positionals.first().map(String::as_str);
     let name = args.positionals.get(1).map(String::as_str);
     let extra = args.positionals.get(2);
@@ -248,6 +252,7 @@ pub fn parse_workspaces_args(args: &WorkspacesArgs) -> Result<EnrollmentCommand,
             scope: Scope {
                 workspace: None,
                 url,
+                account,
                 json: args.json,
             },
         });
@@ -266,6 +271,7 @@ pub fn parse_workspaces_args(args: &WorkspacesArgs) -> Result<EnrollmentCommand,
         scope: Scope {
             workspace: None,
             url,
+            account,
             json: false,
         },
     })
@@ -458,18 +464,14 @@ pub async fn run_workspaces(args: &WorkspacesArgs) -> u8 {
 /// `cli.ts:1159-1175` — the wrapper both verbs share: resolve the account, authenticate, run, and
 /// turn anything thrown into `error: <message>` with exit 1.
 async fn run_parsed(parsed: &EnrollmentCommand) -> u8 {
-    let config_dir = cadred::paths::default_config_dir();
-    // `--url` here *is* a relay, so it doubles as the account selector on a multi-relay machine.
-    let user = match cadred::paths::resolve_account(&config_dir, parsed.scope().url.as_deref()) {
+    // `--url` here *is* a relay, so it doubles as the account selector on a multi-relay machine;
+    // `--account` names one outright, which is the only way to pick between two on one relay.
+    let user = match super::account_auth::resolve_for_verb(
+        parsed.scope().account.as_deref(),
+        parsed.scope().url.as_deref(),
+    ) {
         Ok(account) => account,
-        Err(cadred::paths::AccountRefusal::NotSignedIn) => {
-            eprintln!("{NOT_LOGGED_IN}");
-            return 1;
-        }
-        Err(refusal) => {
-            eprintln!("{refusal}");
-            return 1;
-        }
+        Err(code) => return code,
     };
     let relay_url = parsed
         .scope()
@@ -478,21 +480,16 @@ async fn run_parsed(parsed: &EnrollmentCommand) -> u8 {
         .unwrap_or_else(|| user.relay_url.clone());
     let http: Arc<dyn cadre_archive::HttpTransport> =
         Arc::new(cadred::http::DaemonHttpTransport::default());
-    // The user's own credential: every route below is user-scoped. See `ps_verb` for why
-    // `RelayRest` — which is shaped for the daemon's machine-scoped uses — is handed the user id.
-    let token = match cadre_forwarder::rest::RelayRest::new(
-        relay_url.clone(),
-        user.user_id.clone(),
-        user.public_key.clone(),
-        user.secret_key.clone(),
-        http.clone(),
-    )
-    .authenticate()
-    .await
-    {
-        Ok(token) => token,
-        Err(err) => return report_error(&err.to_string()),
-    };
+    // The user's own credential: every route below is user-scoped.
+    let token =
+        match super::account_auth::authenticate_account(&user, &relay_url, http.clone()).await {
+            Ok(token) => token,
+            Err(err) if err.names_the_account() => {
+                eprintln!("{err}");
+                return 1;
+            }
+            Err(err) => return report_error(&err.to_string()),
+        };
     let session = RelaySession {
         relay_url,
         token,
@@ -725,6 +722,7 @@ mod tests {
             ttl: Vec::new(),
             name: Vec::new(),
             url: Vec::new(),
+            account: Vec::new(),
             json: false,
         }
     }
@@ -733,6 +731,7 @@ mod tests {
         WorkspacesArgs {
             positionals: positionals.iter().map(|s| (*s).to_string()).collect(),
             url: Vec::new(),
+            account: Vec::new(),
             json: false,
         }
     }
@@ -783,6 +782,7 @@ mod tests {
                 scope: Scope {
                     workspace: Some("Ops".into()),
                     url: Some("http://other.test".into()),
+                    account: None,
                     json: true,
                 },
             }
@@ -990,6 +990,7 @@ mod tests {
                 scope: Scope {
                     workspace: None,
                     url: None,
+                    account: None,
                     json: true
                 }
             }
@@ -1133,6 +1134,7 @@ mod tests {
             scope: Scope {
                 workspace: None,
                 url: None,
+                account: None,
                 json: true,
             },
         };
@@ -1290,6 +1292,7 @@ mod tests {
                 scope: Scope {
                     workspace: None,
                     url: None,
+                    account: None,
                     json: true,
                 },
             },

@@ -57,7 +57,7 @@ class FakeRelayClient implements SessionTransport {
 
   /** How many pool subscriptions are live on this client, for leak assertions. */
   get subscriptionCount(): number {
-    return this.handlers.size + this.binaryHandlers.size + this.closeHandlers.size;
+    return this.handlers.size + this.binaryHandlers.size + this.closeHandlers.size + this.reconnectHandlers.size;
   }
 
   async close(): Promise<void> {
@@ -73,6 +73,23 @@ class FakeRelayClient implements SessionTransport {
   onClose(handler: (info: { reason?: string }) => void): () => void {
     this.closeHandlers.add(handler);
     return () => this.closeHandlers.delete(handler);
+  }
+
+  private readonly reconnectHandlers = new Set<() => void>();
+  resumeCalls = 0;
+
+  onReconnect(handler: () => void): () => void {
+    this.reconnectHandlers.add(handler);
+    return () => this.reconnectHandlers.delete(handler);
+  }
+
+  resume(): void {
+    this.resumeCalls += 1;
+  }
+
+  /** The socket under this pooled client dropped and redialled by itself. */
+  comeBack(): void {
+    for (const handler of [...this.reconnectHandlers]) handler();
   }
 
   /** The socket under this pooled client went away on its own. */
@@ -617,7 +634,7 @@ describe("MultiMachineTransport", () => {
     transport.onBinary((frame) => frames.push(frame));
     await transport.addMachine("m-a");
     await transport.addMachine("m-b");
-    expect(clients.get("m-a")!.subscriptionCount).toBe(3); // one event, one binary, one close
+    expect(clients.get("m-a")!.subscriptionCount).toBe(4); // one event, one binary, one close, one reconnect
 
     transport.removeMachine("m-a");
     expect(clients.get("m-a")!.subscriptionCount).toBe(0);
@@ -628,7 +645,7 @@ describe("MultiMachineTransport", () => {
     await transport.addMachine("m-a");
     transport.removeMachine("m-a");
     await transport.addMachine("m-a");
-    expect(clients.get("m-a")!.subscriptionCount).toBe(3);
+    expect(clients.get("m-a")!.subscriptionCount).toBe(4);
 
     await transport.close();
     expect(clients.get("m-a")!.subscriptionCount).toBe(0);
@@ -754,6 +771,35 @@ describe("MultiMachineTransport", () => {
    * `connect()` resolves the instant it is called (machines join later), and nothing ever
    * contradicted it. The engine therefore showed "connected" for an all-failed or emptied pool.
    */
+  describe("onReconnect and resume", () => {
+    it("reports any member coming back by itself, and stops once that member is removed", async () => {
+      const { transport, clients } = makeTransport();
+      await transport.addMachine("m-a");
+      await transport.addMachine("m-b");
+      let reconnects = 0;
+      transport.onReconnect(() => { reconnects += 1; });
+
+      clients.get("m-b")!.comeBack();
+      expect(reconnects).toBe(1);
+
+      const removed = clients.get("m-a")!;
+      transport.removeMachine("m-a");
+      removed.comeBack();
+      expect(reconnects).toBe(1); // a member the pool let go no longer speaks for it
+    });
+
+    it("asks every member to check its connection", async () => {
+      const { transport, clients } = makeTransport();
+      await transport.addMachine("m-a");
+      await transport.addMachine("m-b");
+
+      transport.resume();
+
+      expect(clients.get("m-a")!.resumeCalls).toBe(1);
+      expect(clients.get("m-b")!.resumeCalls).toBe(1);
+    });
+  });
+
   describe("onClose", () => {
     it("says the pool is closed when its last member's socket dies", async () => {
       const { transport, clients } = makeTransport();

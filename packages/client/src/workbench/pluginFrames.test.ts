@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { PluginContribution, PluginEntry, PluginManifest, type MachinePluginStateMsg } from "@cadre/protocol";
 import { z } from "zod";
 import { PLUGIN_FRAME_CONTRIBUTION_KINDS, bundledPluginManifest, bundledPluginManifests, declaresDataPermission, pluginFrameEntry, pluginFrameSandbox } from "./pluginFrames.js";
+import { BUNDLED_PLUGINS_PRESENT } from "../test-support/bundledPlugins.js";
 
 const PLUGINS_DIR = resolve(fileURLToPath(import.meta.url), "../../../../../plugins");
 
@@ -99,7 +100,7 @@ describe("declaresDataPermission", () => {
 });
 
 describe("the bundled packages and the data family (#1113)", () => {
-  it("leaves the reference consumer, cadre.git-panel, with the family it was built against", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("leaves the reference consumer, cadre.git-panel, with the family it was built against", () => {
     /*
       The one plugin that reads through the family in production. Its frame calls
       `plugin.data.vcs.summary`, `.vcs.remote` and `.sessions.events`, and its manifest declares
@@ -112,7 +113,7 @@ describe("the bundled packages and the data family (#1113)", () => {
     expect(declaresDataPermission(manifest!.permissions)).toBe(true);
   });
 
-  it("refuses the family to every bundled package that does not declare one, by name", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("refuses the family to every bundled package that does not declare one, by name", () => {
     /*
       The other direction, over the whole roster rather than one plugin: a bundled package is not
       exempt from the rule, and any of these that later grows a `plugin.data.*` call would be
@@ -163,7 +164,7 @@ describe("the bundled packages and the data family (#1113)", () => {
 });
 
 describe("bundledPluginManifest", () => {
-  it("answers for the seven packages this build ships and nothing else", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("answers for the seven packages this build ships and nothing else", () => {
     for (const id of ["cadre.asset-studio", "cadre.desktop-pet", "cadre.ui-studio", "cadre.3d-previewer", "cadre.godot-play", "cadre.zero-theme", "cadre.gear-zero-sync"]) {
       expect(bundledPluginManifest(id)?.id, id).toBe(id);
     }
@@ -171,7 +172,7 @@ describe("bundledPluginManifest", () => {
     expect(bundledPluginManifest("")).toBeUndefined();
   });
 
-  it("names a frame/ document for every frame-bearing contribution it ships", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("names a frame/ document for every frame-bearing contribution it ships", () => {
     /*
       Derived rather than listed (#1103): the packages are every manifest this build bundles, and the
       kinds are the client's own frame-kind list, so a new plugin or a new frame-bearing kind is
@@ -210,7 +211,7 @@ describe("bundled plugin registries agree", () => {
     .filter((entry) => entry.isDirectory() && readdirSync(resolve(PLUGINS_DIR, entry.name)).includes("manifest.json"))
     .map((entry) => entry.name);
 
-  it("every manifest on disk is bundled by the client, byte for byte, and parses", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("every manifest on disk is bundled by the client, byte for byte, and parses", () => {
     expect(manifestDirs.length).toBeGreaterThan(0);
     for (const dir of manifestDirs) {
       const onDisk = JSON.parse(readFileSync(resolve(PLUGINS_DIR, dir, "manifest.json"), "utf8"));
@@ -222,7 +223,7 @@ describe("bundled plugin registries agree", () => {
     );
   });
 
-  it("every frame-bearing contribution has a frame document built for it, and every built frame has a contribution", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("every frame-bearing contribution has a frame document built for it, and every built frame has a contribution", () => {
     const declared = new Set<string>();
     for (const manifest of bundledPluginManifests()) {
       for (const contribution of manifest.contributions) {

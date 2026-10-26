@@ -9,14 +9,8 @@ import { pluginLevelOf, takeoverRefusal, type PluginAnchors, type SessionSummary
 import type { DownloadTokenMsg } from "./assetStudioContract.js";
 import type { Engine } from "../engine/engine.js";
 import type { FileSystem } from "../fs/types.js";
-import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
+import { selectViewerUserId } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
-import { registerAssetStudioBridge } from "./assetStudioBridge.js";
-import { registerThreeDPreviewerBridge } from "./threeDPreviewerBridge.js";
-import { registerUiStudioBridge } from "./uiStudioBridge.js";
-import { registerGodotPlayBridge } from "./godotPlayBridge.js";
-import { registerGearZeroSyncBridge } from "./gearZeroSyncBridge.js";
-import { registerGearZeroAssetsBridge } from "./gearZeroAssetsBridge.js";
 import { createStagingAttachmentAdapter, placeable, type AttachmentStagingDeps } from "../components/transcript/attachmentAdapter.js";
 import {
   AssetStudioTransfers,
@@ -35,6 +29,8 @@ import { pluginExtensionRegistration, type PluginExtensionDeps } from "./pluginE
 import { installPluginWidgetStorage, readPluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
+// Through the seam (`bundled/api.ts`): nothing to register in a checkout without `plugins/` (#740).
+import { registerBundledBridges } from "#bundled-plugins/host";
 
 /**
  * The slice of the store {@link pluginSessionWritable} reads, and the whole of it.
@@ -80,6 +76,9 @@ export function pluginSessionWritable(state: PluginWriteState, sessionId: string
 
 /** The anchors a writability question is asked about, with the connection they were resolved through. */
 export type PluginWriteScope = PluginAnchors & { contextId?: string };
+
+/** {@link pluginWorkspace}'s shape, handed to the bundled plugins' bridges rather than imported by them. */
+export type PluginWorkspaceOf = (state: PluginWriteState, scope: PluginWriteScope) => string | undefined;
 
 /**
  * The directory a plugin instance works in, by its scope level. A `session` instance's directory
@@ -665,48 +664,7 @@ function hostConfirmNonce(): string {
   // -- and where each widget sits, which lives in the GUI document rather than a localStorage key.
   const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
-  const unregisterStudio = registerAssetStudioBridge();
-  const unregisterUiStudio = registerUiStudioBridge();
-  const unregisterPbr = registerThreeDPreviewerBridge({
-    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
-    fileSystemFor,
-  });
-  const unregisterGodotPlay = registerGodotPlayBridge({
-    workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
-    isLocal(identity) {
-      const state = store.getState();
-      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
-        && pluginWorkspace(state, identity) !== undefined;
-    },
-  });
-  const unregister = () => {
-    unregisterGearZeroAssets();
-    unregisterGearZeroSync();
-    unregisterStudio();
-    unregisterUiStudio();
-    unregisterPbr();
-    unregisterGodotPlay();
-  };
-  const unregisterGearZeroSync = registerGearZeroSyncBridge({
-    isLocal(identity) {
-      const state = store.getState();
-      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
-        && (identity.contextId === undefined || identity.contextId === state.active.contextId)
-        && (identity.pluginId === "cadre.gear-zero-help" && identity.contributionId === "cadre.gear-zero-help.editor" || pluginWorkspace(state, identity) !== undefined);
-    },
-  });
-  const unregisterGearZeroAssets = registerGearZeroAssetsBridge({
-    isLocal(identity) {
-      const state = store.getState();
-      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
-        && (identity.contextId === undefined || identity.contextId === "local");
-    },
-    workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
-    async refreshFiles(identity, path) {
-      const { notifyImportedFile } = await import("../workbench/services.js");
-      await notifyImportedFile(identity.machineId, path);
-    },
-  });
+  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace });
   let disposed = false;
 
   return {

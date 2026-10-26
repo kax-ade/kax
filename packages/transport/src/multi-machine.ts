@@ -138,6 +138,7 @@ export class MultiMachineTransport implements SessionTransport {
   private readonly machineHandlers = new Set<(machineId: string, event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
+  private readonly reconnectHandlers = new Set<() => void>();
   /**
    * Whether this pool has ever held a machine.
    *
@@ -658,6 +659,7 @@ export class MultiMachineTransport implements SessionTransport {
     });
     let offBinary: (() => void) | undefined;
     let offClose: (() => void) | undefined;
+    let offReconnect: (() => void) | undefined;
     // Idempotent: `removeMachine`, the lost-add race in `addMachine` and the close handler below can
     // all reach this, and an underlying transport is not obliged to tolerate a double release.
     const release = (): void => {
@@ -668,11 +670,23 @@ export class MultiMachineTransport implements SessionTransport {
       } finally {
         offBinary?.();
         offClose?.();
+        offReconnect?.();
       }
     };
     try {
       offBinary = client.onBinary?.((frame) => {
         if (!released && this.clients.get(machineId) === client) this.forwardBinary(machineId, frame);
+      });
+      // Forwarded without the machine, like a close: the pool has one connection state, and a
+      // subscriber re-attaching from the last seq it holds loses nothing by asking a machine that
+      // did not drop - the daemon answers from that seq, which is nothing new.
+      offReconnect = client.onReconnect?.(() => {
+        if (released || this.clients.get(machineId) !== client) return;
+        for (const handler of [...this.reconnectHandlers]) {
+          try {
+            handler();
+          } catch { /* a subscriber's problem, not this pool's */ }
+        }
       });
       /**
        * A member that dies takes its machine out of the pool, and the *last* one to die takes the
@@ -716,6 +730,17 @@ export class MultiMachineTransport implements SessionTransport {
   onClose(handler: (info: TransportCloseInfo) => void): () => void {
     this.closeHandlers.add(handler);
     return () => this.closeHandlers.delete(handler);
+  }
+
+  /** See {@link SessionTransport.onReconnect}: any member coming back is reported. */
+  onReconnect(handler: () => void): () => void {
+    this.reconnectHandlers.add(handler);
+    return () => this.reconnectHandlers.delete(handler);
+  }
+
+  /** See {@link SessionTransport.resume}: every member checks its own connection. */
+  resume(): void {
+    for (const client of this.clients.values()) client.resume?.();
   }
 
   /**

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
@@ -19,7 +20,8 @@ import (
 //	GET    /machines                            the machines this caller has any relationship with
 //	PATCH  /machines/{id}                       name this machine within the caller's workspace
 //	GET    /machines/{id}/sessions              a machine's sessions
-//	GET    /machines/{id}/keys                  the caller's own key grants on a machine
+//	GET    /machines/{id}/keys                  the caller's own key grants on a machine, plus relay re-seals
+//	GET    /machines/{id}/relay-key             the key relay-sealed grants come from (issue #980)
 //	POST   /machines/{id}/key-grants            deposit a boxed scope key for a grantee
 //	GET    /machines/{id}/owner                 the owner's public key, for a daemon to box to
 //	GET    /machines/{id}/fence                 F1's writer lease, operator-visible
@@ -248,6 +250,7 @@ func (m *MachineRoutes) register(mux *http.ServeMux) {
 	mux.Handle("GET /machines/access", bearer(m.listAccess))
 	mux.Handle("GET /machines/{id}/sessions", bearer(m.listSessions))
 	mux.Handle("GET /machines/{id}/keys", user(m.listKeyGrants))
+	mux.Handle("GET /machines/{id}/relay-key", bearer(m.readRelayKey))
 	mux.Handle("POST /machines/{id}/key-grants", user(m.putKeyGrant))
 	mux.Handle("GET /machines/{id}/owner", bearer(m.readOwner))
 	mux.Handle("GET /machines/{id}/fence", bearer(m.readFence))
@@ -686,7 +689,177 @@ func (m *MachineRoutes) listKeyGrants(w http.ResponseWriter, r *http.Request, pr
 		m.storeFailure(w, err, "a caller's key grants")
 		return
 	}
-	writeJSON(w, http.StatusOK, grants)
+	served, err := m.relaySealed(ctx, machineID, principal, grants)
+	if err != nil {
+		m.storeFailure(w, err, "the relay's key grants")
+		return
+	}
+	writeJSON(w, http.StatusOK, served)
+}
+
+// relaySealed adds, to a caller's stored grants, the keys the relay holds re-sealed to the caller's
+// devices (issue #980; design §3). Called only **after** `/keys` admitted the caller, so it widens
+// nothing about *who* reads -- it only stops an admitted reader depending on the daemon having
+// sealed to each of their devices.
+//
+// Nothing is stored: a re-sealed row is built per request, so access is decided again every time.
+// A device that already holds a stored row for a (scope, session, epoch) is skipped, so a daemon's
+// own grant always wins. Only rows under the relay's *current* device id are opened, and only
+// against the machine's enrolled key; a row that does not open is skipped rather than failing the
+// request, because one bad row must not cost a reader every other key.
+func (m *MachineRoutes) relaySealed(ctx context.Context, machineID string, principal auth.Principal, stored []KeyGrant) ([]KeyGrant, error) {
+	key := m.deps.GrantKey
+	if key == nil {
+		return stored, nil
+	}
+	machine, err := m.deps.Store.FindMachine(ctx, machineID)
+	if errors.Is(err, ErrNotFound) {
+		return stored, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if machine.WorkspaceID == "" || !machine.WorkspaceTrusted || machine.PublicKey == "" {
+		return stored, nil
+	}
+	held, err := m.deps.Grants.ListKeyGrants(ctx, machineID, RelayGranteeUserID)
+	if err != nil {
+		return nil, err
+	}
+	if len(held) == 0 {
+		return stored, nil
+	}
+	user, err := m.deps.Store.FindUser(ctx, principal.ID)
+	if errors.Is(err, ErrNotFound) {
+		return stored, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	devices := readerDevices(user.Devices, principal.DeviceID)
+	if len(devices) == 0 {
+		return stored, nil
+	}
+	type slot struct {
+		scope, session, device string
+		epoch                  int
+	}
+	have := map[slot]bool{}
+	for _, grant := range stored {
+		have[slot{grant.Scope, grant.Session(), grant.GranteeDeviceID, grant.Epoch()}] = true
+	}
+	out := append([]KeyGrant(nil), stored...)
+	for _, grant := range held {
+		if grant.GranteeDeviceID != key.DeviceID() || grant.MachineID != machineID {
+			continue
+		}
+		scopeKey, ok := key.open(grant, machine.PublicKey)
+		if !ok {
+			m.deps.Logger.Warn("relay: a relay-held key grant did not open against the machine's enrolled key",
+				"machine", machineID, "scope", grant.Scope, "keyId", grant.Epoch())
+			continue
+		}
+		for _, device := range devices {
+			if have[slot{grant.Scope, grant.Session(), device.DeviceID, grant.Epoch()}] {
+				continue
+			}
+			boxed, nonce, ok := key.sealTo(scopeKey, device.PublicKey)
+			if !ok {
+				continue
+			}
+			resealed := grant
+			resealed.GranteeUserID = principal.ID
+			resealed.GranteeDeviceID = device.DeviceID
+			resealed.BoxedKey = boxed
+			resealed.Nonce = nonce
+			resealed.SenderPubKey = key.PublicKey()
+			out = append(out, resealed)
+		}
+		clear(scopeKey)
+	}
+	// `keyId` ascending, then device: the order `ListKeyGrants` serves and clients depend on.
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Epoch() != out[j].Epoch() {
+			return out[i].Epoch() < out[j].Epoch()
+		}
+		return out[i].GranteeDeviceID < out[j].GranteeDeviceID
+	})
+	return out, nil
+}
+
+// readerDevices is who a re-sealed key is addressed to: the token's own device when it names one
+// that is live, otherwise every live device of the caller. A token naming a device that is not live
+// gets nothing -- a revoked device must not be served by naming itself.
+func readerDevices(devices []DeviceKey, tokenDevice string) []DeviceKey {
+	if tokenDevice == "" {
+		return devices
+	}
+	for _, device := range devices {
+		if device.DeviceID == tokenDevice {
+			return []DeviceKey{device}
+		}
+	}
+	return nil
+}
+
+// ---- GET /machines/{id}/relay-key ----
+
+// relayKeyResponse is `GET /machines/{id}/relay-key`. `held` is the discriminator a client acts on:
+// `false` is the relay's explicit "I hold no key for this machine", which is the only answer that
+// may withdraw the relay grantee or let a client trust-on-first-use pin a machine key. Any other
+// answer -- an error, a 404 from a relay too old for the route, a body without `held` -- is
+// indeterminate.
+type relayKeyResponse struct {
+	Held        bool   `json:"held"`
+	PublicKey   string `json:"publicKey,omitempty"`
+	DeviceID    string `json:"deviceId,omitempty"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
+}
+
+// readRelayKey tells a reader which key the relay re-seals with, so it can accept those grants
+// (issue #980, design §4), and tells the machine whether the relay still holds its keys.
+//
+// Admission is `/keys`' for a user -- `CanRead` on the machine -- plus the machine itself, which is
+// how a daemon observes a withdrawal even when its owner has no live device and `/owner` conceals
+// (design §7). Every refusal is the concealed 401. An admitted caller on a machine whose keys the
+// relay may not hold gets **404**: the caller already proved it may read this machine, so "no
+// relay key here" discloses nothing it could not learn from `/keys`. It is a **200** with `held:
+// false`, not a 404, so that it cannot be confused with a route that does not exist.
+func (m *MachineRoutes) readRelayKey(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	machineID := r.PathValue("id")
+	if !m.selfMachine(principal, machineID) {
+		if !principal.IsUser() {
+			conceal(w)
+			return
+		}
+		role, err := EffectiveRole(ctx, m.deps.Store, principal.ID, RoleScope{MachineID: machineID})
+		if err != nil {
+			m.storeFailure(w, err, "the role behind a relay-key read")
+			return
+		}
+		if !CanRead(role) {
+			conceal(w)
+			return
+		}
+	}
+	machine, err := m.deps.Store.FindMachine(ctx, machineID)
+	if errors.Is(err, ErrNotFound) {
+		conceal(w)
+		return
+	}
+	if err != nil {
+		m.storeFailure(w, err, "a machine row")
+		return
+	}
+	offer := m.relayOffer(machine)
+	if offer == nil {
+		writeJSON(w, http.StatusOK, relayKeyResponse{Held: false})
+		return
+	}
+	writeJSON(w, http.StatusOK, relayKeyResponse{
+		Held: true, PublicKey: offer.PublicKey, DeviceID: offer.DeviceID, WorkspaceID: offer.WorkspaceID,
+	})
 }
 
 // ---- POST /machines/{id}/key-grants ----

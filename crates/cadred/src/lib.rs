@@ -187,6 +187,7 @@ pub mod adapters;
 pub mod agent_skills;
 pub mod agent_tools;
 pub mod asset_studio;
+pub mod attribution;
 pub mod bindings;
 pub mod codex_daemon;
 pub mod daemon;

@@ -37,7 +37,7 @@ import /etc/caddy/sites.d/*.caddy
 	{$CADDY_TLS_DIRECTIVE}
 
 	# ---------------------------------------------------------------------------------
-	# CORS, for the desktop app.
+	# CORS, for the desktop app and the phone app.
 	#
 	# The Go services emit no Access-Control-* headers, because the architecture assumes a client
 	# sees one origin. The browser sign-in pages are served from this name, so for them it is true.
@@ -45,8 +45,17 @@ import /etc/caddy/sites.d/*.caddy
 	# http://localhost:3000 under `tauri dev` and tauri.localhost once packaged, so every relay
 	# request it makes is cross-origin. Without these headers the webview refuses the request
 	# before it reaches Go, and the user sees probeRelay's "couldn't reach", which says nothing
-	# about CORS. The nginx vhost in deploy/nginx/ added this list itself, and a stack whose caddy
-	# faces clients directly needs the same list here.
+	# about CORS. The phone app is the same case: its Capacitor webview's origin is
+	# capacitor://localhost on iOS and https://localhost on Android (androidScheme "https").
+	#
+	# This is the only place CORS is answered. A proxy in front of caddy must not add its own:
+	# two Access-Control-Allow-Origin headers on one response are refused by the browser even
+	# when both values match, and only on real requests - the preflight still passes - so it
+	# reads as a relay bug.
+	#
+	# https://localhost is not unique to CADRE: any page a developer serves on that origin
+	# matches it too. That is acceptable for the reason the next paragraph gives, and it is one
+	# more reason there is no Allow-Credentials here.
 	#
 	# The client authenticates with a bearer token it attaches itself, and neither service sets a
 	# cookie, so there are no ambient credentials here and no Allow-Credentials. Letting an origin
@@ -63,6 +72,8 @@ import /etc/caddy/sites.d/*.caddy
 		header Origin http://tauri.localhost
 		header Origin https://tauri.localhost
 		header Origin tauri://localhost
+		header Origin capacitor://localhost
+		header Origin https://localhost
 	}
 	@cors_preflight {
 		method OPTIONS
@@ -70,6 +81,8 @@ import /etc/caddy/sites.d/*.caddy
 		header Origin http://tauri.localhost
 		header Origin https://tauri.localhost
 		header Origin tauri://localhost
+		header Origin capacitor://localhost
+		header Origin https://localhost
 	}
 	header @cors_origin Access-Control-Allow-Origin {header.Origin}
 	# Vary is sent on every response, including refused ones, so a shared cache cannot give one

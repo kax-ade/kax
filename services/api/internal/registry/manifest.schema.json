@@ -3025,7 +3025,8 @@
       "enum": [
         "cli",
         "desktop",
-        "web"
+        "web",
+        "mobile"
       ]
     },
     "DeviceRegisterRequest": {

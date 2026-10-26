@@ -12,7 +12,7 @@ import type { JoinedServer } from "../store/context.js";
  * the root a device accepts is the account's. Both defects fixed in this file's cases were invisible
  * to a stubbed suite, because a stub can be made to agree with itself.
  *
- * Runs under node for the reason `recovery-tier.test.ts` gives: jsdom's `TextEncoder` hands
+ * Runs under node because jsdom's `TextEncoder` hands
  * tweetnacl a foreign-realm `Uint8Array` and its `instanceof` check rejects it, so a sealed box
  * cannot be opened under jsdom at all.
  *

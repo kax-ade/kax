@@ -1,4 +1,4 @@
-import { GearZeroSyncNotice } from "./GearZeroSyncNotice.js";
+import { BundledPluginNotices } from "#bundled-plugins/host";
 import { RelayOfflineBar } from "./RelayOfflineBar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
 import { PluginConfirmDialog } from "./PluginConfirmDialog.js";
@@ -20,7 +20,6 @@ import { WhatsNewOnLaunch } from "../changelog/WhatsNewOnLaunch.js";
 import { DaemonStoppedNotice } from "./DaemonStoppedNotice.js";
 import { DaemonUpdateNotice } from "./DaemonUpdateNotice.js";
 import { StaleEngineNotice } from "./StaleEngineNotice.js";
-import { KeyTrustNotice } from "./KeyTrustNotice.js";
 import { DaemonActions } from "./DaemonControls.js";
 import { EngineStarting } from "./EngineStarting.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
@@ -830,7 +829,7 @@ export function AppShell() {
     // time, and a stylesheet that reads it cannot get into the state where two modes' rules both
     // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
     <AppProvider value={{ store, controller: backgroundController }}><div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
-      <GearZeroSyncNotice />
+      <BundledPluginNotices />
       {/*
         Above the workbench and outside it, because it explains the state of everything below: the
         sidebar's cached rows, the greyed relay controls, and the read-only conversations all point
@@ -878,9 +877,6 @@ export function AppShell() {
               with no surface are the ones nobody diagnoses. This one (#451) is an engine older
               than the app, which otherwise presents as a feature that does not exist. */}
           <StaleEngineNotice />
-          {/* #924: a device this machine refused to seal keys to. Local status only, so the relay
-              it may be reporting on is not the messenger. */}
-          <KeyTrustNotice />
           {/* The two halves of an update, in the order they occur: the app half is offered first
               and costs nothing, and clearing it is what produces the daemon half. Both sit here
               rather than in Settings for `StaleEngineNotice`'s reason — the reader who needs them

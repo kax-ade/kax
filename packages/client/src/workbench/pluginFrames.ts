@@ -20,30 +20,8 @@
  */
 
 import type { MachinePluginStateMsg, PluginManifestMsg, PluginPermission } from "@cadre/protocol";
-import assetStudioManifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
-import desktopPetManifest from "../../../../plugins/desktop-pet/manifest.json" with { type: "json" };
-import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
-import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.json" with { type: "json" };
-import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
-import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
-import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
-import gearZeroHelpManifest from "../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
-import gearZeroAssetsManifest from "../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
-import gitPanelManifest from "../../../../plugins/git-panel/manifest.json" with { type: "json" };
-import githubManifest from "../../../../plugins/github/manifest.json" with { type: "json" };
-import gitlabManifest from "../../../../plugins/gitlab/manifest.json" with { type: "json" };
-import coreManifest from "../../../../plugins/core/manifest.json" with { type: "json" };
-import perforceManifest from "../../../../plugins/perforce/manifest.json" with { type: "json" };
-import unrealProjectManifest from "../../../../plugins/unreal-project/manifest.json" with { type: "json" };
-import unrealBuildManifest from "../../../../plugins/unreal-build/manifest.json" with { type: "json" };
-import unrealTestManifest from "../../../../plugins/unreal-test/manifest.json" with { type: "json" };
-import unrealCrashTriageManifest from "../../../../plugins/unreal-crash-triage/manifest.json" with { type: "json" };
-import unrealContentAuditManifest from "../../../../plugins/unreal-content-audit/manifest.json" with { type: "json" };
-import unrealDatatableManifest from "../../../../plugins/unreal-datatable/manifest.json" with { type: "json" };
-import unrealInsightsManifest from "../../../../plugins/unreal-insights/manifest.json" with { type: "json" };
-import unrealAssetsManifest from "../../../../plugins/unreal-assets/manifest.json" with { type: "json" };
-import unrealLiveManifest from "../../../../plugins/unreal-live/manifest.json" with { type: "json" };
-import unrealFarmManifest from "../../../../plugins/unreal-farm/manifest.json" with { type: "json" };
+// Through the seam (`plugins/bundled/api.ts`): empty in a checkout without `plugins/` (#740).
+import { BUNDLED_MANIFESTS } from "#bundled-plugins/manifests";
 
 /**
  * The frame-bearing contribution kinds. Every arm that names an `entry` is here -- an editor, a
@@ -75,7 +53,7 @@ export interface PluginFrameEntry {
 }
 
 /**
- * The manifests this build ships packages for -- the same `plugins/<dir>/manifest.json` files the
+ * The manifests this build ships packages for (none in a checkout without `plugins/`) -- the same `plugins/<dir>/manifest.json` files the
  * daemon reads from its bundled package root (`crates/cadred/src/plugins/packages.rs::load_roster`),
  * so the two cannot describe a plugin differently. Read where the roster cannot answer: a roster
  * entry from a daemon whose manifests predate `scope`, which `pluginScope.ts` completes from the
@@ -83,8 +61,7 @@ export interface PluginFrameEntry {
  * for a tab restored before its machine's roster has been read.
  */
 const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
-  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest,
-    unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest]
+  BUNDLED_MANIFESTS
     .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
 );
 

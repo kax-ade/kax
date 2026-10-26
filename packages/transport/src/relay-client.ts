@@ -134,6 +134,9 @@ export interface RelayTransportClientOptions {
   onMachineKeyChanged?: (change: MachineKeyChange) => void;
 }
 
+/** What `GET /machines/{id}/relay-key` answered. See `RelayTransportClient.relayKey`. */
+type RelayKeyAnswer = { state: "held"; publicKey: string } | { state: "absent" } | { state: "unknown" };
+
 /** Where {@link RelayTransportClientOptions.machineKeyPins} keeps what it has trusted. */
 export interface MachineKeyPinStore {
   /** The key first trusted for this machine, if any. */
@@ -285,6 +288,14 @@ export async function relayAuthenticate(
 export class RelayTransportClient implements SessionTransport {
   private socket?: RelaySocket;
   private token = "";
+  /**
+   * What `GET /machines/{id}/relay-key` last said (issue #980), from the **newest** grant fetch only:
+   * an older fetch finishing late must not restore a key a newer one replaced. A grant sealed by a
+   * `held` key is accepted beside the pinned machine key and never pinned as it. `unknown` -- the
+   * lookup failed -- forbids a trust-on-first-use pin, because the grant being pinned might be the
+   * relay's own.
+   */
+  private relayKey: RelayKeyAnswer = { state: "unknown" };
   private machineKey?: string;
   private readonly sessionKeys = new Map<string, string>();
   /**
@@ -320,6 +331,7 @@ export class RelayTransportClient implements SessionTransport {
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
+  private readonly reconnectHandlers = new Set<() => void>();
   private closeAnnounced = false;
   private readonly joinedSessions = new Set<string>();
   private refetching?: Promise<boolean>;
@@ -513,6 +525,8 @@ export class RelayTransportClient implements SessionTransport {
       // `.catch` rather than `void`: this path is not `refetchOnce`, so a relay that has become
       // unreachable would surface here as an unhandled rejection. It has already been reported.
       void this.fetchGrants().catch(() => undefined);
+      // After the joins, so a subscriber's re-attach lands in rooms this connection is already in.
+      this.notifyReconnect();
     });
 
     if (this.options.peerFactory) {
@@ -586,6 +600,47 @@ export class RelayTransportClient implements SessionTransport {
   onClose(handler: (info: TransportCloseInfo) => void): () => void {
     this.closeHandlers.add(handler);
     return () => this.closeHandlers.delete(handler);
+  }
+
+  /** See {@link SessionTransport.onReconnect}. */
+  onReconnect(handler: () => void): () => void {
+    this.reconnectHandlers.add(handler);
+    return () => this.reconnectHandlers.delete(handler);
+  }
+
+  /**
+   * See {@link SessionTransport.resume}.
+   *
+   * The relay socket probes itself; the data channel cannot be left to report its own state. A peer
+   * connection that was open when the phone went to sleep can still say `open` after the network
+   * under it changed (Wi-Fi to cellular) or the OS let it go, and `send` prefers it - so commands
+   * would go into a channel that delivers nothing. It is torn down instead and re-established, and
+   * until then every command takes the relay floor, which is known to work or about to be redialled.
+   * Costing one renegotiation per resume is the price; a resume is rare, and a silently dead channel
+   * is the alternative.
+   */
+  resume(): void {
+    const socket = this.socket;
+    if (!socket) return;
+    socket.resume?.();
+    if (this.dataPath?.isOpen && !this.dataPathClosed) {
+      this.dataPath.close();
+      this.dataPath = undefined;
+      this.dataPathAttempts = 0;
+      this.restartDataPath(socket, 0);
+      // The daemon sends events down the channel too, and a dead one swallowed them without a word.
+      // The relay socket may never have dropped, so its own reconnect will not come: report one
+      // here, and the subscriber re-attaches from the last event it holds, over the floor.
+      this.notifyReconnect();
+    }
+  }
+
+  private notifyReconnect(): void {
+    for (const handler of [...this.reconnectHandlers]) {
+      try {
+        handler();
+      } catch { /* a subscriber's problem, not this connection's */ }
+    }
   }
 
   private announceClose(info: TransportCloseInfo): void {
@@ -1008,7 +1063,7 @@ export class RelayTransportClient implements SessionTransport {
    * which may be stale: one carrying exactly the key its scope's current key replaced is a rollback
    * and is ignored (issue #870).
    */
-  private acceptGrant(grant: KeyGrant, fetched = false): boolean {
+  private acceptGrant(grant: KeyGrant, fetched = false, relayKey: RelayKeyAnswer = this.relayKey): boolean {
     // Another machine's grant, or one for somebody else: never this client's to open, pin or
     // install. `key.grant` is pushed to the grantee's user room, which every one of their machine
     // transports shares, so this is the ordinary case for a fan-out rather than a hostile one --
@@ -1021,7 +1076,11 @@ export class RelayTransportClient implements SessionTransport {
       { ciphertext: grant.boxedKey, nonce: grant.nonce },
       senderCurve, convertSecretKey(this.options.identity.secretKey),
     );
-    if (pinned !== undefined && grant.senderPublicKey !== pinned) {
+    // A key the relay re-sealed (issue #980): accepted when it opens, never pinned as the machine
+    // key, never reported as a key change. The relay is trusted with this workspace by policy, and
+    // `/relay-key` named this sender for this machine to an authenticated caller.
+    const relaySealed = relayKey.state === "held" && grant.senderPublicKey === relayKey.publicKey;
+    if (pinned !== undefined && grant.senderPublicKey !== pinned && !relaySealed) {
       // A row that does not open was never addressed to this identity -- the fork dialog's own
       // deposit, sealed *to* the machine, or another device's box (#180) -- and is dropped as
       // quietly as any other. One that opens is a key sealed to us by somebody other than the
@@ -1032,7 +1091,11 @@ export class RelayTransportClient implements SessionTransport {
     if (key === null) return false;
     // Trust on first use (issue #876): the first sender whose grant opens is the machine's key --
     // unless another tab or process established a different one first, which then wins.
-    if (pinned === undefined && this.options.machineKeyPins !== undefined) {
+    if (!relaySealed && pinned === undefined && this.options.machineKeyPins !== undefined) {
+      // Nothing is pinned on an indeterminate relay answer: the sender might be the relay's key,
+      // and pinning it as the machine's would outlive every later withdrawal. The next fetch asks
+      // again.
+      if (relayKey.state === "unknown") return false;
       const trusted = this.options.machineKeyPins.trust(this.options.machineId, grant.senderPublicKey);
       if (trusted !== grant.senderPublicKey) {
         this.reportPinMismatch(grant, trusted);
@@ -1076,6 +1139,31 @@ export class RelayTransportClient implements SessionTransport {
     this.keyAccessAnnounced = true;
     this.options.onKeyAccessRestored?.(this.options.machineId);
     return true;
+  }
+
+  /**
+   * `GET /machines/{id}/relay-key`. `held` names the relay's re-seal key; `absent` is the relay's
+   * explicit `{"held": false}`, or a 404 from a relay too old to have the route (which therefore
+   * re-seals nothing); everything else -- a transport error, a 5xx, a refusal, a body that does not
+   * say -- is `unknown`.
+   */
+  private async fetchRelayKey(): Promise<RelayKeyAnswer> {
+    const fetchImpl = this.options.fetchImpl ?? fetch;
+    try {
+      const res = await fetchImpl(`${this.options.relayUrl}/machines/${this.options.machineId}/relay-key`, {
+        headers: { authorization: `Bearer ${this.token}` },
+      });
+      if (res.status === 404) return { state: "absent" };
+      if (!res.ok) return { state: "unknown" };
+      const body = (await res.json()) as { held?: unknown; publicKey?: unknown };
+      if (body.held === false) return { state: "absent" };
+      if (body.held === true && typeof body.publicKey === "string" && body.publicKey.length > 0) {
+        return { state: "held", publicKey: body.publicKey };
+      }
+      return { state: "unknown" };
+    } catch {
+      return { state: "unknown" };
+    }
   }
 
   /** A grant from a key other than the pinned one: logged every time, announced once per key. */
@@ -1198,12 +1286,16 @@ export class RelayTransportClient implements SessionTransport {
       });
       return false;
     }
+    // Learned before the grants are applied, and this batch is judged against *this* answer. The
+    // shared field takes it only while this is still the newest fetch.
+    const relayKey = await this.fetchRelayKey();
+    if (generation === this.keyFetchGeneration) this.relayKey = relayKey;
     for (const raw of grants) {
       const parsed = KeyGrant.safeParse(raw);
       if (!parsed.success) continue;
       // A push for this scope landed after this fetch began: the push is newer. See appliedAt.
       if ((this.appliedAt.get(scopeOf(parsed.data)) ?? 0) > started) continue;
-      this.acceptGrant(parsed.data, true);
+      this.acceptGrant(parsed.data, true, relayKey);
     }
     /*
      * A 200 is not the same thing as a key.

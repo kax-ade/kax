@@ -94,6 +94,15 @@ const REGISTRY = {
       "The TypeScript relay client against a real `cadre-relay`. `=1` runs it; unset skips all of " +
       "it. Satisfied by ci.yml's `relay wire conformance` job, which is the entire subject of #245.",
   },
+  CADRE_REQUIRE_PLUGINS: {
+    kind: "gate",
+    enablingValue: "1",
+    why:
+      "`=1` requires the private `plugins/` submodule (#740). Unset, a checkout without it builds " +
+      "and tests with the plugin-dependent client tests left out and counted (`vite.config.ts`); " +
+      "set, a missing `plugins/` fails the config and `pluginsMode.test.ts` asserts none were " +
+      "skipped. Assigned by every workflow that runs `checkout-plugins`, so CI cannot skip them.",
+  },
   CADRE_ARCHIVE_S3_TEST: {
     kind: "allowlisted-skip",
     allowlistedTest: "TestPresignedURLsRoundTripThroughRealObjectStorage",

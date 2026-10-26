@@ -20,7 +20,8 @@ import { pluginHostRuntime } from "../plugins/hostRuntime.js";
 import { migratedContributionId, migratedPluginId } from "../plugins/builtinPluginIds.js";
 import { pluginSaveDirty, onPluginSaveChanged, confirmPluginClose, guardPluginNavigation } from "./pluginSaves.js";
 import { pluginTabState, samePluginTabState, type PluginTabState } from "./pluginRestore.js";
-import { registerGodotPlayFrame, type GodotPlayFrame } from "../plugins/godotPlayNative.js";
+import { registerBundledNativeFrame } from "#bundled-plugins/nativeFrame";
+import type { BundledNativeFrame } from "../plugins/bundled/api.js";
 import { createPortalSlot } from "./portals.js";
 import { PluginTabPlaceholder } from "../components/PluginTabPlaceholder.js";
 import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
@@ -373,7 +374,7 @@ export class PluginFrameController {
   private target: PluginFrameTarget | undefined;
   private iframe: HTMLIFrameElement | undefined;
   private bridge: PluginBridgeHost | undefined;
-  private nativeFrame: GodotPlayFrame | undefined;
+  private nativeFrame: BundledNativeFrame | undefined;
   private visible = true;
   private notice: HTMLElement | undefined;
   private unregisterClose: (() => void) | undefined;
@@ -689,7 +690,7 @@ export class PluginFrameController {
       grants the port only once the loader reports the document ran. A loader that reports an error
       or says nothing in time blocks the frame -- the notice says so; nothing was granted.
     */
-    this.nativeFrame = registerGodotPlayFrame(iframe, this.host!, identity);
+    this.nativeFrame = registerBundledNativeFrame(iframe, this.host!, identity);
     this.nativeFrame?.setVisible(this.visible);
     this.bridge = attachPluginBridge(iframe, identity, () => canWriteNow(target), {
       document: html,

@@ -321,6 +321,10 @@ func (tokenAsPrincipal) Verify(_ context.Context, token string) (auth.Principal,
 	if token == "invalid" {
 		return auth.Principal{}, errors.New("no")
 	}
+	// `user@device` names the device a user token was minted for, the `did` a real token carries.
+	if user, device, ok := strings.Cut(token, "@"); ok {
+		return auth.Principal{Kind: tokens.KindUser, ID: user, DeviceID: device}, nil
+	}
 	return auth.Principal{Kind: tokens.KindUser, ID: token}, nil
 }
 
@@ -775,19 +779,20 @@ func TestTheArchiveRoutesAuthorize(t *testing.T) {
 	harness := newArchiveHarness(t, true)
 	harness.createArchive(t, pointer(testMachine))
 
-	// A user in nothing sees nothing, on every route.
+	// A user in nothing sees nothing, on every route -- and is told nothing either: the producing
+	// machine does not admit them, so every route answers the 404 a missing archive gets (#139).
 	for _, call := range []struct {
 		method, path string
 		body         any
 		want         int
 	}{
-		{http.MethodGet, "/archives/" + testSession, nil, http.StatusForbidden},
-		{http.MethodGet, "/archives/" + testSession + "/contents", nil, http.StatusForbidden},
-		{http.MethodPatch, "/archives/" + testSession, map[string]any{"status": "failed"}, http.StatusForbidden},
-		{http.MethodPost, "/archives/" + testSession + "/chunks", map[string]any{"index": 0}, http.StatusForbidden},
+		{http.MethodGet, "/archives/" + testSession, nil, http.StatusNotFound},
+		{http.MethodGet, "/archives/" + testSession + "/contents", nil, http.StatusNotFound},
+		{http.MethodPatch, "/archives/" + testSession, map[string]any{"status": "failed"}, http.StatusNotFound},
+		{http.MethodPost, "/archives/" + testSession + "/chunks", map[string]any{"index": 0}, http.StatusNotFound},
 		{http.MethodPost, "/archives/" + testSession + "/keywraps",
 			map[string]any{"recipient": "owner", "boxed": "b", "nonce": "n", "senderPublicKey": "p"},
-			http.StatusForbidden},
+			http.StatusNotFound},
 	} {
 		if status, body := harness.call(t, call.method, call.path, testStranger, call.body); status != call.want {
 			t.Errorf("%s %s as a stranger = %d %v, want %d", call.method, call.path, status, body, call.want)
