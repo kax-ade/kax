@@ -21,7 +21,6 @@ use std::sync::{Arc, Mutex};
 
 struct Run {
     code: i32,
-    stdout: String,
     stderr: String,
 }
 
@@ -93,7 +92,6 @@ fn cadre(config: &Path, args: &[&str]) -> Run {
         .expect("spawn cadre");
     Run {
         code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
     }
 }

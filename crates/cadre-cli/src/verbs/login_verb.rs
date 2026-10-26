@@ -476,8 +476,41 @@ mod tests {
         );
         assert_eq!(
             KEY_USAGE,
-            "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only]"
+            "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only | --account <account-id>]"
         );
+    }
+
+    /// `--account` (#203) selects which existing account enrols with a key. The device flow has no
+    /// existing account to select, and `--machine-only` enrols as none, so both are refused.
+    #[test]
+    fn account_applies_only_to_a_key_login_and_never_beside_machine_only() {
+        let device = LoginArgs {
+            account: Some("acc".into()),
+            ..login_args(&["http://relay.test"])
+        };
+        assert_eq!(
+            parse_login_args(&device, "dev-box").expect_err("device"),
+            ACCOUNT_MISPLACED
+        );
+        let both = LoginArgs {
+            key: Some("K1".into()),
+            machine_only: true,
+            account: Some("acc".into()),
+            ..login_args(&["http://relay.test"])
+        };
+        assert_eq!(
+            parse_login_args(&both, "dev-box").expect_err("both"),
+            ACCOUNT_AND_MACHINE_ONLY
+        );
+        let named = LoginArgs {
+            key: Some("K1".into()),
+            account: Some("acc".into()),
+            ..login_args(&["http://relay.test"])
+        };
+        assert!(matches!(
+            parse_login_args(&named, "dev-box").expect("named"),
+            LoginCommand::Key { account: Some(ref id), machine_only: false, .. } if id == "acc"
+        ));
     }
 
     /// `--machine-only` skips the membership half of an enrolment, so it means nothing without a

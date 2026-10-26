@@ -722,6 +722,7 @@ mod tests {
             ttl: Vec::new(),
             name: Vec::new(),
             url: Vec::new(),
+            account: Vec::new(),
             json: false,
         }
     }
@@ -730,6 +731,7 @@ mod tests {
         WorkspacesArgs {
             positionals: positionals.iter().map(|s| (*s).to_string()).collect(),
             url: Vec::new(),
+            account: Vec::new(),
             json: false,
         }
     }
@@ -780,6 +782,7 @@ mod tests {
                 scope: Scope {
                     workspace: Some("Ops".into()),
                     url: Some("http://other.test".into()),
+                    account: None,
                     json: true,
                 },
             }
@@ -987,6 +990,7 @@ mod tests {
                 scope: Scope {
                     workspace: None,
                     url: None,
+                    account: None,
                     json: true
                 }
             }
@@ -1130,6 +1134,7 @@ mod tests {
             scope: Scope {
                 workspace: None,
                 url: None,
+                account: None,
                 json: true,
             },
         };
@@ -1287,6 +1292,7 @@ mod tests {
                 scope: Scope {
                     workspace: None,
                     url: None,
+                    account: None,
                     json: true,
                 },
             },
