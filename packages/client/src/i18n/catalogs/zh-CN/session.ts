@@ -509,6 +509,16 @@ export const session = {
     headerAria: "子代理详情",
     refresh: "刷新",
     refreshAria: "重新加载此子代理的记录",
+    askParent: "请父对话转告",
+    askParentAria: "请父对话向此子代理发送消息：在父对话的输入框中起草一条消息，在你发送之前不会发出",
+    askParentEnded: "父对话已结束，已没有能向此子代理发送消息的代理。",
+    askParentOccupied: "CADRE 之外的另一个程序正在运行父对话，因此它在这里只读。",
+    askParentObserver: "你在父对话中是观察者，无法向其发送消息。所有者可以将你设为协作者。",
+    askParentDraft: "请使用 {{tool}} 向你的子代理 {{name}}（id：{{id}}）发送以下消息：",
+    askParentDraftNoId: "请使用 {{tool}} 向你的子代理 {{name}} 发送以下消息：",
+    askParentDraftNoTool: "请向你的子代理 {{name}}（id：{{id}}）发送以下消息：",
+    askParentDraftNoToolNoId: "请向你的子代理 {{name}} 发送以下消息：",
+    askParentUnnamed: "你最近启动的那个",
   },
 
   shells: {

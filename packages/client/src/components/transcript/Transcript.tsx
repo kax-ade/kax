@@ -2382,6 +2382,30 @@ export function appendToComposer(text: string): boolean {
 }
 
 /**
+ * Put a drafted message into the composer **inside `root`**, for the writer to edit and send.
+ *
+ * Scoped, unlike {@link appendToComposer}: the draft is addressed to one conversation (#999, a
+ * subagent's "ask the parent"), and with a split editor the first composer in the document is
+ * whichever pane happens to come first. Same keystroke route, for the same reason. Text already in
+ * the field is kept and the draft goes after a blank line, so nothing the writer typed is lost.
+ *
+ * Refuses (returns false) when there is no composer there yet or it is disabled - a disabled field
+ * would show the text and the send path would never take it. Never sends.
+ */
+export function seedComposerIn(root: ParentNode, text: string): boolean {
+  const node = root.querySelector<HTMLTextAreaElement>(`textarea[${COMPOSER_FOCUS_ATTR}]`);
+  if (node === null || node.disabled) return false;
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  if (setter === undefined) return false;
+  const current = node.value;
+  setter.call(node, current.trim() === "" ? text : `${current.replace(/\s+$/, "")}\n\n${text}`);
+  node.dispatchEvent(new Event("input", { bubbles: true }));
+  node.focus();
+  node.setSelectionRange(node.value.length, node.value.length);
+  return true;
+}
+
+/**
  * `ComposerPrimitive.Input` is a `<textarea>`, not an `<input>`. The placeholder text is load
  * bearing - `e2e/interactions.spec.ts` and `e2e/workbench.spec.ts` both find the composer by it.
  *
