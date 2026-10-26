@@ -686,7 +686,7 @@ export const MachineShareRevoked = z.object({
 export type MachineShareRevoked = z.infer<typeof MachineShareRevoked>;
 
 // ---- accounts (U1) ----
-export const DeviceKind = z.enum(["cli", "desktop", "web"]);
+export const DeviceKind = z.enum(["cli", "desktop", "web", "mobile"]);
 export type DeviceKind = z.infer<typeof DeviceKind>;
 
 export const RegisterRequest = z.object({

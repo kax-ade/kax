@@ -444,7 +444,10 @@ never decrypts the relay's traffic:
 
 This replaces `nginx/relay.example.com.conf`, the vhost that terminated TLS in nginx and
 proxied plain HTTP to caddy. That shape needed a second certificate for the same name, and it
-put CORS into nginx. CORS now lives in the Caddyfile, so every shape gets it.
+put CORS into nginx. CORS now lives in the Caddyfile, so every shape gets it, and the vhost no
+longer adds any of its own: two proxies both adding `Access-Control-Allow-Origin` gave every real
+response the header twice, which browsers refuse. The allow-list covers the desktop app's and the
+phone app's webview origins.
 
 Steps:
 
