@@ -12396,6 +12396,43 @@ export const SCENARIOS: Scenario[] = [
       );
     },
   },
+  /*
+   * #980, owner decision 2026-10-26: an account that chose Secure tier keeps it and is told so, read
+   * only. Two memberships so the shot shows both halves: the Secure account carries the note, the
+   * default-mode one beneath it shows nothing new.
+   */
+  {
+    id: "settings-account-secure-mode",
+    title: "Settings - Account (Secure mode)",
+    description: "The read-only Secure mode note on an account that chose it, and none on a default account.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({
+        servers: [
+          { ...RELAY_USER, usk: accountKey.secretKey },
+          {
+            ...RELAY_USER,
+            serverId: "http://default.relay.test#gui-scenario",
+            relayUrl: "http://default.relay.test",
+            usk: accountKey.secretKey,
+          },
+        ],
+      });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async (relayUrl) => {
+        const chose = !relayUrl.includes("default");
+        return {
+          provisioned: true,
+          recoveryPublicKey: accountKey.publicKey,
+          devicesMissingWrap: [],
+          rootWrapKinds: chose ? [] : ["password"],
+          secure: chose,
+          secureTierChosen: chose,
+        };
+      };
+      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
+    },
+  },
   {
     id: "settings-account-consent",
     title: "Settings - Account (consent)",
