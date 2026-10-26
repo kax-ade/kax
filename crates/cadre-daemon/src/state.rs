@@ -1994,15 +1994,18 @@ impl State {
             live.native_session_id = Some(native.clone());
         }
         let missing = live.artifact_filed.as_deref() != Some(native.as_str());
-        if !self.claimed_native_ids.contains(&native) {
-            self.claimed_native_ids.insert(native.clone());
-        }
-        if missing && (learned || settled) {
+        // **Newly claimed, not newly learned, is what retires a mirror.** A timed capture pass reads
+        // the agent's id too and writes it onto the conversation, so it can get there before this
+        // does — and then `learned` is false here for ever. Only this function and the spawn claim
+        // an id, and the spawn retires its own mirror (`start_managed`), so the first claim is the
+        // one moment that always comes. (Raised by an independent review.)
+        let newly_claimed = self.claimed_native_ids.insert(native.clone());
+        if missing && (learned || newly_claimed || settled) {
             if let Some(capture) = self.captures.get(session_id) {
                 capture.poke();
             }
         }
-        if !learned || native == session_id {
+        if !newly_claimed || native == session_id {
             return None;
         }
         let discovered = self.origins.get(&native) == Some(&Origin::Discovered)

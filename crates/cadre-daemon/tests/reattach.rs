@@ -10,6 +10,8 @@
 //! | `attach_orphan_transcript` returns `None` | `a_transcript_an_older_daemon_never_filed_is_attached…` |
 //! | the uniqueness check in `attach_orphan_transcript` removed | `two_chats_in_one_folder_at_that_moment…` |
 //! | the binding-span check removed | `a_transcript_created_outside_every_binding…` |
+//! | filed conversations dropped from the owner count | `a_chat_with_a_transcript_filed_still_counts…` |
+//! | `track_native_id` never returning the mirror to retire | `a_mirror_discovery_listed_before…` |
 
 mod common;
 
@@ -154,6 +156,54 @@ async fn a_chat_whose_cli_names_its_transcript_after_the_spawn_is_filed_at_once(
         roster[0].vendor_session_id.as_deref(),
         Some("8d2344a8-cli-minted")
     );
+}
+
+/// **The duplicate of the report, retired.** Discovery reached the transcript before the agent
+/// named it and listed it as an outside conversation; once the agent names it, that row goes.
+#[tokio::test]
+async fn a_mirror_discovery_listed_before_the_agent_named_the_transcript_is_retired() {
+    let chat = chat(None);
+    spawn(&chat).await;
+    let factory: cadre_daemon::MirrorFactory = Arc::new(|_| {
+        Box::pin(async { Err(cadre_daemon::AgentError::new("not materialised here")) })
+    });
+    chat.manager.register_deferred_mirror(
+        "8d2344a8-cli-minted",
+        "m",
+        Vendor::Claude,
+        "/elsewhere",
+        factory,
+        None,
+        None,
+        None,
+        None,
+        None,
+        cadre_protocol::generated::SessionStatus::Running,
+    );
+    let listed = |manager: &SessionManager| {
+        manager
+            .list_session_summaries()
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect::<Vec<_>>()
+    };
+    assert!(listed(&chat.manager).contains(&"8d2344a8-cli-minted".to_string()));
+
+    chat.adapter
+        .last_session()
+        .expect("spawned")
+        .report_vendor_session_id("8d2344a8-cli-minted");
+    queue(&chat).push(NormalizedEvent::new(
+        EventKind::Status,
+        json!({ "phase": "init" }),
+    ));
+    for _ in 0..200 {
+        if !listed(&chat.manager).contains(&"8d2344a8-cli-minted".to_string()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(listed(&chat.manager), vec!["s-1".to_string()]);
 }
 
 /// The fixed spawn: the transcript is named after the chat, so the id is known from the start —
@@ -305,6 +355,50 @@ async fn two_chats_in_one_folder_at_that_moment_get_neither() {
     );
     assert_eq!(
         store.conversation_for_native_id("8d2344a8").await.unwrap(),
+        None
+    );
+}
+
+/// **A filed neighbour is still a possible owner.** A conversation that has one transcript filed
+/// can write another (a `/clear`, a fork) that an older daemon never filed. Leaving it out of the
+/// count would hand that transcript to the only *unfiled* chat bound in the folder at the time.
+/// (Raised by an independent review.)
+#[tokio::test]
+async fn a_chat_with_a_transcript_filed_still_counts_as_a_possible_owner() {
+    let dir = TempDir::new("cadre-1476-filed");
+    let project = r"C:\Users\ada\GameDesinger";
+    let store = older_daemons_db(
+        &dir,
+        &[
+            ("filed", project, "2026-10-26T01:00:00.000Z"),
+            ("unfiled", project, "2026-10-26T01:01:00.000Z"),
+        ],
+    )
+    .await;
+    store
+        .record_artifact(cadre_daemon_support::conversation::store::ArtifactRecord {
+            conversation_id: "filed".into(),
+            vendor: Vendor::Claude,
+            native_session_id: "first".into(),
+            machine_id: "m".into(),
+            path: "/projects/first.jsonl".into(),
+            project_key: None,
+            subpath: None,
+            seq_from: None,
+            seq_to: None,
+            owned: true,
+        })
+        .await
+        .unwrap();
+    let manager = restarted(&store);
+    assert_eq!(
+        manager
+            .attach_orphan_transcript(found("second", project, "2026-10-26T01:05:00.000Z"))
+            .await,
+        None
+    );
+    assert_eq!(
+        store.conversation_for_native_id("second").await.unwrap(),
         None
     );
 }
