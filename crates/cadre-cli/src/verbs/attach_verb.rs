@@ -25,16 +25,14 @@ use std::sync::Arc;
 use cadre_forwarder::relay_transport::{
     RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
 };
-use cadre_forwarder::rest::RelayRest;
 
 use super::relay_rest::{machine_is_online, resolve_session_machine};
 use super::session_client::{run_session, RunSessionOptions, RunSessionStart};
 use super::spawn_verb::{parse_permissions, report_error, usage_refusal};
-use super::NOT_LOGGED_IN;
 use crate::cli::AttachArgs;
 
 /// `cli.ts:475`, byte for byte.
-const USAGE: &str = "usage: cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]";
+const USAGE: &str = "usage: cadre attach <sessionId> [--url <relay-url>] [--account <account-id>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]";
 
 pub async fn run_attach(args: &AttachArgs) -> u8 {
     // `const [sessionId, extra] = positionals; if (!sessionId || extra) …` — the falsy test, so an
@@ -50,37 +48,26 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
         Err(message) => return usage_refusal(message),
     };
 
-    let config_dir = cadred::paths::default_config_dir();
-    let user = match cadred::paths::resolve_account(&config_dir, args.url.as_deref()) {
-        Ok(account) => account,
-        Err(cadred::paths::AccountRefusal::NotSignedIn) => {
-            eprintln!("{NOT_LOGGED_IN}");
-            return 1;
-        }
-        Err(refusal) => {
-            eprintln!("{refusal}");
-            return 1;
-        }
-    };
+    let user =
+        match super::account_auth::resolve_for_verb(args.account.as_deref(), args.url.as_deref()) {
+            Ok(account) => account,
+            Err(code) => return code,
+        };
     let relay_url = args.url.clone().unwrap_or_else(|| user.relay_url.clone());
     let http: Arc<dyn cadre_archive::HttpTransport> =
         Arc::new(cadred::http::DaemonHttpTransport::default());
 
     // The user's own credential, not a machine's: `/machines` and `/machines/:id/sessions` are
     // user-scoped reads. See `ps_verb` for why `RelayRest` is handed the user id.
-    let token = match RelayRest::new(
-        relay_url.clone(),
-        user.user_id.clone(),
-        user.public_key.clone(),
-        user.secret_key.clone(),
-        http.clone(),
-    )
-    .authenticate()
-    .await
-    {
-        Ok(token) => token,
-        Err(err) => return report_error(&err.to_string()),
-    };
+    let token =
+        match super::account_auth::authenticate_account(&user, &relay_url, http.clone()).await {
+            Ok(token) => token,
+            Err(err) if err.names_the_account() => {
+                eprintln!("{err}");
+                return 1;
+            }
+            Err(err) => return report_error(&err.to_string()),
+        };
 
     let machine_id = match resolve_session_machine(http.as_ref(), &relay_url, &token, session_id)
         .await
@@ -230,12 +217,13 @@ mod tests {
     }
 
     /// `cli.test.ts`: "parses attach with options and errors without a session id" — the usage
-    /// line, byte for byte, because it is the message the other CLI prints for the same input.
+    /// line the TypeScript printed, plus `--account` (#203), which arrived after that CLI was
+    /// deleted.
     #[test]
-    fn the_usage_line_is_the_typescripts() {
+    fn the_usage_line_is_the_typescripts_plus_account() {
         assert_eq!(
             USAGE,
-            "usage: cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]"
+            "usage: cadre attach <sessionId> [--url <relay-url>] [--account <account-id>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]"
         );
     }
 }
