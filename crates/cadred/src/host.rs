@@ -1036,6 +1036,30 @@ impl SessionHost for DaemonHost {
                     return;
                 }
             }
+            // Computer use, exactly as the Node runtime above: spawned, owner-only writes (the
+            // local socket is the owner), and the broadcast sent by `answer_computer_use` itself.
+            ClientCommand::MachineComputerUseReadCmd(_)
+            | ClientCommand::MachineComputerUseWriteCmd(_)
+            | ClientCommand::MachineComputerUseInstallCmd(_)
+            | ClientCommand::MachineComputerUseGrantCmd(_) => {
+                if let Some(shared) = self
+                    .plugins
+                    .as_ref()
+                    .filter(|shared| shared.computer_use().is_some())
+                {
+                    let shared = Arc::clone(shared);
+                    let ctx = Arc::clone(ctx);
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move {
+                        if let Some(answered) =
+                            shared.answer_computer_use(true, &*now, &command).await
+                        {
+                            ctx.reply(&answered.event);
+                        }
+                    });
+                    return;
+                }
+            }
             // The Providers page's own pair, gated the same way and for the same reason: the local
             // socket is the person at the keyboard, so the write permit is unconditional here and
             // the relay path applies the machine share role instead.
@@ -2066,6 +2090,59 @@ mod tests {
             panic!("expected one node result, got {events:?}")
         };
         assert_eq!(result.request_id.as_deref(), Some("n-1"));
+    }
+
+    /// `machine.computerUse.*` over the local socket is answered from the store the plugin state
+    /// carries, and a write is the owner's -- the local socket is the person at the keyboard.
+    #[tokio::test]
+    async fn computer_use_is_answered_over_the_local_socket() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (state, roots) = crate::plugins::test_support::fixture("host-computer-use");
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        let shared = Arc::new(crate::plugins::PluginsShared::with_roots(
+            roots,
+            manager.clone(),
+        ));
+        let store = crate::computer_use::test_store_with_driver(dir.path());
+        shared.set_computer_use(Arc::clone(&store));
+        let host = DaemonHost::new(manager, None, Arc::new(info_stub), Arc::new(|| {}))
+            .with_plugins(shared)
+            .with_models(
+                Arc::new(crate::models::ModelsStore::new(&state)),
+                Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
+            );
+        let replies = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new(
+            "window-a".into(),
+            true,
+            Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
+        host.handle(
+            ClientCommand::MachineComputerUseWriteCmd(
+                cadre_protocol::generated::MachineComputerUseWriteCmd {
+                    r#type: "machine.computerUse.write".to_string(),
+                    machine_id: "m-1".to_string(),
+                    enabled: false,
+                    request_id: Some("c-1".to_string()),
+                },
+            ),
+            &ctx,
+        );
+        for _ in 0..200 {
+            if !replies.events.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let events = replies.events.lock().unwrap();
+        let [DaemonEvent::MachineComputerUseResult(result)] = events.as_slice() else {
+            panic!("expected one computer-use result, got {events:?}")
+        };
+        assert_eq!(result.request_id.as_deref(), Some("c-1"));
+        assert!(!result.enabled);
+        assert!(result.resolution.driver.is_some());
+        assert!(!store.enabled(), "the write landed");
     }
 
     #[test]

@@ -679,6 +679,27 @@ pub const CONTRACT: &[MethodSpec] = &[
                is why the walker has to treat `allOf` as a conjunction rather than a branch.",
     },
     MethodSpec {
+        method: "mcpServer/elicitation/request",
+        role: Role::ServerRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::reads(At::Params, "serverName", Shape::Text, "adapter.rs::McpToolApproval::of"),
+            Claim::reads(At::Params, "message", Shape::Text, "adapter.rs::McpToolApproval::of"),
+            Claim::writes_one_of(
+                At::Result,
+                "action",
+                &["accept", "decline"],
+                "adapter.rs::McpToolApproval::reply",
+            ),
+        ],
+        note: "Answered only when it is Codex asking to run an MCP tool whose `approval_mode` is \
+               `prompt` (`_meta.codex_approval_kind: \"mcp_tool_call\"`), which the computer-use \
+               server's non-read-only tools are. Recorded against codex-cli 0.163.0 by hand: the \
+               tool's name is only in `message`, its arguments in `_meta.tool_params`, and an \
+               `accept` with empty `content` runs it. Any other elicitation is a server's own form \
+               question and is left unanswered.",
+    },
+    MethodSpec {
         method: "turn/steer",
         role: Role::ClientRequest,
         provenance: Provenance::Inferred,
