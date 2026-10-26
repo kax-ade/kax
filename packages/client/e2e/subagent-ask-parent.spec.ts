@@ -21,14 +21,12 @@ test.describe.serial("a subagent asks its parent to message it", () => {
     await expect(composer).toHaveValue(/a1d1f8561a527f516/);
     await expect(composer).toBeFocused();
     expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe("session-editor");
-    // Unsent: the parent's transcript does not hold the draft as a message.
-    // Counted outside the composer: Playwright's `getByText` also matches the field holding the draft.
-    const sent = await page.evaluate(() =>
-      [...document.querySelectorAll("[data-session-panel='session-editor'] *")]
-        .filter((node) => node.tagName !== "TEXTAREA" && node.closest("[data-cadre-composer-root]") === null)
-        .filter((node) => [...node.childNodes].some((child) => child.nodeType === 3 && /Please use SendMessage/.test(child.textContent ?? "")))
-        .length);
-    expect(sent).toBe(0);
+    // Unsent, checked at the transport boundary: no `session.input` left the client at all. Given
+    // time to arrive first, so a send started asynchronously by the seeding cannot slip past.
+    await page.waitForTimeout(500);
+    const inputs = await page.evaluate(() =>
+      (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "session.input").length);
+    expect(inputs).toBe(0);
     // The button sits in the child's header, enabled for a writer of a live parent.
     const button = page.locator(`[data-cadre-subagent-pane][data-session-id='${RUNNING}'] [data-testid='subagent-ask-parent']`);
     await expect(button).not.toHaveAttribute("aria-disabled", "true");

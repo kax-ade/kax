@@ -1035,10 +1035,7 @@ export const session = {
      * vendor's tool for it (Claude's `SendMessage`, Codex's `send_input`) and is not translated.
      */
     askParentDraft: "Please use {{tool}} to send your subagent {{name}} (id: {{id}}) this message:",
-    askParentDraftNoId: "Please use {{tool}} to send your subagent {{name}} this message:",
     askParentDraftNoTool: "Please send your subagent {{name}} (id: {{id}}) this message:",
-    askParentDraftNoToolNoId: "Please send your subagent {{name}} this message:",
-    askParentUnnamed: "the one you started most recently",
   },
 
   /**

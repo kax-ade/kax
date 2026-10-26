@@ -2387,7 +2387,8 @@ export function appendToComposer(text: string): boolean {
  * Scoped, unlike {@link appendToComposer}: the draft is addressed to one conversation (#999, a
  * subagent's "ask the parent"), and with a split editor the first composer in the document is
  * whichever pane happens to come first. Same keystroke route, for the same reason. Text already in
- * the field is kept and the draft goes after a blank line, so nothing the writer typed is lost.
+ * the field is kept **exactly** - whitespace included - and the draft goes after it on a new
+ * paragraph, so nothing the writer typed is lost or reformatted.
  *
  * Refuses (returns false) when there is no composer there yet or it is disabled - a disabled field
  * would show the text and the send path would never take it. Never sends.
@@ -2398,7 +2399,8 @@ export function seedComposerIn(root: ParentNode, text: string): boolean {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
   if (setter === undefined) return false;
   const current = node.value;
-  setter.call(node, current.trim() === "" ? text : `${current.replace(/\s+$/, "")}\n\n${text}`);
+  const gap = current === "" || current.endsWith("\n\n") ? "" : current.endsWith("\n") ? "\n" : "\n\n";
+  setter.call(node, `${current}${gap}${text}`);
   node.dispatchEvent(new Event("input", { bubbles: true }));
   node.focus();
   node.setSelectionRange(node.value.length, node.value.length);

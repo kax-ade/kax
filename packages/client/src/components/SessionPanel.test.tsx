@@ -2663,6 +2663,7 @@ describe("a drafted message left for the composer", () => {
     await waitFor(() => expect(box.disabled).toBe(false));
     fireEvent.change(box, { target: { value: "mine " } });
     act(() => store.getState().seedComposer("s-1", "drafted"));
-    await waitFor(() => expect(box.value).toBe("mine\n\ndrafted"));
+    // What was typed is kept as typed, trailing space and all.
+    await waitFor(() => expect(box.value).toBe("mine \n\ndrafted"));
   });
 });
