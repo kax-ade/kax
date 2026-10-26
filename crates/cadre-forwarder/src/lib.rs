@@ -198,7 +198,10 @@ pub use forwarder::{
     RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX, OWNER_PIN_KEY,
     UNSTAMPED_SENDER_WARNING,
 };
-pub use grants::{seal_key_to, share_devices, GrantScope, GranteeDevice, Grantees};
+pub use grants::{
+    seal_key_to, share_devices, GrantScope, GranteeDevice, Grantees, RelayChange,
+    RELAY_GRANTEE_USER_ID,
+};
 pub use host::{ForwarderHost, ManagerHost};
 pub use multi_machine::{
     ClientFactory, MachineDialChange, MachineDialFailure, MultiMachineTransport,

@@ -1,0 +1,356 @@
+//! The relay as a grantee in a trusted workspace (issue #980).
+//!
+//! `docs/superpowers/specs/2026-10-26-relay-held-keys-design.md` §2. The relay offers itself on
+//! `GET /machines/{id}/owner` as `relayGrantee`; the daemon seals to it only when the offer names
+//! the workspace the binding was enrolled into, never lets a share event remove it, and rotates
+//! every key when the offer disappears.
+//!
+//! Each test below was run red against the mutation named beside it:
+//!
+//! | test | mutation |
+//! |---|---|
+//! | `the_relay_is_sealed_every_key_when_it_offers_for_this_workspace` | `Grantees::iter` without the relay chain |
+//! | `a_relay_offer_for_another_workspace_is_ignored` | the workspace comparison in `relay_grantee_of` removed |
+//! | `a_binding_with_no_workspace_never_seals_to_the_relay` | the same |
+//! | `a_withdrawn_relay_offer_rotates_every_key` | `RelayChange::Removed` made a no-op |
+//! | `a_revocation_naming_the_relay_grantee_is_ignored` | `Grantees::revoke` clears the relay slot when named |
+//! | `a_sharee_revocation_rotates_keys_to_the_relay_too` | `Grantees::iter` without the relay chain |
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use cadre_crypto::{generate_signing_key_pair, SigningKeyPairB64};
+use cadre_forwarder::RELAY_GRANTEE_USER_ID;
+use cadre_protocol::generated::{FrameScope, KeyGrant};
+
+use common::{harness_with_rest, open_grant, summary, Recorded, StubRest};
+
+const RELAY_DEVICE: &str = "relay:0123456789abcdef";
+
+fn owner_answer(rest: &StubRest, relay: Option<(&SigningKeyPairB64, &str)>) -> serde_json::Value {
+    let mut answer = serde_json::json!({
+        "userId": rest.owner_user_id,
+        "publicKey": rest.owner.public_key,
+        "displayName": "Owner",
+    });
+    if let Some((pair, workspace)) = relay {
+        answer["relayGrantee"] = serde_json::json!({
+            "userId": RELAY_GRANTEE_USER_ID,
+            "deviceId": RELAY_DEVICE,
+            "publicKey": pair.public_key,
+            "workspaceId": workspace,
+        });
+    }
+    answer
+}
+
+fn offer(rest: &Arc<StubRest>, relay: Option<(&SigningKeyPairB64, &str)>) {
+    *rest.owner_answer.lock().expect("owner answer") = Some(owner_answer(rest, relay));
+}
+
+fn relay_grants(recorded: &Recorded) -> Vec<KeyGrant> {
+    recorded
+        .grants()
+        .into_iter()
+        .filter(|grant| grant.grantee_user_id == RELAY_GRANTEE_USER_ID)
+        .collect()
+}
+
+fn latest(recorded: &Recorded, user: &str, scope: FrameScope, secret: &str) -> Option<String> {
+    recorded
+        .grants()
+        .iter()
+        .rev()
+        .find(|grant| grant.grantee_user_id == user && grant.scope == scope)
+        .and_then(|grant| open_grant(grant, secret))
+}
+
+#[tokio::test]
+async fn the_relay_is_sealed_every_key_when_it_offers_for_this_workspace() {
+    let relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-held",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&relay, "w-trusted"))),
+        |options| options.workspace_id = Some("w-trusted".to_owned()),
+    )
+    .await;
+    let recorded = h
+        .relay
+        .wait_for("a machine and a session grant for the relay", |r| {
+            let grants = relay_grants(r);
+            grants.iter().any(|g| g.scope == FrameScope::Machine)
+                && grants.iter().any(|g| g.scope == FrameScope::Session)
+        })
+        .await;
+    for grant in relay_grants(&recorded) {
+        assert_eq!(grant.grantee_device_id.as_deref(), Some(RELAY_DEVICE));
+        assert_eq!(
+            grant.sender_public_key, h.machine.public_key,
+            "a relay grant is sealed by the machine, so the relay can authenticate it"
+        );
+        let opened = open_grant(&grant, &relay.secret_key).expect("the relay key opens its grant");
+        let owners = latest(&recorded, "u-owner", grant.scope, &h.rest.owner.secret_key);
+        assert_eq!(
+            Some(opened),
+            owners,
+            "the relay holds the key the owner holds"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_relay_offer_for_another_workspace_is_ignored() {
+    let relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-other-ws",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&relay, "w-somebody-else"))),
+        |options| options.workspace_id = Some("w-enrolled".to_owned()),
+    )
+    .await;
+    let recorded = h
+        .relay
+        .wait_for("the owner's session grant", |r| {
+            r.grants()
+                .iter()
+                .any(|g| g.grantee_user_id == "u-owner" && g.scope == FrameScope::Session)
+        })
+        .await;
+    assert!(
+        relay_grants(&recorded).is_empty(),
+        "a relay offering itself for a workspace this machine was not enrolled into was sealed to"
+    );
+    common::wait_for_log(&h, "the ignored-offer line", |line| {
+        line.contains("ignored the relay's offer")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_binding_with_no_workspace_never_seals_to_the_relay() {
+    let relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-no-ws",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&relay, "w-trusted"))),
+        |_| {},
+    )
+    .await;
+    let recorded = h
+        .relay
+        .wait_for("the owner's session grant", |r| {
+            r.grants()
+                .iter()
+                .any(|g| g.grantee_user_id == "u-owner" && g.scope == FrameScope::Session)
+        })
+        .await;
+    assert!(relay_grants(&recorded).is_empty());
+}
+
+#[tokio::test]
+async fn a_withdrawn_relay_offer_rotates_every_key() {
+    let relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-withdrawn",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&relay, "w-trusted"))),
+        |options| {
+            options.workspace_id = Some("w-trusted".to_owned());
+            options.grantee_refresh_interval = Some(Duration::from_millis(25));
+        },
+    )
+    .await;
+    let recorded = h
+        .relay
+        .wait_for("the relay's machine grant", |r| {
+            relay_grants(r)
+                .iter()
+                .any(|g| g.scope == FrameScope::Machine)
+        })
+        .await;
+    let held = latest(
+        &recorded,
+        RELAY_GRANTEE_USER_ID,
+        FrameScope::Machine,
+        &relay.secret_key,
+    )
+    .expect("the relay holds the machine key");
+    let relay_before = relay_grants(&recorded).len();
+
+    offer(&h.rest, None);
+    let recorded = h
+        .relay
+        .wait_for("a rotated machine key for the owner", |r| {
+            latest(r, "u-owner", FrameScope::Machine, &h.rest.owner.secret_key)
+                .is_some_and(|key| key != held)
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let recorded = {
+        let _ = recorded;
+        h.relay.recorded()
+    };
+    assert_eq!(
+        relay_grants(&recorded).len(),
+        relay_before,
+        "the relay was sealed a key after it stopped holding this machine's keys"
+    );
+    let owners = latest(
+        &recorded,
+        "u-owner",
+        FrameScope::Session,
+        &h.rest.owner.secret_key,
+    )
+    .expect("the owner holds a session key");
+    let relays_session = latest(
+        &recorded,
+        RELAY_GRANTEE_USER_ID,
+        FrameScope::Session,
+        &relay.secret_key,
+    )
+    .expect("the relay held the old session key");
+    assert_ne!(owners, relays_session, "the session key was not rotated");
+}
+
+/// A `share.revoked` naming the relay's reserved id is not a revocation. It is checked through a
+/// path that does **not** re-read the owner answer -- `republish_session_key` does, and would quietly
+/// restore a relay grantee the revocation had wrongly dropped, hiding the bug.
+#[tokio::test]
+async fn a_revocation_naming_the_relay_grantee_is_ignored() {
+    use cadre_protocol::generated::{DaemonEvent, SessionLifecycle, SessionLifecycleChange};
+    let relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-revoke",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&relay, "w-trusted"))),
+        |options| options.workspace_id = Some("w-trusted".to_owned()),
+    )
+    .await;
+    h.relay
+        .wait_for("the relay's machine grant", |r| {
+            relay_grants(r)
+                .iter()
+                .any(|g| g.scope == FrameScope::Machine)
+        })
+        .await;
+    h.relay.push(
+        "share.revoked",
+        serde_json::json!({ "machineId": "m-relay-revoke", "userId": RELAY_GRANTEE_USER_ID }),
+    );
+    // `revoke_sharee` retracts the role unconditionally, so this is the moment it has run.
+    for _ in 0..200 {
+        let done = h
+            .host
+            .log
+            .lock()
+            .expect("log")
+            .revoked_roles
+            .iter()
+            .any(|user| user == RELAY_GRANTEE_USER_ID);
+        if done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    h.host
+        .sessions
+        .lock()
+        .expect("sessions")
+        .push(summary("s-2"));
+    h.host
+        .broadcast(&DaemonEvent::SessionLifecycle(SessionLifecycle {
+            change: SessionLifecycleChange::Created,
+            request_id: None,
+            session_id: "s-2".to_owned(),
+            summary: summary("s-2"),
+            r#type: SessionLifecycle::TYPE.to_owned(),
+        }));
+    let recorded = h
+        .relay
+        .wait_for("the owner's grant for the new session", |r| {
+            r.grants()
+                .iter()
+                .any(|g| g.grantee_user_id == "u-owner" && g.session_id.as_deref() == Some("s-2"))
+        })
+        .await;
+    assert!(
+        relay_grants(&recorded)
+            .iter()
+            .any(|g| g.session_id.as_deref() == Some("s-2")),
+        "a share.revoked naming the relay's reserved id stopped the relay holding new keys"
+    );
+}
+
+#[tokio::test]
+async fn a_sharee_revocation_rotates_keys_to_the_relay_too() {
+    let relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-rotate",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&relay, "w-trusted"))),
+        |options| options.workspace_id = Some("w-trusted".to_owned()),
+    )
+    .await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let sharee = generate_signing_key_pair();
+    h.relay.push(
+        "share",
+        serde_json::json!({
+            "machineId": "m-relay-rotate", "userId": "u-sharee", "role": "collaborator",
+            "publicKey": sharee.public_key, "displayName": "u-sharee",
+        }),
+    );
+    let recorded = h
+        .relay
+        .wait_for("the sharee's machine grant", |r| {
+            r.grants()
+                .iter()
+                .any(|g| g.grantee_user_id == "u-sharee" && g.scope == FrameScope::Machine)
+        })
+        .await;
+    let old = latest(
+        &recorded,
+        "u-sharee",
+        FrameScope::Machine,
+        &sharee.secret_key,
+    )
+    .expect("the sharee holds the machine key");
+
+    h.relay.push(
+        "share.revoked",
+        serde_json::json!({ "machineId": "m-relay-rotate", "userId": "u-sharee" }),
+    );
+    let recorded = h
+        .relay
+        .wait_for("a rotated machine key for the relay", |r| {
+            latest(
+                r,
+                RELAY_GRANTEE_USER_ID,
+                FrameScope::Machine,
+                &relay.secret_key,
+            )
+            .is_some_and(|key| key != old)
+        })
+        .await;
+    let relays = latest(
+        &recorded,
+        RELAY_GRANTEE_USER_ID,
+        FrameScope::Machine,
+        &relay.secret_key,
+    );
+    let owners = latest(
+        &recorded,
+        "u-owner",
+        FrameScope::Machine,
+        &h.rest.owner.secret_key,
+    );
+    assert_eq!(
+        relays, owners,
+        "the relay can serve remaining readers the rotated key"
+    );
+}
