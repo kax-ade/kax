@@ -141,7 +141,7 @@ func decodedMembers() []decodedMember {
 			},
 		},
 		{
-			// `kind` is the closed enum ["cli","desktop","web"] and the column is a bare `text`
+			// `kind` is the closed enum ["cli","desktop","web","mobile"] and the column is a bare `text`
 			// with no CHECK, so the decode and the enum check are the whole guard.
 			name:        "deviceRegisterRequest.kind",
 			canonical:   `{"publicKey":"pk","kind":"cli","name":"laptop"}`,

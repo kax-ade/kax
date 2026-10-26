@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
-import { enrolDevice, type EnrolmentDeps } from "../relay/enrolment.js";
+import { deviceKindFor, enrolDevice, type EnrolmentDeps } from "../relay/enrolment.js";
+import { usePlatform } from "../platform/context.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
 import type { JoinedServer } from "../store/context.js";
 import { OFFICIAL_RELAY_URL, hasOfficialRelay } from "../platform/officialRelay.js";
@@ -147,6 +148,7 @@ export function SignInDialog({
     if (official) return { kind: "probe", relayUrl: officialUrl };
     return { kind: "custom-relay", prefill: initialRelayUrl };
   }
+  const platformKind = usePlatform().kind;
   const knownServers = useSessionState((s) => s.servers);
   const addServer = useSessionState((s) => s.addServer);
   const ensureContextForServer = useSessionState((s) => s.ensureContextForServer);
@@ -212,6 +214,7 @@ export function SignInDialog({
       const result = await enrolDevice(
         {
           relayUrl,
+          deviceKind: deviceKindFor(platformKind),
           token: credentials.token,
           userId: credentials.userId,
           displayName: credentials.displayName,

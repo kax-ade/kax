@@ -6,6 +6,8 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import type { EnrolmentDeps } from "../relay/enrolment.js";
+import { PlatformProvider } from "../platform/context.js";
+import { tauriPlatform, webPlatform, type Platform } from "../platform/index.js";
 import { SignInDialog } from "./SignInDialog.js";
 
 /**
@@ -56,22 +58,24 @@ function relayFetch(): typeof fetch {
   }) as unknown as typeof fetch;
 }
 
-function renderDialog(props: Partial<Parameters<typeof SignInDialog>[0]> = {}) {
+function renderDialog(props: Partial<Parameters<typeof SignInDialog>[0]> = {}, platform?: Platform) {
   const store = createSessionStore();
   const controller = { switchContext: vi.fn(async () => {}) } as unknown as Controller;
   const onSignedIn = vi.fn();
   const onPersist = vi.fn();
   render(
-    <AppProvider value={{ store, controller }}>
-      <SignInDialog
-        onClose={() => {}}
-        onSignedIn={onSignedIn}
-        onPersist={onPersist}
-        fetchImpl={relayFetch()}
-        enrolmentDeps={enrolmentDeps()}
-        {...props}
-      />
-    </AppProvider>,
+    <PlatformProvider value={platform}>
+      <AppProvider value={{ store, controller }}>
+        <SignInDialog
+          onClose={() => {}}
+          onSignedIn={onSignedIn}
+          onPersist={onPersist}
+          fetchImpl={relayFetch()}
+          enrolmentDeps={enrolmentDeps()}
+          {...props}
+        />
+      </AppProvider>
+    </PlatformProvider>,
   );
   return { onSignedIn, onPersist, store };
 }
@@ -388,6 +392,23 @@ describe("SignInDialog", () => {
     expect(onPersist.mock.invocationCallOrder[0]).toBeLessThan(onSignedIn.mock.invocationCallOrder[0]!);
     expect(screen.queryByText("ABCD-EFGH-JKLM-NPQR")).toBeNull();
     expect(screen.queryByText("Save your recovery code")).toBeNull();
+  });
+
+  it.each([
+    { name: "the browser build", platform: webPlatform, kind: "web" },
+    { name: "the desktop app", platform: tauriPlatform, kind: "desktop" },
+  ] as const)("registers $name as a $kind device", async ({ platform, kind }) => {
+    // The device list shows `name || kind`, so a browser tab registered as "desktop" reads as a
+    // second desktop the user does not recognise. The kind comes from the page's platform.
+    const deps = enrolmentDeps();
+    const { onSignedIn } = renderDialog({ officialRelayUrl: "", enrolmentDeps: deps }, platform);
+
+    await signIn();
+
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
+    expect(deps.registerDevice).toHaveBeenCalledWith(
+      "https://relay.test", "tok", expect.anything(), expect.anything(), kind,
+    );
   });
 
   it("shows the recovery code when the password could not be made to unlock the root", async () => {
