@@ -10,7 +10,8 @@ export { base64Encode, base64Decode } from "./binary-frame.js";
 export { TransportClient, type ClientSocket, type SocketFactory } from "./client.js";
 export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 export {
-  RelayTransportClient, relayAuthenticate, relayKeyProof, relayVerifyFailure, RelayCredentialRefusedError,
+  RelayTransportClient, relayAuthenticate, relayKeyProof, relayVerifyFailure, withKeyBindingProof, keyBindingTranscript, KEY_BINDING_PREFIX,
+  type KeyBindingPurpose, RelayCredentialRefusedError,
   type RelayCredentialRefusal,
   type KeyAccessFailure, type RelayIdentity, type RelayTransportClientOptions,
   type MachineKeyChange, type MachineKeyPinStore,

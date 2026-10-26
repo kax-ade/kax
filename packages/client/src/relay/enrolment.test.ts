@@ -614,6 +614,9 @@ describe("defaultDeps().registerDevice", () => {
     expect(registration.body.publicKey).toBe(keys.publicKey);
     const proof = registration.body.proof as { challengeId: string; signature: string };
     expect(proof.challengeId).toBe("ch-1");
-    expect(verifyDetached(nonce, proof.signature, keys.publicKey)).toBe(true);
+    // #995 §2: over the device-register key-binding transcript, never the bare nonce.
+    const transcript = `cadre-key-binding:v1:device-register:${keys.publicKey}:${nonce}`;
+    expect(verifyDetached(Buffer.from(transcript, "utf8").toString("base64"), proof.signature, keys.publicKey)).toBe(true);
+    expect(verifyDetached(nonce, proof.signature, keys.publicKey)).toBe(false);
   });
 });
