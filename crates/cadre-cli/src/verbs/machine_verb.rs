@@ -423,7 +423,7 @@ mod tests {
                 return Ok(HttpResponse {
                     status: 200,
                     body: serde_json::to_vec(&serde_json::json!({
-                        "challengeId": "ch-enrol", "nonce": "YS1mcmVzaC1zZXJ2ZXItbm9uY2U=",
+                        "challengeId": "ch-enrol", "nonce": "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=",
                     }))
                     .expect("body"),
                 });

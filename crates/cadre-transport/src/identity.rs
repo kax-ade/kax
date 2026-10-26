@@ -28,6 +28,12 @@ use crate::session_transport::SessionTransport;
 /// The transcript's domain prefix. Pinned against the TypeScript (`packages/transport/src/identity.ts`).
 pub const IDENTITY_TRANSCRIPT_PREFIX: &str = "cadre-daemon-identity:v1:";
 
+/// The bounds `DaemonChallengeCmd.nonce` carries in the schema, in characters. A challenge outside
+/// them is not answered (#995 §1 review).
+pub const CHALLENGE_NONCE_MIN: usize = 16;
+/// See [`CHALLENGE_NONCE_MIN`].
+pub const CHALLENGE_NONCE_MAX: usize = 128;
+
 /// How long a client waits for the listener to answer before refusing to send the token.
 pub const IDENTITY_TIMEOUT_MS: u64 = 5_000;
 

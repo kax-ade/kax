@@ -762,7 +762,13 @@ async fn serve_upgraded_holding<S>(
                         // never handed to the host: it proves this process holds the token without
                         // the client having to send it (#995 §1). Answering authenticates nothing.
                         if let ClientCommand::DaemonChallengeCmd(challenge) = &command {
-                            if !challenge_answered {
+                            // The schema's bound (`DaemonChallengeCmd.nonce`, 16..=128), enforced
+                            // here because the generated decoder checks only the type: an
+                            // unauthenticated peer must not have a megabyte nonce MACed and echoed.
+                            let sized = (crate::identity::CHALLENGE_NONCE_MIN
+                                ..=crate::identity::CHALLENGE_NONCE_MAX)
+                                .contains(&challenge.nonce.len());
+                            if sized && !challenge_answered {
                                 challenge_answered = true;
                                 if let Some(key) = identity_key.as_deref() {
                                     channel.reply(&DaemonEvent::DaemonChallengeResult(
