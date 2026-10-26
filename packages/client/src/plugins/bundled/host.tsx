@@ -59,7 +59,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     },
     workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
     async refreshFiles(identity, path) {
-      const { notifyImportedFile } = await import("../workbench/services.js");
+      const { notifyImportedFile } = await import("../../workbench/services.js");
       await notifyImportedFile(identity.machineId, path);
     },
   });
