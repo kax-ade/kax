@@ -1395,6 +1395,8 @@ pub enum ClientCommand {
     DaemonInfoCmd(DaemonInfoCmd),
     /// `type`: `daemon.shutdown`
     DaemonShutdownCmd(DaemonShutdownCmd),
+    /// `type`: `daemon.challenge`
+    DaemonChallengeCmd(DaemonChallengeCmd),
     /// `type`: `machine.models.read`
     MachineModelsReadCmd(MachineModelsReadCmd),
     /// `type`: `machine.models.refresh`
@@ -1638,6 +1640,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("daemon.shutdown") => serde_json::from_value(value)
                 .map(Self::DaemonShutdownCmd)
+                .map_err(D::Error::custom),
+            Some("daemon.challenge") => serde_json::from_value(value)
+                .map(Self::DaemonChallengeCmd)
                 .map_err(D::Error::custom),
             Some("machine.models.read") => serde_json::from_value(value)
                 .map(Self::MachineModelsReadCmd)
@@ -2327,6 +2332,35 @@ pub struct DaemonBuild {
     pub committed_at: Timestamp,
 }
 
+/// `#/$defs/DaemonChallengeCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DaemonChallengeCmd {
+    pub nonce: String,
+    pub r#type: String,
+}
+
+impl DaemonChallengeCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "daemon.challenge";
+}
+
+/// `#/$defs/DaemonChallengeResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DaemonChallengeResult {
+    pub nonce: String,
+    pub proof: String,
+    pub r#type: String,
+}
+
+impl DaemonChallengeResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "daemon.challenge.result";
+}
+
 /// `#/$defs/DaemonEvent`
 ///
 /// Dispatched on `type`. `#[serde(untagged)]` would be the obvious
@@ -2340,6 +2374,8 @@ pub enum DaemonEvent {
     DaemonInfoResult(DaemonInfoResult),
     /// `type`: `daemon.shutdown.ack`
     DaemonShutdownAck(DaemonShutdownAck),
+    /// `type`: `daemon.challenge.result`
+    DaemonChallengeResult(DaemonChallengeResult),
     /// `type`: `machine.models.result`
     MachineModelsResult(MachineModelsResult),
     /// `type`: `machine.name.result`
@@ -2493,6 +2529,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("daemon.shutdown.ack") => serde_json::from_value(value)
                 .map(Self::DaemonShutdownAck)
+                .map_err(D::Error::custom),
+            Some("daemon.challenge.result") => serde_json::from_value(value)
+                .map(Self::DaemonChallengeResult)
                 .map_err(D::Error::custom),
             Some("machine.models.result") => serde_json::from_value(value)
                 .map(Self::MachineModelsResult)
@@ -3082,6 +3121,8 @@ pub struct EnrollMachineWithKeyRequest {
     #[serde(rename = "authKey")]
     pub auth_key: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub proof: Option<KeyProof>,
     #[serde(rename = "publicKey")]
     pub public_key: String,
 }

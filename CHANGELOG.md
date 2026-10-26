@@ -38,6 +38,16 @@ _Written by hand when 0.3.0 is cut._
   any desktop build below it, including builds made from source before the in-tree version moved
   to 0.2.18. Operators of self-hosted relays should update their users first.
 
+### Security
+
+- The app and `cadre` now make the local engine prove it holds its loopback token before they
+  send it, so a program that takes over the engine's port after a crash is not handed the token
+  (#995). Before authentication the engine no longer reports its boot nonce or its state and log
+  paths.
+- Proofs that a device or machine key belongs to you are now signed differently from sign-in
+  signatures, so neither can be replayed as the other. Enrolling a machine now also proves the
+  machine key, and relays can require it with `CADRE_API_REQUIRE_ENROLL_PROOF` (#995).
+
 ### Known issues
 
 _Written by hand when 0.3.0 is cut._

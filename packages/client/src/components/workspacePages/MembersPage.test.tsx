@@ -56,7 +56,7 @@ function relay(permissions: Record<string, PermissionAnswer>): typeof fetch {
       typeof input === "string" || input instanceof URL ? input.toString() : input.url,
     );
     if (url.pathname === "/auth/challenge") {
-      return json({ challengeId: "c-1", nonce: "Y2hhbGxlbmdl" });
+      return json({ challengeId: "c-1", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" });
     }
     if (url.pathname === "/auth/verify") return json({ token: "t-1" });
     // Answered per host, so a directory on screen can be traced back to the relay that served it.

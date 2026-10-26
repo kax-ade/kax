@@ -430,3 +430,41 @@ fn a_json_integer_above_2_pow_53_keeps_its_digits() {
         "an f64 cannot hold it here either"
     );
 }
+
+/// #995 §1: the pre-auth redaction sentinel is a second copy of the zod constant. Read the source
+/// and compare, so the two cannot drift.
+#[test]
+fn the_daemon_info_redaction_sentinel_matches_the_typescript() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/protocol/src/events.ts");
+    let source = std::fs::read_to_string(&path).expect("events.ts");
+    assert!(
+        source.contains(&format!(
+            "export const DAEMON_INFO_REDACTED = \"{}\";",
+            cadre_protocol::DAEMON_INFO_REDACTED
+        )),
+        "DAEMON_INFO_REDACTED has drifted from {}",
+        path.display()
+    );
+}
+
+/// #995 §1: both challenge frames decode into their own variants, and the command is refused
+/// without a nonce.
+#[test]
+fn the_identity_challenge_frames_decode() {
+    use cadre_protocol::generated::{ClientCommand, DaemonEvent};
+    let command: ClientCommand = serde_json::from_value(serde_json::json!({
+        "type": "daemon.challenge", "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    }))
+    .unwrap();
+    assert!(matches!(command, ClientCommand::DaemonChallengeCmd(_)));
+    assert!(serde_json::from_value::<ClientCommand>(
+        serde_json::json!({ "type": "daemon.challenge" })
+    )
+    .is_err());
+    let event: DaemonEvent = serde_json::from_value(serde_json::json!({
+        "type": "daemon.challenge.result", "nonce": "n", "proof": "p"
+    }))
+    .unwrap();
+    assert!(matches!(event, DaemonEvent::DaemonChallengeResult(_)));
+}

@@ -569,6 +569,13 @@ approvals are a control over what remote collaborators do, not over the agent. I
 you already give your agent CLIs. For the same reason, an approval or answer given over that local
 connection shows the name the connection claimed with **"(local, unverified)"** after it. Only a
 name the relay stamped has been checked. DESIGN.md §10 has the exact boundary.
+
+The app and the `cadre` command make the engine prove it holds that token before they send it, so a
+program that takes over the engine's port after a crash is not handed it. One mix of versions is
+not covered: if an engine **older than 0.3.0** is started on a machine where a newer one is
+already running from the same state folder, the older one refuses to start for ten seconds, then
+treats the running engine as gone and fails to bind its port. Stop the newer engine first, or use
+one version.
 The display name in **Settings → Account → Local workspace** changes this local identity;
 it does not rename your relay account or make the local identity verified.
 

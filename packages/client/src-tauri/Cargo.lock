@@ -410,6 +410,7 @@ dependencies = [
  "bytes",
  "cadre-protocol",
  "futures",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",

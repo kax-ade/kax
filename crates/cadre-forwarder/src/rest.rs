@@ -306,6 +306,14 @@ impl RelayRest {
             )
             .await?;
         let challenge: ChallengeResponse = parse(CHALLENGE, &challenge)?;
+        // A sign-in signs the nonce's bytes as they are, so anything but the relay's 32 random
+        // bytes is refused before it is signed: a relay that sent the bytes of a key-binding
+        // transcript would otherwise get a binding proof out of a sign-in (#995 §2).
+        if !cadre_crypto::is_challenge_nonce(&challenge.nonce) {
+            return Err(RelayRestError::Signing(
+                "the relay issued a malformed challenge nonce".to_string(),
+            ));
+        }
 
         let signature = cadre_crypto::sign_detached(&challenge.nonce, &self.secret_key)
             .map_err(|err| RelayRestError::Signing(err.to_string()))?;

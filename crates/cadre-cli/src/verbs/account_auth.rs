@@ -225,7 +225,7 @@ mod tests {
             let (status, body) = if request.url.ends_with("/auth/challenge") {
                 (
                     200,
-                    serde_json::json!({ "challengeId": "c1", "nonce": "bm9uY2U=" }),
+                    serde_json::json!({ "challengeId": "c1", "nonce": "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }),
                 )
             } else {
                 self.verify.clone()

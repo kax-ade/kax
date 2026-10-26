@@ -8,10 +8,16 @@ export {
 } from "./binary-frame.js";
 export { TransportServer, isLoopbackAddress, type TransportServerOptions } from "./server.js";
 export { TransportClient, type BinaryCapableSocket, type ClientSocket, type SocketFactory } from "./client.js";
+export {
+  IDENTITY_TIMEOUT_MS, IDENTITY_TRANSCRIPT_PREFIX, identityProof, identityProofMatches, identityTranscript,
+  loopbackPort, newChallengeNonce, type IdentityVerdict, type LoopbackCredentials,
+} from "./identity.js";
 export { canReceiveBinaryFrames } from "./session-transport.js";
 export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 export {
-  RelayTransportClient, relayAuthenticate, relayKeyProof, relayVerifyFailure, RelayCredentialRefusedError,
+  RelayTransportClient, relayAuthenticate, relayKeyProof, relayVerifyFailure, withKeyBindingProof, keyBindingTranscript, KEY_BINDING_PREFIX,
+  relayChallengeNonce,
+  type KeyBindingPurpose, RelayCredentialRefusedError,
   type RelayCredentialRefusal,
   type KeyAccessFailure, type RelayIdentity, type RelayTransportClientOptions,
   type MachineKeyChange, type MachineKeyPinStore,

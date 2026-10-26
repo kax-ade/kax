@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/AlayaGear/gear-cadre/services/api/internal/server"
 	"strings"
 	"testing"
 
@@ -36,5 +37,22 @@ func TestTheBootLineSaysWhetherKeyProofIsRequired(t *testing.T) {
 	}
 	if got := describeKeyProof(&config.Config{}); !strings.HasPrefix(got, "optional") {
 		t.Errorf("key proof off: described as %q", got)
+	}
+}
+
+// #995 §2: the enrolment switch and the legacy window are on the boot line too, separately.
+func TestTheBootLineSaysWhetherAnEnrolmentProofIsRequired(t *testing.T) {
+	if got := describeEnrollProof(&config.Config{RequireEnrollProof: true}); got != "required" {
+		t.Errorf("enrolment proof required: described as %q", got)
+	}
+	if got := describeEnrollProof(&config.Config{RequireKeyProof: true}); !strings.HasPrefix(got, "optional") {
+		t.Errorf("the device-key switch changed the enrolment posture: %q", got)
+	}
+	want := "accepted-and-logged"
+	if server.LegacyKeyProofRefused() {
+		want = "refused"
+	}
+	if got := describeLegacyKeyProof(); got != want {
+		t.Errorf("legacy key proof: described as %q, want %q", got, want)
 	}
 }

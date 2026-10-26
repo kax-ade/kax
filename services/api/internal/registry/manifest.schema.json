@@ -1753,6 +1753,9 @@
           "$ref": "#/$defs/DaemonShutdownCmd"
         },
         {
+          "$ref": "#/$defs/DaemonChallengeCmd"
+        },
+        {
           "$ref": "#/$defs/MachineModelsReadCmd"
         },
         {
@@ -2431,6 +2434,48 @@
       ],
       "additionalProperties": true
     },
+    "DaemonChallengeCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "daemon.challenge"
+        },
+        "nonce": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "type",
+        "nonce"
+      ],
+      "additionalProperties": true
+    },
+    "DaemonChallengeResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "daemon.challenge.result"
+        },
+        "nonce": {
+          "type": "string",
+          "minLength": 1
+        },
+        "proof": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "nonce",
+        "proof"
+      ],
+      "additionalProperties": true
+    },
     "DaemonEvent": {
       "anyOf": [
         {
@@ -2438,6 +2483,9 @@
         },
         {
           "$ref": "#/$defs/DaemonShutdownAck"
+        },
+        {
+          "$ref": "#/$defs/DaemonChallengeResult"
         },
         {
           "$ref": "#/$defs/MachineModelsResult"
@@ -3159,6 +3207,9 @@
         "name": {
           "type": "string",
           "minLength": 1
+        },
+        "proof": {
+          "$ref": "#/$defs/KeyProof"
         }
       },
       "required": [

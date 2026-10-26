@@ -197,8 +197,8 @@ fn serve(mut stream: TcpStream, state: &Mutex<RelayState>) {
     );
 }
 
-/// The nonce every challenge carries, base64 as the relay sends it.
-const NONCE: &str = "bm9uY2U=";
+/// The nonce every challenge carries: 32 bytes of base64, the only kind a client signs (#995).
+const NONCE: &str = "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=";
 
 fn route(
     method: &str,

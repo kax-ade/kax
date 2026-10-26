@@ -137,7 +137,7 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
         name: args.name.clone().unwrap_or(identity),
         // A relay dial, `--url` included (it is the *relay's* URL here, not a daemon socket): the
         // relay stamps the identity, and this machine's loopback token is not its to see.
-        token: None,
+        loopback: None,
         // Never the keyboard. See the module docs.
         lock: false,
         stdout: Arc::new(|line: &str| println!("{line}")),

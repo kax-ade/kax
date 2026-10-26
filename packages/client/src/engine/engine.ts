@@ -28,6 +28,12 @@ export interface EngineConnectOptions {
    * no identity, which the daemon's authorizers refuse permanently.
    */
   handshake?: () => ClientCommandMsg | undefined;
+  /**
+   * The boot nonce `daemon.lock` records for this daemon, read when the socket opens. Only the
+   * identity check's legacy path reads it (#995 §1): a daemon that predates the challenge is handed
+   * a token-carrying hello only when its pre-auth `daemon.info` reports this nonce.
+   */
+  bootNonce?: () => string | undefined;
 }
 
 export interface Engine {
@@ -253,6 +259,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
       await connectWith(new TransportClient(url, {
         ...(options.socketFactory ? { socketFactory: options.socketFactory } : {}),
         ...(connectOptions.handshake === undefined ? {} : { handshake: connectOptions.handshake }),
+        ...(connectOptions.bootNonce === undefined ? {} : { bootNonce: connectOptions.bootNonce }),
       }));
     },
     async disconnect() {

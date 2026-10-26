@@ -9,6 +9,7 @@
  * `null` on the web platform: there is no local process to manage, and callers must handle that
  * rather than assume a desktop host.
  */
+import type { LoopbackCredentials } from "@cadre/transport/client";
 
 /** Mirrors the engine's `DaemonErrorKind`. Kept as a string union so an unknown kind still renders. */
 export type DaemonStatusState = "running" | "stopped" | "starting" | "failed";
@@ -206,8 +207,11 @@ export interface LocalDaemon {
    * that lock records, so an arbitrary `daemonUrl` - a user setting - is never handed this user's
    * capability. `null` covers "no daemon", "no lock" and "not that daemon" alike, and every one of
    * them dials without a token and is refused by a daemon that wants one.
+   *
+   * The lock's boot nonce comes with it (#995 §1): the transport hands the token only to a listener
+   * that proves it holds it, and the nonce is how a daemon that predates that proof is recognised.
    */
-  loopbackToken(url: string): Promise<string | null>;
+  loopbackToken(url: string): Promise<LoopbackCredentials | null>;
   /** Read the mirror switch. Works with no daemon running - it is a file, not a process. */
   mirror(): Promise<MirrorSetting>;
   /** Write it. Rejects rather than reporting success when the engine refuses the write. */
@@ -311,7 +315,7 @@ export function createTauriLocalDaemon(): LocalDaemon {
     async loopbackToken(url) {
       // Deliberately not routed through `parseJson`: a missing lock is `Ok(None)` on the Rust side,
       // and that is a normal answer here, not a failure to render.
-      return invoke<string | null>("cadre_loopback_token", { url });
+      return invoke<LoopbackCredentials | null>("cadre_loopback_token", { url });
     },
     mirror() {
       return readMirror([]);

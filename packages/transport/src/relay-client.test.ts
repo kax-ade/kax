@@ -1959,7 +1959,7 @@ describe("relayAuthenticate refusals", () => {
     return (async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/auth/challenge")) {
-        return new Response(JSON.stringify({ challengeId: "c-1", nonce: "bm9uY2U=" }), { status: 200 });
+        return new Response(JSON.stringify({ challengeId: "c-1", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }), { status: 200 });
       }
       return new Response(verify.raw ? String(verify.body) : JSON.stringify(verify.body), { status: verify.status });
     }) as typeof fetch;
