@@ -55,7 +55,8 @@ use std::sync::{Arc, Mutex};
 
 use cadre_daemon::SessionManager;
 use cadre_daemon_support::projects::{
-    Clock, ProjectEvent, ProjectManager, Reply, SessionActivity, SessionActivityProbe,
+    Clock, ProjectCommand, ProjectEvent, ProjectManager, Reply, SessionActivity,
+    SessionActivityProbe,
 };
 use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_forwarder::Caller;
@@ -258,7 +259,9 @@ impl RelayProjectHost {
             .list_projects()
             .into_iter()
             .map(|project| project.path)
-            .find(|stored| crate::mirror::within(stored, path) && crate::mirror::within(path, stored))
+            .find(|stored| {
+                crate::mirror::within(stored, path) && crate::mirror::within(path, stored)
+            })
     }
 
     /// The reply channel `ProjectManager` writes its answers to, for this caller alone.
@@ -404,12 +407,13 @@ impl ForwarderHost for RelayProjectHost {
             self.projects
                 .handle(project_command, &self.reply_for(caller))
                 .await;
-            let (Some(owners), Some(binding_id)) = (&self.owners, caller.ctx().binding_id.as_deref())
+            let (Some(owners), Some(binding_id)) =
+                (&self.owners, caller.ctx().binding_id.as_deref())
             else {
                 return;
             };
             // Recorded only once the registry holds it, so a refused add claims nothing.
-            if let Some(stored) = added.and_then(|path| self.registered_path(&path)) {
+            if let Some(stored) = added.and_then(|path: String| self.registered_path(&path)) {
                 owners.record(&stored, binding_id);
             }
             if let Some(path) = removed {
