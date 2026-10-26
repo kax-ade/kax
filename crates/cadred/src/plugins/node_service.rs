@@ -814,7 +814,8 @@ mod tests {
         ) else {
             return;
         };
-        let read = |dir: &str| std::fs::read_to_string(plugins.join(dir).join("manifest.json")).unwrap();
+        let read =
+            |dir: &str| std::fs::read_to_string(plugins.join(dir).join("manifest.json")).unwrap();
         let manifest: PluginManifest = serde_json::from_str(&read("ui-studio")).unwrap();
         let spec =
             ServiceSpec::from_manifest(&manifest).expect("cadre.ui-studio declares a node service");
@@ -839,15 +840,12 @@ mod tests {
             FsAccess::Read,
             "an unknown method is admitted as a read and refused by name in dispatch"
         );
-        let daemon: PluginManifest =
-            serde_json::from_str(&read("godot-play"))
-                .unwrap();
+        let daemon: PluginManifest = serde_json::from_str(&read("godot-play")).unwrap();
         assert!(
             ServiceSpec::from_manifest(&daemon).is_none(),
             "a daemon service has no generic spec"
         );
-        let widget: PluginManifest = serde_json::from_str(&read("desktop-pet"))
-        .unwrap();
+        let widget: PluginManifest = serde_json::from_str(&read("desktop-pet")).unwrap();
         assert!(
             ServiceSpec::from_manifest(&widget).is_none(),
             "a plugin with no service has no spec"
@@ -865,9 +863,7 @@ mod tests {
         assert_eq!(ServiceSpec::from_manifest(&implicit), Some(spec.clone()));
         // A theme beside the service is not addressable, so it is not admitted: `contribution_scope`
         // has no scope for a theme, and a call naming it would pass no fence.
-        let theme: PluginManifest =
-            serde_json::from_str(&read("zero-theme"))
-                .unwrap();
+        let theme: PluginManifest = serde_json::from_str(&read("zero-theme")).unwrap();
         let mut themed: serde_json::Value = serde_json::to_value(&manifest).unwrap();
         themed["contributions"]
             .as_array_mut()

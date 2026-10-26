@@ -2141,6 +2141,61 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
     }
 }
 
+/// The skip in `test_support::plugins_checkout` must never fire where plugins/ is present or
+/// required (#740): a broken check would turn every plugin-reading test into a silent `ok`.
+#[cfg(test)]
+mod plugins_checkout_tests {
+    use super::test_support::plugins_checkout_at;
+
+    #[test]
+    fn a_checkout_with_a_manifest_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("x")).unwrap();
+        std::fs::write(dir.path().join("x/manifest.json"), "{}").unwrap();
+        for required in [false, true] {
+            assert_eq!(
+                plugins_checkout_at("t", dir.path().to_path_buf(), required).as_deref(),
+                Some(dir.path())
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_checkout_skips_only_when_not_required() {
+        let dir = tempfile::tempdir().unwrap();
+        // A package with no manifest is not a checkout of the plugins either.
+        std::fs::create_dir(dir.path().join("frame-runtime")).unwrap();
+        std::fs::write(dir.path().join("frame-runtime/package.json"), "{}").unwrap();
+        assert_eq!(
+            plugins_checkout_at("t", dir.path().to_path_buf(), false),
+            None
+        );
+        let refused =
+            std::panic::catch_unwind(|| plugins_checkout_at("t", dir.path().to_path_buf(), true));
+        assert!(
+            refused.is_err(),
+            "a required, missing plugins/ must panic, not skip"
+        );
+    }
+
+    /// Where this checkout has plugins/, the real tests must run rather than skip.
+    #[test]
+    fn this_checkouts_plugins_are_found_when_present() {
+        let real = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let has_manifest = std::fs::read_dir(&real).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().join("manifest.json").is_file())
+        });
+        if has_manifest || std::env::var("CADRE_REQUIRE_PLUGINS").as_deref() == Ok("1") {
+            assert!(super::test_support::plugins_checkout(
+                "this_checkouts_plugins_are_found_when_present"
+            )
+            .is_some());
+        }
+    }
+}
+
 /// The roster the crate's tests read: the seven real manifests, in a bundled root built for one test.
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -2159,7 +2214,19 @@ pub(crate) mod test_support {
     /// workflow that fetches the submodule -- a missing `plugins/` panics instead, so CI can never
     /// take that path.
     pub(crate) fn plugins_checkout(test: &str) -> Option<PathBuf> {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        plugins_checkout_at(
+            test,
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"),
+            std::env::var("CADRE_REQUIRE_PLUGINS").as_deref() == Ok("1"),
+        )
+    }
+
+    /// [`plugins_checkout`]'s decision, over a given directory and requirement, so it is testable.
+    pub(crate) fn plugins_checkout_at(
+        test: &str,
+        source: PathBuf,
+        required: bool,
+    ) -> Option<PathBuf> {
         let populated = std::fs::read_dir(&source).is_ok_and(|entries| {
             entries
                 .flatten()
@@ -2169,7 +2236,7 @@ pub(crate) mod test_support {
             return Some(source);
         }
         assert!(
-            std::env::var("CADRE_REQUIRE_PLUGINS").as_deref() != Ok("1"),
+            !required,
             "CADRE_REQUIRE_PLUGINS=1 and plugins/ is not checked out. Run: git submodule update --init plugins"
         );
         eprintln!(
@@ -2296,8 +2363,9 @@ mod tests {
     }
 
     /// A store over a fresh fixture, for the cases that never look at the state dir directly.
-    fn store_for(name: &str) -> PluginsStore {
-        PluginsStore::with_roots(fixture(name).1)
+    /// `None` without plugins/ (#740): see `test_support::plugins_checkout`.
+    fn store_for(name: &str) -> Option<PluginsStore> {
+        Some(PluginsStore::with_roots(fixture(name)?.1))
     }
 
     fn read_cmd(machine_id: &str) -> ClientCommand {
@@ -2678,7 +2746,9 @@ mod tests {
 
     #[test]
     fn config_write_refuses_undeclared_keys_secrets_as_values_and_unknown_choices() {
-        let store = store_for("config-refusals");
+        let Some(store) = store_for("config-refusals") else {
+            return;
+        };
         let undeclared = error_message(
             answer(
                 &store,
@@ -2724,7 +2794,9 @@ mod tests {
 
     #[test]
     fn config_write_without_permit_is_refused_and_nothing_is_stored() {
-        let store = store_for("config-no-permit");
+        let Some(store) = store_for("config-no-permit") else {
+            return;
+        };
         let message = error_message(
             answer(
                 &store,
@@ -2740,7 +2812,9 @@ mod tests {
 
     #[test]
     fn set_enabled_true_then_a_read_reports_it_enabled() {
-        let store = store_for("enable-then-read");
+        let Some(store) = store_for("enable-then-read") else {
+            return;
+        };
         answer(
             &store,
             true,
@@ -2765,7 +2839,9 @@ mod tests {
     /// data this module holds: the manifest itself, still advertised and still `enabled: false`.
     #[test]
     fn disabling_a_plugin_still_advertises_its_manifest() {
-        let store = store_for("disable-retains");
+        let Some(store) = store_for("disable-retains") else {
+            return;
+        };
         answer(
             &store,
             true,
@@ -2798,7 +2874,9 @@ mod tests {
     /// contribution the client hosts for it. A duplicate id would make `set_enabled` ambiguous.
     #[test]
     fn the_desktop_pet_is_bundled_disabled_and_every_bundled_id_is_distinct() {
-        let store = store_for("pet-bundled");
+        let Some(store) = store_for("pet-bundled") else {
+            return;
+        };
         let listed = store.list();
         assert!(listed.broken.is_empty(), "{:?}", listed.broken);
         let ids: std::collections::BTreeSet<&str> = listed
@@ -2823,7 +2901,9 @@ mod tests {
 
     #[test]
     fn godot_play_is_bundled_disabled_with_native_service_and_engine_setting() {
-        let store = store_for("godot-play-bundled");
+        let Some(store) = store_for("godot-play-bundled") else {
+            return;
+        };
         let game = store
             .list()
             .plugins
@@ -2848,7 +2928,9 @@ mod tests {
     /// is not a hex literal, fails here rather than in a client that never sees the roster.
     #[test]
     fn the_zero_theme_is_bundled_disabled_and_declares_one_theme_contribution() {
-        let store = store_for("zero-theme-bundled");
+        let Some(store) = store_for("zero-theme-bundled") else {
+            return;
+        };
         assert_eq!(store.list().plugins.len(), 24, "cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
         let zero = store
             .list()
@@ -2914,7 +2996,9 @@ mod tests {
 
     #[test]
     fn ui_studio_is_bundled_disabled_with_an_editor_a_service_and_two_settings() {
-        let store = store_for("ui-studio-bundled");
+        let Some(store) = store_for("ui-studio-bundled") else {
+            return;
+        };
         let ui_studio = store
             .list()
             .plugins
@@ -2953,7 +3037,9 @@ mod tests {
 
     #[test]
     fn three_d_previewer_is_bundled_disabled_with_one_read_only_editor() {
-        let store = store_for("3d-previewer-bundled");
+        let Some(store) = store_for("3d-previewer-bundled") else {
+            return;
+        };
         let pbr = store
             .list()
             .plugins
@@ -2980,7 +3066,9 @@ mod tests {
 
     #[test]
     fn an_unknown_plugin_id_is_answered_with_an_error_rather_than_silently_accepted() {
-        let store = store_for("unknown-id");
+        let Some(store) = store_for("unknown-id") else {
+            return;
+        };
         let event = answer(
             &store,
             true,
@@ -2996,7 +3084,9 @@ mod tests {
 
     #[test]
     fn without_write_permit_a_set_enabled_is_refused_and_nothing_is_stored() {
-        let store = store_for("no-write-permit");
+        let Some(store) = store_for("no-write-permit") else {
+            return;
+        };
         let event = answer(
             &store,
             false,
@@ -3022,7 +3112,10 @@ mod tests {
     /// Asset Studio v1 declares exactly its visible editor and supervised service.
     #[test]
     fn the_asset_studio_manifest_declares_only_editor_and_service() {
-        let manifest = store_for("asset-studio-manifest")
+        let Some(store) = store_for("asset-studio-manifest") else {
+            return;
+        };
+        let manifest = store
             .package(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID)
             .expect("cadre.asset-studio is bundled")
             .manifest;
@@ -3051,7 +3144,9 @@ mod tests {
 
     #[test]
     fn an_unrelated_command_is_not_answered() {
-        let store = store_for("unrelated");
+        let Some(store) = store_for("unrelated") else {
+            return;
+        };
         let cmd = ClientCommand::DaemonInfoCmd(cadre_protocol::generated::DaemonInfoCmd {
             r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
         });
@@ -4711,16 +4806,17 @@ mod tests {
         ))
     }
 
-    /// A shared half whose broadcasts are recorded -- `manager.broadcast` is where the uncorrelated
-    /// copy of a roster write goes, so this is how the local socket's second copy is observed.
-    fn shared_and_broadcasts(
-        name: &str,
-    ) -> (
+    /// A state dir, the shared plugin state over it, and every event the daemon broadcast.
+    type SharedAndBroadcasts = (
         PathBuf,
         Arc<PluginsShared>,
         Arc<std::sync::Mutex<Vec<DaemonEvent>>>,
-    ) {
-        let (state, roots) = fixture(name);
+    );
+
+    /// A shared half whose broadcasts are recorded -- `manager.broadcast` is where the uncorrelated
+    /// copy of a roster write goes, so this is how the local socket's second copy is observed.
+    fn shared_and_broadcasts(name: &str) -> Option<SharedAndBroadcasts> {
+        let (state, roots) = fixture(name)?;
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let broadcasts = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -4730,7 +4826,7 @@ mod tests {
         let _unsubscribe = manager.on_event(move |event| seen.lock().unwrap().push(event));
         let shared = Arc::new(PluginsShared::with_roots(roots, manager));
         shared.set_install_deps(deps_for(&state));
-        (state, shared, broadcasts)
+        Some((state, shared, broadcasts))
     }
 
     /// The local socket's install: the caller gets the roster the install produced, **and** every
@@ -4742,7 +4838,10 @@ mod tests {
     /// promise.
     #[tokio::test]
     async fn a_local_install_replies_with_the_new_roster_and_broadcasts_an_uncorrelated_copy() {
-        let (state, shared, broadcasts) = shared_and_broadcasts("packages-local-install");
+        let Some((state, shared, broadcasts)) = shared_and_broadcasts("packages-local-install")
+        else {
+            return;
+        };
         let archive = archive_for("answer-install", hello_frame_tgz());
 
         let answered = shared
@@ -4807,7 +4906,9 @@ mod tests {
     /// uninstall, as a package it had just added.
     #[tokio::test]
     async fn only_an_installs_reply_names_a_package_and_an_upgrade_names_the_one_it_replaced() {
-        let (state, shared, _) = shared_and_broadcasts("packages-installed-field");
+        let Some((state, shared, _)) = shared_and_broadcasts("packages-installed-field") else {
+            return;
+        };
         let first = archive_for("installed-field-v1", hello_frame_tgz());
         let newer = archive_for("installed-field-v11", hello_frame_version_tgz("1.1.0"));
 
@@ -4880,7 +4981,9 @@ mod tests {
     /// learning why. And nothing is broadcast, because nothing changed.
     #[tokio::test]
     async fn a_local_install_that_cannot_be_done_is_answered_out_of_band_rather_than_dropped() {
-        let (_, shared, broadcasts) = shared_and_broadcasts("packages-local-refusal");
+        let Some((_, shared, broadcasts)) = shared_and_broadcasts("packages-local-refusal") else {
+            return;
+        };
         let absent = scratch("answer-install-absent").join("no-such-package.tgz");
 
         let answered = shared
