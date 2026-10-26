@@ -12,26 +12,50 @@
 //! token-requiring daemon refuses; that is the right failure for a URL that is not this machine's
 //! daemon.
 //!
+//! It hands over the lock's boot **nonce** with the token (#995 §1). The page sends the token only to
+//! a listener that proves it holds it; a daemon that predates that proof cannot give one, and is
+//! recognised instead by the nonce its pre-auth `daemon.info` reports, which only the lock records.
+//!
 //! What it does not change: a script already running in the main window could call this, just as it
 //! can call `cadre_exec`. The token is a capability against *other* local users and against web
 //! pages (which the daemon's `Origin` allowlist refuses before any hello), not against code already
 //! inside this app.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 struct Lock {
     port: u16,
     token: String,
+    #[serde(default)]
+    nonce: String,
 }
 
-/// The token in `lock_json` when `url` names the daemon it describes; `None` otherwise.
-pub fn token_for(lock_json: &str, url: &str) -> Option<String> {
+/// What the page is handed: the token, and the boot nonce for an older daemon's identity check.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopbackCredentials {
+    pub token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boot_nonce: Option<String>,
+}
+
+/// The credentials in `lock_json` when `url` names the daemon it describes; `None` otherwise.
+pub fn credentials_for(lock_json: &str, url: &str) -> Option<LoopbackCredentials> {
     let lock: Lock = serde_json::from_str(lock_json).ok()?;
     if lock.port == 0 || lock.token.is_empty() {
         return None;
     }
-    (loopback_port(url)? == lock.port).then_some(lock.token)
+    (loopback_port(url)? == lock.port).then(|| LoopbackCredentials {
+        token: lock.token,
+        boot_nonce: (!lock.nonce.is_empty()).then_some(lock.nonce),
+    })
+}
+
+/// The token alone; see [`credentials_for`].
+#[cfg(test)]
+fn token_for(lock_json: &str, url: &str) -> Option<String> {
+    credentials_for(lock_json, url).map(|credentials| credentials.token)
 }
 
 /// The port of a `ws://127.0.0.1:<port>` URL with no user-info. Everything else is `None`: `wss://`,
@@ -61,17 +85,39 @@ fn loopback_port(url: &str) -> Option<u16> {
 /// The command. `Ok(None)` when there is no lock (the daemon is not running) or the URL is not the
 /// locked daemon's; the page treats both as "dial without a token".
 #[tauri::command]
-pub fn cadre_loopback_token(url: String) -> Result<Option<String>, String> {
+pub fn cadre_loopback_token(url: String) -> Result<Option<LoopbackCredentials>, String> {
     let path = crate::paths::state_dir()?.join("daemon.lock");
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Ok(None);
     };
-    Ok(token_for(&raw, &url))
+    Ok(credentials_for(&raw, &url))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::token_for;
+    use super::{credentials_for, token_for, LoopbackCredentials};
+
+    #[test]
+    fn the_boot_nonce_rides_with_the_token_in_camel_case() {
+        let credentials = credentials_for(LOCK, "ws://127.0.0.1:7878").unwrap();
+        assert_eq!(
+            credentials,
+            LoopbackCredentials {
+                token: "tok".into(),
+                boot_nonce: Some("n".into())
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&credentials).unwrap(),
+            r#"{"token":"tok","bootNonce":"n"}"#
+        );
+        let no_nonce = LOCK.replace(r#""nonce":"n","#, "");
+        assert_eq!(
+            serde_json::to_string(&credentials_for(&no_nonce, "ws://127.0.0.1:7878").unwrap())
+                .unwrap(),
+            r#"{"token":"tok"}"#
+        );
+    }
 
     const LOCK: &str = r#"{"schema":1,"pid":7,"port":7878,"nonce":"n","startedAt":"t","startedBy":"app","token":"tok"}"#;
 

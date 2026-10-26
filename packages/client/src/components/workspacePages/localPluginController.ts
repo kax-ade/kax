@@ -3,7 +3,7 @@ import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import { createEngine, type Engine } from "../../engine/engine.js";
 import type { SessionState } from "../../store/store.js";
 import type { Controller, MachinePluginsSnapshot } from "../../store/controller.js";
-import { localHello, resolveLoopbackToken, type LoopbackTokenSource } from "../../daemon/loopbackToken.js";
+import { localHello, resolveLoopbackToken, type LoopbackCredentials, type LoopbackTokenSource } from "../../daemon/loopbackToken.js";
 import { createEnginePluginAssetSource } from "../../plugins/pluginAssetClient.js";
 import type { PluginAssetSource } from "../../workbench/pluginAssets.js";
 
@@ -64,11 +64,14 @@ export function createLocalPluginController(
         connecting to something the user has walked away from.
       */
       const generation = ++dialGeneration;
-      const dial = (token: string | undefined) => {
+      const dial = (credentials: LoopbackCredentials | undefined) => {
         if (disposed) throw new Error("Plugin Store closed");
         // Abandoned while its token was being read: a newer dial owns the engine now.
         if (generation !== dialGeneration) throw new Error("This machine did not respond. Try again.");
-        return engine.connect(url, { handshake: () => localHello({ userId: state.userId, name: state.name }, token) });
+        return engine.connect(url, {
+          handshake: () => localHello({ userId: state.userId, name: state.name }, credentials),
+          bootNonce: () => credentials?.bootNonce,
+        });
       };
       const next = loopbackToken === undefined
         ? dial(undefined)
