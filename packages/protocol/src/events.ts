@@ -2386,6 +2386,28 @@ export const MachineProviderModelsDiscovered = z.object({
 });
 export type MachineProviderModelsDiscoveredMsg = z.infer<typeof MachineProviderModelsDiscovered>;
 
+/**
+ * The daemon's answer to `daemon.challenge` (#995 §1): `proof` is base64
+ * `HMAC-SHA256(key = UTF-8 loopback token, message = "cadre-daemon-identity:v1:<port>:<nonce>")`.
+ * Only a process holding the token from `daemon.lock` can produce it, so a client checks it before
+ * it hands the token over. `nonce` echoes the client's.
+ */
+export const DaemonChallengeResult = z.object({
+  type: z.literal("daemon.challenge.result"),
+  nonce: z.string().min(1),
+  proof: z.string().min(1),
+});
+export type DaemonChallengeResultMsg = z.infer<typeof DaemonChallengeResult>;
+
+/**
+ * What a daemon sends in place of `nonce`, `stateDir` and `logFile` on a `daemon.info.result`
+ * answered **before** authentication (#995 §1). The fields stay required so an older client's strict
+ * decode still accepts the message; an authenticated `daemon.info` carries the real values.
+ *
+ * Mirrored by `DAEMON_INFO_REDACTED` in `crates/cadre-protocol/src/lib.rs`.
+ */
+export const DAEMON_INFO_REDACTED = "(redacted before authentication)";
+
 export const DaemonShutdownAck = z.object({
   type: z.literal("daemon.shutdown.ack"),
   /** False when the daemon declined, with `reason` saying why (e.g. sessions still running). */
@@ -2441,6 +2463,8 @@ export type SessionInputAcceptedMsg = z.infer<typeof SessionInputAccepted>;
 export const DaemonEvent = z.discriminatedUnion("type", [
   DaemonInfoResult,
   DaemonShutdownAck,
+  // Additive (#995 §1): only a client that sent `daemon.challenge` expects it.
+  DaemonChallengeResult,
   MachineModelsResult,
   // Additive, and safe to drop for the reason the discovery result is: an older client never sent
   // the command that produces it.

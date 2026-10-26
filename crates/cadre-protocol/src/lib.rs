@@ -122,6 +122,12 @@ pub const PROVIDERS_ARTIFACT: &str = "providers.json";
 /// `packages/protocol/src/events.ts` for the same statement on the zod side.
 pub const DAEMON_NODE_VERSION_NONE: &str = "none";
 
+/// What a daemon sends in place of `nonce`, `stateDir` and `logFile` on a `daemon.info.result`
+/// answered before authentication (#995 §1). The fields stay required so an older client's strict
+/// decode still accepts the message. Mirrors `DAEMON_INFO_REDACTED` in
+/// `packages/protocol/src/events.ts`; `tests/generated_types.rs` pins the two together.
+pub const DAEMON_INFO_REDACTED: &str = "(redacted before authentication)";
+
 /// Absolute path to a committed artifact, resolved from this crate's manifest directory.
 ///
 /// `CARGO_MANIFEST_DIR` rather than the process's current directory: `cargo test` runs a test
