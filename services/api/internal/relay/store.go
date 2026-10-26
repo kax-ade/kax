@@ -41,6 +41,10 @@ type Machine struct {
 	// WorkspaceTrusted is whether WorkspaceID names a `trustMode = 'trusted'` workspace (issue
 	// #980): the condition for the relay to hold this machine's keys. False with no workspace.
 	WorkspaceTrusted bool
+	// PublicKey is the machine's enrolled ed25519 identity (base64), `Machine."publicKey"`. It is
+	// what the relay authenticates a grant the machine sealed to it against (issue #980), never the
+	// grant row's own `senderPublicKey`, which the uplink asserted.
+	PublicKey string
 	// Name is the **default** this machine's daemon advertises: free text seeded at enrolment and
 	// kept in step by `uplink.hello`'s `defaultName` and the `uplink.machine.name` frame.
 	//
