@@ -31,7 +31,7 @@ use cadre_daemon_support::mirror::{
     CachedLocate, DeferredMirror, MirrorAdapter, MirrorDiscovery, MirrorDiscoveryOptions,
     MirrorLocation, MirrorLocator, MirrorManager, MirrorSource, MirrorStartOptions, MirrorStatus,
 };
-use cadre_protocol::generated::{SessionStatus, Vendor};
+use cadre_protocol::generated::{SessionState, SessionStatus, Vendor};
 
 /// The tail this composition root deals in: the manager's own started-agent handle.
 pub type Tail = cadre_daemon::StartedAgent;
@@ -129,6 +129,13 @@ impl MirrorManager<Tail> for ManagerMirrors {
                 MirrorStatus::Ended => SessionStatus::Ended,
             },
         );
+    }
+
+    /// `occupied` is the manager's derived state for a conversation this daemon does not execute
+    /// and a live process outside it does — the same answer `session.list` publishes, for both
+    /// vendors, read off the probe snapshot the preceding `refresh_liveness` left.
+    fn is_occupied(&self, session_id: &str) -> bool {
+        self.0.state_of(session_id) == SessionState::Occupied
     }
 
     fn mark_title(&self, session_id: &str, title: Option<&str>) {
@@ -1131,6 +1138,111 @@ mod tests {
         let stopped =
             tokio::time::timeout(std::time::Duration::from_secs(20), manager.stop_all()).await;
         assert!(stopped.is_ok(), "stop_all did not return");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #998 §4 through the real manager: a mirror is `running` while a live process holds it and
+    /// ends once nothing does, for a Claude transcript and a Codex rollout alike. Both are adopted
+    /// quiet (mtime two hours back), so growth alone would call them ended throughout.
+    #[tokio::test]
+    async fn a_mirror_is_running_while_a_live_process_holds_it_for_both_vendors() {
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let claude_id = "11111111-2222-3333-4444-099800000001";
+        let codex_id = "11111111-2222-3333-4444-099800000002";
+        let projects = dir.join("projects").join("C--work");
+        std::fs::create_dir_all(&projects).expect("claude root");
+        let claude_path = projects.join(format!("{claude_id}.jsonl"));
+        std::fs::write(
+            &claude_path,
+            "{\"uuid\":\"u-1\",\"parentUuid\":null,\"cwd\":\"C:/work\",\"type\":\"user\",\"message\":{\"content\":\"started outside cadre\"}}\n",
+        )
+        .expect("transcript");
+        let day = dir.join("sessions").join("2026").join("10").join("26");
+        std::fs::create_dir_all(&day).expect("codex root");
+        let codex_path = day.join(format!("rollout-2026-10-26T10-00-00-{codex_id}.jsonl"));
+        std::fs::write(
+            &codex_path,
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{codex_id}\",\"cwd\":\"C:/work\",\"source\":\"cli\"}}}}\n"),
+        )
+        .expect("rollout");
+        let quiet = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        for path in [&claude_path, &codex_path] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_modified(quiet))
+                .expect("mtime");
+        }
+
+        let probe = cadre_daemon::testing::MutableProbe::new(None);
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        deps.liveness = Some(probe.clone());
+        let manager = SessionManager::new(deps);
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![
+                source(Vendor::Claude, dir.join("projects")),
+                source(Vendor::Codex, dir.join("sessions")),
+            ],
+            machine_id: "local".into(),
+            binding_id: None,
+            publish_scope: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        let statuses = |manager: &SessionManager| {
+            let mut rows: Vec<(String, SessionStatus)> = manager
+                .list_session_summaries()
+                .into_iter()
+                .map(|s| (s.session_id, s.status))
+                .collect();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            rows
+        };
+        discovery.scan_once().await;
+        assert_eq!(
+            statuses(&manager),
+            vec![
+                (claude_id.to_string(), SessionStatus::Ended),
+                (codex_id.to_string(), SessionStatus::Ended),
+            ],
+            "precondition: both quiet transcripts are adopted ended"
+        );
+
+        // A live process holds both: running, with no growth at all.
+        probe.set(Some(cadre_protocol::generated::SessionOccupant {
+            kind: cadre_protocol::generated::SessionOccupantKind::Process,
+            pid: Some(4821),
+            cwd: Some("C:/work".to_string()),
+            detail: None,
+            proc_start: None,
+            process_name: None,
+        }));
+        manager.refresh_liveness().await;
+        discovery.check_idle();
+        assert_eq!(
+            statuses(&manager),
+            vec![
+                (claude_id.to_string(), SessionStatus::Running),
+                (codex_id.to_string(), SessionStatus::Running),
+            ],
+            "a held mirror is running however quiet its transcript"
+        );
+
+        // The process exits: both end on the next pass.
+        probe.set(None);
+        manager.refresh_liveness().await;
+        discovery.check_idle();
+        assert_eq!(
+            statuses(&manager),
+            vec![
+                (claude_id.to_string(), SessionStatus::Ended),
+                (codex_id.to_string(), SessionStatus::Ended),
+            ],
+            "a mirror nothing holds ends once it is quiet"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

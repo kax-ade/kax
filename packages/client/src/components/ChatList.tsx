@@ -45,6 +45,17 @@ const STATUS: Record<string, string> = {
 };
 
 /**
+ * The status a row shows. **A conversation a live process holds reads `running`** (#998 §4, owner
+ * decision 2026-10-26): a mirrored Claude or Codex session is running for as long as something holds
+ * it, and idle or ended only once nothing does. The daemon keeps `status` in step with that itself;
+ * this covers a daemon from before the decision, which ended a quiet mirror after five minutes while
+ * still reporting it `occupied`. `error` is left alone: it is a fact about how the session went.
+ */
+export function rowStatus(session: Pick<SessionSummary, "status" | "state">): SessionSummary["status"] {
+  return session.state === "occupied" && session.status === "ended" ? "running" : session.status;
+}
+
+/**
  * **The conversation list: one machine's sessions, under the projects or folders they belong to.**
  *
  * The scope chain above it is workspace (the rail) then machine (`MachineSwitcher`), so everything
@@ -900,7 +911,7 @@ export const SessionRow = memo(function SessionRow({
     return (
       <li className={shell}>
         <div className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2">
-          <StatusDot status={session.status} />
+          <StatusDot status={rowStatus(session)} />
           {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
           <input
             autoFocus
@@ -983,11 +994,11 @@ export const SessionRow = memo(function SessionRow({
            urgent of the two facts. */
         aria-label={badge !== undefined
           ? t("session.chatList.openSessionMentionsAria", {
-              title, count: mentions, status: session.status, when,
+              title, count: mentions, status: rowStatus(session), when,
             })
           : session.done === true
-            ? t("session.chatList.openDoneSessionAria", { title, status: session.status, when })
-            : t("session.chatList.openSessionAria", { title, status: session.status, when })}
+            ? t("session.chatList.openDoneSessionAria", { title, status: rowStatus(session), when })
+            : t("session.chatList.openSessionAria", { title, status: rowStatus(session), when })}
         className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left ${FOCUS_RING_ROW}`}
         onClick={() => onOpenSession(session.sessionId)}
         onKeyDown={(event) => {
@@ -998,7 +1009,7 @@ export const SessionRow = memo(function SessionRow({
         }}
       >
         <span data-session-provider title={VENDOR_LABELS[session.vendor]} className="grid size-3.5 shrink-0 place-items-center text-muted-foreground">
-          <span data-session-status-dot className="col-start-1 row-start-1 flex group-hover:invisible"><StatusDot status={session.status} /></span>
+          <span data-session-status-dot className="col-start-1 row-start-1 flex group-hover:invisible"><StatusDot status={rowStatus(session)} /></span>
           <span className="invisible col-start-1 row-start-1 flex group-hover:visible"><SessionProviderIcon sessionId={session.sessionId} vendor={session.vendor} /></span>
         </span>
         {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
