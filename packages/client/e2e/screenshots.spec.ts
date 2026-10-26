@@ -447,6 +447,9 @@ test.describe("the worktrees page in Chinese", () => {
     ["project-worktrees-list", "工作树"],
     ["project-worktree-create", "新建工作树"],
     ["project-worktree-remove-dirty", "移除工作树"],
+    // #1477: the update download's progress line and its buttons, in Chinese.
+    ["app-update-downloading", "手动下载安装包"],
+    ["app-update-download-failed", "重试"],
   ] as const) {
     test(`captures ${id}-zh`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 800 });

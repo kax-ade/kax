@@ -97,6 +97,7 @@ import { ErrorBoundary } from "../components/ErrorBoundary.js";
 import { CopyDiagnostics } from "../components/CopyDiagnostics.js";
 import { buildDiagnostics } from "../diagnostics/bundle.js";
 import { AppUpdateNotice } from "../components/AppUpdateNotice.js";
+import type { InstallOutcome, UpdateProgress } from "../platform/appUpdate.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
 import { SETTINGS_WRITE_FAILED, credentialWriteFailed } from "../store/store.js";
 import { McpPanel } from "../components/McpPanel.js";
@@ -265,6 +266,8 @@ declare global {
      * reached the platform, and there is no other way to see it from outside the page.
      */
     __cadreOpenExternal?: string[];
+    /** How many update downloads the #1477 scenarios have started. */
+    __cadreUpdateInstalls?: number;
     /**
      * Every package install the Plugin Store put on the wire, as the JSON of its source, in order.
      *
@@ -9002,6 +9005,58 @@ function chatImageRowScenario(): ReactElement {
   );
 }
 
+/**
+ * #1477's update banner, mid-download: an opted-in store installs on the launch check, and the
+ * scripted install reports twenty seconds at 50 KiB/s on a clock it owns, so the speed and time left
+ * on screen are the same on every run. `ending` makes it fail with that reason, or cancel at once;
+ * without one it waits, and Cancel settles it as the host's cancel would. Every call is counted on
+ * `window.__cadreUpdateInstalls` so an e2e can see Retry and Install start a new download.
+ */
+function scriptedUpdate(total: number | null, ending?: string) {
+  let clock = 0;
+  let cancelPending: (() => void) | null = null;
+  const install = async (onProgress: (progress: UpdateProgress) => void): Promise<InstallOutcome> => {
+    window.__cadreUpdateInstalls = (window.__cadreUpdateInstalls ?? 0) + 1;
+    for (let second = 0; second <= 20; second += 1) {
+      clock = second * 1000;
+      onProgress({ phase: "downloading", downloaded: second * 51_200, total });
+    }
+    if (ending === "cancel") return { state: "cancelled" };
+    if (ending !== undefined) throw new Error(ending);
+    return new Promise<InstallOutcome>((resolve) => {
+      cancelPending = () => resolve({ state: "cancelled" });
+    });
+  };
+  const cancel = async (): Promise<boolean> => {
+    const pending = cancelPending;
+    cancelPending = null;
+    pending?.();
+    return pending !== null;
+  };
+  return { install, cancel, now: () => clock };
+}
+
+function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
+  const { store, controller } = createScenarioContext();
+  store.getState().setAutoInstallUpdates(true);
+  return renderComponent(
+    store,
+    controller,
+    <PlatformProvider value={scenarioPlatform()}>
+      <AppUpdateNotice
+        check={async () => ({
+          state: "available",
+          version: "0.2.24",
+          releasePage: "https://github.com/AlayaGear/gear-cadre-releases/releases/tag/v0.2.24",
+        })}
+        install={update.install}
+        cancel={update.cancel}
+        now={update.now}
+      />
+    </PlatformProvider>,
+  );
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "plugin-sidebar-isolation",
@@ -11788,9 +11843,48 @@ export const SCENARIOS: Scenario[] = [
             state: "failed",
             reason: "cannot reach the update feed: error sending request for url (https://example.test/latest.json)",
           })}
-          install={async () => {}}
+          install={() => new Promise(() => {})}
         />,
       );
+    },
+  },
+  {
+    id: "app-update-downloading",
+    title: "An update downloading, with progress",
+    description:
+      "#1477: the install used to say \"Installing...\" for the whole of a download that takes "
+      + "fifteen minutes at 44 KB/s. Now there is a bar, the size, a smoothed speed, the time left, "
+      + "Cancel, and a link to the version's Releases page for downloading it by hand.",
+    render() {
+      return renderUpdateScenario(scriptedUpdate(40_000_000));
+    },
+  },
+  {
+    id: "app-update-downloading-unknown-size",
+    title: "An update downloading from a server that sent no size",
+    description:
+      "#1477: with no Content-Length the total and the time left say \"unknown\" and the bar moves "
+      + "without claiming a percentage, rather than sitting at zero.",
+    render() {
+      return renderUpdateScenario(scriptedUpdate(null));
+    },
+  },
+  {
+    id: "app-update-download-failed",
+    title: "An update download that failed",
+    description:
+      "#1477: a failed download says why and offers Retry beside the manual-download link, instead of "
+      + "\"It will be offered again next time the app starts\".",
+    render() {
+      return renderUpdateScenario(scriptedUpdate(40_000_000, "the update could not be downloaded: error decoding response body: connection reset by peer"));
+    },
+  },
+  {
+    id: "app-update-download-cancelled",
+    title: "An update download that was cancelled",
+    description: "#1477: after Cancel the banner says so and offers the install again.",
+    render() {
+      return renderUpdateScenario(scriptedUpdate(40_000_000, "cancel"));
     },
   },
   {
