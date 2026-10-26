@@ -2020,7 +2020,9 @@ pub(crate) mod tests {
     /// tree can be read back for.
     #[tokio::test]
     async fn a_registry_source_resolves_downloads_verifies_the_digest_and_records_its_provenance() {
-        let (state, shared) = shared_for("install-registry");
+        let Some((state, shared)) = shared_for("install-registry") else {
+            return;
+        };
         let mine = tar_gz(&files(None, &[]));
         let generic = hello_frame_version_tgz("9.9.9");
         let platform = current_platform();
@@ -2109,7 +2111,9 @@ pub(crate) mod tests {
     /// it has no asset for rather than substituting one.
     #[tokio::test]
     async fn a_registry_version_with_only_an_any_asset_falls_back_to_it() {
-        let (state, shared) = shared_for("install-registry-any");
+        let Some((state, shared)) = shared_for("install-registry-any") else {
+            return;
+        };
         let archive = tar_gz(&files(None, &[]));
         let downloader = ScriptedDownloader::new(vec![
             (
@@ -2152,7 +2156,9 @@ pub(crate) mod tests {
     /// can refuse it is the comparison: the bytes would otherwise unpack, validate and install.
     #[tokio::test]
     async fn a_registry_archive_that_does_not_match_the_published_digest_installs_nothing() {
-        let (state, shared) = shared_for("install-registry-digest");
+        let Some((state, shared)) = shared_for("install-registry-digest") else {
+            return;
+        };
         let archive = tar_gz(&files(None, &[]));
         let lie = "0".repeat(64);
         let downloader = ScriptedDownloader::new(vec![
@@ -2217,7 +2223,9 @@ pub(crate) mod tests {
     /// A version the registry does not have: refused by name, and nothing was downloaded.
     #[tokio::test]
     async fn a_registry_that_answers_404_refuses_by_name() {
-        let (state, shared) = shared_for("install-registry-404");
+        let Some((state, shared)) = shared_for("install-registry-404") else {
+            return;
+        };
         // Nothing is served, so the document read is the 404.
         let downloader = ScriptedDownloader::new(Vec::new());
         let deps = install_deps(
@@ -2277,7 +2285,9 @@ pub(crate) mod tests {
             ),
         ];
         for (case, claim) in cases {
-            let (state, shared) = shared_for(&format!("install-registry-{case}"));
+            let Some((state, shared)) = shared_for(&format!("install-registry-{case}")) else {
+                return;
+            };
             let mut manifest = fixture_manifest();
             manifest["id"] = claim["mid"].clone();
             manifest["version"] = claim["mversion"].clone();
@@ -2328,7 +2338,9 @@ pub(crate) mod tests {
     /// install would land some other plugin under the id the caller asked for.
     #[tokio::test]
     async fn a_registry_that_serves_a_different_package_than_it_described_publishes_nothing() {
-        let (state, shared) = shared_for("install-registry-swapped");
+        let Some((state, shared)) = shared_for("install-registry-swapped") else {
+            return;
+        };
         let other = hello_frame_version_tgz("9.9.9");
         let route = download_route("hello-frame", "1.0.0", "any");
         let downloader = ScriptedDownloader::new(vec![
@@ -2371,7 +2383,9 @@ pub(crate) mod tests {
     /// platform, before anything is downloaded.
     #[tokio::test]
     async fn a_registry_version_with_no_asset_for_this_platform_is_refused() {
-        let (state, shared) = shared_for("install-registry-platform");
+        let Some((state, shared)) = shared_for("install-registry-platform") else {
+            return;
+        };
         // A platform that is in the grammar and is not this machine's, whichever machine this is.
         let elsewhere = if current_platform() == "linux-arm64" {
             "darwin-x64"
@@ -2507,7 +2521,9 @@ pub(crate) mod tests {
     /// updates with CADRE. Refused by name, before anything is staged or recorded.
     #[tokio::test]
     async fn a_built_in_provider_cannot_be_installed() {
-        let (state, shared) = shared_for("install-builtin-provider");
+        let Some((state, shared)) = shared_for("install-builtin-provider") else {
+            return;
+        };
         let source = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             source.path().join("manifest.json"),
@@ -2527,11 +2543,12 @@ pub(crate) mod tests {
         assert_eq!(world(&state, &shared), before);
     }
 
-    fn shared_for(name: &str) -> (PathBuf, Arc<PluginsShared>) {
-        let (state, roots) = fixture(name);
+    /// `None` without plugins/ (#740): see `test_support::plugins_checkout`.
+    fn shared_for(name: &str) -> Option<(PathBuf, Arc<PluginsShared>)> {
+        let (state, roots) = fixture(name)?;
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
-        (state, Arc::new(PluginsShared::with_roots(roots, manager)))
+        Some((state, Arc::new(PluginsShared::with_roots(roots, manager))))
     }
 
     /// Deps with one cap standing for both, which is what every case that does not care about the
@@ -2719,7 +2736,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_tgz_on_this_machine_is_unpacked_recorded_enabled_and_in_the_roster() {
-        let (state, shared) = shared_for("install-tgz");
+        let Some((state, shared)) = shared_for("install-tgz") else {
+            return;
+        };
         let archive = scratch("tgz").join("hello-frame-1.0.0.tgz");
         std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
@@ -2745,7 +2764,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_zip_installs_the_same_way_and_a_directory_is_copied_rather_than_moved() {
-        let (state, shared) = shared_for("install-zip");
+        let Some((state, shared)) = shared_for("install-zip") else {
+            return;
+        };
         let archive = scratch("zip").join("hello-frame-1.0.0.zip");
         std::fs::write(&archive, zip_bytes(&files(None, &[]))).unwrap();
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
@@ -2756,7 +2777,9 @@ pub(crate) mod tests {
         assert_installed(&state, &shared, "path", None);
 
         // And an unpacked directory: the caller's build tree, which must still be there afterwards.
-        let (state, shared) = shared_for("install-directory");
+        let Some((state, shared)) = shared_for("install-directory") else {
+            return;
+        };
         let from_directory =
             install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
         shared
@@ -2774,7 +2797,9 @@ pub(crate) mod tests {
     /// and a signed URL's query and a private registry's `user:password@` are credentials.
     #[tokio::test]
     async fn a_url_install_records_the_url_without_its_userinfo_or_query() {
-        let (state, shared) = shared_for("install-url");
+        let Some((state, shared)) = shared_for("install-url") else {
+            return;
+        };
         let downloader = FakeDownloader::new(tar_gz(&files(None, &[])));
         let deps = install_deps(
             Arc::clone(&downloader) as Arc<dyn Downloader>,
@@ -2811,7 +2836,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn installing_a_newer_version_replaces_the_record_and_removes_the_old_directory() {
-        let (state, shared) = shared_for("install-upgrade");
+        let Some((state, shared)) = shared_for("install-upgrade") else {
+            return;
+        };
         let dir = scratch("upgrade");
         std::fs::write(dir.join("v1.tgz"), tar_gz(&files(None, &[]))).unwrap();
         let mut newer = fixture_manifest();
@@ -3005,7 +3032,9 @@ pub(crate) mod tests {
     /// assertion is that it was turned *off*.
     #[tokio::test]
     async fn an_update_that_adds_a_permission_leaves_the_plugin_disabled_until_it_is_answered() {
-        let (state, shared) = shared_for("install-widening");
+        let Some((state, shared)) = shared_for("install-widening") else {
+            return;
+        };
         let dir = scratch("widening");
         let mut v1 = fixture_manifest();
         v1["permissions"] = serde_json::json!(["network"]);
@@ -3072,7 +3101,9 @@ pub(crate) mod tests {
     /// running.** The "same" half: a subset that is the whole set.
     #[tokio::test]
     async fn an_update_that_does_not_change_the_declaration_is_an_ordinary_install() {
-        let (state, shared) = shared_for("install-no-widening");
+        let Some((state, shared)) = shared_for("install-no-widening") else {
+            return;
+        };
         let dir = scratch("no-widening");
         let mut v1 = fixture_manifest();
         v1["permissions"] = serde_json::json!(["network", "data:sessions", "data:git"]);
@@ -3111,7 +3142,9 @@ pub(crate) mod tests {
     /// version to compare against, so the ordinary install screen is the whole answer.
     #[tokio::test]
     async fn a_first_install_raises_nothing_whatever_it_declares() {
-        let (state, shared) = shared_for("install-first");
+        let Some((state, shared)) = shared_for("install-first") else {
+            return;
+        };
         let dir = scratch("first");
         let mut v1 = fixture_manifest();
         v1["permissions"] = serde_json::json!(["network", "data:sessions", "data:files"]);
@@ -3138,7 +3171,9 @@ pub(crate) mod tests {
     /// compare at all -- the version directory it would otherwise have read has been deleted.
     #[tokio::test]
     async fn an_install_records_the_declaration_it_installed() {
-        let (state, shared) = shared_for("install-records-permissions");
+        let Some((state, shared)) = shared_for("install-records-permissions") else {
+            return;
+        };
         let dir = scratch("records-permissions");
         let mut v1 = fixture_manifest();
         v1["permissions"] = serde_json::json!(["network", "data:git"]);
@@ -3170,7 +3205,9 @@ pub(crate) mod tests {
     /// What the removal costs is a re-confirmation, not a capability.
     #[tokio::test]
     async fn a_withdrawal_re_raises_the_screen_and_revokes_nothing() {
-        let (state, shared) = shared_for("install-withdrawal");
+        let Some((state, shared)) = shared_for("install-withdrawal") else {
+            return;
+        };
         let dir = scratch("withdrawal");
         let mut v1 = fixture_manifest();
         v1["permissions"] = serde_json::json!(["network", "data:sessions"]);
@@ -3230,7 +3267,9 @@ pub(crate) mod tests {
     /// drop the `|| awaiting` in `PluginsShared::install` and this goes red.
     #[tokio::test]
     async fn a_reinstall_of_the_widened_version_does_not_answer_the_question() {
-        let (state, shared) = shared_for("install-reinstall-no-answer");
+        let Some((state, shared)) = shared_for("install-reinstall-no-answer") else {
+            return;
+        };
         let dir = scratch("reinstall-no-answer");
         let mut v1 = fixture_manifest();
         v1["permissions"] = serde_json::json!(["network"]);
@@ -3287,7 +3326,9 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn answering_clears_the_pending_state_either_way() {
         for (accept, expected_enabled) in [(true, true), (false, false)] {
-            let (state, shared) = shared_for(&format!("install-answer-{accept}"));
+            let Some((state, shared)) = shared_for(&format!("install-answer-{accept}")) else {
+                return;
+            };
             let dir = scratch(&format!("answer-{accept}"));
             let mut v1 = fixture_manifest();
             v1["permissions"] = serde_json::json!(["network"]);
@@ -3355,7 +3396,9 @@ pub(crate) mod tests {
     /// fail -- the package then lands and the plugin is on.
     #[tokio::test]
     async fn a_failed_disable_write_installs_nothing_rather_than_installing_it_enabled() {
-        let (state, shared) = shared_for("install-disable-refused");
+        let Some((state, shared)) = shared_for("install-disable-refused") else {
+            return;
+        };
         let dir = scratch("disable-refused");
         let mut v1 = fixture_manifest();
         v1["permissions"] = serde_json::json!(["network"]);
@@ -3426,7 +3469,9 @@ pub(crate) mod tests {
     /// question. The refusal is a sentence rather than a silent drop.
     #[tokio::test]
     async fn an_answer_to_a_replaced_question_is_refused() {
-        let (state, shared) = shared_for("install-stale-answer");
+        let Some((state, shared)) = shared_for("install-stale-answer") else {
+            return;
+        };
         let dir = scratch("stale-answer");
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
@@ -3495,7 +3540,9 @@ pub(crate) mod tests {
     /// question id does not come back.
     #[tokio::test]
     async fn a_version_round_trip_does_not_revive_an_old_answer() {
-        let (state, shared) = shared_for("install-round-trip");
+        let Some((state, shared)) = shared_for("install-round-trip") else {
+            return;
+        };
         let dir = scratch("round-trip");
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
@@ -3549,7 +3596,9 @@ pub(crate) mod tests {
     /// the permission they have not seen.
     #[tokio::test]
     async fn the_same_version_with_a_different_declaration_raises_its_own_question() {
-        let (state, shared) = shared_for("install-same-version-different-decl");
+        let Some((state, shared)) = shared_for("install-same-version-different-decl") else {
+            return;
+        };
         let dir = scratch("same-version-different-decl");
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
@@ -3600,7 +3649,9 @@ pub(crate) mod tests {
     /// `Some([])` (removal) — found by an independent review.
     #[tokio::test]
     async fn an_unchanged_declaration_under_a_new_version_is_not_a_removal() {
-        let (state, shared) = shared_for("install-same-perms-new-version");
+        let Some((state, shared)) = shared_for("install-same-perms-new-version") else {
+            return;
+        };
         let dir = scratch("same-perms-new-version");
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
@@ -3642,7 +3693,9 @@ pub(crate) mod tests {
     /// review.
     #[tokio::test]
     async fn an_unrecorded_declaration_reports_no_direction() {
-        let (state, shared) = shared_for("install-unrecorded-no-direction");
+        let Some((state, shared)) = shared_for("install-unrecorded-no-direction") else {
+            return;
+        };
         let dir = scratch("unrecorded-no-direction");
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
@@ -3683,7 +3736,9 @@ pub(crate) mod tests {
     /// independent review pointing at a sequence, and reproduced here as the plainest case there is.
     #[tokio::test]
     async fn an_ordinary_install_raises_nothing_on_a_machine_with_a_readable_state_file() {
-        let (state, shared) = shared_for("install-ordinary-no-raise");
+        let Some((state, shared)) = shared_for("install-ordinary-no-raise") else {
+            return;
+        };
         let dir = scratch("ordinary-no-raise");
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
@@ -3720,7 +3775,9 @@ pub(crate) mod tests {
     /// independent review: the earlier form left the stale flag in place for the new package.
     #[tokio::test]
     async fn a_question_from_an_uninstalled_package_is_not_inherited() {
-        let (state, shared) = shared_for("install-orphan-question");
+        let Some((state, shared)) = shared_for("install-orphan-question") else {
+            return;
+        };
         let dir = scratch("orphan-question");
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
 
@@ -3784,7 +3841,9 @@ pub(crate) mod tests {
     /// answering records the declaration, after which its upgrades are ordinary again.
     #[tokio::test]
     async fn a_present_package_with_no_recorded_declaration_raises_the_screen() {
-        let (state, shared) = shared_for("install-unrecorded");
+        let Some((state, shared)) = shared_for("install-unrecorded") else {
+            return;
+        };
         let dir = scratch("unrecorded");
         let mut v1 = fixture_manifest();
         v1["permissions"] = serde_json::json!(["network"]);
@@ -3827,7 +3886,9 @@ pub(crate) mod tests {
     /// whole exchange.
     #[tokio::test]
     async fn a_first_install_is_still_ordinary() {
-        let (state, shared) = shared_for("install-first-ordinary");
+        let Some((state, shared)) = shared_for("install-first-ordinary") else {
+            return;
+        };
         let dir = scratch("first-ordinary");
         let mut v1 = fixture_manifest();
         v1["permissions"] = serde_json::json!(["network", "data:sessions"]);
@@ -3856,7 +3917,9 @@ pub(crate) mod tests {
     /// the version that is on disk now.
     #[tokio::test]
     async fn a_node_service_is_routed_on_install_and_its_router_is_swapped_by_an_upgrade() {
-        let (state, shared) = shared_for("install-node-service");
+        let Some((state, shared)) = shared_for("install-node-service") else {
+            return;
+        };
         let dir = scratch("node-service");
         let mut with_service = fixture_manifest();
         with_service["contributions"]
@@ -3911,7 +3974,9 @@ pub(crate) mod tests {
     /// `plugin.call` for it as a plugin this machine cannot run, which is what it is.
     #[tokio::test]
     async fn a_package_with_no_service_is_installed_without_a_router() {
-        let (state, shared) = shared_for("install-no-service");
+        let Some((state, shared)) = shared_for("install-no-service") else {
+            return;
+        };
         let archive = scratch("no-service").join("hello-frame-1.0.0.tgz");
         std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
@@ -3985,7 +4050,9 @@ pub(crate) mod tests {
             ),
         ];
         for (case, bytes, cap, names) in archives {
-            let (state, shared) = shared_for(&format!("refuse-{case}"));
+            let Some((state, shared)) = shared_for(&format!("refuse-{case}")) else {
+                return;
+            };
             let path = dir.join(case);
             std::fs::write(&path, &bytes).unwrap();
             let deps = install_deps(FakeDownloader::new(Vec::new()), &state, cap);
@@ -4012,7 +4079,9 @@ pub(crate) mod tests {
         }
 
         // A path that is not there at all, and a registry source whose base URL is not one.
-        let (state, shared) = shared_for("refuse-missing-path");
+        let Some((state, shared)) = shared_for("refuse-missing-path") else {
+            return;
+        };
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
         let before = world(&state, &shared);
         let absent = dir.join("no-such-package.tgz");
@@ -4061,7 +4130,9 @@ pub(crate) mod tests {
     /// directory would satisfy every listing.
     #[tokio::test]
     async fn a_failed_index_write_leaves_the_installed_copy_and_its_record_exactly_as_they_were() {
-        let (state, shared) = shared_for("install-index-write-fails");
+        let Some((state, shared)) = shared_for("install-index-write-fails") else {
+            return;
+        };
         let dir = scratch("index-write-fails");
         std::fs::write(dir.join("v1.tgz"), tar_gz(&files(None, &[]))).unwrap();
         let ok = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
@@ -4140,7 +4211,9 @@ pub(crate) mod tests {
     /// admits, reached when there was no copy to put back.
     #[tokio::test]
     async fn a_failed_index_write_with_nothing_to_restore_leaves_no_package_directory() {
-        let (state, shared) = shared_for("install-index-write-fails-first");
+        let Some((state, shared)) = shared_for("install-index-write-fails-first") else {
+            return;
+        };
         let dir = scratch("index-write-fails-first");
         std::fs::write(dir.join("v1.tgz"), tar_gz(&files(None, &[]))).unwrap();
         let before = world(&state, &shared);
@@ -4197,7 +4270,9 @@ pub(crate) mod tests {
         );
 
         // Room to unpack, none to download: refused for the archive's own size.
-        let (state, shared) = shared_for("two-caps-archive");
+        let Some((state, shared)) = shared_for("two-caps-archive") else {
+            return;
+        };
         let deps = install_deps_with(
             FakeDownloader::new(Vec::new()),
             &state,
@@ -4215,7 +4290,9 @@ pub(crate) mod tests {
 
         // Room to download, none to unpack: refused for what it *becomes*, which is the half a
         // single shared cap could never express.
-        let (state, shared) = shared_for("two-caps-unpacked");
+        let Some((state, shared)) = shared_for("two-caps-unpacked") else {
+            return;
+        };
         let deps = install_deps_with(
             FakeDownloader::new(Vec::new()),
             &state,
@@ -4267,7 +4344,9 @@ pub(crate) mod tests {
     /// nothing knows which plugin an archive holds until its manifest has been read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_second_install_of_the_same_source_waits_for_the_first() {
-        let (state, shared) = shared_for("install-coalesce");
+        let Some((state, shared)) = shared_for("install-coalesce") else {
+            return;
+        };
         let gate = Arc::new(tokio::sync::Mutex::new(()));
         let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
         let downloader =
@@ -4370,7 +4449,9 @@ pub(crate) mod tests {
     /// no longer exists until it idled out.
     #[tokio::test]
     async fn uninstalling_an_installed_package_removes_its_router_bit_record_and_files() {
-        let (state, shared) = shared_for("uninstall-installed");
+        let Some((state, shared)) = shared_for("uninstall-installed") else {
+            return;
+        };
         let dir = scratch("uninstall-installed");
         let mut with_service = fixture_manifest();
         with_service["contributions"]
@@ -4431,7 +4512,9 @@ pub(crate) mod tests {
     /// vandalise the application bundle.
     #[tokio::test]
     async fn uninstalling_a_bundled_package_only_turns_it_off_and_leaves_its_files_alone() {
-        let (state, shared) = shared_for("uninstall-bundled");
+        let Some((state, shared)) = shared_for("uninstall-bundled") else {
+            return;
+        };
         let bundled = shared.roots().bundled.clone().expect("a bundled root");
         paths::set_plugin_enabled(&state, "cadre.desktop-pet", true).unwrap();
 
@@ -4468,7 +4551,9 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn uninstalling_by_directory_removes_a_planted_package_and_refuses_anything_outside_the_root(
     ) {
-        let (state, shared) = shared_for("uninstall-directory");
+        let Some((state, shared)) = shared_for("uninstall-directory") else {
+            return;
+        };
         // An orphan: a directory under the plugins root that `installed.json` does not name, which is
         // exactly what the roster reports as broken and what this target exists to clear.
         let planted = paths::plugin_package_dir(&state, "hello-frame", "1.0.0");
@@ -4577,7 +4662,9 @@ pub(crate) mod tests {
     /// case goes red.
     #[tokio::test]
     async fn uninstalling_by_directory_refuses_a_link_that_redirects_to_another_package() {
-        let (state, shared) = shared_for("uninstall-directory-alias");
+        let Some((state, shared)) = shared_for("uninstall-directory-alias") else {
+            return;
+        };
         let archive = scratch("uninstall-alias").join("hello-frame-1.0.0.tgz");
         std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
@@ -4628,7 +4715,9 @@ pub(crate) mod tests {
     /// that directory would take the recorded version with it.
     #[tokio::test]
     async fn uninstalling_by_directory_refuses_the_one_the_index_names_and_says_which_id_to_use() {
-        let (state, shared) = shared_for("uninstall-directory-recorded");
+        let Some((state, shared)) = shared_for("uninstall-directory-recorded") else {
+            return;
+        };
         let archive = scratch("uninstall-recorded").join("hello-frame-1.0.0.tgz");
         std::fs::write(&archive, tar_gz(&files(None, &[]))).unwrap();
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
@@ -4679,7 +4768,9 @@ pub(crate) mod tests {
     /// sentence names the plugin, never a path, because it travels to whoever asked.
     #[tokio::test]
     async fn uninstalling_a_plugin_that_is_not_here_refuses_by_name_and_changes_nothing() {
-        let (state, shared) = shared_for("uninstall-absent");
+        let Some((state, shared)) = shared_for("uninstall-absent") else {
+            return;
+        };
         let before = world(&state, &shared);
         for id in ["sprite-tools", "../evil", "Hello_Frame"] {
             let refused = shared

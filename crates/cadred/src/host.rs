@@ -1926,7 +1926,8 @@ mod tests {
         // Fixture roots, attached before `with_models` would discover the checkout's own `plugins/`:
         // that root only holds cadre.asset-studio once `plugins/asset-studio/dist/` is built, and CI never
         // builds it, so a host left to discover would refuse this write as an unknown plugin.
-        let Some((state, roots)) = crate::plugins::test_support::fixture("host-plugin-write") else {
+        let Some((state, roots)) = crate::plugins::test_support::fixture("host-plugin-write")
+        else {
             return;
         };
         let registry = Arc::new(crate::adapters::create_adapter_registry());
