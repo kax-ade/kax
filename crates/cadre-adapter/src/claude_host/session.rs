@@ -126,6 +126,30 @@ fn normalize_with_subagents(
     events
 }
 
+/// Record the session id a `system/init` names. Any other frame is ignored.
+///
+/// The CLI states its id on every turn's `init`, and it is the one authority on what the transcript
+/// is called. The daemon names a fresh session (`sessionId` in the start frame), so normally this
+/// confirms what [`ClaudeHostSession::expect_native_id`] already said; when it does not — a host or
+/// CLI that ignored the name, a fork with no name — this is the only way the daemon learns it (#1476).
+fn observe_native_id(slot: &Mutex<Option<String>>, message: &Value) {
+    if message.get("type").and_then(Value::as_str) != Some("system")
+        || message.get("subtype").and_then(Value::as_str) != Some("init")
+    {
+        return;
+    }
+    let Some(id) = message
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return;
+    };
+    *slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id.to_owned());
+}
+
 /// The permission modes under which the CLI answers tool permissions **itself**.
 ///
 /// `bypassPermissions` skips the gate for every tool; `acceptEdits` skips it for the file-editing
@@ -587,6 +611,8 @@ pub struct ClaudeHostSession {
     turns: Arc<Turns>,
     /// Steers the CLI has not read yet, and whether it can take any. See [`Steers`].
     steers: Arc<Steers>,
+    /// The id the CLI files this session's transcript under. See [`Self::vendor_session_id`].
+    native_id: Arc<Mutex<Option<String>>>,
     // **No sink of its own.** It held one "so the event stream stays open for the session's
     // lifetime", and that was a cycle: the daemon holds the session until the stream ends, so the
     // stream could not end until the session was dropped, and the session was not dropped until
@@ -647,6 +673,8 @@ impl ClaudeHostSession {
         let on_init = Arc::clone(&bypass);
         let steers: Arc<Steers> = Arc::default();
         let on_steers = Arc::clone(&steers);
+        let native_id: Arc<Mutex<Option<String>>> = Arc::default();
+        let on_native_id = Arc::clone(&native_id);
 
         let handlers = ClientHandlers {
             /*
@@ -659,6 +687,7 @@ impl ClaudeHostSession {
                 EVENT => {
                     if let Some(message) = params.get("message") {
                         on_steers.observe_init(message);
+                        observe_native_id(&on_native_id, message);
                         /*
                           **A replayed user message is never conversation** (#1443): the daemon
                           logged it before sending. A steer's echo is the one exception, and becomes
@@ -791,9 +820,24 @@ impl ClaudeHostSession {
                 turns,
                 bypass,
                 steers,
+                native_id,
             },
             handlers,
         )
+    }
+
+    /// What the spawn says the transcript will be called, before the CLI has said anything.
+    ///
+    /// Set by the adapter right after construction, so the daemon can claim the id from the moment
+    /// `start` returns rather than from the first turn. A `system/init` that names another id wins.
+    pub fn expect_native_id(&self, id: Option<String>) {
+        if let Some(id) = id.filter(|id| !id.is_empty()) {
+            let mut slot = self
+                .native_id
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.get_or_insert(id);
+        }
     }
 
     /// Whether the CLI is skipping approvals; see [`VendorBypass`]. Set by the adapter off the
@@ -854,6 +898,17 @@ impl ClaudeHostSession {
 
 #[async_trait]
 impl AgentSession for ClaudeHostSession {
+    /// **The id the transcript is filed under (#1476).** Missing from this driver since the port to
+    /// the SDK host, so the daemon never knew which file was its own chat's: it could not claim it
+    /// from discovery (the chat was listed twice), could not file its `artifact` row, and a history
+    /// read or a provider switch found no transcript.
+    fn vendor_session_id(&self) -> Option<String> {
+        self.native_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
         // A fresh uuid per message, which the CLI echoes on the `result` of the turn it starts — the
         // one way to tell an interrupted turn's late `result` from this turn's. Recorded before the
@@ -1439,6 +1494,43 @@ mod tests {
             out.push(event);
         }
         out
+    }
+
+    /// **#1476: the session knows which transcript is its own.** Before, this driver answered
+    /// `None` for ever, so the daemon could never link a chat to its `<id>.jsonl`.
+    #[tokio::test]
+    async fn the_session_id_is_the_named_one_until_the_cli_says_otherwise() {
+        let (session, transport, mut events) = relaying_session(&[]);
+        assert_eq!(session.vendor_session_id(), None);
+        session.expect_native_id(Some("s-1".into()));
+        assert_eq!(session.vendor_session_id().as_deref(), Some("s-1"));
+
+        // Another frame naming an id says nothing about the transcript.
+        relayed(
+            &transport,
+            &mut events,
+            json!({ "type": "result", "subtype": "success", "session_id": "other" }),
+        )
+        .await;
+        assert_eq!(session.vendor_session_id().as_deref(), Some("s-1"));
+
+        // The CLI's own `init` is the authority: a CLI that ignored the name is followed.
+        relayed(
+            &transport,
+            &mut events,
+            json!({ "type": "system", "subtype": "init", "session_id": "8d2344a8-cli-minted" }),
+        )
+        .await;
+        assert_eq!(
+            session.vendor_session_id().as_deref(),
+            Some("8d2344a8-cli-minted")
+        );
+        // A later expectation cannot overrule what the CLI said.
+        session.expect_native_id(Some("s-2".into()));
+        assert_eq!(
+            session.vendor_session_id().as_deref(),
+            Some("8d2344a8-cli-minted")
+        );
     }
 
     /// The frame the CLI writes for an aborted turn (spike run 5).

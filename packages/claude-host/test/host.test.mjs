@@ -219,6 +219,18 @@ describe("the start frame, through the host and the real SDK, to the process it 
     expect(launch.argv.join(" ")).toContain("probe-server");
   });
 
+  it("forwards sessionId onto the spawned claude's argv (#1476)", { timeout: 60_000 }, async () => {
+    // End to end, because a field dropped between the frame and the SDK is invisible to a unit test
+    // of either half -- which is how this one was lost in the port to the SDK.
+    const id = "0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10";
+    const { reply, launch } = await startAgainstFake({ sessionId: id });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    const at = launch.argv.indexOf("--session-id");
+    const split = at >= 0 && launch.argv[at + 1] === id;
+    const joined = launch.argv.includes(`--session-id=${id}`);
+    expect(split || joined, `argv: ${JSON.stringify(launch.argv)}`).toBe(true);
+  });
+
   it("forwards skillsDir onto the spawned claude's argv as a plugin directory without MCP", { timeout: 60_000 }, async () => {
     const { reply, launch } = await startAgainstFake({ skillsDir: "/state/agent-skills/abc" });
     expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();

@@ -581,6 +581,82 @@ async fn dedups_artifacts_by_native_session_id_so_rediscovery_is_idempotent() {
     );
 }
 
+/// #1476: the repair's candidates are every conversation a vendor ran in with a `cwd`, each with
+/// every binding span and whether a transcript of that vendor is filed under it already.
+#[tokio::test]
+async fn lists_the_conversations_a_vendor_ran_in_and_which_have_a_transcript_filed() {
+    let (_dir, _path, store) = temp_store();
+    for (id, cwd) in [
+        ("c-1", Some("C:\\work\\wt-1")),
+        ("c-2", Some("/work/wt-2")),
+        ("c-3", None),
+    ] {
+        store
+            .create_conversation(NewConversation {
+                id: id.into(),
+                cwd: cwd.map(Into::into),
+                at: "T0".into(),
+                ..NewConversation::default()
+            })
+            .await
+            .unwrap();
+    }
+    store
+        .open_binding("c-1", spec(SessionMode::Sdk), "2026-10-26T01:00:00.000Z")
+        .await
+        .unwrap();
+    store
+        .open_binding("c-1", spec(SessionMode::Sdk), "2026-10-26T02:00:00.000Z")
+        .await
+        .unwrap();
+    store
+        .open_binding("c-2", spec(SessionMode::Sdk), "2026-10-26T01:00:00.000Z")
+        .await
+        .unwrap();
+    store
+        .open_binding("c-3", spec(SessionMode::Sdk), "2026-10-26T01:00:00.000Z")
+        .await
+        .unwrap();
+    store
+        .record_artifact(ArtifactRecord {
+            conversation_id: "c-2".into(),
+            ..artifact(Vendor::Claude, "n-2", "/n-2.jsonl")
+        })
+        .await
+        .unwrap();
+
+    let bound = store.conversations_bound_to(Vendor::Claude).await.unwrap();
+    assert_eq!(
+        bound,
+        vec![
+            BoundConversation {
+                id: "c-1".into(),
+                cwd: "C:\\work\\wt-1".into(),
+                bindings: vec![
+                    (
+                        "2026-10-26T01:00:00.000Z".into(),
+                        Some("2026-10-26T02:00:00.000Z".into())
+                    ),
+                    ("2026-10-26T02:00:00.000Z".into(), None),
+                ],
+                filed: false,
+            },
+            BoundConversation {
+                id: "c-2".into(),
+                cwd: "/work/wt-2".into(),
+                bindings: vec![("2026-10-26T01:00:00.000Z".into(), None)],
+                filed: true,
+            },
+        ]
+    );
+    // No Codex binding ran anywhere, so there is no Codex transcript to look for.
+    assert!(store
+        .conversations_bound_to(Vendor::Codex)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 #[tokio::test]
 async fn namespaces_artifact_ids_by_vendor_so_two_vendors_ids_cannot_collide() {
     let (_dir, _path, store) = temp_store();
@@ -998,6 +1074,28 @@ async fn survives_a_failing_pass_rather_than_taking_the_session_down() {
     loop_.start();
     loop_.stop().await;
     assert_eq!(passes.load(Ordering::SeqCst), 1);
+}
+
+/// #1476: a poke runs the next pass now, on the loop's own task, rather than at the end of the
+/// interval — how the daemon files a chat's artifact as soon as the agent names its transcript.
+#[tokio::test]
+async fn a_poke_runs_the_next_pass_without_waiting_for_the_timer() {
+    let passes = Arc::new(AtomicUsize::new(0));
+    let loop_ = CaptureLoop::new(
+        counting_pass(Arc::clone(&passes), false),
+        Duration::from_secs(1_000_000),
+    );
+    loop_.start();
+    loop_.poke();
+    for _ in 0..200 {
+        if passes.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(passes.load(Ordering::SeqCst), 1, "the poke ran no pass");
+    loop_.stop().await;
+    assert_eq!(passes.load(Ordering::SeqCst), 2);
 }
 
 /// **new** — `start()` after `stop()` must stay stopped. The TypeScript guards it with a

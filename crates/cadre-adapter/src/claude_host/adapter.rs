@@ -405,6 +405,9 @@ impl AgentAdapter for ClaudeHostAdapter {
             executable.clone(),
             Arc::clone(&session_mcp),
         );
+        // What the transcript will be called, known before the CLI says so; `system/init` confirms
+        // or corrects it. See [`ClaudeHostSession::vendor_session_id`].
+        session.expect_native_id(expected_native_id(&opts));
         client.start(handlers);
 
         /*
@@ -484,6 +487,30 @@ fn launch_permission_mode(opts: &SpawnOptions) -> Option<&str> {
         .or(opts.bypass_approvals.then_some(super::session::BYPASS))
 }
 
+/// Whether the spawn asked for a fork. The daemon sends `forkSession: true`, a boolean, which
+/// `arg_str` (strings only) never saw — so every fork used to reach the host as a plain resume.
+/// A non-empty string is still honoured, as it was.
+fn fork_requested(opts: &SpawnOptions) -> bool {
+    opts.arg_true("forkSession") || opts.arg_str("forkSession").is_some()
+}
+
+/// The id the CLI will file this session's transcript under, as far as the spawn says.
+///
+/// A plain resume continues the resumed id; a fresh session or a fork takes the `sessionId` the
+/// daemon named (`start_frame` passes it, and the host only where the SDK accepts it). A fork with
+/// no `sessionId` gets an id the CLI mints, which only `system/init` can tell.
+fn expected_native_id(opts: &SpawnOptions) -> Option<String> {
+    let named = opts
+        .arg_str("sessionId")
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    match opts.arg_str("resume").filter(|id| !id.is_empty()) {
+        Some(resumed) if !fork_requested(opts) => Some(resumed.to_owned()),
+        Some(_) => named,
+        None => named,
+    }
+}
+
 /// The `start` request's params: everything the host needs to open one session.
 ///
 /// Lifted out of [`ClaudeHostAdapter::start`] so the frame can be asserted without a process.
@@ -524,7 +551,15 @@ fn start_frame(
           them: a resume wins over a pin, and a fork is a resume that says so.
         */
         "resume": opts.arg_str("resume"),
-        "forkSession": opts.arg_str("forkSession").is_some(),
+        "forkSession": fork_requested(opts),
+        /*
+          **CADRE's own id for a fresh conversation (#1476)**, which the CLI then files the
+          transcript under. Dropped in the port to the SDK host, so every chat's transcript got an id
+          the daemon never learned: nothing linked the chat to it, discovery listed it a second time
+          and history and a provider switch found no transcript. The host passes it only where the
+          SDK accepts it — a fresh session or a fork, never beside a plain resume.
+        */
+        "sessionId": opts.arg_str("sessionId"),
         "resumeSessionAt": opts.arg_str("resumeSessionAt"),
         /*
           `args.cliArgs`, mapped to the SDK's `extraArgs` record by `cli_args`. `null` when the
@@ -892,6 +927,37 @@ mod tests {
             keys, listed,
             "start-frame-keys.json must list exactly the keys start_frame sends"
         );
+    }
+
+    /// **#1476: the daemon's id reaches the host**, so the CLI names the transcript after the chat.
+    /// Dropped in the port to the SDK, which is why no chat could ever find its own transcript.
+    #[test]
+    fn the_daemons_session_id_reaches_the_start_frame() {
+        let mut opts = SpawnOptions::new(".");
+        let plain = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(plain["sessionId"], serde_json::Value::Null);
+        opts.args.insert("sessionId".into(), json!("s-1"));
+        let named = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(named["sessionId"], "s-1");
+    }
+
+    /// Which id the transcript will carry, before the CLI confirms it: the named one for a fresh
+    /// session or a fork, the resumed one for a plain resume.
+    #[test]
+    fn the_expected_native_id_follows_resume_and_fork() {
+        let mut opts = SpawnOptions::new(".");
+        assert_eq!(expected_native_id(&opts), None);
+        opts.args.insert("sessionId".into(), json!("s-1"));
+        assert_eq!(expected_native_id(&opts).as_deref(), Some("s-1"));
+        opts.args.insert("resume".into(), json!("r-1"));
+        assert_eq!(expected_native_id(&opts).as_deref(), Some("r-1"));
+        opts.args.insert("forkSession".into(), json!(true));
+        assert_eq!(expected_native_id(&opts).as_deref(), Some("s-1"));
+        // The boolean the daemon sends is a fork on the wire too, not a plain resume.
+        let frame = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(frame["forkSession"], true);
+        opts.args.remove("sessionId");
+        assert_eq!(expected_native_id(&opts), None);
     }
 
     /// Plugin skills reach the host as a directory, and a session given none sends `null`.

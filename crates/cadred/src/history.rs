@@ -1330,6 +1330,167 @@ mod tests {
         assert!(missing.is_err());
     }
 
+    /* -------------------------------------------------------------- *
+     * #1476: a CADRE chat finds its own transcript
+     * -------------------------------------------------------------- */
+
+    /// The real Claude driver over a scripted host, so the id reaches the daemon the way it does in
+    /// production: on the CLI's `system/init`, through `ClaudeHostSession`, across the bridge.
+    #[derive(Debug, Default)]
+    struct ScriptedClaude {
+        host: Mutex<Option<Arc<cadre_adapter::jsonrpc::ScriptedTransport>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cadre_adapter::AgentAdapter for ScriptedClaude {
+        fn id(&self) -> &'static str {
+            "claude"
+        }
+        fn vendor(&self) -> Vendor {
+            Vendor::Claude
+        }
+        fn capabilities(&self) -> cadre_adapter::AdapterCapabilities {
+            cadre_adapter::AdapterCapabilities {
+                interactive_approvals: true,
+                mode: None,
+            }
+        }
+        async fn start(
+            &self,
+            _opts: cadre_adapter::SpawnOptions,
+        ) -> Result<
+            (Box<dyn cadre_adapter::AgentSession>, cadre_adapter::Events),
+            cadre_adapter::AdapterError,
+        > {
+            let host = cadre_adapter::jsonrpc::ScriptedTransport::new(None);
+            let client = cadre_adapter::jsonrpc::JsonRpcClient::new(
+                Arc::clone(&host) as Arc<dyn cadre_adapter::jsonrpc::Transport>
+            );
+            let (sink, events) = cadre_adapter::queue::channel();
+            let (session, handlers) = cadre_adapter::claude_host::session::ClaudeHostSession::new(
+                Arc::clone(&client),
+                sink,
+                "claude".into(),
+                Arc::default(),
+            );
+            client.start(handlers);
+            *self.host.lock().unwrap() = Some(host);
+            Ok((Box::new(session), events))
+        }
+    }
+
+    /// Finds `<dir>/<id>.jsonl` by the vendor's rule — the agent's id, else the session's — and
+    /// nothing else, so a transcript filed under an id the daemon never learned is not found.
+    struct ById(PathBuf);
+
+    #[async_trait::async_trait]
+    impl LocateTranscript for ById {
+        async fn locate(
+            &self,
+            _vendor: Vendor,
+            session_id: &str,
+            vendor_session_id: Option<&str>,
+        ) -> Option<PathBuf> {
+            let path = self
+                .0
+                .join(format!("{}.jsonl", vendor_session_id.unwrap_or(session_id)));
+            path.exists().then_some(path)
+        }
+    }
+
+    /// **The two errors of the report, gone.** A chat whose CLI chose its own transcript id: its
+    /// older messages load, and the read a provider switch makes finds the transcript — where both
+    /// used to answer "no transcript on this machine".
+    #[tokio::test]
+    async fn a_chat_reads_the_transcript_its_cli_named_for_history_and_a_provider_switch() {
+        use cadre_daemon::branch::{Anchor, BranchReadRequest, BranchSource as _};
+        let dir = tempdir("issue-1476");
+        let driver = Arc::new(ScriptedClaude::default());
+        let mut registry = cadre_daemon::AdapterRegistry::new();
+        registry.register(Arc::new(crate::adapters::BridgedAdapter::new(
+            Arc::clone(&driver) as Arc<dyn cadre_adapter::AgentAdapter>,
+            true,
+        )));
+        let mut deps = cadre_daemon::Deps::new(Arc::new(registry));
+        deps.new_id = cadre_daemon::testing::seq_ids(&["s-chat"]);
+        let manager = SessionManager::new(deps);
+        manager
+            .handle(
+                ClientCommand::SessionSpawn(cadre_protocol::generated::SessionSpawn {
+                    args: cadre_protocol::generated::SpawnArgs {
+                        permission_mode: None,
+                        adapter_id: None,
+                        cols: None,
+                        endpoint: None,
+                        env: None,
+                        extra: std::collections::BTreeMap::new(),
+                        mcp_servers: None,
+                        mode: None,
+                        model: None,
+                        rows: None,
+                    },
+                    conversation_id: None,
+                    cwd: Some(r"C:\Users\ada\GameDesinger\.cadre\worktrees\fd187b79".to_owned()),
+                    machine_id: "m1".to_owned(),
+                    request_id: None,
+                    r#type: cadre_protocol::generated::SessionSpawn::TYPE.to_owned(),
+                    target: None,
+                    vendor: Vendor::Claude,
+                }),
+                &cadre_daemon::ReplyContext {
+                    binding_id: None,
+                    local: false,
+                    connection_id: "c1".to_owned(),
+                    identity: None,
+                    reply: Arc::new(|_| {}),
+                },
+            )
+            .await;
+        let host = driver
+            .host
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the chat started");
+        let transcript = dir.join("8d2344a8-cli-minted.jsonl");
+        std::fs::copy(claude_transcript(&dir, 5), &transcript).expect("fixture");
+        host.feed(serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": { "message": {
+                "type": "system", "subtype": "init", "session_id": "8d2344a8-cli-minted",
+            } },
+        }));
+        let service = HistoryService::new(manager.clone(), Arc::new(ById(dir)), MirrorIndex::new());
+
+        let mut result = service.history(&cmd("s-chat")).await;
+        for _ in 0..100 {
+            if result.error.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            result = service.history(&cmd("s-chat")).await;
+        }
+        assert!(result.error.is_none(), "{result:?}");
+        assert!(
+            texts(&result).contains(&"message 4".to_owned()),
+            "{result:?}"
+        );
+
+        let read = service
+            .read(BranchReadRequest {
+                session_id: "s-chat".into(),
+                anchor: Anchor::Latest,
+                source_title: None,
+                source_model: None,
+                target_vendor: Vendor::Codex,
+                target_model: None,
+            })
+            .await
+            .expect("switching provider reads the chat's transcript");
+        assert_eq!(read.native_id.as_deref(), Some("8d2344a8-cli-minted"));
+    }
+
     /// A session the machine has no transcript for is a reply with a reason, not a silence.
     #[tokio::test]
     async fn an_unknown_session_is_answered_with_a_reason() {

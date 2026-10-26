@@ -291,9 +291,16 @@ impl SessionManager {
             // only ever reached for a conversation a binding of ours is executing.
             owned: true,
         };
+        let filed = record.native_session_id.clone();
         if let Err(err) = store.record_artifact(record).await {
             eprintln!("[daemon] recording artifact for {session_id} failed: {err}");
+            return;
         }
+        self.inner.with_state(|state| {
+            if let Some(live) = state.conversation_of.get_mut(session_id) {
+                live.artifact_filed = Some(filed);
+            }
+        });
     }
 
     // ------------------------------------------------------------ layer 3
