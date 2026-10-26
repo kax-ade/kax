@@ -161,11 +161,24 @@ impl HistoryService {
     /// registered project or worktree, or a live session's folder. See [`crate::vcs_status`].
     #[must_use]
     pub fn vcs_status_contained(&self, root: &str) -> Option<String> {
+        self.vcs_status_contained_within(root, None)
+    }
+
+    /// [`Self::vcs_status_contained`], counting only the session folders in `scope` when there is
+    /// one (#203): a relay binding may ask about its own sessions' folders, not another account's.
+    /// Projects and worktrees still count machine-wide -- the project list is not per account yet
+    /// (the remaining #203 SB work).
+    pub fn vcs_status_contained_within(
+        &self,
+        root: &str,
+        scope: Option<&std::collections::HashSet<String>>,
+    ) -> Option<String> {
         let reader = self.vcs_status.get()?;
         let sessions: Vec<String> = self
             .manager
             .list_session_summaries()
             .into_iter()
+            .filter(|session| scope.is_none_or(|scope| scope.contains(&session.session_id)))
             .map(|session| session.cwd)
             .collect();
         reader
@@ -845,6 +858,65 @@ impl RelayHistoryHost {
     }
 }
 
+/// Whether `caller` is this machine's own loopback user, exempt from binding scope (#203 SB).
+///
+/// Both halves, so it fails closed: the context must say it is local **and** the connection must
+/// not be a relay one. `RelayForwarder::caller_for` always produces a `relay:` id with
+/// `local: false`, so no relay caller can satisfy either half.
+pub(crate) fn is_loopback(caller: &Caller) -> bool {
+    caller.ctx().local && !cadre_fs::is_relay_connection(caller.connection_id())
+}
+
+impl RelayHistoryHost {
+    /// Whether `caller` may read `session_id` over this binding: a machine role, **and** a session
+    /// this binding owns (#203).
+    ///
+    /// The role half is #867's contract and unchanged. The ownership half is what keeps one
+    /// account's binding from reading another's transcripts on a shared machine: the set is the one
+    /// this binding's `session.list` answers with, so a relay caller can read exactly the sessions it
+    /// can list. Both failures get the same refusal, so a caller cannot use it to learn whether a
+    /// session exists under another account.
+    fn admits(&self, caller: &Caller, session_id: &str) -> bool {
+        // A loopback caller reaching this decorator is this machine's own OS user, for whom the
+        // accounts are not a boundary (#203 SB); only a relay caller is held to its binding.
+        (self.role_for)(caller).is_some()
+            && (is_loopback(caller)
+                || self
+                    .inner
+                    .list_sessions()
+                    .iter()
+                    .any(|summary| summary.session_id == session_id))
+    }
+
+    /// The sessions this caller may read over this binding, or `None` for a loopback caller.
+    fn scope(&self, caller: &Caller) -> Option<std::collections::HashSet<String>> {
+        (!is_loopback(caller)).then(|| {
+            self.inner
+                .list_sessions()
+                .into_iter()
+                .map(|summary| summary.session_id)
+                .collect()
+        })
+    }
+
+    /// [`Self::admits`] for `session.taskOutput`, which also needs the **parent**: a subagent's
+    /// task output lives in its root session's directory (`task_output::session_directory`), so a
+    /// child this binding owns must not open a parent it does not. (Raised by an independent
+    /// review.)
+    fn admits_task_output(&self, caller: &Caller, session_id: &str) -> bool {
+        if !self.admits(caller, session_id) {
+            return false;
+        }
+        let parent = self
+            .inner
+            .list_sessions()
+            .into_iter()
+            .find(|summary| summary.session_id == session_id)
+            .and_then(|summary| summary.parent_session_id);
+        parent.is_none_or(|parent| self.admits(caller, &parent))
+    }
+}
+
 impl ForwarderHost for RelayHistoryHost {
     fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
         self.inner.list_sessions()
@@ -857,7 +929,7 @@ impl ForwarderHost for RelayHistoryHost {
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let ClientCommand::SessionRoundsCmd(cmd) = &command {
-                let result = if (self.role_for)(caller).is_none() {
+                let result = if !self.admits(caller, &cmd.session_id) {
                     crate::round_history::failure(cmd, "this machine is not shared with you")
                 } else {
                     self.history.rounds(cmd).await
@@ -875,7 +947,7 @@ impl ForwarderHost for RelayHistoryHost {
             // session: `(self.role_for)(caller).is_none()` is the gate, and a refused caller must
             // not be able to tell a session that exists from one that does not.
             if let Some(cmd) = vcs_summary_command(&command) {
-                if (self.role_for)(caller).is_none() {
+                if !self.admits(caller, &cmd.session_id) {
                     caller.reply(DaemonEvent::VcsSummaryResult(
                         crate::git_view::summary_refusal(cmd),
                     ));
@@ -886,7 +958,7 @@ impl ForwarderHost for RelayHistoryHost {
                 return;
             }
             if let Some(cmd) = vcs_diff_command(&command) {
-                if (self.role_for)(caller).is_none() {
+                if !self.admits(caller, &cmd.session_id) {
                     caller.reply(DaemonEvent::VcsDiffResult(crate::git_view::diff_refusal(
                         cmd,
                     )));
@@ -900,6 +972,12 @@ impl ForwarderHost for RelayHistoryHost {
                 // `vcs.remote` asks GitHub with the owner's `gh` sign-in, so -- like the GitHub
                 // plugin, which can share read-only review data deliberately -- it answers the
                 // owner alone. Any other role would read private forge data on borrowed credentials.
+                if !self.admits(caller, &cmd.session_id) {
+                    caller.reply(DaemonEvent::VcsRemoteResult(
+                        crate::git_view::remote_refusal(cmd),
+                    ));
+                    return;
+                }
                 match (self.role_for)(caller) {
                     None => {
                         caller.reply(DaemonEvent::VcsRemoteResult(
@@ -928,7 +1006,10 @@ impl ForwarderHost for RelayHistoryHost {
                         request,
                         "You have no access to this machine.",
                     )
-                } else if let Some(root) = self.history.vcs_status_contained(&request.root) {
+                } else if let Some(root) = self
+                    .history
+                    .vcs_status_contained_within(&request.root, self.scope(caller).as_ref())
+                {
                     let mut contained = request.clone();
                     contained.root = root;
                     let mut result = self.history.vcs_status(&contained).await;
@@ -946,7 +1027,7 @@ impl ForwarderHost for RelayHistoryHost {
             }
             // `session.taskOutput` rides the same decorator: same transcript, same gate.
             if let Some(cmd) = task_output_command(&command) {
-                if (self.role_for)(caller).is_none() {
+                if !self.admits_task_output(caller, &cmd.session_id) {
                     caller.reply(DaemonEvent::SessionTaskOutputResult(task_output_refusal(
                         cmd,
                     )));
@@ -960,7 +1041,7 @@ impl ForwarderHost for RelayHistoryHost {
                 self.inner.handle(command, caller).await;
                 return;
             };
-            if (self.role_for)(caller).is_none() {
+            if !self.admits(caller, &cmd.session_id) {
                 caller.reply(DaemonEvent::SessionHistoryResult(history_refusal(cmd)));
                 return;
             }
@@ -1029,6 +1110,30 @@ mod tests {
     use cadre_protocol::generated::{BinaryFrameHeader, EventKind, Role};
     use std::sync::Mutex;
     use std::time::Duration;
+
+    /// Register `session_id` as a mirror bound to `binding` (or to none), the way discovery does.
+    fn register(manager: &SessionManager, session_id: &str, binding: Option<&str>) {
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
+        });
+        manager.register_deferred_mirror(
+            session_id,
+            "m1",
+            Vendor::Claude,
+            "C:/work",
+            factory,
+            None,
+            binding.map(str::to_owned),
+            None,
+            None,
+            None,
+            cadre_protocol::generated::SessionStatus::Running,
+        );
+    }
 
     fn manager() -> SessionManager {
         SessionManager::new(cadre_daemon::Deps::new(Arc::new(
@@ -1488,7 +1593,7 @@ mod tests {
             Caller::new(
                 cadre_daemon::ReplyContext {
                     binding_id: None,
-                    local: false,
+                    local: true,
                     connection_id: "local-1".to_owned(),
                     identity: None,
                     reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
@@ -1549,6 +1654,8 @@ mod tests {
         let dir = tempdir("round-read-gate");
         let manager = manager();
         manager.set_default_role("guest", Role::Observer);
+        // Owned by this binding: a relay read reaches only what its binding lists (#203).
+        register(&manager, "s-mirrored", Some("b1"));
         let host = RelayHistoryHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, 4)),
@@ -1610,6 +1717,8 @@ mod tests {
         let dir = tempdir("task-relay");
         let manager = manager();
         manager.set_default_role("guest", Role::Observer);
+        // Owned by this binding: a relay read reaches only what its binding lists (#203).
+        register(&manager, "s-mirrored", Some("b1"));
         let (transcript, root) = claude_layout(&dir, Some("hi\n"));
         let host = RelayHistoryHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
@@ -1680,7 +1789,9 @@ mod tests {
             &repo.display().to_string(),
             factory,
             None,
-            None,
+            // Bound to `b1`, the binding every relay fixture below is built on, because a relay read
+            // reaches only the sessions its binding owns (#203). Loopback callers are unscoped.
+            Some("b1".to_owned()),
             None,
             None,
             None,
@@ -2178,6 +2289,8 @@ mod tests {
         let dir = tempdir("sharee");
         let manager = manager();
         manager.set_default_role("guest", Role::Observer);
+        // Owned by this binding: a relay read reaches only what its binding lists (#203).
+        register(&manager, "s-mirrored", Some("b1"));
         let host = RelayHistoryHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, 4)),
@@ -2201,6 +2314,211 @@ mod tests {
         for result in &results {
             assert!(result.error.is_none(), "an observer reads: {result:?}");
             assert!(!result.events.is_empty());
+        }
+    }
+
+    /// #203: two accounts on one machine are two bindings. A relay caller on `b1` holding a machine
+    /// role must still be refused the transcript of a session another binding owns, or that no
+    /// binding owns -- in the same words a stranger gets, so the refusal reveals nothing -- while the
+    /// loopback user reads it.
+    #[tokio::test]
+    async fn a_relay_history_read_is_refused_for_another_bindings_session() {
+        for (owner, label) in [(Some("b2"), "another account's binding"), (None, "unbound")] {
+            let dir = tempdir("cross-binding-history");
+            let manager = manager();
+            manager.set_default_role("guest", Role::Observer);
+            register(&manager, "s-mirrored", owner);
+            let host = RelayHistoryHost::new(
+                Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+                service(&manager, claude_transcript(&dir, 4)),
+                &manager,
+            );
+            let wire = Arc::new(Wire::default());
+            host.handle(
+                ClientCommand::SessionHistoryCmd(cmd("s-mirrored")),
+                &wire.relay_caller("guest"),
+            )
+            .await;
+            host.handle(
+                ClientCommand::SessionHistoryCmd(cmd("s-mirrored")),
+                &wire.local_caller(),
+            )
+            .await;
+            let results = wire.results();
+            assert_eq!(results.len(), 2, "{label}: {results:?}");
+            assert_eq!(
+                results[0].error,
+                history_refusal(&cmd("s-mirrored")).error,
+                "{label}: the relay caller is refused as a stranger would be"
+            );
+            assert!(results[0].events.is_empty(), "{label}");
+            assert!(results[1].error.is_none(), "{label}: loopback reads it");
+            assert!(!results[1].events.is_empty(), "{label}");
+        }
+    }
+
+    /// Register a mirror with an explicit cwd and parent, for the cross-binding fixtures below.
+    fn register_with(
+        manager: &SessionManager,
+        session_id: &str,
+        cwd: &str,
+        binding: Option<&str>,
+        parent: Option<&str>,
+    ) {
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
+        });
+        manager.register_deferred_mirror(
+            session_id,
+            "m1",
+            Vendor::Claude,
+            cwd,
+            factory,
+            None,
+            binding.map(str::to_owned),
+            None,
+            None,
+            parent.map(|native| cadre_daemon::MirrorParent {
+                native_id: native.to_owned(),
+                tool_call_id: None,
+            }),
+            cadre_protocol::generated::SessionStatus::Running,
+        );
+    }
+
+    /// Raised by the independent review (#203): `vcs.status` counted every session's folder as a
+    /// grantable root, so a relay caller on `b1` could read the changed files of a checkout only a
+    /// session on `b2` had open. Only the caller's own binding's session folders count now; the
+    /// loopback user still reads it.
+    #[tokio::test]
+    async fn vcs_status_over_a_relay_does_not_reach_another_bindings_session_folder() {
+        let repo = crate::git_view::tests_support::repo("relay-vcs-status-cross-binding");
+        let root = repo.path().display().to_string();
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        register_with(&manager, "s-other", &root, Some("b2"), None);
+        let service = service(&manager, PathBuf::from("unused.jsonl"));
+        let vcs = Arc::new(cadre_vcs::VcsRegistry::new());
+        let projects = Arc::new(cadre_daemon_support::projects::ProjectManager::new(
+            cadre_daemon_support::projects::ProjectManagerDeps {
+                vcs: Arc::clone(&vcs),
+                store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+                    tempdir("vcs-status-projects").join("state.json"),
+                )),
+                worktree_root: None,
+                new_id: cadre_daemon_support::projects::uuid_ids(),
+                create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+                shell_cwds: Arc::new(Vec::new),
+            },
+        ));
+        service.set_vcs_status(Arc::new(crate::vcs_status::VcsStatusReader::new(
+            vcs, projects,
+        )));
+
+        // The containment answer itself, both ways.
+        let elsewhere: std::collections::HashSet<String> =
+            ["s-mine".to_owned()].into_iter().collect();
+        assert_eq!(
+            service.vcs_status_contained_within(&root, Some(&elsewhere)),
+            None
+        );
+        assert!(
+            service.vcs_status_contained(&root).is_some(),
+            "loopback is unscoped"
+        );
+
+        // And through the relay host, which is where a caller on b1 meets it.
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            Arc::clone(&service),
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::VcsStatusRequest(cadre_protocol::generated::VcsStatusRequest {
+                ignored: None,
+                machine_id: "m1".to_owned(),
+                request_id: "r-status".to_owned(),
+                root: root.clone(),
+                r#type: cadre_protocol::generated::VcsStatusRequest::TYPE.to_owned(),
+            }),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+        let statuses: Vec<cadre_protocol::generated::VcsStatusResult> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsStatusResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses.len(), 1, "{statuses:?}");
+        assert!(
+            statuses[0].error.is_some() && statuses[0].files.is_empty(),
+            "a caller on b1 is refused b2's checkout: {:?}",
+            statuses[0]
+        );
+    }
+
+    /// Raised by the independent review (#203): a subagent's task output is read from its
+    /// **parent's** directory. A child on `b1` whose parent is on `b2` must not open it; the same
+    /// child with its parent on `b1` reads it.
+    #[tokio::test]
+    async fn a_subagents_task_output_needs_its_parent_on_the_same_binding() {
+        for (parent_binding, readable) in [(Some("b2"), false), (Some("b1"), true)] {
+            let dir = tempdir("task-parent-binding");
+            let manager = manager();
+            manager.set_default_role("guest", Role::Observer);
+            register_with(&manager, "s-parent", "C:/repo", parent_binding, None);
+            register_with(
+                &manager,
+                "s-mirrored",
+                "C:/repo",
+                Some("b1"),
+                Some("s-parent"),
+            );
+            let (transcript, root) = claude_layout(&dir, Some("hi\n"));
+            let host = RelayHistoryHost::new(
+                Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+                task_service(&manager, transcript, Vendor::Claude, root),
+                &manager,
+            );
+            let wire = Arc::new(Wire::default());
+            host.handle(
+                ClientCommand::SessionTaskOutputCmd(task_cmd("s-mirrored", "bn0zrmlgx", None)),
+                &wire.relay_caller("guest"),
+            )
+            .await;
+            let results: Vec<SessionTaskOutputResult> = wire
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|event| match event {
+                    DaemonEvent::SessionTaskOutputResult(result) => Some(result.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(results.len(), 1, "{results:?}");
+            if readable {
+                assert_eq!(results[0].error, None, "parent on b1: {:?}", results[0]);
+                assert_eq!(results[0].text, "hi\n");
+            } else {
+                assert_eq!(
+                    results[0].error.as_deref(),
+                    Some("this machine is not shared with you"),
+                    "parent on b2: {:?}",
+                    results[0]
+                );
+                assert!(results[0].text.is_empty());
+            }
         }
     }
 
