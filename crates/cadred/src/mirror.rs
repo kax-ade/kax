@@ -909,6 +909,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #203 SD: with two accounts enrolled, discovery files each mirror under the binding that owns
+    /// its folder -- through `Attribution`, as the daemon wires it -- not under one static binding;
+    /// a folder no account claimed stays local; and the publish scope still runs first.
+    #[tokio::test]
+    async fn discovery_routes_each_mirror_to_the_binding_owning_its_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "cadred-mirror-route-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let root = dir.join("projects");
+        let transcripts = [
+            ("11111111-0000-0000-0000-00000000000a", "C:/work/alice-repo"),
+            ("11111111-0000-0000-0000-00000000000b", "C:/work/bob-repo/src"),
+            ("11111111-0000-0000-0000-00000000000c", "C:/work/nobodys"),
+            ("11111111-0000-0000-0000-00000000000d", "C:/unregistered"),
+        ];
+        for (index, (session_id, cwd)) in transcripts.iter().enumerate() {
+            let folder = root.join(format!("C--slug-{index}"));
+            std::fs::create_dir_all(&folder).expect("root");
+            std::fs::write(
+                folder.join(format!("{session_id}.jsonl")),
+                format!("{{\"cwd\":\"{cwd}\",\"type\":\"user\"}}\n"),
+            )
+            .expect("transcript");
+        }
+
+        let owners = Arc::new(crate::attribution::ProjectOwners::load(&dir));
+        owners.record("C:/work/alice-repo", "b-alice");
+        owners.record("C:/work/bob-repo", "b-bob");
+        let default_binding = crate::host::DefaultBinding::unset();
+        default_binding.claim_if_unset("b-alice");
+        let attribution = Arc::new(crate::attribution::Attribution::new(
+            owners,
+            Arc::new(|| {
+                vec![
+                    ("b-alice".to_owned(), "acc-alice".to_owned()),
+                    ("b-bob".to_owned(), "acc-bob".to_owned()),
+                ]
+            }),
+            default_binding,
+        ));
+
+        let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )));
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Claude, root)],
+            machine_id: "local".into(),
+            // What `bindings.first()` used to hand every mirror.
+            binding_id: Some("b-alice".into()),
+            // Three folders are registered; `C:/unregistered` is not.
+            publish_scope: Some(Arc::new(|cwd: &str| cwd.starts_with("C:/work"))),
+            route: Some(attribution.mirror_route()),
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+        assert_eq!(manager.list_session_summaries().len(), 4);
+
+        let on = |binding: &str| -> Vec<String> {
+            let mut ids: Vec<String> = manager
+                .list_session_summaries_for(binding)
+                .into_iter()
+                .map(|s| s.session_id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(on("b-alice"), vec![transcripts[0].0.to_owned()]);
+        assert_eq!(
+            on("b-bob"),
+            vec![transcripts[1].0.to_owned()],
+            "bob's folder lands on bob's binding, not the first one"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_transcript_with_no_readable_first_line_is_not_adopted() {
         // The ordinary case a discovery loop retries, not an error: a file whose first line has not

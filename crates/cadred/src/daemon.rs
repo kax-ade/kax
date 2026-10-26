@@ -2011,6 +2011,7 @@ mod tests {
                 manager.clone(),
             )),
             None,
+            None,
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -2079,6 +2080,7 @@ mod tests {
                 std::env::temp_dir(),
                 manager.clone(),
             )),
+            None,
             None,
         );
 
@@ -2173,6 +2175,7 @@ mod tests {
                 std::env::temp_dir(),
                 manager.clone(),
             )),
+            None,
             None,
         );
 

@@ -74,7 +74,10 @@ impl ProjectOwners {
             Ok(raw) => match serde_json::from_str::<OwnersFile>(&raw) {
                 Ok(file) => file.owners,
                 Err(err) => {
-                    eprintln!("[cadre] {} is invalid ({err}) -- ignoring it", path.display());
+                    eprintln!(
+                        "[cadre] {} is invalid ({err}) -- ignoring it",
+                        path.display()
+                    );
                     Vec::new()
                 }
             },
@@ -130,7 +133,9 @@ impl ProjectOwners {
                 return;
             }
         };
-        let tmp = self.path.with_extension(format!("json.{}.tmp", std::process::id()));
+        let tmp = self
+            .path
+            .with_extension(format!("json.{}.tmp", std::process::id()));
         let written = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &self.path));
         if let Err(err) = written {
             let _ = std::fs::remove_file(&tmp);
@@ -281,9 +286,15 @@ mod tests {
             enrolled(&[("b-alice", "acc-alice"), ("b-bob", "acc-bob")]),
             default_of("b-alice"),
         );
-        assert_eq!(route.route("C:/work/bob-repo/src").as_deref(), Some("b-bob"));
+        assert_eq!(
+            route.route("C:/work/bob-repo/src").as_deref(),
+            Some("b-bob")
+        );
         assert_eq!(route.route("c:\\Work\\bob-repo").as_deref(), Some("b-bob"));
-        assert_eq!(route.route("C:/work/alice-repo").as_deref(), Some("b-alice"));
+        assert_eq!(
+            route.route("C:/work/alice-repo").as_deref(),
+            Some("b-alice")
+        );
         // The innermost recorded folder wins.
         owners.record("C:/work/bob-repo/vendored", "b-alice");
         assert_eq!(
@@ -292,7 +303,10 @@ mod tests {
         );
         // And the index survives a restart.
         let reloaded = ProjectOwners::load(&dir);
-        assert_eq!(reloaded.owner_of("C:/work/bob-repo").as_deref(), Some("b-bob"));
+        assert_eq!(
+            reloaded.owner_of("C:/work/bob-repo").as_deref(),
+            Some("b-bob")
+        );
     }
 
     /// #203 SD acceptance: "a second covers a session started in a directory no account has
@@ -330,7 +344,11 @@ mod tests {
         let owners = Arc::new(ProjectOwners::load(&dir));
         owners.record("C:/work/bob-repo", "b-bob");
         // bob's binding was removed; alice's remains and is the default.
-        let route = Attribution::new(owners, enrolled(&[("b-alice", "acc-alice")]), default_of("b-alice"));
+        let route = Attribution::new(
+            owners,
+            enrolled(&[("b-alice", "acc-alice")]),
+            default_of("b-alice"),
+        );
         assert_eq!(route.route("C:/work/bob-repo"), None);
     }
 

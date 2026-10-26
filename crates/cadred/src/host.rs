@@ -2389,21 +2389,36 @@ mod tests {
             }
             serde_json::from_value::<ClientCommand>(value).expect("spawn")
         };
-        let list = serde_json::from_value::<ClientCommand>(serde_json::json!({ "type": "session.list" }))
-            .expect("list");
+        let list =
+            serde_json::from_value::<ClientCommand>(serde_json::json!({ "type": "session.list" }))
+                .expect("list");
 
         assert_eq!(
-            local_binding_for(Some(&attribution), &default_binding, &spawn_in(Some("C:/work/bob-repo/x"))),
+            local_binding_for(
+                Some(&attribution),
+                &default_binding,
+                &spawn_in(Some("C:/work/bob-repo/x"))
+            ),
             Some("b-bob".to_owned()),
             "bob's folder, not the first binding"
         );
         assert_eq!(
-            local_binding_for(Some(&attribution), &default_binding, &spawn_in(Some("C:/elsewhere"))),
+            local_binding_for(
+                Some(&attribution),
+                &default_binding,
+                &spawn_in(Some("C:/elsewhere"))
+            ),
             None,
             "an unclaimed folder with two accounts enrolled stays local"
         );
-        assert_eq!(local_binding_for(Some(&attribution), &default_binding, &spawn_in(None)), None);
-        assert_eq!(local_binding_for(Some(&attribution), &default_binding, &list), None);
+        assert_eq!(
+            local_binding_for(Some(&attribution), &default_binding, &spawn_in(None)),
+            None
+        );
+        assert_eq!(
+            local_binding_for(Some(&attribution), &default_binding, &list),
+            None
+        );
         assert_eq!(
             local_binding_for(None, &default_binding, &spawn_in(Some("C:/work/bob-repo"))),
             Some("b-alice".to_owned()),
