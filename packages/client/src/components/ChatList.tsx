@@ -37,6 +37,7 @@ import { useAutomatedFilter } from "./use-automated-filter.js";
 import { SessionProvenance } from "./SessionProvenance.js";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../store/automated.js";
 import { filedMachineId } from "./machine-overview.js";
+import { rowStatus } from "../store/sessionStatus.js";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -44,16 +45,6 @@ const STATUS: Record<string, string> = {
   error: "bg-destructive",
 };
 
-/**
- * The status a row shows. **A conversation a live process holds reads `running`** (#998 §4, owner
- * decision 2026-10-26): a mirrored Claude or Codex session is running for as long as something holds
- * it, and idle or ended only once nothing does. The daemon keeps `status` in step with that itself;
- * this covers a daemon from before the decision, which ended a quiet mirror after five minutes while
- * still reporting it `occupied`. `error` is left alone: it is a fact about how the session went.
- */
-export function rowStatus(session: Pick<SessionSummary, "status" | "state">): SessionSummary["status"] {
-  return session.state === "occupied" && session.status === "ended" ? "running" : session.status;
-}
 
 /**
  * **The conversation list: one machine's sessions, under the projects or folders they belong to.**

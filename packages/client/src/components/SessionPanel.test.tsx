@@ -930,6 +930,23 @@ describe("SessionPanel", () => {
     expect(controller.decide).toHaveBeenCalledWith("s-1", "r-1", "allow");
   });
 
+  // #998 §4: an occupied mirror that an older daemon still reports `ended` is running. The list
+  // shows it running, so the panel must name the occupant rather than say the session ended.
+  it("explains a permission_request on an occupied session reported ended as occupied, not ended", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.lifecycle", sessionId: "s-1", change: "ended",
+      summary: { sessionId: "s-1", machineId: "local", vendor: "codex", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "occupied" as const, tracked: false },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-09T10:00:00Z",
+      event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.getByText(/Something outside CADRE is running this session/)).toBeDefined();
+    expect(screen.queryByText(/decision no longer applicable/)).toBeNull();
+  });
+
   it("shows the disabled note (not an Allow button) for a permission_request on an ended session", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
