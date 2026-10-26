@@ -1471,6 +1471,20 @@ enrolment and the running sessions — so it is a sign-out, not a way to un-enro
 an enrolment, delete `bindings/<bindingId>.json` under `~/.cadre` and restart the engine
 ([install.md §12](./install.md#12-joining-a-relay-from-the-cli)).
 
+### Downloading your data
+
+To get a copy of everything a relay stores about your account, use **Settings › Account ›
+Download my data** in the desktop app (one button per relay you are signed in to), or **Download my
+data** at `https://<relay>/account` in a browser. You get one JSON file, named
+`cadre-account-export-<date>.json`: your profile, devices and sign-ins, workspaces and projects,
+the machines you enrolled with their sessions' metadata, shares, invites, archives' metadata,
+recovery material and the log of account changes about you.
+
+End-to-end encrypted values are in the file exactly as the relay stores them, so they stay
+unreadable without your keys. Password and token hashes, invite codes and other people's details
+are not included; the file has an `excluded` list saying what is left out and why. No password is
+needed, and a relay allows a few downloads an hour per account.
+
 ### Deleting your account
 
 To remove yourself from a relay entirely, delete your account: in the desktop app under
