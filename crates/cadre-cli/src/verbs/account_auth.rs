@@ -21,6 +21,16 @@
 //! | the relay revoked this account's device | `error: account <id> was revoked on this device by <relay>` |
 //! | the relay suspended the account | `error: account <id> is suspended on <relay>` |
 //!
+//! # Known limit: a revocation between two sign-ins
+//!
+//! The wording above covers the sign-in each verb makes **first**. `attach`, `spawn --machine` and
+//! `ps` then dial machines through `RelayTransportClient`, which signs in again on its own without
+//! this module's witness. A device revoked in the gap between the two is reported by the dial in
+//! its old words (a connect refusal naming the status), and `ps` -- which has always treated a
+//! machine that does not answer as an empty row -- still exits 0. Closing that needs the forwarder's
+//! error type to carry the refusal body, which is #980's file in flight; recorded rather than
+//! widened here. (Raised by an independent review.)
+//!
 //! # Resolved once
 //!
 //! [`resolve_for_verb`] is called once per invocation and its [`cadred::paths::Account`] is then

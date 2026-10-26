@@ -101,6 +101,10 @@ fn cadre(config: &Path, args: &[&str]) -> Run {
 struct RelayState {
     /// `challengeId` → the public key that asked for it.
     challenges: HashMap<String, String>,
+    /// Issued token → the public key that earned it, so a protected route knows who is asking.
+    tokens: HashMap<String, String>,
+    /// The public key behind every valid token presented on a protected route, in order.
+    callers: Vec<String>,
     /// Every public key a challenge was asked for, in order.
     signers: Vec<String>,
     /// Public keys whose device the relay has revoked.
@@ -136,6 +140,11 @@ impl FakeRelay {
 
     fn signers(&self) -> Vec<String> {
         self.state.lock().expect("relay").signers.clone()
+    }
+
+    /// Whose token every protected request carried.
+    fn callers(&self) -> Vec<String> {
+        self.state.lock().expect("relay").callers.clone()
     }
 }
 
@@ -174,7 +183,12 @@ fn serve(mut stream: TcpStream, state: &Mutex<RelayState>) {
     let method = request_line.next().unwrap_or_default().to_string();
     let path = request_line.next().unwrap_or_default().to_string();
 
-    let (status, reply) = route(&method, &path, &body, state);
+    let bearer = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("authorization")
+            .then(|| value.trim().strip_prefix("Bearer ").map(str::to_owned))?
+    });
+    let (status, reply) = route(&method, &path, bearer.as_deref(), &body, state);
     let reply = reply.to_string();
     let _ = write!(
         stream,
@@ -183,12 +197,24 @@ fn serve(mut stream: TcpStream, state: &Mutex<RelayState>) {
     );
 }
 
+/// The nonce every challenge carries, base64 as the relay sends it.
+const NONCE: &str = "bm9uY2U=";
+
 fn route(
     method: &str,
     path: &str,
+    bearer: Option<&str>,
     body: &serde_json::Value,
     state: &Mutex<RelayState>,
 ) -> (u16, serde_json::Value) {
+    // Every route but the two auth legs needs a token this relay issued, and records whose it was.
+    if !path.starts_with("/auth/") {
+        let mut state = state.lock().expect("relay");
+        let Some(caller) = bearer.and_then(|token| state.tokens.get(token).cloned()) else {
+            return (401, serde_json::json!({ "error": "unauthorized" }));
+        };
+        state.callers.push(caller);
+    }
     match (method, path) {
         ("POST", "/auth/challenge") => {
             let public_key = body["publicKey"].as_str().unwrap_or_default().to_string();
@@ -205,22 +231,31 @@ fn route(
             }
             (
                 200,
-                serde_json::json!({ "challengeId": id, "nonce": "bm9uY2U=" }),
+                serde_json::json!({ "challengeId": id, "nonce": NONCE }),
             )
         }
         ("POST", "/auth/verify") => {
-            let state = state.lock().expect("relay");
+            let mut state = state.lock().expect("relay");
             let id = body["challengeId"].as_str().unwrap_or_default();
-            let Some(public_key) = state.challenges.get(id) else {
+            let Some(public_key) = state.challenges.get(id).cloned() else {
                 return (401, serde_json::json!({ "error": "unauthorized" }));
             };
-            if state.revoked.contains(public_key) {
+            // The relay's real check: the signature must be the challenged key's. A verb that asked
+            // for one account's challenge and signed with another's secret fails here, as it would
+            // against a real relay.
+            let signature = body["signature"].as_str().unwrap_or_default();
+            if !cadre_crypto::verify_detached(NONCE, signature, &public_key) {
+                return (401, serde_json::json!({ "error": "unauthorized" }));
+            }
+            if state.revoked.contains(&public_key) {
                 return (403, serde_json::json!({ "error": "device revoked" }));
             }
+            let token = format!("tok-{id}");
+            state.tokens.insert(token.clone(), public_key);
             (
                 200,
                 serde_json::json!({
-                    "token": format!("tok-{id}"),
+                    "token": token,
                     "principal": { "kind": "user", "id": "u" },
                 }),
             )
@@ -279,6 +314,11 @@ fn naming_an_account_acts_as_it_with_no_active_pointer() {
         vec![bob.public_key.clone()],
         "ps signed as bob"
     );
+    assert_eq!(
+        relay.callers(),
+        vec![bob.public_key.clone()],
+        "GET /machines carried bob's token, not alice's"
+    );
 
     // `workspaces` (an enrolment verb) takes the same flag, and signs as the account it names.
     let run = cadre(
@@ -287,6 +327,7 @@ fn naming_an_account_acts_as_it_with_no_active_pointer() {
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(relay.signers().iter().all(|key| *key == bob.public_key));
+    assert!(relay.callers().iter().all(|key| *key == bob.public_key));
 }
 
 #[test]
@@ -484,4 +525,32 @@ fn switching_the_active_account_mid_command_does_not_move_the_command() {
         signers.iter().all(|key| *key == alice.public_key),
         "every sign-in after the switch was still alice's: {signers:?}"
     );
+    assert!(
+        relay.callers().iter().all(|key| *key == alice.public_key),
+        "every protected request carried alice's token"
+    );
+}
+
+// ---- a signed-out account never enrols (raised by an independent review) ----
+
+/// Sign-out revokes the refresh token and keeps the signing key on disk (#203 SF). `login --key`
+/// used to pick any account on the relay, signed out or not, and would have authenticated with
+/// that kept key and enrolled the machine as somebody who had signed out.
+#[test]
+fn a_key_login_never_enrols_as_a_signed_out_account() {
+    let relay = FakeRelay::start();
+    let config = ConfigDir::new("key-signed-out");
+    let alice = config.add(&relay.url, "alice");
+    let mut gone = alice.clone();
+    gone.signed_out = true;
+    cadred::paths::append_account(config.path(), &gone).expect("sign out");
+
+    let run = cadre(config.path(), &["login", &relay.url, "--key", "K1"]);
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("no human is signed in on this machine"),
+        "{}",
+        run.stderr
+    );
+    assert!(relay.signers().is_empty(), "the kept key signed nothing");
 }
