@@ -831,8 +831,10 @@ machine → Engine**. It is on by default, and it applies from the next engine s
 - Codex CLI and Codex Desktop transcripts under `~/.codex/sessions`;
 - Claude Desktop transcripts, which land in the same place as Claude Code's.
 
-A mirrored conversation left quiet for five minutes shows as ended while it is still open; see
-[known limitations](./known-limitations.md#conversations-started-outside-cadre-show-as-ended-after-five-quiet-minutes).
+A mirrored conversation shows as **running** for as long as a live Claude or Codex process holds it,
+however quiet it is, and as **ended** only once nothing holds it and it has been quiet for five
+minutes; see
+[known limitations](./known-limitations.md#conversations-started-outside-cadre-when-they-show-as-running).
 
 #### Sessions started by scripts and agents
 

@@ -29,6 +29,11 @@ was known to be alive. In 468 of them the daemon listed the session; the other o
 | Shows **ended** (grey dot) while open | **20.5%** (96 of 468), 19–22% per session. Every one of them was a stretch where the conversation had not been written for more than 5 minutes; the first was at 316 s of quiet |
 | Daemon vs the stated model | agreed on **97.2%** (455 of 468). All 13 disagreements sat at a transition: 12 at the five-minute flip, at 301–312 s of quiet, where the daemon flipped a sample or two after the model, and 1 at start-up (the `dead` sample above). The model is an approximation of the daemon's timing, not a replica: the model counts quiet from the file's mtime, but the daemon counts from when it *noticed* the growth (`last_activity_ms`), and it checks on its rescan tick. So the daemon's lag is detection delay plus one tick, not a hard 15 s bound. In the 469th sample the daemon had not yet listed the session at all: its transcript was 0 s old. That sample is excluded from both percentages, since nothing was shown for it |
 
+> **Superseded (#998 §4, 2026-10-26).** The behaviour measured below has changed: a mirror a live
+> process holds now stays `running` however quiet it is, and growth decides only once nothing holds
+> it (`MirrorDiscovery::check_idle`). The numbers are kept as the measurement that prompted the
+> decision.
+
 **The "ended" finding is not specific to Claude Desktop, and not a registration problem.** A
 mirror's `status` is growth: `ended` once its transcript has not grown for five minutes
 (`DEFAULT_IDLE`, `crates/cadre-daemon-support/src/mirror/mod.rs`), whatever the liveness registry
