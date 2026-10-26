@@ -92,11 +92,32 @@ fn stage_scene_assets_helper() {
     let staged = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"))
         .join("scene-assets.gd");
     println!("cargo:rerun-if-changed={}", probe.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins")
+            .display()
+    );
     println!("cargo:rerun-if-env-changed=CADRE_REQUIRE_PLUGINS");
     println!("cargo:rerun-if-env-changed=CADRE_UPDATE_FEED_URL");
-    if probe.is_file() {
+    if probe.is_file() && std::fs::metadata(&probe).is_ok_and(|m| m.len() > 0) {
         std::fs::copy(&probe, &staged).expect("stage the scene-assets helper");
         return;
+    }
+    // A populated plugins/ (any `<dir>/manifest.json`) whose helper is missing or empty is a broken
+    // checkout, not an absent submodule: refused whatever the environment says.
+    let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let populated = std::fs::read_dir(&plugins).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().join("manifest.json").is_file())
+    });
+    if populated {
+        panic!(
+            "\n\nplugins/ is checked out but {} is missing or empty.\nRun: git submodule update \
+             --init --force plugins\n\n",
+            probe.display()
+        );
     }
     let required = match std::env::var("CADRE_REQUIRE_PLUGINS").as_deref() {
         Ok("1") => Some("CADRE_REQUIRE_PLUGINS=1"),
