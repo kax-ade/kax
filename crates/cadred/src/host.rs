@@ -2211,6 +2211,91 @@ mod tests {
         );
     }
 
+    /// #203 SB acceptance: "a test proves account A's `session.list` does not return account B's
+    /// sessions". Two accounts on one machine are two bindings; a relay caller on either binding is
+    /// answered with that binding's sessions only -- and never with an unbound mirror, which the
+    /// publish scope keeps off every relay. A local caller is this machine's OS user and still sees
+    /// all of them.
+    #[tokio::test]
+    async fn a_relay_session_list_answers_with_the_callers_binding_only() {
+        use cadre_protocol::generated::{SessionStatus, Vendor};
+
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
+        });
+        for (session, binding) in [
+            ("s-alice", Some("b-alice")),
+            ("s-bob", Some("b-bob")),
+            ("s-unbound", None),
+        ] {
+            manager.register_deferred_mirror(
+                session,
+                "m-1",
+                Vendor::Claude,
+                "C:/work",
+                Arc::clone(&factory),
+                None,
+                binding.map(str::to_owned),
+                None,
+                None,
+                None,
+                SessionStatus::Running,
+            );
+        }
+
+        let list_as = |binding: Option<&str>, local: bool| {
+            let manager = manager.clone();
+            let binding = binding.map(str::to_owned);
+            async move {
+                let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+                let sink = Arc::clone(&seen);
+                let ctx = cadre_daemon::ReplyContext {
+                    connection_id: "relay:m-1:u".to_owned(),
+                    identity: None,
+                    binding_id: binding,
+                    local,
+                    reply: Arc::new(move |event: DaemonEvent| {
+                        if let DaemonEvent::SessionListResult(result) = event {
+                            let mut ids: Vec<String> =
+                                result.sessions.into_iter().map(|s| s.session_id).collect();
+                            ids.sort();
+                            *sink.lock().expect("sink") = ids;
+                        }
+                    }),
+                };
+                manager
+                    .handle(
+                        ClientCommand::SessionList(cadre_protocol::generated::SessionList {
+                            r#type: cadre_protocol::generated::SessionList::TYPE.to_string(),
+                        }),
+                        &ctx,
+                    )
+                    .await;
+                let ids = seen.lock().expect("sink").clone();
+                ids
+            }
+        };
+
+        assert_eq!(list_as(Some("b-alice"), false).await, vec!["s-alice"]);
+        assert_eq!(list_as(Some("b-bob"), false).await, vec!["s-bob"]);
+        assert_eq!(
+            list_as(Some("b-bob"), true).await,
+            vec!["s-alice", "s-bob", "s-unbound"],
+            "the local socket is this machine's user, for whom accounts are not a boundary"
+        );
+        assert_eq!(
+            list_as(None, false).await,
+            vec!["s-alice", "s-bob", "s-unbound"],
+            "the daemon's own internal context (`ReplyContext::direct()`'s shape) is unscoped"
+        );
+    }
+
     #[test]
     fn an_absent_delete_ref_keeps_the_branch() {
         // The two defaulting decisions in the command mapping that destroy data if inverted: an
