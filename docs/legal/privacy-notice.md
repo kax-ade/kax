@@ -127,6 +127,40 @@ server run on hardware operated by the CADRE maintainers.
   A backup contains everything held when it was taken, so data you delete can survive in backups
   for about a month.
 
+## Getting a copy of your data
+
+You can download everything the relay's database holds about your account yourself, at any time:
+
+- in the desktop app: **Settings › Account › Download my data**;
+- in a browser: **Download my data** on the `/account` page of the relay.
+
+You get one JSON file. It contains your profile (display name, email, whether it is confirmed, your
+profile picture), your devices and sign-ins, your workspaces and projects and your role in each,
+the machines you enrolled with their sessions' metadata, checkouts and role settings, the shares you
+gave and received, the invites and machine-enrolment keys you created and the invites you redeemed,
+your unread-mention counters, your session archives' metadata, your recovery material, any
+suspension of your account, and the log of account and permission changes about you, your devices
+and your machines, or made by you.
+
+Some of it is end-to-end encrypted: session metadata, recovery wraps and shares, and the keys
+sealed to you. The relay cannot read those values, so the file holds them exactly as stored, and
+only keys on your devices (or your recovery code or password) can open them.
+
+It deliberately leaves out:
+
+- secrets: your password hash, and the hashes of your sign-in, email-confirmation, address-reclaim
+  and machine-enrolment tokens, device sign-in codes and invite codes. The file lists that these
+  exist and when, not their values;
+- other people's data. Other people appear only as opaque account ids where a row records your
+  relationship with them, such as who you shared a machine with. Their names, email addresses,
+  keys and memberships are not included;
+- encrypted archive contents in storage. The file lists your archives and their parts; open an
+  archive in the app to read it;
+- internal bookkeeping that holds nothing about you (revocation counters, deletion bookkeeping,
+  machine leases, spent sign-up puzzles), and server logs and backups.
+
+The file itself lists what it leaves out and why. You can download it a few times an hour.
+
 ## Deleting your account
 
 You can delete your account yourself, at any time:
@@ -151,11 +185,10 @@ A few records are not deleted, and we want you to know which:
   removes the files automatically, so they stay until an operator deletes them;
 - server logs and backups, until they rotate out as described above.
 
-If you cannot sign in to delete your account, or want a copy of the data we hold about you, send
-the maintainers a private report through
+If you cannot sign in to download your data or delete your account, or want something the export
+above does not cover, send the maintainers a private report through
 [GitHub private vulnerability reporting](https://github.com/AlayaGear/gear-cadre/security/advisories/new)
-with "Privacy request" in its title. Please do not put personal data in a public issue. A
-self-service data export does not exist yet.
+with "Privacy request" in its title. Please do not put personal data in a public issue.
 
 ## Changes
 
