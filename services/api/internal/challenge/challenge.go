@@ -245,7 +245,9 @@ func (s *Store) Create(publicKey string) (Issued, error) {
 }
 
 // Consume returns the challenge's public key when the signature over its nonce is valid, and
-// **uses the challenge up either way**.
+// **uses the challenge up either way**. It is the sign-in check (`POST /auth/verify`): the signature
+// is over the bare nonce bytes. A binding route uses ConsumeFor instead, whose transcript is never a
+// bare nonce, so neither signature verifies as the other (#995 §2).
 //
 // Using it up on failure as well as on success is the relay's behaviour and is the replay defence:
 // a challenge is one attempt. Without it, a captured nonce could be attacked offline and then
@@ -256,30 +258,87 @@ func (s *Store) Create(publicKey string) (Issued, error) {
 // them into a single 401 and a verifier that distinguished them would say which part of a forgery
 // was wrong.
 func (s *Store) Consume(challengeID, signature string) (string, bool) {
-	if strings.ContainsAny(challengeID, "\r\n") {
+	redeemed, ok := s.redeem(challengeID, signature)
+	if !ok || !ed25519.Verify(redeemed.publicKey, redeemed.nonce, redeemed.signature) {
 		return "", false
+	}
+	return redeemed.publicKeyText, true
+}
+
+// KeyBindingPrefix is the domain prefix of a key-binding proof (#995 §2). One literal per language,
+// each pinned by a test against the same transcript: `packages/transport/src/relay-client.ts`
+// (`KEY_BINDING_PREFIX`) and `crates/cadre-cli/src/verbs/pair.rs` (`KEY_BINDING_PREFIX`).
+const KeyBindingPrefix = "cadre-key-binding:v1:"
+
+// The purposes a key is bound for, one per binding route.
+const (
+	PurposeDeviceRegister = "device-register" // POST /auth/devices
+	PurposeDeviceStart    = "device-start"    // POST /auth/device/start
+	PurposeEnrollMachine  = "enroll-machine"  // POST /enroll/machine
+)
+
+// KeyBindingTranscript is `cadre-key-binding:v1:<purpose>:<publicKey>:<nonce>`, signed as UTF-8.
+// `nonce` is the base64 string `POST /auth/challenge` returned, exactly as returned.
+func KeyBindingTranscript(purpose, publicKey, nonce string) string {
+	return KeyBindingPrefix + purpose + ":" + publicKey + ":" + nonce
+}
+
+// ConsumeFor is Consume for a key-binding proof (#995 §2): the signature must be over
+// KeyBindingTranscript for `purpose`, and the challenge is used up either way.
+//
+// When `acceptLegacy` is true a signature over the bare nonce -- what every client before #995
+// sent -- is accepted as a fallback, and `legacy` reports that it was. That is the compatibility
+// window; the caller logs it and turns it off at the floor raise.
+func (s *Store) ConsumeFor(challengeID, signature, purpose string, acceptLegacy bool) (publicKey string, legacy bool, ok bool) {
+	redeemed, ok := s.redeem(challengeID, signature)
+	if !ok {
+		return "", false, false
+	}
+	transcript := KeyBindingTranscript(purpose, redeemed.publicKeyText, b64.EncodeToString(redeemed.nonce))
+	if ed25519.Verify(redeemed.publicKey, []byte(transcript), redeemed.signature) {
+		return redeemed.publicKeyText, false, true
+	}
+	if acceptLegacy && ed25519.Verify(redeemed.publicKey, redeemed.nonce, redeemed.signature) {
+		return redeemed.publicKeyText, true, true
+	}
+	return "", false, false
+}
+
+// redeemed is a challenge that was authentic, unexpired and not presented before, with the
+// signature decoded and every length checked -- everything but the signature's verification.
+type redeemed struct {
+	nonce         []byte
+	publicKeyText string
+	publicKey     ed25519.PublicKey
+	signature     []byte
+}
+
+// redeem authenticates and uses up a challenge, and decodes what its verification needs.
+func (s *Store) redeem(challengeID, signature string) (redeemed, bool) {
+	if strings.ContainsAny(challengeID, "\r\n") {
+		return redeemed{}, false
 	}
 	encodedPayload, encodedMAC, found := strings.Cut(challengeID, ".")
 	if !found {
-		return "", false
+		return redeemed{}, false
 	}
 	payload, err := idEncoding.DecodeString(encodedPayload)
 	if err != nil || len(payload) < payloadHeader || payload[0] != idVersion {
-		return "", false
+		return redeemed{}, false
 	}
 	presentedMAC, err := idEncoding.DecodeString(encodedMAC)
 	if err != nil || !hmac.Equal(presentedMAC, s.mac(payload)) {
-		return "", false
+		return redeemed{}, false
 	}
 	// Authentic from here on: every byte below was written by Create.
 	expiresAt := time.Duration(binary.BigEndian.Uint64(payload[1:9]))
 	now := s.elapsed(s.now())
 	if expiresAt <= now {
 		// `expiresAt <= now` is expired, matching the relay's `challenge.expiresAt <= now`.
-		return "", false
+		return redeemed{}, false
 	}
 	if !s.markConsumed(presentedMAC, expiresAt, now) {
-		return "", false
+		return redeemed{}, false
 	}
 
 	nonce := payload[9:payloadHeader]
@@ -288,16 +347,13 @@ func (s *Store) Consume(challengeID, signature string) (string, bool) {
 	if err != nil || len(publicKey) != ed25519.PublicKeySize {
 		// The length check is not defensive tidiness: `ed25519.Verify` **panics** on a key of
 		// the wrong size, and the key came from an unauthenticated request body.
-		return "", false
+		return redeemed{}, false
 	}
 	rawSignature, err := b64.DecodeString(signature)
 	if err != nil || len(rawSignature) != ed25519.SignatureSize {
-		return "", false
+		return redeemed{}, false
 	}
-	if !ed25519.Verify(publicKey, nonce, rawSignature) {
-		return "", false
-	}
-	return publicKeyText, true
+	return redeemed{nonce: nonce, publicKeyText: publicKeyText, publicKey: publicKey, signature: rawSignature}, true
 }
 
 // ConsumedCount is the size of the consumed set, for a test and for a future metric. Not a route.

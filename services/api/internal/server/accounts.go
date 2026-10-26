@@ -143,6 +143,12 @@ type AccountRoutes struct {
 	// claiming a key it does not hold that is in neither table, such as one freed by a deletion.
 	// Turn it on once the clients that send a proof are what users run.
 	RequireKeyProof bool
+	// RefuseLegacyKeyProof ends the compatibility window for key-binding proofs (#995 §2): when
+	// true, a proof signed over the bare nonce -- what clients before KeyBindingProofSince send --
+	// is refused, and only the `cadre-key-binding:v1:` transcript is accepted. cadre-api derives it
+	// from MinClientVersion, so raising the floor past KeyBindingProofSince is the one edit that
+	// ends the window.
+	RefuseLegacyKeyProof bool
 
 	// Now is a seam for tests (the export's per-account window). Nil reads the wall clock.
 	Now func() time.Time

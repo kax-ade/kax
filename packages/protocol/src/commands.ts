@@ -812,6 +812,21 @@ export const DaemonInfoCmd = z.object({ type: z.literal("daemon.info") });
 export type DaemonInfoCmdMsg = z.infer<typeof DaemonInfoCmd>;
 
 /**
+ * Ask the daemon to prove it holds the loopback token **before** the client sends it (#995 §1).
+ *
+ * The client mints `nonce` (32 random bytes, base64) per connection and expects
+ * `daemon.challenge.result` carrying `HMAC-SHA256(token, "cadre-daemon-identity:v1:<port>:<nonce>")`.
+ * Answered by the transport before authentication, at most once per connection, and answering it
+ * authenticates nothing. A daemon that predates it drops the frame, which is how a client tells an
+ * older daemon apart (see `docs/superpowers/specs/2026-10-26-daemon-identity-and-key-binding-proofs.md`).
+ */
+export const DaemonChallengeCmd = z.object({
+  type: z.literal("daemon.challenge"),
+  nonce: z.string().min(16).max(128),
+});
+export type DaemonChallengeCmdMsg = z.infer<typeof DaemonChallengeCmd>;
+
+/**
  * Ask the daemon to exit cleanly. A request rather than a signal because Windows has no portable
  * graceful-termination signal for a detached process, and because the daemon must flush archives
  * before it goes. Only ever sent to a daemon the sender started (§7.5).
@@ -1252,6 +1267,9 @@ export type MachineProvidersProbeCmdMsg = z.infer<typeof MachineProvidersProbeCm
 export const ClientCommand = z.discriminatedUnion("type", [
   DaemonInfoCmd,
   DaemonShutdownCmd,
+  // Additive (#995 §1): a daemon that predates it drops it, and the client falls back to the
+  // pre-auth nonce comparison for that daemon.
+  DaemonChallengeCmd,
   // Additive: a daemon that predates them drops what it cannot parse, and a client that gets no
   // `machine.models.result` learns this machine cannot be configured from here.
   MachineModelsReadCmd,

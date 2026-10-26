@@ -9,12 +9,24 @@
  *
  * A browser tab has no host to ask, so it never has a token - and the daemon refuses a web page's
  * `Origin` at the upgrade anyway. The relay-served build reaches machines through the relay only.
+ *
+ * The host hands over the lock's boot nonce with the token. The transport sends the token only to a
+ * listener that proved it holds it (#995 §1, `@cadre/transport`'s identity check), and the boot
+ * nonce is what lets a daemon that predates that check still be recognised, by the nonce its
+ * pre-auth `daemon.info` reports.
  */
 import type { ClientCommandMsg } from "@cadre/protocol";
+import type { LoopbackCredentials } from "@cadre/transport/client";
 import type { LocalDaemon } from "../platform/localDaemon.js";
 
-/** Whatever can answer "the token for this URL". `null`/`undefined` both mean "none". */
-export type LoopbackTokenSource = (url: string) => Promise<string | null | undefined>;
+export type { LoopbackCredentials };
+
+/**
+ * Whatever can answer "the token for this URL". `null`/`undefined` both mean "none". A bare string is
+ * a token without a boot nonce: a daemon that answers the identity challenge is still accepted, and
+ * one that predates it is refused.
+ */
+export type LoopbackTokenSource = (url: string) => Promise<LoopbackCredentials | string | null | undefined>;
 
 /** The source a platform offers, or `undefined` for one with no local daemon (a browser tab). */
 export function loopbackTokenSource(localDaemon: Pick<LocalDaemon, "loopbackToken"> | null | undefined): LoopbackTokenSource | undefined {
@@ -32,11 +44,14 @@ export function loopbackTokenSource(localDaemon: Pick<LocalDaemon, "loopbackToke
  * - a renamed or unregistered `cadre_loopback_token` - look exactly like "not this daemon", and the
  * user would get a daemon that ignores every command with nothing anywhere saying why.
  */
-export async function resolveLoopbackToken(source: LoopbackTokenSource | undefined, url: string): Promise<string | undefined> {
+export async function resolveLoopbackToken(source: LoopbackTokenSource | undefined, url: string): Promise<LoopbackCredentials | undefined> {
   if (!source) return undefined;
   try {
-    const token = await source(url);
-    return typeof token === "string" && token.length > 0 ? token : undefined;
+    const answer = await source(url);
+    if (typeof answer === "string") return answer.length > 0 ? { token: answer } : undefined;
+    if (answer === null || answer === undefined || typeof answer.token !== "string" || answer.token.length === 0) return undefined;
+    const bootNonce = typeof answer.bootNonce === "string" && answer.bootNonce.length > 0 ? answer.bootNonce : undefined;
+    return bootNonce === undefined ? { token: answer.token } : { token: answer.token, bootNonce };
   } catch (err) {
     console.warn(
       `[cadre] the loopback token for ${url} could not be read (${err instanceof Error ? err.message : String(err)}); connecting without it`,
@@ -45,8 +60,12 @@ export async function resolveLoopbackToken(source: LoopbackTokenSource | undefin
   }
 }
 
-/** The `client.hello` for a direct dial of the local daemon, carrying the token when there is one. */
-export function localHello(identity: { userId: string; name: string }, token: string | undefined): ClientCommandMsg {
+/**
+ * The `client.hello` for a direct dial of the local daemon, carrying the token when there is one.
+ * The transport holds a token-carrying hello back until the listener has proved itself (#995 §1).
+ */
+export function localHello(identity: { userId: string; name: string }, credentials: LoopbackCredentials | string | undefined): ClientCommandMsg {
+  const token = typeof credentials === "string" ? credentials : credentials?.token;
   return {
     type: "client.hello",
     userId: identity.userId,

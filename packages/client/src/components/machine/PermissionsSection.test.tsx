@@ -52,7 +52,7 @@ function relay(over: { permissions?: unknown; status?: number } = {}) {
     const url = typeof input === "string" ? input : input.toString();
     const json = (body: unknown, status = 200) =>
       ({ ok: status < 400, status, json: async () => body }) as unknown as Response;
-    if (url.endsWith("/auth/challenge")) return json({ challengeId: "c", nonce: "Y2hhbGxlbmdl" });
+    if (url.endsWith("/auth/challenge")) return json({ challengeId: "c", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" });
     if (url.endsWith("/auth/verify")) return json({ token: "tok" });
 
     const method = init?.method ?? "GET";

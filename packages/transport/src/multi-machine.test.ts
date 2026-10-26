@@ -1155,7 +1155,7 @@ describe("MultiMachineTransport", () => {
         // A real pair: `connect` signs the relay's nonce for real before it ever reaches `/keys`.
         identity: { userId: "u-1", ...generateSigningKeyPair() },
         fetchImpl: (async (url: string) => {
-          if (String(url).endsWith("/auth/challenge")) return { ok: true, json: async () => ({ challengeId: "c", nonce: "AAAA" }) };
+          if (String(url).endsWith("/auth/challenge")) return { ok: true, json: async () => ({ challengeId: "c", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }) };
           if (String(url).endsWith("/auth/verify")) return { ok: true, json: async () => ({ token: "tok", principal: { kind: "user", id: "u-1" } }) };
           if (String(url).includes("/keys")) return { ok: keysStatus === 200, status: keysStatus, json: async () => [] };
           throw new Error(`unexpected fetch ${String(url)}`);

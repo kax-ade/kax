@@ -15,7 +15,7 @@ import { localHello, resolveLoopbackToken } from "../daemon/loopbackToken.js";
  */
 function fakeEngine() {
   const handlers = new Set<(e: DaemonEventMsg) => void>();
-  const dials: { url: string; hello: ClientCommandMsg | undefined }[] = [];
+  const dials: { url: string; hello: ClientCommandMsg | undefined; bootNonce?: string | undefined }[] = [];
   const connectWithCalls: SessionTransport[] = [];
   const sent: ClientCommandMsg[] = [];
   const handshakes: (() => ClientCommandMsg | undefined)[] = [];
@@ -23,7 +23,7 @@ function fakeEngine() {
     async connect(url, options = {}) {
       // The supplier is what the transport calls when the socket opens, so calling it here is
       // reading exactly the frame the daemon would be handed first.
-      dials.push({ url, hello: options.handshake?.() });
+      dials.push({ url, hello: options.handshake?.(), ...(options.bootNonce ? { bootNonce: options.bootNonce() } : {}) });
       if (options.handshake) handshakes.push(options.handshake);
     },
     async connectWith(transport) { connectWithCalls.push(transport); },
@@ -120,7 +120,21 @@ describe("the loopback token on a direct dial of the local daemon", () => {
 
     expect(loopbackToken).toHaveBeenCalledWith("ws://127.0.0.1:7999");
     expect(dials).toEqual([
-      { url: "ws://127.0.0.1:7999", hello: { type: "client.hello", userId: "u-local", name: "Local", token: "tok-a" } },
+      { url: "ws://127.0.0.1:7999", hello: { type: "client.hello", userId: "u-local", name: "Local", token: "tok-a" }, bootNonce: undefined },
+    ]);
+    controller.dispose?.();
+  });
+
+  it("hands the transport the lock's boot nonce for an older daemon's identity check (#995 §1)", async () => {
+    const store = localStore();
+    const { engine, dials } = fakeEngine();
+    const loopbackToken = vi.fn(async () => ({ token: "tok-a", bootNonce: "boot-a" }));
+    const controller = createController(store, engine, { loopbackToken, reconnect: { enabled: false } });
+
+    await controller.connect();
+
+    expect(dials).toEqual([
+      { url: "ws://127.0.0.1:7999", hello: { type: "client.hello", userId: "u-local", name: "Local", token: "tok-a" }, bootNonce: "boot-a" },
     ]);
     controller.dispose?.();
   });
@@ -146,7 +160,7 @@ describe("the loopback token on a direct dial of the local daemon", () => {
 
     await controller.connect();
 
-    expect(dials).toEqual([{ url: "ws://127.0.0.1:7999", hello: { type: "client.hello", userId: "u-local", name: "Local" } }]);
+    expect(dials).toEqual([{ url: "ws://127.0.0.1:7999", hello: { type: "client.hello", userId: "u-local", name: "Local" }, bootNonce: undefined }]);
     controller.dispose?.();
   });
 
@@ -185,7 +199,7 @@ describe("the loopback token on the fan-out pool's direct leg", () => {
     store.getState().setRelayReachability("offline", server.serverId);
     store.getState().setDaemonBindings([{ relayUrl: server.relayUrl, machineId: "m-here" }]);
     const { engine, connectWithCalls } = fakeEngine();
-    const loopbackToken = vi.fn(async (url: string) => (url === "ws://127.0.0.1:7999" ? "tok-pool" : null));
+    const loopbackToken = vi.fn(async (url: string) => (url === "ws://127.0.0.1:7999" ? { token: "tok-pool", bootNonce: "boot-pool" } : null));
     const controller = createController(store, engine, {
       loopbackToken,
       reconnect: { enabled: false },
@@ -196,9 +210,11 @@ describe("the loopback token on the fan-out pool's direct leg", () => {
     await controller.connectRelayFanout();
 
     const pool = connectWithCalls[0] as unknown as { options: { clientFactory: (id: string) => SessionTransport | undefined } };
-    const direct = pool.options.clientFactory("m-here") as unknown as { handshake: () => ClientCommandMsg };
+    const direct = pool.options.clientFactory("m-here") as unknown as { handshake: () => ClientCommandMsg; bootNonce: () => string | undefined };
     expect(direct).toBeDefined();
     expect(direct.handshake()).toEqual({ type: "client.hello", userId: "u-1", name: "Relay Me", token: "tok-pool" });
+    // The direct leg carries the boot nonce too, for an older daemon's identity check (#995 §1).
+    expect(direct.bootNonce()).toBe("boot-pool");
     // A machine that is not this one is the relay's to reach, and gets no loopback client at all.
     expect(pool.options.clientFactory("m-elsewhere")).toBeUndefined();
     controller.dispose?.();
@@ -211,11 +227,18 @@ describe("resolveLoopbackToken and localHello", () => {
     expect(await resolveLoopbackToken(async () => null, "ws://x")).toBeUndefined();
     expect(await resolveLoopbackToken(async () => "", "ws://x")).toBeUndefined();
     expect(await resolveLoopbackToken(async () => { throw new Error("x"); }, "ws://x")).toBeUndefined();
-    expect(await resolveLoopbackToken(async () => "t", "ws://x")).toBe("t");
+    expect(await resolveLoopbackToken(async () => "t", "ws://x")).toEqual({ token: "t" });
+    expect(await resolveLoopbackToken(async () => ({ token: "", bootNonce: "b" }), "ws://x")).toBeUndefined();
+  });
+
+  it("keeps the host's boot nonce beside the token, and drops an empty one", async () => {
+    expect(await resolveLoopbackToken(async () => ({ token: "t", bootNonce: "b" }), "ws://x")).toEqual({ token: "t", bootNonce: "b" });
+    expect(await resolveLoopbackToken(async () => ({ token: "t", bootNonce: "" }), "ws://x")).toEqual({ token: "t" });
   });
 
   it("omits the field rather than sending an empty token", () => {
     expect(localHello({ userId: "u", name: "n" }, undefined)).toEqual({ type: "client.hello", userId: "u", name: "n" });
     expect(localHello({ userId: "u", name: "n" }, "t")).toEqual({ type: "client.hello", userId: "u", name: "n", token: "t" });
+    expect(localHello({ userId: "u", name: "n" }, { token: "t", bootNonce: "b" })).toEqual({ type: "client.hello", userId: "u", name: "n", token: "t" });
   });
 });

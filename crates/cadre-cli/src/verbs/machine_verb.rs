@@ -423,6 +423,17 @@ mod tests {
              * part of what each is about. It is not: `read_owner_root` treats any failure as
              * "nothing pinned", so a 404 leaves every assertion here exactly as written.
              */
+            // The enrolment proof's challenge (#995 §2) is answered without consuming a queued
+            // reply either, for the same reason as the owner read below.
+            if request.url.ends_with("/auth/challenge") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    body: serde_json::to_vec(&serde_json::json!({
+                        "challengeId": "ch-enrol", "nonce": "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=",
+                    }))
+                    .expect("body"),
+                });
+            }
             if request.method == "GET" && request.url.ends_with("/owner") {
                 return Ok(HttpResponse {
                     status: 404,
@@ -530,7 +541,7 @@ mod tests {
         let seen = http.seen.lock().unwrap().clone();
         let flow: Vec<_> = seen
             .iter()
-            .filter(|(_, url, _)| !url.ends_with("/owner"))
+            .filter(|(_, url, _)| !url.ends_with("/owner") && !url.ends_with("/auth/challenge"))
             .collect();
         assert_eq!(flow.len(), 3, "list, mint, enrol: {seen:?}");
         assert!(

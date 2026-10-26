@@ -449,14 +449,28 @@ impl Link {
         // The loopback token, required by default (#746), from `daemon.lock` -- and only for
         // `ws://127.0.0.1:<the lock's port>`, as `cadre spawn` sends it. These verbs only ever dial
         // this machine's daemon (`--machine` is refused), so there is no relay leg to keep it from.
-        let token = crate::probe::loopback_token_for(&cadred::paths::default_config_dir(), url);
-        client.send(&ClientCommand::ClientHello(ClientHello {
+        let hello = ClientHello {
             name: CLIENT_NAME.to_string(),
             protocol_version: None,
-            token,
+            token: None,
             r#type: ClientHello::TYPE.to_string(),
             user_id: CLIENT_NAME.to_string(),
-        }));
+        };
+        match crate::probe::loopback_dial_for(&cadred::paths::default_config_dir(), url) {
+            // Only once the listener proved it is the daemon (#995 §1).
+            Some(dial) => {
+                cadre_transport::present_loopback_token(
+                    &client,
+                    &dial.url,
+                    &dial.credentials,
+                    hello,
+                    cadre_transport::IDENTITY_TIMEOUT_MS,
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            }
+            None => client.send(&ClientCommand::ClientHello(hello)),
+        }
         Ok(Self {
             client,
             events: rx,

@@ -286,15 +286,35 @@ pub async fn run_enroll_machine(options: &EnrollMachineOptions) -> Result<Enroll
         }
     }
     let key_pair = cadre_crypto::generate_signing_key_pair();
+    // #995 §2: prove the new machine key. A relay that predates the enrolment proof ignores the
+    // member (unknown members are stripped), so this enrols there too; one that requires it refuses
+    // an enrolment without it.
+    //
+    // Best-effort: when no challenge can be had, the enrolment goes without a proof. That costs
+    // nothing -- the relay is the verifier, and one that requires a proof answers
+    // `key proof required` -- and it keeps the enrolment's own refusal as the error a user reads.
+    let proof = key_proof(
+        options.http.as_ref(),
+        &relay_url,
+        &key_pair.public_key,
+        &key_pair.secret_key,
+        Some(PURPOSE_ENROLL_MACHINE),
+    )
+    .await
+    .ok();
+    let mut body = serde_json::json!({
+        "authKey": options.auth_key,
+        "publicKey": key_pair.public_key,
+        "name": options.name,
+    });
+    if let Some(proof) = proof {
+        body["proof"] = proof;
+    }
     let response = post_json(
         options.http.as_ref(),
         &format!("{relay_url}/enroll/machine"),
         options.user_token.as_deref(),
-        &serde_json::json!({
-            "authKey": options.auth_key,
-            "publicKey": key_pair.public_key,
-            "name": options.name,
-        }),
+        &body,
     )
     .await?;
     if !response.ok() {
@@ -466,14 +486,34 @@ pub struct DeviceLogin {
     pub account_id: String,
 }
 
-/// Proof that this CLI holds the key its device flow binds (#871): a challenge the relay issued for
-/// the key, signed with its secret half. The relay consumes the challenge, so the proof is
-/// single-use; a relay that requires one refuses a device flow that sends none.
+/// The domain prefix of a key-binding proof (#995 §2). One literal per language, each pinned by a
+/// test against the same vector: `services/api/internal/challenge` (`KeyBindingPrefix`) and
+/// `packages/transport/src/relay-client.ts` (`KEY_BINDING_PREFIX`).
+pub const KEY_BINDING_PREFIX: &str = "cadre-key-binding:v1:";
+
+/// The route a key is bound on: `POST /auth/device/start`.
+pub const PURPOSE_DEVICE_START: &str = "device-start";
+/// The route a key is bound on: `POST /enroll/machine`.
+pub const PURPOSE_ENROLL_MACHINE: &str = "enroll-machine";
+
+/// `cadre-key-binding:v1:<purpose>:<publicKey>:<nonce>`, `nonce` exactly as the relay returned it.
+#[must_use]
+pub fn key_binding_transcript(purpose: &str, public_key: &str, nonce: &str) -> String {
+    format!("{KEY_BINDING_PREFIX}{purpose}:{public_key}:{nonce}")
+}
+
+/// Proof that this CLI holds the key it binds (#871): a challenge the relay issued for the key,
+/// signed with its secret half. The relay consumes the challenge, so the proof is single-use.
+///
+/// With a `purpose` the signature is over [`key_binding_transcript`] (#995 §2), so it can never
+/// serve as a sign-in signature. `None` signs the bare nonce -- the form a relay that predates #995
+/// verifies, used only for the one retry [`run_device_login`] makes against such a relay.
 async fn key_proof(
     http: &dyn HttpTransport,
     relay_url: &str,
     public_key: &str,
     secret_key: &str,
+    purpose: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let challenge = post_json(
         http,
@@ -484,7 +524,7 @@ async fn key_proof(
     .await?;
     if !challenge.ok() {
         return Err(format!(
-            "device login challenge failed ({}): {}",
+            "key proof challenge failed ({}): {}",
             challenge.status,
             challenge.error_detail()
         ));
@@ -498,9 +538,26 @@ async fn key_proof(
             .to_string()
     };
     let (challenge_id, nonce) = (field("challengeId"), field("nonce"));
-    let signature = cadre_crypto::sign_detached(&nonce, secret_key)
-        .map_err(|err| format!("device login challenge failed: {err}"))?;
+    // Refused unless it is the 32 bytes the relay issues: the bare form signs the nonce's bytes as
+    // they are, so a relay that sent a binding transcript would otherwise get a proof for it.
+    if !cadre_crypto::is_challenge_nonce(&nonce) {
+        return Err("key proof challenge failed: the relay issued a malformed nonce".to_string());
+    }
+    let message = match purpose {
+        Some(purpose) => {
+            cadre_crypto::b64_encode(key_binding_transcript(purpose, public_key, &nonce).as_bytes())
+        }
+        None => nonce,
+    };
+    let signature = cadre_crypto::sign_detached(&message, secret_key)
+        .map_err(|err| format!("key proof challenge failed: {err}"))?;
     Ok(serde_json::json!({ "challengeId": challenge_id, "signature": signature }))
+}
+
+/// Whether a relay refused a binding proof as invalid -- what a relay that predates #995 answers to
+/// the transcript form, and the one answer [`run_device_login`] retries with the bare form.
+fn refused_as_invalid_proof(response: &JsonResponse) -> bool {
+    response.status == 400 && response.error_detail() == "key proof invalid"
 }
 
 /// The relay's device flow — `pair.ts:219-278`.
@@ -514,22 +571,36 @@ async fn key_proof(
 pub async fn run_device_login(options: &DeviceLoginOptions) -> Result<DeviceLogin, String> {
     let relay_url = strip_one_trailing_slash(&options.relay_url).to_string();
     let key_pair = cadre_crypto::generate_signing_key_pair();
-    let proof = key_proof(
-        options.http.as_ref(),
-        &relay_url,
-        &key_pair.public_key,
-        &key_pair.secret_key,
-    )
-    .await?;
-    let start = post_json(
-        options.http.as_ref(),
-        &format!("{relay_url}/auth/device/start"),
-        None,
-        &serde_json::json!({
-            "deviceKind": "cli", "devicePublicKey": key_pair.public_key, "proof": proof,
-        }),
-    )
-    .await?;
+    let start_with = |purpose: Option<&'static str>| {
+        let relay_url = relay_url.clone();
+        let key_pair = &key_pair;
+        async move {
+            let proof = key_proof(
+                options.http.as_ref(),
+                &relay_url,
+                &key_pair.public_key,
+                &key_pair.secret_key,
+                purpose,
+            )
+            .await?;
+            post_json(
+                options.http.as_ref(),
+                &format!("{relay_url}/auth/device/start"),
+                None,
+                &serde_json::json!({
+                    "deviceKind": "cli", "devicePublicKey": key_pair.public_key, "proof": proof,
+                }),
+            )
+            .await
+        }
+    };
+    let mut start = start_with(Some(PURPOSE_DEVICE_START)).await?;
+    // #995 §2: a relay that predates the binding transcript refuses it as invalid. Retry once with
+    // the bare form it verifies; signing a bare nonce for it is what sign-in already does. Dropped
+    // at the floor raise in docs/releasing.md.
+    if refused_as_invalid_proof(&start) {
+        start = start_with(None).await?;
+    }
     if !start.ok() {
         return Err(format!(
             "device login start failed ({}): {}",
@@ -700,7 +771,7 @@ mod tests {
 
     /// `pair.test.ts`'s `vi.fn` fetch: a canned answer per URL, and a log of what was asked.
     /// The nonce the stub's default `/auth/challenge` issues (base64, as the relay's is).
-    const STUB_NONCE: &str = "YS1mcmVzaC1zZXJ2ZXItbm9uY2U=";
+    const STUB_NONCE: &str = "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=";
 
     struct StubRelay {
         routes: Vec<Route>,
@@ -865,7 +936,7 @@ mod tests {
         let calls: Vec<_> = stub
             .calls()
             .into_iter()
-            .filter(|(url, _, _)| !url.ends_with("/owner"))
+            .filter(|(url, _, _)| !url.ends_with("/owner") && !url.ends_with("/auth/challenge"))
             .collect();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "http://relay.test/enroll/machine");
@@ -876,6 +947,20 @@ mod tests {
             "a real signing key, not a placeholder"
         );
         assert_eq!(calls[0].2, None, "no user token was given, so none is sent");
+        // #995 §2: the enrolment proves the machine key it enrols, over the enroll-machine
+        // transcript and never the bare nonce.
+        let public_key = calls[0].1["publicKey"].as_str().expect("publicKey");
+        let signature = calls[0].1["proof"]["signature"].as_str().expect("proof");
+        assert_eq!(calls[0].1["proof"]["challengeId"], "ch-1");
+        let transcript = key_binding_transcript(PURPOSE_ENROLL_MACHINE, public_key, STUB_NONCE);
+        assert!(cadre_crypto::verify_detached(
+            &cadre_crypto::b64_encode(transcript.as_bytes()),
+            signature,
+            public_key
+        ));
+        assert!(!cadre_crypto::verify_detached(
+            STUB_NONCE, signature, public_key
+        ));
 
         let written = read_json(&result.config_path);
         assert_eq!(
@@ -993,8 +1078,13 @@ mod tests {
         .await
         .expect("enroll");
 
-        assert_eq!(stub.calls()[0].2, Some("Bearer tok".to_string()));
-        assert_eq!(stub.calls()[0].0, "http://relay.test/enroll/machine");
+        let enrol = stub
+            .calls()
+            .into_iter()
+            .find(|(url, _, _)| url.ends_with("/enroll/machine"))
+            .expect("the enrolment call");
+        assert_eq!(enrol.2, Some("Bearer tok".to_string()));
+        assert_eq!(enrol.0, "http://relay.test/enroll/machine");
         assert_eq!(
             result.membership,
             Some(Membership {
@@ -1328,12 +1418,21 @@ mod tests {
             "the key it proved is the key it kept"
         );
         assert_eq!(calls[1].1["proof"]["challengeId"], "ch-1");
+        // #995 §2: over the device-start transcript, not the bare nonce.
+        let signature = calls[1].1["proof"]["signature"]
+            .as_str()
+            .expect("signature");
         assert!(cadre_crypto::verify_detached(
-            STUB_NONCE,
-            calls[1].1["proof"]["signature"]
-                .as_str()
-                .expect("signature"),
+            &cadre_crypto::b64_encode(
+                key_binding_transcript(PURPOSE_DEVICE_START, &public_key, STUB_NONCE).as_bytes()
+            ),
+            signature,
             &public_key,
+        ));
+        assert!(!cadre_crypto::verify_detached(
+            STUB_NONCE,
+            signature,
+            &public_key
         ));
         assert_eq!(calls[2].0, "http://relay.test/auth/device/poll");
         assert_eq!(calls[2].1["deviceCode"], "dc");
@@ -1541,6 +1640,100 @@ mod tests {
         assert_eq!(
             strip_one_trailing_slash("http://relay.test//"),
             "http://relay.test/"
+        );
+    }
+
+    /// The vector `services/api/internal/challenge/binding_test.go` and
+    /// `packages/transport/src/key-binding.test.ts` pin too (#995 §2).
+    #[test]
+    fn the_key_binding_transcript_is_the_pinned_literal() {
+        const SECRET: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8DoQe/884Qvh1w3RjnS8CZZ+TWMJulDV8d3IZkElUxuA==";
+        const PUBLIC: &str = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=";
+        const NONCE: &str = "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=";
+        assert_eq!(KEY_BINDING_PREFIX, "cadre-key-binding:v1:");
+        let transcript = key_binding_transcript(PURPOSE_ENROLL_MACHINE, PUBLIC, NONCE);
+        assert_eq!(
+            transcript,
+            format!("cadre-key-binding:v1:enroll-machine:{PUBLIC}:{NONCE}")
+        );
+        assert_eq!(
+            cadre_crypto::sign_detached(&cadre_crypto::b64_encode(transcript.as_bytes()), SECRET)
+                .expect("sign"),
+            "g+91IzaKSVQZPXifmGrNm6CkeN2f1OAwbk4RI13I3he6nP5B3yfF6SrcjNMK/Pf1W4gSBA/0m7lXmoqy4vA3DA=="
+        );
+    }
+
+    /// #995 §2 compatibility: a relay that predates the binding transcript answers
+    /// `key proof invalid`; the device flow retries once with a fresh challenge and the bare form.
+    #[tokio::test]
+    async fn the_device_flow_falls_back_to_the_bare_form_for_an_older_relay() {
+        let dir = temp_dir("device-login-older-relay");
+        let stub = Arc::new(StubRelay::sequenced(
+            vec![],
+            vec![
+                (
+                    "/auth/device/start",
+                    vec![
+                        (400, serde_json::json!({ "error": "key proof invalid" })),
+                        (
+                            200,
+                            serde_json::json!({
+                                "deviceCode": "dc", "userCode": "AAAA",
+                                "verificationUrl": "http://test/device", "interval": 0,
+                            }),
+                        ),
+                    ],
+                ),
+                (
+                    "/auth/device/poll",
+                    vec![(200, serde_json::json!({ "status": "ok", "userId": "u1" }))],
+                ),
+            ],
+        ));
+        run_device_login(&DeviceLoginOptions {
+            open_browser: Arc::new(|_: &str| {}),
+            poll_limit: 2,
+            ..DeviceLoginOptions::new("http://relay.test", dir, stub.clone())
+        })
+        .await
+        .expect("device login against an older relay");
+        let starts: Vec<_> = stub
+            .calls()
+            .into_iter()
+            .filter(|(url, _, _)| url.ends_with("/auth/device/start"))
+            .collect();
+        assert_eq!(starts.len(), 2, "one retry, no more");
+        let public_key = starts[1].1["devicePublicKey"].as_str().expect("key");
+        assert!(cadre_crypto::verify_detached(
+            STUB_NONCE,
+            starts[1].1["proof"]["signature"].as_str().expect("sig"),
+            public_key
+        ));
+    }
+
+    /// Any other refusal is not retried.
+    #[tokio::test]
+    async fn the_device_flow_does_not_retry_another_refusal() {
+        let dir = temp_dir("device-login-no-retry");
+        let stub = Arc::new(StubRelay::new(vec![(
+            "/auth/device/start",
+            400,
+            serde_json::json!({ "error": "key proof required" }),
+        )]));
+        let err = run_device_login(&DeviceLoginOptions {
+            open_browser: Arc::new(|_: &str| {}),
+            poll_limit: 2,
+            ..DeviceLoginOptions::new("http://relay.test", dir, stub.clone())
+        })
+        .await
+        .expect_err("refused");
+        assert!(err.contains("key proof required"), "{err}");
+        assert_eq!(
+            stub.calls()
+                .iter()
+                .filter(|(url, _, _)| url.ends_with("/auth/device/start"))
+                .count(),
+            1
         );
     }
 }

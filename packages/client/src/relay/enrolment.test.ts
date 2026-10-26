@@ -617,7 +617,7 @@ describe("approveDevice", () => {
 describe("defaultDeps().registerDevice", () => {
   it("sends a proof of possession for the key it registers", async () => {
     const keys = generateSigningKeyPair();
-    const nonce = Buffer.from("a-fresh-server-nonce").toString("base64");
+    const nonce = "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=";
     const calls: { url: string; body: Record<string, unknown> }[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -636,7 +636,10 @@ describe("defaultDeps().registerDevice", () => {
     expect(registration.body.publicKey).toBe(keys.publicKey);
     const proof = registration.body.proof as { challengeId: string; signature: string };
     expect(proof.challengeId).toBe("ch-1");
-    expect(verifyDetached(nonce, proof.signature, keys.publicKey)).toBe(true);
+    // #995 §2: over the device-register key-binding transcript, never the bare nonce.
+    const transcript = `cadre-key-binding:v1:device-register:${keys.publicKey}:${nonce}`;
+    expect(verifyDetached(Buffer.from(transcript, "utf8").toString("base64"), proof.signature, keys.publicKey)).toBe(true);
+    expect(verifyDetached(nonce, proof.signature, keys.publicKey)).toBe(false);
   });
 
   it("registers as the kind it is given, named after it, and as a desktop when given none", async () => {
@@ -644,7 +647,7 @@ describe("defaultDeps().registerDevice", () => {
     const sent: Record<string, unknown>[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/auth/challenge")) {
-        return new Response(JSON.stringify({ challengeId: "ch-1", nonce: "bm9uY2U=" }), { status: 200 });
+        return new Response(JSON.stringify({ challengeId: "ch-1", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }), { status: 200 });
       }
       sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       return new Response(JSON.stringify({ deviceId: "d1", publicKey: keys.publicKey }), { status: 200 });

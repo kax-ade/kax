@@ -1293,6 +1293,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         TransportServerOptions {
             port: options.port,
             require_token: options.require_token.then(|| token.clone()),
+            // Always: even with `CADRE_REQUIRE_TOKEN=0` a client must be able to tell this daemon
+            // from an impostor before it sends the token (#995 §1).
+            identity_key: Some(token.clone()),
             origin_policy: options.origin_policy.clone(),
             // Two refusals are worth a line: the Origin refusal, which means a web page tried to
             // reach this daemon and a user asking "why can't X connect" needs to see it (#746); and
