@@ -24,7 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnPnpmSync } from "./pnpm-command.mjs";
 import { acquirePluginPackagesLock, pluginPackagesLockPath } from "./plugin-package-lock.mjs";
-import { pluginsSubmoduleProblem } from "../../../scripts/check-plugins-submodule.mjs";
+import { absentPluginsNotice, bundledPluginsMode } from "../../../scripts/check-plugins-submodule.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const PLUGINS_ROOT = resolve(PACKAGE_DIR, "../../plugins");
@@ -451,9 +451,14 @@ export function hostTriple() {
  * `tauri build` or the test global setup, is enough. The second waits for the first.
  */
 export function buildPluginPackages(triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple()) {
-  // An unfetched submodule lists no packages, and this would build an app that ships none.
-  const problem = pluginsSubmoduleProblem(resolve(PACKAGE_DIR, "../.."));
-  if (problem) throw new Error(problem);
+  // An unfetched submodule lists no packages. That is an outside contributor's checkout, and the
+  // loader is still built so the app runs with no bundled plugins (#740) -- unless this build is
+  // one that must ship them (CI, an official build), where `bundledPluginsMode` throws instead.
+  if (bundledPluginsMode(resolve(PACKAGE_DIR, "../..")) === "absent") {
+    console.log(absentPluginsNotice("only the frame loader is built and no plugin package is"));
+    buildLoaderFrame();
+    return;
+  }
   const release = acquirePluginPackagesLock(pluginPackagesLockPath(PLUGINS_ROOT), {
     onWait: (holder) => console.log(
       `[cadre] another plugin-package build holds the lock (pid ${holder?.pid ?? "?"}, since ${holder?.startedAt ?? "?"}); waiting`,
