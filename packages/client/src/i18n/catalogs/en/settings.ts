@@ -427,11 +427,17 @@ export const settings = {
     approveAria: "Approve this machine",
   },
   /**
-   * Which passphrase can reach the account's root -- see `components/settings/SecurityTier.tsx`.
-   *
-   * `secureAria` and `normalAria` are the idle labels on purpose: the buttons keep that accessible
-   * name while their visible text says `switching`, so the name does not change mid-request.
+   * The read-only note on an account that chose Secure tier on purpose (#980, owner decision
+   * 2026-10-26). The switch that set it was retired with #1487; the choice is kept, never migrated,
+   * and this note is all that is left of it -- so it offers no control, only what recovery takes.
    */
+  secureMode: {
+    heading: "Secure mode",
+    body: "This account is in Secure mode. Your password alone cannot unlock it on a new device.",
+    recovery:
+      "To recover it, you need your recovery code, or another device that is signed in to this account to approve the new one.",
+    docs: "How recovery works: the user guide, \"Accounts in Secure mode\" (docs/user-guide.md).",
+  },
   /** Deleting this membership's account on its relay -- see `components/settings/DeleteAccount.tsx`. */
   /** Download everything the relay stores about the account (#992) -- see `DownloadMyData.tsx`. */
   exportData: {

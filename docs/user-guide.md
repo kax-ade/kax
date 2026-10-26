@@ -1493,6 +1493,28 @@ durable encrypted transcript archival exists in the codebase but is switched off
 behaves as if it does not exist. See
 [known limitations](./known-limitations.md#sessions-live-on-one-machine).
 
+### Accounts in Secure mode
+
+Earlier versions of CADRE let you switch an account to **Secure mode**, in which your account
+password is deliberately *not* able to unlock the account. That switch is gone, but an account that
+chose Secure mode keeps it: CADRE does not change it back for you.
+
+Settings → Account says so under the server's name, with the note **Secure mode**. For such an
+account:
+
+- **Your password alone cannot unlock it on a new device.** Signing in on a new machine asks for
+  your recovery code (or the exported recovery key file, under **Use a recovery key instead**).
+- **Or approve the new machine from a device that is already signed in.** On the new machine,
+  choose **Continue without recovery**. It then appears on the signed-in device under Settings →
+  Account → **Machines waiting to be added**; check that the code matches, approve, and sign in
+  again on the new machine to pick up the key.
+- **Keep your recovery code.** If you have neither the code nor another signed-in device, the
+  account root cannot be recovered. On a device that holds it, Settings → Account → **Regenerate
+  recovery code** makes a new code, and **Export recovery key** writes the key to a file.
+
+The note is read-only. There is no setting that switches an account into or out of Secure mode.
+Accounts that never chose it see no note, and their password unlocks them on a new machine.
+
 ## 6. What the relay can see
 
 This is the section to read before you use CADRE for anything you would not paste into a chat
