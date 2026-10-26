@@ -60,6 +60,21 @@ describe("controller computer use", () => {
     expect(store.getState().machines.get("m-1")?.computerUse?.active).toBe(true);
   });
 
+  it("never lets a slow read put back the state a later write replaced", async () => {
+    const { controller, engine, store } = harness();
+    const read = controller.readMachineComputerUse("m-1");
+    const readCmd = engine.send.mock.calls.at(-1)?.[0];
+    const write = controller.writeMachineComputerUse("m-1", false);
+    const writeCmd = engine.send.mock.calls.at(-1)?.[0];
+    // The write lands first, then its broadcast, then the read that was sent before it.
+    engine.emit({ type: "machine.computerUse.result", machineId: "m-1", requestId: writeCmd.requestId, resolution: RESOLUTION, enabled: false, installing: false, active: false });
+    engine.emit({ type: "machine.computerUse.result", machineId: "m-1", resolution: RESOLUTION, enabled: false, installing: false, active: false });
+    engine.emit({ type: "machine.computerUse.result", machineId: "m-1", requestId: readCmd.requestId, resolution: RESOLUTION, enabled: true, installing: false, active: true });
+    await write;
+    await expect(read).resolves.toMatchObject({ enabled: true });
+    expect(store.getState().machines.get("m-1")?.computerUse?.enabled).toBe(false);
+  });
+
   it("rejects on the daemon's refusal", async () => {
     const { controller, engine, sent } = harness();
     const install = controller.installMachineComputerUse("m-1");

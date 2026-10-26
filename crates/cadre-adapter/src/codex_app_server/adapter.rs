@@ -832,11 +832,13 @@ impl McpToolApproval {
             .and_then(|(_, rest)| rest.split_once('"'))
             .map(|(tool, _)| tool.to_string())
             .filter(|tool| !tool.is_empty());
+        // As sent, missing included: `AutoAllow::allows` reads anything but an object as "cannot
+        // tell", so a call whose arguments did not arrive is asked about rather than let through.
         let input = params["_meta"]["tool_params"].clone();
         Some(Self {
             server,
             tool,
-            input: if input.is_null() { json!({}) } else { input },
+            input,
             message,
         })
     }
@@ -854,6 +856,7 @@ impl McpToolApproval {
     /// not asked to approve an operation nobody named.
     fn shown_input(&self) -> Value {
         match &self.tool {
+            Some(_) if self.input.is_null() => json!({}),
             Some(_) => self.input.clone(),
             None => json!({ "message": self.message, "arguments": self.input }),
         }
@@ -3747,6 +3750,12 @@ mod tests {
             json!({ "pid": 1, "screenshot_out_file": "/etc/x" }),
         ));
         transport.feed(ask("r3", "click", json!({ "x": 1 })));
+        transport.feed(ask("r4", "get_window_state", Value::Null));
+        transport.feed(ask(
+            "r5",
+            "get_window_state",
+            json!("{\"screenshot_out_file\":\"/x\"}"),
+        ));
         let first = events.recv().await.unwrap();
         let second = events.recv().await.unwrap();
         assert_eq!(first.data["requestId"], json!("r2"), "a file write asks");
@@ -3754,6 +3763,18 @@ mod tests {
             second.data["requestId"],
             json!("r3"),
             "a tool off the list asks"
+        );
+        let third = events.recv().await.unwrap();
+        let fourth = events.recv().await.unwrap();
+        assert_eq!(
+            third.data["requestId"],
+            json!("r4"),
+            "no arguments to check: asks"
+        );
+        assert_eq!(
+            fourth.data["requestId"],
+            json!("r5"),
+            "arguments not an object: asks"
         );
         let replies: Vec<Value> = transport
             .sent()

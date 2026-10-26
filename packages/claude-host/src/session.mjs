@@ -409,8 +409,10 @@ export class Session {
     }
     // A call that only reads, from a server the daemon injected: nothing to ask about. An argument
     // counts as set when present and neither `null` nor `false`, as `AutoAllow::allows` reads it.
+    // Arguments that are not an object cannot be checked, so they ask: this fails closed.
     const unless = this.#autoAllowed.get(toolName);
-    if (unless !== undefined && !unless.some((arg) => input?.[arg] !== undefined && input[arg] !== null && input[arg] !== false)) {
+    const checkable = input !== null && typeof input === "object" && !Array.isArray(input);
+    if (unless !== undefined && checkable && !unless.some((arg) => input[arg] !== undefined && input[arg] !== null && input[arg] !== false)) {
       return Promise.resolve({ behavior: "allow", updatedInput: input });
     }
     const id = `perm-${this.#nextRequestId++}`;
