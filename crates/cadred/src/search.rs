@@ -542,10 +542,9 @@ impl SearchService {
         let mut scanned: HashSet<String> = HashSet::new();
         self.manager
             .for_each_buffered_event(covered, &mut |session_id, event| {
-                if out.hits.len() >= ring_cap {
-                    out.truncated = true;
-                    return;
-                }
+                // Membership first, the cap second (#203): an event of a session the caller may
+                // not read -- another binding's, under a scoped roster -- must not be able to set
+                // `truncated`, or hidden activity would show through the one flag it touches.
                 if wanted
                     .as_ref()
                     .is_some_and(|wanted| !wanted.contains(session_id))
@@ -555,6 +554,10 @@ impl SearchService {
                 let Some(entry) = by_id.get(session_id).copied() else {
                     return;
                 };
+                if out.hits.len() >= ring_cap {
+                    out.truncated = true;
+                    return;
+                }
                 scanned.insert(session_id.to_owned());
                 let Some(ts_ms) = parse_ms(&event.ts) else {
                     return;
@@ -1643,6 +1646,26 @@ mod tests {
             second.hits.is_empty(),
             "page two is the file sweep alone: {second:?}"
         );
+    }
+
+    /// #203: the replay rings are scoped too. A live session outside the caller's binding scope
+    /// contributes no hit and does not count as scanned; inside it, it is found.
+    #[tokio::test]
+    async fn a_scoped_search_does_not_read_another_bindings_live_ring() {
+        let manager = live_manager("the deploy is wedged").await;
+        let service = ringonly_service(&manager);
+        let nothing: HashSet<String> = HashSet::new();
+        let outside = service
+            .search_within(&cmd("deploy"), "m1", Some(&nothing))
+            .await;
+        assert!(outside.hits.is_empty(), "{outside:?}");
+        assert_eq!(outside.scanned_sessions, 0);
+        assert!(!outside.truncated);
+        let mine: HashSet<String> = ["s-live".to_owned()].into_iter().collect();
+        let inside = service
+            .search_within(&cmd("deploy"), "m1", Some(&mine))
+            .await;
+        assert_eq!(inside.hits.len(), 1, "{inside:?}");
     }
 
     /* -------------------------------------------------------------- *

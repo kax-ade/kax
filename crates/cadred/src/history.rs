@@ -161,11 +161,24 @@ impl HistoryService {
     /// registered project or worktree, or a live session's folder. See [`crate::vcs_status`].
     #[must_use]
     pub fn vcs_status_contained(&self, root: &str) -> Option<String> {
+        self.vcs_status_contained_within(root, None)
+    }
+
+    /// [`Self::vcs_status_contained`], counting only the session folders in `scope` when there is
+    /// one (#203): a relay binding may ask about its own sessions' folders, not another account's.
+    /// Projects and worktrees still count machine-wide -- the project list is not per account yet
+    /// (the remaining #203 SB work).
+    pub fn vcs_status_contained_within(
+        &self,
+        root: &str,
+        scope: Option<&std::collections::HashSet<String>>,
+    ) -> Option<String> {
         let reader = self.vcs_status.get()?;
         let sessions: Vec<String> = self
             .manager
             .list_session_summaries()
             .into_iter()
+            .filter(|session| scope.is_none_or(|scope| scope.contains(&session.session_id)))
             .map(|session| session.cwd)
             .collect();
         reader
@@ -874,6 +887,34 @@ impl RelayHistoryHost {
                     .iter()
                     .any(|summary| summary.session_id == session_id))
     }
+
+    /// The sessions this caller may read over this binding, or `None` for a loopback caller.
+    fn scope(&self, caller: &Caller) -> Option<std::collections::HashSet<String>> {
+        (!is_loopback(caller)).then(|| {
+            self.inner
+                .list_sessions()
+                .into_iter()
+                .map(|summary| summary.session_id)
+                .collect()
+        })
+    }
+
+    /// [`Self::admits`] for `session.taskOutput`, which also needs the **parent**: a subagent's
+    /// task output lives in its root session's directory (`task_output::session_directory`), so a
+    /// child this binding owns must not open a parent it does not. (Raised by an independent
+    /// review.)
+    fn admits_task_output(&self, caller: &Caller, session_id: &str) -> bool {
+        if !self.admits(caller, session_id) {
+            return false;
+        }
+        let parent = self
+            .inner
+            .list_sessions()
+            .into_iter()
+            .find(|summary| summary.session_id == session_id)
+            .and_then(|summary| summary.parent_session_id);
+        parent.is_none_or(|parent| self.admits(caller, &parent))
+    }
 }
 
 impl ForwarderHost for RelayHistoryHost {
@@ -965,7 +1006,10 @@ impl ForwarderHost for RelayHistoryHost {
                         request,
                         "You have no access to this machine.",
                     )
-                } else if let Some(root) = self.history.vcs_status_contained(&request.root) {
+                } else if let Some(root) = self
+                    .history
+                    .vcs_status_contained_within(&request.root, self.scope(caller).as_ref())
+                {
                     let mut contained = request.clone();
                     contained.root = root;
                     let mut result = self.history.vcs_status(&contained).await;
@@ -983,7 +1027,7 @@ impl ForwarderHost for RelayHistoryHost {
             }
             // `session.taskOutput` rides the same decorator: same transcript, same gate.
             if let Some(cmd) = task_output_command(&command) {
-                if !self.admits(caller, &cmd.session_id) {
+                if !self.admits_task_output(caller, &cmd.session_id) {
                     caller.reply(DaemonEvent::SessionTaskOutputResult(task_output_refusal(
                         cmd,
                     )));
