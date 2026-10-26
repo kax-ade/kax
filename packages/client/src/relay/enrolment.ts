@@ -23,7 +23,7 @@
  * implementations, so callers pass nothing.
  */
 
-import type { RecoveryStatusResponse } from "@cadre/protocol";
+import type { DeviceKind, RecoveryStatusResponse } from "@cadre/protocol";
 import { openRootWithPassword, sealRootWithPassword, signingKeyMatchesPublicKey, type RecoveryCodeWrap } from "@cadre/crypto";
 import { relayAuthenticate, relayKeyProof } from "@cadre/transport/client";
 import { issueDeviceCert } from "../crypto/device-cert.js";
@@ -107,6 +107,7 @@ export interface EnrolmentDeps {
    */
   registerDevice: (
     relayUrl: string, token: string, keys: { publicKey: string; secretKey: string }, fetchImpl: typeof fetch,
+    kind?: DeviceKind,
   ) => Promise<DeviceInfoResponse>;
   fetchDevices: (relayUrl: string, token: string, fetchImpl: typeof fetch) => Promise<DeviceInfoResponse[]>;
   getRecoveryStatus: typeof realGetRecoveryStatus;
@@ -116,8 +117,21 @@ export interface EnrolmentDeps {
   postRecoveryWrap: typeof realPostRecoveryWrap;
 }
 
+/**
+ * The `DeviceKind` a GUI target registers as. Read from the runtime platform, not from the
+ * `CADRE_TARGET` define: the phone entry is built in every mode and picks its platform itself, so
+ * the define does not say whether this page is a desktop window, a browser tab or the phone app.
+ */
+export function deviceKindFor(platformKind: string): DeviceKind {
+  if (platformKind === "web") return "web";
+  if (platformKind === "capacitor") return "mobile";
+  return "desktop";
+}
+
 export interface EnrolmentInput {
   relayUrl: string;
+  /** What this device registers as; `"desktop"` when absent. See {@link deviceKindFor}. */
+  deviceKind?: DeviceKind;
   token: string;
   userId: string;
   displayName: string;
@@ -155,12 +169,14 @@ async function readError(response: Response, fallback: string): Promise<string> 
 
 export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
   return {
-    registerDevice: async (relayUrl, token, keys) => {
+    registerDevice: async (relayUrl, token, keys, _fetch, kind = "desktop") => {
       const proof = await relayKeyProof(relayUrl, keys.publicKey, keys.secretKey, fetchImpl);
       const res = await fetchImpl(`${relayUrl}/auth/devices`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({ publicKey: keys.publicKey, kind: "desktop", name: "desktop", proof }),
+        // The name doubles as the label `DeviceApprovals` shows (`name || kind`), so it says what
+        // kind of device this is rather than staying "desktop" for a browser tab or a phone.
+        body: JSON.stringify({ publicKey: keys.publicKey, kind, name: kind, proof }),
       });
       // Translated inside the call, never at module scope: this is the sentence the sign-in dialog
       // shows when the relay sends no `error` field of its own.
@@ -381,7 +397,7 @@ export async function enrolDevice(
   deps: EnrolmentDeps = defaultDeps(),
   fetchImpl: typeof fetch = fetch,
 ): Promise<Enrolment> {
-  const device = await deps.registerDevice(input.relayUrl, input.token, input.keys, fetchImpl);
+  const device = await deps.registerDevice(input.relayUrl, input.token, input.keys, fetchImpl, input.deviceKind);
   if (!device.deviceId) throw new Error("device registration did not return a device id");
 
   const server: JoinedServer = {

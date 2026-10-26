@@ -2969,6 +2969,8 @@ pub enum DeviceKind {
     Desktop,
     #[serde(rename = "web")]
     Web,
+    #[serde(rename = "mobile")]
+    Mobile,
 }
 
 /// `#/$defs/DeviceRegisterRequest`
