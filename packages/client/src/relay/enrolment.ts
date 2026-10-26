@@ -25,7 +25,7 @@
 
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { openRootWithPassword, sealRootWithPassword, signingKeyMatchesPublicKey, type RecoveryCodeWrap } from "@cadre/crypto";
-import { relayAuthenticate, relayKeyProof } from "@cadre/transport/client";
+import { relayAuthenticate, withKeyBindingProof } from "@cadre/transport/client";
 import { issueDeviceCert } from "../crypto/device-cert.js";
 import {
   buildProvisioning as realBuildProvisioning,
@@ -155,12 +155,13 @@ async function readError(response: Response, fallback: string): Promise<string> 
 export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
   return {
     registerDevice: async (relayUrl, token, keys) => {
-      const proof = await relayKeyProof(relayUrl, keys.publicKey, keys.secretKey, fetchImpl);
-      const res = await fetchImpl(`${relayUrl}/auth/devices`, {
+      // #995 §2: the proof is over the `device-register` transcript, with one bare-nonce retry for
+      // a relay that predates it.
+      const res = await withKeyBindingProof(relayUrl, keys, "device-register", fetchImpl, (proof) => fetchImpl(`${relayUrl}/auth/devices`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ publicKey: keys.publicKey, kind: "desktop", name: "desktop", proof }),
-      });
+      }));
       // Translated inside the call, never at module scope: this is the sentence the sign-in dialog
       // shows when the relay sends no `error` field of its own.
       if (!res.ok) {
