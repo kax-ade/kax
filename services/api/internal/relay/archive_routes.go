@@ -381,11 +381,10 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 		return
 	}
 	// Issue #139: a machine that denies the caller covers the archives of its sessions, so the caller
-	// may not file one for it either -- not under the machine the request names, and not under the
-	// machine the live Session says the session runs on, which a request naming some other machine
-	// (or none) would otherwise step around. The same 404 as the cross-workspace branch below, for the
-	// same reason: a refusal of its own would confirm the session exists. See findArchive.
-	if !a.createAdmits(w, ctx, principal.ID, input) {
+	// may not file one for it either, and the row records the machine that was checked. The same 404
+	// as the cross-workspace branch below, for the same reason: a refusal of its own would confirm the
+	// session exists. See createAdmits and findArchive.
+	if !a.createAdmits(w, ctx, principal.ID, &input) {
 		return
 	}
 
@@ -453,32 +452,40 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 	writeArchiveJSON(w, http.StatusOK, toArchiveInfo(row, &ownerKey, settings.OrgRecoveryPublicKey))
 }
 
-// createAdmits applies findArchive's machine gate to an archive that does not exist yet: the machine
-// the request names and the machine the live Session runs on must each admit the caller. Neither
-// known is the workspace-role fallback machineAdmits documents, which the caller has already passed.
-// Writes the 404 or the 500 itself and reports false.
-func (a *ArchiveRoutes) createAdmits(w http.ResponseWriter, ctx context.Context, userID string, input CreateArchiveInput) bool {
-	machines := []*string{input.MachineID}
-	if input.MachineID != nil {
-		// machineAdmits consults the Session only when no machine is named, so ask about it here.
-		session, err := a.deps.Store.FindSession(ctx, input.SessionID)
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			a.storeFailure(w, err, "read the archive's producing machine")
-			return false
-		}
-		if err == nil && session.MachineID != *input.MachineID {
-			machines = append(machines, &session.MachineID)
-		}
+// createAdmits applies findArchive's machine gate to an archive that does not exist yet, and fixes
+// which machine the row will record. Writes the 404 or the 500 itself and reports false.
+//
+// **The recorded machine is the one that is authorized, and the one later routes will gate on.**
+// When a live Session names the machine the session runs on, that is the producing machine: a
+// request naming no machine has it filled in, and a request naming a *different* one is refused.
+// Otherwise a caller admitted today could file the archive under a machine of their choosing, or
+// under none, and a deny the real producer issued later would never reach it (findArchive gates on
+// the row's machine, and a NULL falls back to the workspace role once the Session is gone). A daemon
+// always names its own machine, which is the machine its sessions run on, so it never meets the
+// refusal. The refusal is the same concealing 404 the deny gets.
+//
+// With no live Session, the machine the request names is all there is to check; with neither, the
+// workspace-role fallback machineAdmits documents applies, which the caller has already passed.
+func (a *ArchiveRoutes) createAdmits(w http.ResponseWriter, ctx context.Context, userID string, input *CreateArchiveInput) bool {
+	session, err := a.deps.Store.FindSession(ctx, input.SessionID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		a.storeFailure(w, err, "read the archive's producing machine")
+		return false
 	}
-	for _, machineID := range machines {
-		admitted, ok := a.machineAdmits(w, ctx, userID, input.WorkspaceID, machineID, input.SessionID)
-		if !ok {
-			return false
-		}
-		if !admitted {
+	if err == nil && session.MachineID != "" {
+		if input.MachineID != nil && *input.MachineID != session.MachineID {
 			writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
 			return false
 		}
+		input.MachineID = pointer(session.MachineID)
+	}
+	admitted, ok := a.machineAdmits(w, ctx, userID, input.WorkspaceID, input.MachineID, input.SessionID)
+	if !ok {
+		return false
+	}
+	if !admitted {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return false
 	}
 	return true
 }
@@ -1018,6 +1025,21 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	// but they cannot vouch for the projection, where an epoch number alone is the whole check.
 	callerChoseGrants := false
 	if grantMachineID != "" && grantSessionID != "" {
+		// The caller names the machine whose grants to read, so that machine's permissions apply
+		// (#139): grants on a machine that denies the caller are exactly what `/machines/{id}/keys`
+		// refuses them, and this must not be a second door to them. Not admitted is not a refusal of
+		// the archive -- which the caller may read -- so those grants are simply not consulted.
+		// No workspace is named: the grant machine need not be in the archive's workspace, and the
+		// lattice widens to the machine's own.
+		admitted, ok := a.machineAdmits(w, ctx, principal.ID, "", &grantMachineID, grantSessionID)
+		if !ok {
+			return
+		}
+		if !admitted {
+			grantMachineID = ""
+		}
+	}
+	if grantMachineID != "" && grantSessionID != "" {
 		grants, err := a.deps.Archives.ListKeyGrants(ctx, grantMachineID, principal.ID)
 		if err != nil {
 			a.storeFailure(w, err, "list a grantee's key grants")
@@ -1288,6 +1310,16 @@ func withKeyID(keyIDs []int, keyID int) []int {
 // It runs **before** anything else the route reads, because each later refusal is an oracle of its
 // own: patchArchive's `archive disabled` 403, findActiveArchive's 409 for a finished archive, and
 // the routes' own 403s would all tell a denied caller the row is there.
+//
+// # What the 404 does not hide, stated rather than left to be discovered
+//
+// Two routes take a session id as an id to *claim* rather than one to read: createArchive's
+// idempotent insert and the fork's `newSessionId` collision check. Both key on a globally unique
+// column, so an admitted caller who probes them still learns the one bit "some archive holds this
+// id" -- the occupancy bit createArchive's comment already concedes for the cross-workspace case.
+// Nothing else about the archive is disclosed, and the probe needs a session id, which is random.
+// Nor is the gate constant-time: a denied hit does lattice reads a miss does not, and a failure in
+// those reads is a 500 where a miss is a 404. Both fail closed; neither reveals contents.
 //
 // It does not replace the routes' own checks. Being admitted by the machine is necessary, not
 // sufficient: the workspace role still decides who may manage, rotate or write, exactly as before.

@@ -340,3 +340,89 @@ func TestAnArchiveWithNoRecordedMachine(t *testing.T) {
 		t.Errorf("a stranger read a legacy archive = %d %s, want 404", status, raw)
 	}
 }
+
+// The row records the machine that was authorized. Without this an admitted caller could file the
+// archive under another machine, or under none, and a deny the real producer issued afterwards would
+// never reach it (review finding, #139).
+func TestACreateRecordsTheLiveSessionsMachine(t *testing.T) {
+	world := newDenyWorld(t, "archive_deny_records")
+	dbtest.SeedSharedMachine(t, world.dsn, "m2", "pk-m2", "Machine Two", "u_mowner", "w1")
+	dbtest.SeedSession(t, world.dsn, "s-a", "m1", "")
+	dbtest.SeedSession(t, world.dsn, "s-b", "m1", "")
+
+	// Naming a machine the session does not run on is refused, even though both admit the caller.
+	conflicting := map[string]any{"sessionId": "s-a", "workspaceId": "w1", "ownerUserId": "u_mowner", "machineId": "m2", "vendor": "claude"}
+	if status, raw := world.call(t, http.MethodPost, "/archives", "u_mowner", conflicting); status != http.StatusNotFound {
+		t.Errorf("a create naming the wrong machine = %d %s, want 404", status, raw)
+	}
+	// Naming none records the live Session's.
+	unnamed := map[string]any{"sessionId": "s-b", "workspaceId": "w1", "ownerUserId": "u_mowner", "vendor": "claude"}
+	if status, raw := world.call(t, http.MethodPost, "/archives", "u_mowner", unnamed); status != http.StatusOK {
+		t.Fatalf("a create naming no machine = %d %s", status, raw)
+	}
+	row, err := world.archives.FindSessionArchive(relayTestContext(t), "s-b")
+	if err != nil {
+		t.Fatalf("FindSessionArchive: %v", err)
+	}
+	if row.MachineID == nil || *row.MachineID != "m1" {
+		t.Errorf("the archive recorded machine %v, want m1", row.MachineID)
+	}
+	// So a later deny on m1 reaches it once the Session is gone.
+	dbtest.SeedShare(t, world.dsn, "m1", "u_admin", "denied")
+	backdate(t, world.dsn, `DELETE FROM public."Session" WHERE "id" = $1`, "s-b")
+	if status, raw := world.call(t, http.MethodGet, "/archives/s-b", "u_admin", nil); status != http.StatusNotFound {
+		t.Errorf("an admin m1 denies read its archive after the session ended = %d %s, want 404", status, raw)
+	}
+}
+
+// `/contents?grantMachineId=` names a machine whose grants to hand back. A machine that denies the
+// caller is not consulted, or this would be a second door to what `/machines/{id}/keys` refuses.
+func TestContentsDoNotServeGrantsFromAMachineThatDeniesTheCaller(t *testing.T) {
+	world := newDenyWorld(t, "archive_deny_grants")
+	dbtest.SeedSharedMachine(t, world.dsn, "m2", "pk-m2", "Machine Two", "u_mowner", "w1")
+	dbtest.SeedKeyGrant(t, world.dsn, "m2", "session", "s-secret", "u_admin", 0, "boxed-secret", "n", "spk")
+	path := "/archives/s1/contents?grantMachineId=m2&grantSessionId=s-secret"
+	// Unwraps are gathered only for epochs a confirmed chunk spans, so confirm one at epoch 0.
+	for _, step := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodPost, "/archives/s1/chunks", map[string]any{"index": 0}},
+		{http.MethodPut, "/archives/s1/chunks/0", map[string]any{"nonce": "n", "size": 1}},
+	} {
+		if status, raw := world.call(t, step.method, step.path, "u_mowner", step.body); status != http.StatusOK {
+			t.Fatalf("%s %s = %d %s", step.method, step.path, status, raw)
+		}
+	}
+
+	_, before := world.call(t, http.MethodGet, path, "u_admin", nil)
+	if !bytes.Contains(before, []byte("boxed-secret")) {
+		t.Fatalf("precondition: an admitted admin is served their own grant: %s", before)
+	}
+	dbtest.SeedShare(t, world.dsn, "m2", "u_admin", "denied")
+	status, after := world.call(t, http.MethodGet, path, "u_admin", nil)
+	if status != http.StatusOK {
+		t.Fatalf("contents of an archive the admin may read = %d %s", status, after)
+	}
+	if bytes.Contains(after, []byte("boxed-secret")) {
+		t.Errorf("a grant from a machine that denies the caller was served: %s", after)
+	}
+}
+
+// The fork's target gate, with a source the caller may read: the source gate must not be what
+// refuses them, or this case would prove nothing about the target.
+func TestAForkOntoAMachineThatDeniesTheCallerIsRefused(t *testing.T) {
+	world := newDenyWorld(t, "archive_deny_fork_target")
+	dbtest.SeedSharedMachine(t, world.dsn, "m2", "pk-m2", "Machine Two", "u_mowner", "w1")
+	dbtest.SeedShare(t, world.dsn, "m2", "u_admin", "denied")
+	body := map[string]any{"targetMachineId": "m2", "newSessionId": "s-fork-m2", "cwd": "/repo"}
+	if status, raw := world.call(t, http.MethodPost, "/archives/s1/fork", "u_admin", body); status != http.StatusForbidden {
+		t.Errorf("a fork onto a machine that denies the admin = %d %s, want 403", status, raw)
+	}
+	if status, raw := world.call(t, http.MethodGet, "/archives/s1", "u_admin", nil); status != http.StatusOK {
+		t.Errorf("precondition: the admin reads the source = %d %s", status, raw)
+	}
+	if forks := world.emitter.seen("session.fork"); len(forks) != 0 {
+		t.Errorf("a refused fork reached a machine: %+v", forks)
+	}
+}
