@@ -472,9 +472,19 @@ over them.
   `ScaleFactorChanged` and `Focused` window events instead of on NSNotification observers. Leaving
   fullscreen and a display change both arrive as one of those. The page also re-sends the inset
   whenever the host row moves.
-- **§5: title sizing.** The title is sized by a one-cell grid holding an invisible copy of the name,
-  in every webview, rather than `field-sizing` with a fallback. That needs no feature detection
-  and behaves the same in WebView2, WKWebView and WebKitGTK.
+- **§5: title sizing.** An invisible copy of the name sets the width, and the input is laid over it
+  absolutely, so the input contributes no width of its own. This replaces `field-sizing` with a
+  fallback, and behaves the same in WebView2, WKWebView and WebKitGTK. The copy takes VS Code's
+  `font-size: 100%` rule for inputs in a workbench part, because that rule beats `text-base` and
+  the field is really 13px there. The hover box uses the medium radius and 6px of padding each side.
+- **Buddy mode moves the chat's close into its menu** (owner, 2026-10-27). With only the chat open,
+  the header's right end is beside the window's own close, and two `x` buttons one step apart read
+  as the same control. **Close chat** is the last item of the header's **…** menu there, with its
+  chord shown beside it. In workbench mode the header is inside a pane, and its `x` stays.
+- **Maximized, close is the top-right pixel.** With drawn controls on the right, maximizing drops
+  the shell's top and right gutters, so the buttons reach the screen's corner.
+- **Drag spacers only drag at the window's top.** A spacer below the editor column's top edge, such
+  as a chat header hoisted into the lower group of a stacked buddy layout, is a plain gap.
 - **§7: disabled triggers.** No `pointer-events` rule was needed. Chromium and WebKit 27.2 both
   deliver pointer events to a disabled button, so the tooltip's anchor hears the pointer anyway.
   This was measured with the rule removed in both engines, and an e2e case pins it. The source guard
@@ -482,3 +492,34 @@ over them.
   render a button of their own. The rendered guard caught those.
 - **Tests.** The e2e scenarios set the chrome through the `?windowChrome=` query (§2.2), and the
   module honours it only outside Tauri.
+
+### 11.1 Code review record
+
+Codex (`gpt-5.6-sol`) reviewed the whole diff, with the spec, piped in.
+
+**First pass: 9 findings.** Accepted:
+
+- #1: re-apply the inset to the main window only;
+- #3: a lower header no longer drags;
+- #4: the maximized corner;
+- #5: focus hand-off from the rail pin and on window blur;
+- #6: the rail chord yields to an identical chat-list chord;
+- #8: wire the window before drawing a control;
+- #9: subscribe to layout changes before reading the snapshot.
+
+Rejected:
+
+- #2: the coordinate handling is tao's own `inset_traffic_lights`, which Tauri's
+  `trafficLightPosition` runs. A conversion unit test was added, and the AppKit side is checked by
+  hand on a Mac.
+- #7: recorded as the guards' stated limit (§7).
+
+**Second pass, over the fixes only: 4 findings.** Accepted:
+
+- #1: a focus fallback when no chat is open;
+- #4: one-letter titles, fixed by overlaying the input.
+
+Rejected:
+
+- #2: chords are recorded through `eventToCombo`, so their spelling is canonical;
+- #3: the same point as the first pass's #2.
