@@ -54,47 +54,69 @@ _Written by hand when 0.3.0 is cut._
 
 ## [0.2.24] — 2026-10-27
 
-Computer use for every agent, steering a running turn, the Approve for me mode, and relay-held keys
-for trusted workspaces. No new minimum version.
+Computer use for every agent, steering a running turn, the Approve for me mode, and simpler key
+handling. The relay's minimum desktop version is unchanged.
 
 ### Added
 
-- **Computer use.** Agents can see this machine's screen and use its mouse and keyboard through
-  the open-source cua-driver, in Claude, Codex and Gemini chats alike. Download the driver from
-  **Machine settings › Computer use**; on macOS, grant it Accessibility and Screen Recording there.
-  Looking never asks; clicking, typing and launching apps ask unless the chat is in no-approval
-  mode (#1497).
-- **Steer a running turn.** A message sent while the agent is working reaches it at the next step
-  instead of waiting for the turn to end (#1451).
-- **Approve for me.** A permission mode where the agent's own reviewer approves what it judges
-  safe (#1454).
+- **Computer use.** Claude, Codex and Gemini can use a machine's screen, mouse and keyboard in
+  chats its owner starts on that machine, on macOS and Windows. Download cua-driver from
+  **Machine settings › Computer use**; on macOS, grant it access there too. It is on for new chats
+  once set up, and can be switched off on the same page. In Claude and Codex, looking at the
+  screen needs no approval unless a screenshot is to be saved to a file; everything else, and every
+  Gemini call, follows the chat's approval mode (#1497).
+- **Steer a running turn.** In supported Claude and Codex chats, a message sent during a turn
+  reaches the agent without interrupting it. **Steer now** sends a queued message into the running
+  turn, and **Send after this turn** holds an unread one back. Other chats still queue (#1451).
+- **Approve for me.** Chat owners can let Claude's or Codex's own reviewer approve the requests it
+  judges safe. **Ask me** is now called **Ask for approval**, and **No approvals** is
+  **Full access** (#1454).
 - **Update progress.** An update shows its download progress and can be cancelled or retried, with
   a manual download link if it fails (#1498).
+- Before installing a plugin from a registry, the confirmation shows the permissions the registry
+  declares for it. Plugins can read a session's automation-loop status (#1466).
+- The **Enhance prompt** shortcut can be changed in **Settings › Keybindings** (#1466).
 - A subagent's tab can ask the parent agent to message it (#1475).
 - Accounts can export their own data from the relay (#1480).
-- The `cadre` relay commands take `--account`, and a revoked device is named (#1483).
-- Accounts that chose secure mode show a read-only note where keys would be managed (#1508).
-- Plugins can loop a read, and prompt enhancement can be rebound to another model (#1466).
+- The `cadre` relay commands accept `--account <id>`, and a revocation error names the account
+  and relay and says how to sign in again (#1483).
+- The phone layout's drawer can sign out of the selected server (#1495).
 
 ### Changed
 
-- **Trusted workspaces can let the relay hold keys**, so members can read without managing keys
-  themselves; the key-custody screens are retired for those workspaces (#1479, #1482, #1487).
-- Codex's **Ask me** mode runs under a workspace-write sandbox, never full access (#1460).
-- The Git plugin is on by default (#1470).
-- Mirrored sessions and local spawns are attributed to the owner of their folder (#1496).
+- **New accounts unlock on another device with their password**, without a recovery-code step;
+  the code is shown only when that cannot be set up. The Secure-mode switch and the key-trust
+  banner are removed; recovery codes, recovery-key export and device approvals remain. Accounts
+  that chose Secure mode keep its requirements and show a note saying so (#1487, #1508).
+- **Relays can hold workspace keys** when their operator turns this on (off by default). Members
+  can then read sessions without a key being delivered to each device, and the relay can read
+  those sessions too (#1479, #1482).
+- Codex's **Ask for approval** and **Approve for me** run under a workspace-write sandbox, falling
+  back to read-only if its settings cannot be read, never full access (#1460).
+- CADRE recommends Codex CLI 0.164.0 or later; older versions can still be configured (#1463).
+- **Git is on by default**, and turned on once on upgrade so the Summary card has its Git section,
+  with GitHub beside it. Plugins awaiting a permission approval stay off, and either can be turned
+  off again (#1470).
+- On a machine with several accounts, mirrored and locally started conversations follow the
+  folder's assigned relay account; conversations in unassigned folders stay local (#1496).
 - Split and maximize buttons point up and down when panes are stacked, and More Actions sits at
   the right end of the title bar (#1456, #1458).
 
 ### Fixed
 
-- **A prompt the engine never received is reported**, with a **Send again** button (#1505).
+- **After connection trouble, a message whose delivery is unconfirmed** shows a notice with
+  **Send again**, keeping its text and mentions; a later confirmation clears it (#1505).
 - **Sessions re-attach after a reconnect** the engine did not see (#1493).
-- Every Claude chat is linked to its transcript, and lost links are repaired (#1509).
+- Claude chats started in CADRE are linked to their transcripts, which fixes duplicate mirrored
+  entries and missing history or provider switching. Older missing links are repaired where the
+  conversation can be identified unambiguously (#1509).
 - A turn keeps its attribution when it is rebuilt from the vendor's transcript (#1469).
-- A stopped subagent keeps its summary (#1465).
-- Mirrored sessions report liveness correctly (#1478).
-- On Windows, the worktree exemption is trusted (#1494).
+- A stopped Claude subagent keeps its last activity summary, and checking Claude's setup no longer
+  leaves empty project directories behind (#1465).
+- Mirrored sessions report liveness correctly, and a very long archive-retention setting keeps
+  archives indefinitely instead of expiring them early (#1478).
+- On Windows, plugin file operations work again in CADRE-managed worktrees (#1494), and a stopped
+  engine is no longer reported as running but unresponsive (#1464).
 
 ### Security
 
@@ -104,6 +126,7 @@ for trusted workspaces. No new minimum version.
   owner-only grants are pinned (#1474, #1490).
 - The engine proves its identity with a challenge, and key-binding proofs are domain-separated
   (#1499).
+- Dependencies and the server toolchain are updated for security advisories (#1462).
 
 ## [0.2.23] — 2026-10-23
 
