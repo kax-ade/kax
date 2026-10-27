@@ -289,21 +289,19 @@ impl Harness {
         std::fs::write(&fixture, FIXTURE).expect("write the fixture");
         std::fs::write(&jwks_path, document).expect("write the jwks");
 
-        // A port claimed by binding and immediately released, so a restart can take the *same*
-        // port — which the reconnect test needs, because the client's URL must stay valid across
-        // a relay it did not choose the address of.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .expect("bind an ephemeral port")
-            .local_addr()
-            .expect("its address")
-            .port();
-
+        // **Port 0 on the first boot: the relay binds and reports its own port.** This used to
+        // claim a port by binding and releasing it, and between that release and the relay's bind
+        // any socket could take it - this file runs eighteen relays concurrently, every client
+        // they serve dials out from the same ephemeral range, and on Windows the relay then died
+        // with "Only one usage of each socket address" (nightly run 40459843827, #1512). A restart
+        // reuses the port read back here, which the reconnect test needs because the client's URL
+        // must stay valid across a relay it did not choose the address of.
         let mut harness = Self {
             _workdir: workdir,
             fixture,
             jwks: jwks_path,
             binary,
-            port,
+            port: 0,
             child: None,
             key,
             kid,
@@ -312,7 +310,8 @@ impl Harness {
         harness
     }
 
-    /// One relay process on [`Self::port`], with its stderr ready to read.
+    /// One relay process on [`Self::port`] (any free port while that is still 0), with its stderr
+    /// ready to read.
     fn launch(
         &self,
     ) -> (
@@ -344,12 +343,12 @@ impl Harness {
     ///
     /// **Retried, briefly, when the bind fails with "address already in use".** A restart must take
     /// the *same* port (see [`Self::start`]), and between the kill and the rebind that port is
-    /// unowned. On macOS it sits in the ephemeral range (49152-65535), so an outgoing socket - on a
-    /// busy shared runner, anyone's, including this client's own reconnect dial self-connecting to
-    /// a port with no listener - can hold it for a moment. Seen once on the self-hosted Mac mini
+    /// unowned. It sits in the ephemeral range (49152-65535), so an outgoing socket - on a busy
+    /// shared runner, anyone's, including this client's own reconnect dial self-connecting to a
+    /// port with no listener - can hold it for a moment. Seen once on the self-hosted Mac mini
     /// (`a_denied_rejoin_is_reported_and_the_room_is_kept`, nightly run 36048843840, #754). A few
-    /// seconds of retry outlasts that; a port that stays taken still fails, and says so. It matches
-    /// Go's Unix wording of the error only, which is the platform it was seen on.
+    /// seconds of retry outlasts that; a port that stays taken still fails, and says so. Both of
+    /// Go's wordings of the error are recognised - see [`is_address_in_use`].
     async fn spawn(&mut self) {
         let mut attempt = 0;
         let (child, mut lines, announced) = loop {
@@ -361,7 +360,7 @@ impl Harness {
                     if line.contains("listening on") {
                         return Some(line);
                     }
-                    if line.contains("address already in use") {
+                    if is_address_in_use(&line) {
                         in_use = true;
                     }
                     eprintln!("cadre-relay: {line}");
@@ -386,8 +385,13 @@ impl Harness {
                 None => panic!("the relay printed a listening line"),
             }
         };
-        assert!(
-            announced.contains(&format!("127.0.0.1:{}", self.port)),
+        let bound = announced_port(&announced)
+            .unwrap_or_else(|| panic!("no port in the relay's startup line: {announced}"));
+        if self.port == 0 {
+            self.port = bound;
+        }
+        assert_eq!(
+            bound, self.port,
             "the relay bound a different port: {announced}"
         );
         // Everything after the startup line goes to the test's own stderr, so a relay-side
@@ -464,6 +468,41 @@ impl Harness {
             .await
             .map(|(client, _principal, events)| (client, events))
     }
+}
+
+/// The port in the relay's `listening on 127.0.0.1:<port> path=...` startup line.
+fn announced_port(line: &str) -> Option<u16> {
+    let (_, rest) = line.split_once("listening on ")?;
+    let address = rest.split_whitespace().next()?;
+    address.rsplit_once(':')?.1.parse().ok()
+}
+
+/// Whether a relay's stderr line is Go's failure to bind a taken port, in either platform's words:
+/// `bind: address already in use` on Unix, and on Windows the `WSAEADDRINUSE` text
+/// `bind: Only one usage of each socket address (protocol/network address/port) is normally
+/// permitted.` Matching the Unix wording alone left a Windows restart that lost the race with no
+/// retry at all (#1512).
+fn is_address_in_use(line: &str) -> bool {
+    line.contains("address already in use")
+        || line.contains("Only one usage of each socket address")
+}
+
+#[test]
+fn the_startup_line_and_both_bind_failures_are_read() {
+    assert_eq!(
+        announced_port(
+            "2026/10/27 15:41:19 listening on 127.0.0.1:58558 path=/relay/v1 health=/health (iss=\"x\")"
+        ),
+        Some(58558)
+    );
+    assert_eq!(announced_port("relay: starting"), None);
+    assert!(is_address_in_use(
+        r#"{"level":"ERROR","msg":"fatal","error":"listen tcp 127.0.0.1:58558: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted."}"#
+    ));
+    assert!(is_address_in_use(
+        "listen tcp 127.0.0.1:58558: bind: address already in use"
+    ));
+    assert!(!is_address_in_use("listening on 127.0.0.1:58558"));
 }
 
 impl Drop for Harness {
