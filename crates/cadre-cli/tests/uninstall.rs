@@ -9,6 +9,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+mod support;
+use support::free_port;
+
 struct Run {
     code: i32,
     stdout: String,
@@ -83,11 +86,6 @@ fn cadre(state_dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
             }
         }
     }
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.local_addr().expect("addr").port()
 }
 
 /// A daemon started detached against `dir` on its own port, stopped on drop if the test left it
