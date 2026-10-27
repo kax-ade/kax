@@ -400,6 +400,16 @@ describe("useKeybindings sidebar chord", () => {
     button.remove();
   });
 
+  it("leaves a rail chord rebound onto the chat-list chord to the chat list", () => {
+    const rail = vi.fn();
+    renderHook(() => useKeybindings({ ...bindings, toggleRailAutoHide: "Ctrl+b" }, undefined, toggle, rail));
+    const button = document.body.appendChild(document.createElement("button"));
+    press(button, { key: "b", ctrlKey: true });
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(rail).not.toHaveBeenCalled();
+    button.remove();
+  });
+
   it("answers the rail chord separately from the chat-list chord", () => {
     const rail = vi.fn();
     renderHook(() => useKeybindings(bindings, undefined, toggle, rail));

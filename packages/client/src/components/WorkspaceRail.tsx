@@ -13,6 +13,7 @@ import { useRemoteFeatures } from "./use-remote-features.js";
 import { Tooltip } from "./ui/tooltip.js";
 import { describeCombo } from "./SessionHeader.js";
 import { useRailHold } from "./chrome/RailHost.js";
+import { toggleRailAutoHide } from "./sessionSidebarToggle.js";
 
 /**
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
@@ -176,7 +177,8 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
             aria-label={t(railAutoHide ? "project.workspaceRail.keepRailOpenAria" : "project.workspaceRail.autoHideRailAria")}
             data-rail-pin
             className={`mb-1 flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
-            onClick={() => store.getState().setWorkspaceRailAutoHide(!railAutoHide)}
+            // Through the chord's path, which moves focus out before this button is replaced.
+            onClick={() => toggleRailAutoHide(store)}
           >
             {railAutoHide ? <Pin className="h-4 w-4" aria-hidden /> : <PinOff className="h-4 w-4" aria-hidden />}
           </button>

@@ -369,6 +369,22 @@ describe("WorkspaceRail", () => {
     The rail's pin (frameless design, 2026-10-27, §6.1). The chat-list toggle that used to sit here
     moved beside the machine selector (`ChatListToggle`), and the rail no longer carries it.
   */
+  it("moves focus out of the rail before its pin replaces it", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <div data-rail-host="pinned"><WorkspaceRail onOpenSettings={vi.fn()} /></div>
+        <div className="part editor"><textarea aria-label="composer" /></div>
+      </AppProvider>,
+    );
+    const pin = screen.getByRole("button", { name: "auto-hide workspace rail" });
+    pin.focus();
+    fireEvent.click(pin);
+    expect(store.getState().workspaceRailAutoHide).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "composer" }));
+  });
+
   it("auto-hides and pins itself, and no longer hides the chat list", () => {
     const store = createSessionStore();
     const { controller } = controllerWithSpy();

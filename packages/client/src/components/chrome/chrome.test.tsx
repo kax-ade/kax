@@ -82,6 +82,25 @@ describe("DragSpacer", () => {
     expect(host.startDragging).not.toHaveBeenCalled();
   });
 
+  /*
+    A chat header hoisted into a lower group (stacked buddy layout) sits in the middle of the window,
+    where its spacer is a gap and nothing more.
+  */
+  it("drags nothing from a spacer below the editor column's top", () => {
+    chrome();
+    const { container } = render(<div data-editor-column><DragSpacer /></div>);
+    const column = container.querySelector<HTMLElement>("[data-editor-column]")!;
+    const el = spacer(container);
+    const at = (top: number) => ({ top, left: 0, right: 100, bottom: top + 40, width: 100, height: 40, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    column.getBoundingClientRect = () => at(6);
+    el.getBoundingClientRect = () => at(400);
+    fireEvent.mouseDown(el, { button: 0, detail: 1 });
+    expect(host.startDragging).not.toHaveBeenCalled();
+    el.getBoundingClientRect = () => at(6);
+    fireEvent.mouseDown(el, { button: 0, detail: 1 });
+    expect(host.startDragging).toHaveBeenCalledTimes(1);
+  });
+
   it("drags nothing when asked not to", () => {
     chrome();
     const { container } = render(<DragSpacer drag={false} />);

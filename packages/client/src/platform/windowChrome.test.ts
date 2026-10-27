@@ -87,6 +87,28 @@ describe("inside Tauri", () => {
     expect(getWindowChrome()).toMatchObject({ left: ["close"], right: [], doubleClick: "none" });
   });
 
+  it("keeps a layout change that lands while the first answer is on its way", async () => {
+    enterTauri();
+    let answer!: (value: unknown) => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    startWindowChrome();
+    await vi.waitFor(() => expect(listeners.has("window-chrome-changed")).toBe(true));
+    listeners.get("window-chrome-changed")!({ payload: { left: ["close"], right: [], native: false, doubleClick: "maximize" } });
+    answer({ left: [], right: ["minimize", "maximize", "close"], native: false, doubleClick: "maximize" });
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(getWindowChrome().left).toEqual(["close"]);
+  });
+
+  it("wires the window before it draws a button", async () => {
+    enterTauri();
+    invoke.mockResolvedValueOnce({ left: [], right: ["close"], native: false, doubleClick: "maximize" });
+    startWindowChrome();
+    await vi.waitFor(() => expect(getWindowChrome().active).toBe(true));
+    await windowActions().close();
+    expect(hostWindow.close).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the newest maximize answer when two arrive out of order", async () => {
     let resolveFirst!: (value: boolean) => void;
     hostWindow.isMaximized

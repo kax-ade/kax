@@ -12,7 +12,8 @@ import { useSyncExternalStore } from "react";
  * **Outside Tauri nothing is active**, and that is the browser contract: no drag areas, no drawn
  * buttons, no reserved space. The one exception is the `?windowChrome=` query parameter, which the
  * scenario harness uses to put a layout on screen without a host (`right`, `left`, `both`, `mac`).
- * It is honoured only where there is no host, so it cannot override a real window.
+ * It is honoured only where there is no host, so it cannot override a real window. Adding
+ * `&windowMaximized=1` draws that layout maximized.
  */
 export type ChromeButton = "minimize" | "maximize" | "close";
 export type DoubleClickAction = "maximize" | "minimize" | "none";
@@ -43,8 +44,10 @@ const ALL: ChromeButton[] = ["minimize", "maximize", "close"];
 
 /** The layout the scenario harness asked for, or undefined for anything it does not name. */
 export function chromeFromQuery(search: string): WindowChrome | undefined {
-  const value = new URLSearchParams(search).get("windowChrome");
-  const base = { ...INACTIVE, active: true, doubleClick: "maximize" as const };
+  const params = new URLSearchParams(search);
+  const value = params.get("windowChrome");
+  // `&windowMaximized=1` draws the maximized layout, which a browser tab cannot otherwise reach.
+  const base = { ...INACTIVE, active: true, doubleClick: "maximize" as const, maximized: params.get("windowMaximized") === "1" };
   switch (value) {
     case "right": return { ...base, right: [...ALL] };
     case "left": return { ...base, left: ["close", "minimize", "maximize"] };
@@ -132,11 +135,20 @@ export function startWindowChrome(): void {
       import("@tauri-apps/api/window"),
     ]);
     if (cancelled) return;
-    applyHost(await invoke<HostChrome>("window_chrome"));
-    const unlisten = await listen<HostChrome>(CHANGED_EVENT, (event) => applyHost(event.payload));
-    disposers.push(unlisten);
+    /*
+      The window first, so a button is never drawn before it can act: `applyHost` is what makes them
+      render. Then the change event, before the snapshot, so a Linux layout change landing between
+      the two is heard rather than lost - a later event simply overwrites the snapshot.
+    */
     const current = getCurrentWindow() as unknown as HostWindow & { onResized(handler: () => void): Promise<() => void> };
     hostWindow = current;
+    let changed = false;
+    disposers.push(await listen<HostChrome>(CHANGED_EVENT, (event) => {
+      changed = true;
+      applyHost(event.payload);
+    }));
+    const snapshot = await invoke<HostChrome>("window_chrome");
+    if (!changed) applyHost(snapshot);
     disposers.push(await current.onResized(() => void refreshWindowState()));
     await refreshWindowState();
   })().catch((error: unknown) => {

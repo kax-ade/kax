@@ -257,6 +257,13 @@ fn apply_on_main<R: Runtime>(window: Window<R>, inset: (f64, f64)) {
     });
 }
 
+/// The buttons' top inset for a host row whose vertical centre is `y_centre`: what tao's
+/// `inset_traffic_lights` takes as `y`, which is the distance from the window's top to theirs.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used on macOS; tested everywhere
+fn button_top(y_centre: f64, button_height: f64) -> f64 {
+    (y_centre - button_height / 2.0).max(0.0)
+}
+
 /// tao's `inset_traffic_lights`, with `y` given as the centre line rather than the top edge.
 #[cfg(target_os = "macos")]
 fn inset_traffic_lights(window: &objc2_app_kit::NSWindow, x: f64, y_centre: f64) {
@@ -274,7 +281,7 @@ fn inset_traffic_lights(window: &objc2_app_kit::NSWindow, x: f64, y_centre: f64)
         return;
     };
     let close_rect = close.frame();
-    let y_top = (y_centre - close_rect.size.height / 2.0).max(0.0);
+    let y_top = button_top(y_centre, close_rect.size.height);
     let bar_height = close_rect.size.height + y_top;
     let mut bar = container.frame();
     bar.size.height = bar_height;
@@ -366,6 +373,13 @@ mod tests {
         assert_eq!(double_click_action(Some("Minimize")), "minimize");
         assert_eq!(double_click_action(Some("None")), "none");
         assert_eq!(double_click_action(None), "maximize");
+    }
+
+    #[test]
+    fn the_buttons_are_centred_on_the_host_row_and_never_above_the_window() {
+        // A 40px row starting 6px down: centre 26, a 14px button's top at 19.
+        assert_eq!(button_top(26.0, 14.0), 19.0);
+        assert_eq!(button_top(3.0, 14.0), 0.0);
     }
 
     #[test]

@@ -86,7 +86,9 @@ function RailOverlay({ top, children }: { top: number; children: ReactNode }) {
   useEffect(() => {
     if (!open) return;
     const onBlur = () => {
-      if (holds.current === 0) setOpen(false);
+      // Not with focus inside: it would be left in a subtree about to go inert. The rail stays out
+      // until the reader comes back and leaves it.
+      if (holds.current === 0 && !overlay.current?.contains(document.activeElement)) setOpen(false);
     };
     window.addEventListener("blur", onBlur);
     return () => window.removeEventListener("blur", onBlur);
