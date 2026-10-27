@@ -25,6 +25,7 @@ import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { LongConversationHint } from "./transcript/LongConversationHint.js";
+import { ContextMeter } from "./transcript/ContextMeter.js";
 import { useOpenNewChat } from "./newChat.js";
 import {
   SummaryCard,
@@ -2135,6 +2136,7 @@ export function SessionPanel({
                 // The provider menu stays live so the reader can fork into a chat of their own; the
                 // settings another program owns are visibly disabled rather than dressed as labels.
                 <div data-read-only-session-settings className="relative z-30 flex flex-wrap items-center justify-end gap-1 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50">
+                  <ContextMeter events={events} />
                   <ComposerModelPicker
                     sessionId={sessionId}
                     writable={false}
@@ -2294,6 +2296,8 @@ export function SessionPanel({
             }
             footer={
               <>
+                {/* How full the context window is, at the start of the model line. */}
+                <ContextMeter events={events} />
                 {/*
                   Enhance prompt (#1001), beside the model picker where #114's reference puts it.
                   It runs on **this session's machine**, and renders nothing unless that machine
