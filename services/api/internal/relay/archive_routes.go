@@ -1345,8 +1345,8 @@ func (a *ArchiveRoutes) relayHolds(ctx context.Context, row SessionArchive) (boo
 //  2. Only the archive's owner (the user the daemon authenticates as) may deposit it. A relay wrap
 //     is what every reader is served, so a workspace manager -- who may deposit an org wrap --
 //     must not be able to name the key behind it.
-//  3. The box must open under the relay's current key against the sender it names -- otherwise
-//     400. A wrap for a retired key, or garbage, is refused rather than stored and skipped forever.
+//  3. The box must open under the relay's current key against the sender it names, or the answer
+//     is 400. A wrap for a retired key, or garbage, is refused rather than stored and skipped.
 func (a *ArchiveRoutes) admitRelayWrap(w http.ResponseWriter, ctx context.Context, principal auth.Principal, row SessionArchive, wrap UpsertKeyWrapInput) bool {
 	holds, err := a.relayHolds(ctx, row)
 	if err != nil {
