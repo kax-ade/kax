@@ -60,6 +60,62 @@ async fn a_tokio_child_keeps_the_hook() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "closed");
 }
 
+/// More descriptors than the child can list in one call, so it walks the table instead, and the
+/// socket sits above 65,536: past where a walk bounded by a guessed ceiling would stop.
+#[cfg(target_os = "macos")]
+#[test]
+#[allow(unsafe_code)]
+fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    const HIGH: libc::c_int = 70_000;
+
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid, writable `rlimit`; raising the soft limit towards the hard one
+    // only lets this test process open more.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        if limit.rlim_cur < 80_000 && limit.rlim_max >= 80_000 {
+            limit.rlim_cur = 80_000;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+        libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+    }
+    if limit.rlim_cur < 80_000 {
+        eprintln!("SKIPPED: RLIMIT_NOFILE {} is below 80,000", limit.rlim_cur);
+        return;
+    }
+
+    // Enough close-on-exec descriptors to overflow the child's listing buffer.
+    let null = std::fs::File::open("/dev/null").expect("open /dev/null");
+    let filler: Vec<OwnedFd> = (0..super::LISTED + 64)
+        .map(|_| {
+            // SAFETY: duplicating a descriptor this test owns; the result is owned below.
+            let fd = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+            assert!(fd >= 0, "F_DUPFD_CLOEXEC failed");
+            // SAFETY: `fd` was just returned by `fcntl` and nothing else owns it.
+            unsafe { OwnedFd::from_raw_fd(fd) }
+        })
+        .collect();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    // SAFETY: `dup2` onto a number nothing in this process uses; the copy is not close-on-exec,
+    // which is the state the race leaves a socket in.
+    let high = unsafe { libc::dup2(listener.as_raw_fd(), HIGH) };
+    assert_eq!(high, HIGH, "dup2 failed");
+    // SAFETY: `HIGH` is now open and owned by nothing else.
+    let high = unsafe { OwnedFd::from_raw_fd(high) };
+
+    let out = command("/bin/sh")
+        .args(["-c", &probe_script(HIGH)])
+        .output()
+        .expect("spawn sh");
+    drop((high, filler));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "closed");
+}
+
 /// The real race, not a simulation of it: one thread binds listeners as fast as it can while this
 /// one spawns children, and no child may hold a socket. Unprotected, about 2% of children on macOS
 /// inherit one (45 of 2,000 measured), so 400 spawns would see several. On Linux sockets are

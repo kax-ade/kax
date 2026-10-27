@@ -84,21 +84,22 @@ fn close_inherited_descriptors_on_spawn(command: &mut std::process::Command) {
 #[cfg(not(target_os = "macos"))]
 fn close_inherited_descriptors_on_spawn(_command: &mut std::process::Command) {}
 
-/// How many descriptors the child lists in one call. 32 KiB of stack; a process with more open
-/// falls back to walking every number below its descriptor limit.
+/// How many descriptors the child lists in one call: 32 KiB of stack. A process with more open
+/// walks its whole descriptor table instead.
 #[cfg(target_os = "macos")]
 const LISTED: usize = 4096;
 
-/// The highest descriptor the fallback walk tries when the limit is unlimited or absurd. macOS's
-/// own `OPEN_MAX` is 10,240.
+/// The walk's last resort when the kernel will not say how big the table is.
 #[cfg(target_os = "macos")]
-const WALK_CEILING: u64 = 1 << 16;
+const WALK_CEILING: u64 = 1 << 20;
 
 /// Runs in the child, between fork and exec. See [`close_inherited_descriptors_on_spawn`].
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 fn close_inheritable_descriptors() {
     const ENTRY: usize = std::mem::size_of::<libc::proc_fdinfo>();
+    // SAFETY: `getpid` cannot fail and touches no memory.
+    let pid = unsafe { libc::getpid() };
     // SAFETY: `proc_fdinfo` is two integers, for which all-zero is a valid value.
     let mut listed: [libc::proc_fdinfo; LISTED] = unsafe { std::mem::zeroed() };
     let capacity = libc::c_int::try_from(LISTED * ENTRY).unwrap_or(libc::c_int::MAX);
@@ -106,7 +107,7 @@ fn close_inheritable_descriptors() {
     // most that many.
     let written = unsafe {
         libc::proc_pidinfo(
-            libc::getpid(),
+            pid,
             libc::PROC_PIDLISTFDS,
             0,
             listed.as_mut_ptr().cast(),
@@ -121,19 +122,37 @@ fn close_inheritable_descriptors() {
         }
         return;
     }
+    // Too many to list, so walk every number the descriptor table can hold. Asked with no buffer,
+    // the kernel answers with the table's size, which bounds every open descriptor. The
+    // `RLIMIT_NOFILE` soft limit does not: a process may lower it below descriptors it already
+    // holds (measured: an fd at 9,000 stays open, and in a table of 10,260, after the limit drops
+    // to 256).
+    // SAFETY: a null buffer of size 0 asks only for the size, and nothing is written.
+    let table =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    let end = match usize::try_from(table) {
+        Ok(bytes) if bytes > 0 => u64::try_from(bytes / ENTRY).unwrap_or(WALK_CEILING),
+        _ => soft_descriptor_limit().min(WALK_CEILING),
+    };
+    for fd in 3..libc::c_int::try_from(end).unwrap_or(libc::c_int::MAX) {
+        close_if_inheritable(fd);
+    }
+}
+
+/// `RLIMIT_NOFILE`'s soft limit, or [`WALK_CEILING`] when it is unlimited or unreadable.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn soft_descriptor_limit() -> u64 {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
     // SAFETY: `limit` is a valid, writable `rlimit`.
     let known = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0;
-    let end = if known && limit.rlim_cur != libc::RLIM_INFINITY {
-        limit.rlim_cur.min(WALK_CEILING)
+    if known && limit.rlim_cur != libc::RLIM_INFINITY {
+        limit.rlim_cur
     } else {
         WALK_CEILING
-    };
-    for fd in 3..libc::c_int::try_from(end).unwrap_or(libc::c_int::MAX) {
-        close_if_inheritable(fd);
     }
 }
 
