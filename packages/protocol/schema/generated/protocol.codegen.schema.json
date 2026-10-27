@@ -443,7 +443,8 @@
       "type": "string",
       "enum": [
         "owner",
-        "org"
+        "org",
+        "relay"
       ]
     },
     "ArchiveProjectionEntry": {

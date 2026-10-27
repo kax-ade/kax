@@ -216,6 +216,18 @@ pub trait ForwarderHost: Send + Sync {
         let _ = event;
     }
 
+    /// Issue #980: this binding's relay grantee changed, so archive keys must follow (design note
+    /// 2026-10-26, addendum E). `rotate == false` — a grantee was newly offered: wrap each active
+    /// archive's current key for it. `rotate == true` — the relay's key was withdrawn or replaced:
+    /// move each active archive to a fresh epoch, so the retired key opens nothing sealed from now on.
+    ///
+    /// The live scope keys are the forwarder's own business and are rotated there; archive keys
+    /// belong to the archiver, which only the manager can reach. A host that wraps another must
+    /// forward this, as for every method here.
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        let _ = rotate;
+    }
+
     /// 4b: an inbound WebRTC signal, already filtered to this machine and to a **relay-stamped**
     /// sender.
     ///
@@ -348,5 +360,20 @@ impl ForwarderHost for ManagerHost {
 
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
         self.manager.release_relay_viewer(connection_id, session_id);
+    }
+
+    /// Spawned, because the host is called synchronously from the uplink loop and the archivers'
+    /// relay calls must not hold it up. Outside a runtime there is no archiver to reach either.
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let manager = self.manager.clone();
+        let binding_id = self.binding_id.clone();
+        runtime.spawn(async move {
+            manager
+                .refresh_archive_relay_wraps(&binding_id, rotate)
+                .await;
+        });
     }
 }

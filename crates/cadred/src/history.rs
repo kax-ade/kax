@@ -1098,6 +1098,10 @@ impl ForwarderHost for RelayHistoryHost {
         self.inner.handle_session_rotate_key(event);
     }
 
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        self.inner.refresh_archive_relay_wraps(rotate);
+    }
+
     fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
         self.inner.handle_signal(signal);
     }

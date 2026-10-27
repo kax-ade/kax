@@ -47,6 +47,7 @@ fn deps(client: Arc<MockClient>, source: Arc<StubProjection>) -> ArchiverDeps {
             org: None,
         },
         projection: Some(source),
+        relay_grantee: None,
     }
 }
 
