@@ -796,6 +796,7 @@ dependencies = [
  "cadre-acp",
  "cadre-adapter",
  "cadre-archive",
+ "cadre-crypto",
  "cadre-daemon",
  "cadre-daemon-support",
  "cadre-forwarder",
