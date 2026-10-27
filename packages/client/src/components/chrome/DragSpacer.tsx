@@ -36,6 +36,20 @@ export function DragSpacer({ className, drag = true }: { className?: string; dra
  * the group (which would move the caret into the composer) nor opens an untitled editor on the
  * empty strip.
  */
+/**
+ * Whether a spacer is in the window's top row. A chat header is hoisted into whichever group holds
+ * the chat, and a stacked buddy layout puts that group under the preview - where its spacer is just
+ * a gap, and dragging the window from the middle of it would be a surprise. Inside the editor column
+ * that means "level with the column's top"; outside it (the sidebar's head row, a page header over
+ * the column) every spacer is already at the top.
+ */
+function atWindowTop(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const column = target.closest("[data-editor-column]");
+  if (!column) return true;
+  return target.getBoundingClientRect().top <= column.getBoundingClientRect().top + 1;
+}
+
 /** What a press needs to carry: a React mouse event and a DOM one both qualify. */
 export interface SpacerPress {
   button: number;
@@ -53,6 +67,7 @@ export interface SpacerPress {
 export function onSpacerMouseDown(event: SpacerPress, doubleClick: DoubleClickAction): void {
   if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target !== event.currentTarget) return;
+  if (!atWindowTop(event.currentTarget)) return;
   event.stopPropagation();
   event.preventDefault();
   const window = windowActions();

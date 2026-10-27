@@ -421,13 +421,16 @@ fn main() {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 godot_play_bridge::window_closed(window.label());
             }
-            // AppKit lays the traffic lights out again on some of these; put them back where the page wants them.
-            if matches!(
-                event,
-                tauri::WindowEvent::Resized(_)
-                    | tauri::WindowEvent::ScaleFactorChanged { .. }
-                    | tauri::WindowEvent::Focused(true)
-            ) {
+            // AppKit lays the traffic lights out again on some of these; put them back where the page wants
+            // them. The main window only: the inset is that window's, and no other window asks for one.
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::ScaleFactorChanged { .. }
+                        | tauri::WindowEvent::Focused(true)
+                )
+            {
                 window_chrome::reapply(window);
             }
         })

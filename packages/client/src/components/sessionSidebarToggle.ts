@@ -37,6 +37,26 @@ export function toggleSessionSidebar(store: StoreApi<SessionState>): void {
   });
 }
 
+/**
+ * Auto-hide or pin the workspace rail - the one path the rail's pin and its chord both take.
+ *
+ * Either way the rail's DOM is replaced (a pinned column becomes an overlay, or the reverse), so
+ * focus inside it would fall to the body. It goes to the composer first, which is where a reader
+ * who reached for the rail by keyboard was most likely to have come from.
+ */
+export function toggleRailAutoHide(store: StoreApi<SessionState>): void {
+  const s = store.getState();
+  if (typeof document !== "undefined" && document.activeElement?.closest("[data-rail-host]")) {
+    focusComposer();
+  }
+  s.setWorkspaceRailAutoHide(!s.workspaceRailAutoHide);
+}
+
+/** The composer of whichever chat is open, or nothing. */
+export function focusComposer(): void {
+  document.querySelector<HTMLElement>(".part.editor textarea:not([disabled])")?.focus();
+}
+
 /** Two frames: one for React to commit, one for the strip slots to be lent. */
 function afterRender(run: () => void): void {
   if (typeof requestAnimationFrame === "undefined") {

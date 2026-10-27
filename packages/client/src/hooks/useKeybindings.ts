@@ -199,7 +199,8 @@ export function useKeybindings(
   */
   useColumnChord(bindings.toggleSidebar, onToggleSidebar);
   // The rail's chord, on the same terms: it moves a column, so it is claimed the same way.
-  useColumnChord(bindings.toggleRailAutoHide, onToggleRailAutoHide);
+  // Never both at once: a rail chord rebound onto the chat-list chord is the chat list's.
+  useColumnChord(bindings.toggleRailAutoHide, bindings.toggleRailAutoHide === bindings.toggleSidebar ? undefined : onToggleRailAutoHide);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.target instanceof Element && e.target.closest(".quick-setup-shell")) return;

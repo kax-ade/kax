@@ -58,6 +58,18 @@ for (const [scenario, width] of [
   });
 }
 
+test("maximized, close is the window's top-right pixel", async ({ page }) => {
+  await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right", windowMaximized: "1" } });
+  const close = await box(page, "[data-window-button=close]");
+  const viewport = page.viewportSize()!;
+  expect(close.y).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(close.x + close.width - viewport.width)).toBeLessThanOrEqual(0.5);
+  const hit = await page.evaluate(({ x }) => document.elementFromPoint(x, 0)?.closest("[data-window-button]")?.getAttribute("data-window-button"), { x: viewport.width - 1 });
+  expect(hit).toBe("close");
+  // And the maximize button offers to restore.
+  await expect(page.getByRole("button", { name: "Restore" })).toBeVisible();
+});
+
 test("a workspace page keeps the controls and makes room for them", async ({ page }) => {
   await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right" } });
   await page.getByRole("button", { name: "Search", exact: true }).first().click();

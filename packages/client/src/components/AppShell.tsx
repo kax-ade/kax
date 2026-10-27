@@ -6,7 +6,7 @@ import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { SessionSidebarFrame } from "./SessionSidebarFrame.js";
-import { toggleSessionSidebar as toggleSessionSidebarIn } from "./sessionSidebarToggle.js";
+import { toggleRailAutoHide as toggleRailAutoHideIn, toggleSessionSidebar as toggleSessionSidebarIn } from "./sessionSidebarToggle.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
 import { pageUnderneathOf, WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
@@ -66,6 +66,7 @@ import { useRemoteFeatures } from "./use-remote-features.js";
 import { MachineSettingsDialog } from "./machine/MachineSettingsDialog.js";
 import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
 import { RailHost } from "./chrome/RailHost.js";
+import { cn } from "../lib/utils.js";
 import { DragSpacer } from "./chrome/DragSpacer.js";
 import { EditorChromeLayers } from "./chrome/EditorChromeLayers.js";
 import { LeftControlsHost } from "./chrome/LeftControlsHost.js";
@@ -163,6 +164,7 @@ export function AppShell() {
   const windowChrome = useWindowChrome();
   const sessionSidebarHidden = useSessionState((s) => s.sessionSidebarHidden);
   const editorColumn = useRef<HTMLDivElement>(null);
+  const flushTopRight = windowChrome.active && !windowChrome.native && windowChrome.right.length > 0 && windowChrome.maximized;
   useEffect(() => startWindowChrome(), []);
   // `server` stays for the (correctly relay-scoped) registry effect below.
   const server = useSessionState(selectActiveServer);
@@ -287,14 +289,7 @@ export function AppShell() {
   }, [store]);
   // The same path as the chat-list toggle, so the chord and the click keep focus alike.
   const toggleSessionSidebar = useCallback(() => toggleSessionSidebarIn(store), [store]);
-  const toggleRailAutoHide = useCallback(() => {
-    const s = store.getState();
-    // Pinning or hiding the rail with focus inside it would strand focus on a moving column.
-    if (document.activeElement?.closest("[data-rail-host]")) {
-      document.querySelector<HTMLElement>(".part.editor textarea:not([disabled])")?.focus();
-    }
-    s.setWorkspaceRailAutoHide(!s.workspaceRailAutoHide);
-  }, [store]);
+  const toggleRailAutoHide = useCallback(() => toggleRailAutoHideIn(store), [store]);
   useKeybindings(keybindings, chatEditorActive, toggleSessionSidebar, toggleRailAutoHide);
   /*
     Puts the reader back in the chat the newly-entered workspace's project was last left on, once
@@ -869,14 +864,19 @@ export function AppShell() {
         `e2e/workbench.spec.ts`'s "every mounted part has a non-zero box" measures on
         first paint.
       */}
-      <div className="relative flex min-h-0 flex-1 gap-1.5 bg-background p-1.5">
+      {/*
+        Maximized with drawn controls on the right, the top and right gutters go: the window's
+        top-right pixel is then the close button, as it is on every other maximized window, instead
+        of 6px of background a flung pointer lands on (frameless design, 2026-10-27).
+      */}
+      <div className={cn("relative flex min-h-0 flex-1 gap-1.5 bg-background p-1.5", flushTopRight && "pr-0 pt-0")}>
         {/*
           The rail as a card - fill and radius, like the two panels beside it - or, auto-hidden,
           an overlay that slides in from the window's left edge (`RailHost`). Its hot zone and
           overlay start below the row holding the window controls, when there is one, so the rail
           never covers them.
         */}
-        <RailHost top={windowChrome.left.length > 0 || sessionSidebarHidden ? 6 + TAB_HEIGHT : 6}>
+        <RailHost top={(flushTopRight ? 0 : 6) + (windowChrome.left.length > 0 || sessionSidebarHidden ? TAB_HEIGHT : 0)}>
           <WorkspaceRail onOpenSettings={() => openSettings()} />
         </RailHost>
         {/* A definite width - the stored one, or the drag's - so the sidebar part has a box to lay
@@ -940,7 +940,7 @@ export function AppShell() {
           </div>
         </SessionSidebarFrame>
         {/* Same, and for the same reason - see the sidebar above. */}
-        <div ref={editorColumn} data-editor-column className="relative min-w-0 flex-1 overflow-hidden rounded-lg">
+        <div ref={editorColumn} data-editor-column className={cn("relative min-w-0 flex-1 overflow-hidden rounded-lg", flushTopRight && "rounded-tr-none")}>
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {/* Before the two notices below, deliberately: a settings page you cannot use because
               the relay is unreachable must not cover the notice that says so. */}
