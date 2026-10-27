@@ -64,10 +64,12 @@ func (s *PostgresArchiveStore) FindWorkspaceArchiveSettings(ctx context.Context,
 	settings := WorkspaceArchiveSettings{WorkspaceID: workspaceID}
 	var orgKey sql.NullString
 	err := s.reader.queryRow(ctx,
-		`SELECT "archiveEnabled", "archiveRetentionDays", "recoveryMode", "orgRecoveryPublicKey"
+		`SELECT "archiveEnabled", "archiveRetentionDays", "recoveryMode", "orgRecoveryPublicKey",
+		        "trustMode" = 'trusted'
 		   FROM public."Workspace" WHERE "id" = $1`,
 		workspaceID,
-	).Scan(&settings.ArchiveEnabled, &settings.ArchiveRetentionDays, &settings.RecoveryMode, &orgKey)
+	).Scan(&settings.ArchiveEnabled, &settings.ArchiveRetentionDays, &settings.RecoveryMode, &orgKey,
+		&settings.Trusted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WorkspaceArchiveSettings{}, fmt.Errorf("%w: workspace %q", ErrNotFound, workspaceID)
 	}

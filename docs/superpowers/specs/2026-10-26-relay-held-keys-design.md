@@ -174,12 +174,14 @@ and then needs all of:
 and the archive's workspace is `trusted`:
 
 - for each epoch the response needs (the chunks' epochs, plus every epoch up to the projection's)
-  that the caller's own material does not already cover, the relay opens the `relay` wrap and
+  for which the response carries no `grant` for the caller, the relay opens the `relay` wrap and
   re-seals `K_s` to the caller's live devices (`readerDevices`, as `/keys` does: the token's device
   when it names a live one, otherwise every live device; a token naming a revoked device gets
   nothing);
 - each re-seal is returned as a `grant` unwrap whose `senderPublicKey` is the relay grant public key,
   and is **not stored**, so access is decided again on every read;
+- an owner wrap does not count as covering an epoch: it needs the account root, and an owner who
+  lost it is the reader #649 is about. The reader keeps whichever unwrap opens first;
 - a wrap that does not open (sealed before a key replacement) is skipped and logged;
 - a read that names `grantMachineId`/`grantSessionId` (the fork restore, which opens grants with the
   *machine's* key) gets no re-seals: they are sealed to user devices and would only fail that open.

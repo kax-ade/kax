@@ -90,6 +90,13 @@ func (k *GrantKey) DeviceID() string { return k.deviceID }
 // open unboxes a grant the relay holds. `senderEd` is the machine's own key as the relay recorded it
 // at enrolment -- **never** the row's senderPublicKey, which the uplink asserted.
 func (k *GrantKey) open(grant KeyGrant, senderEd string) ([]byte, bool) {
+	return k.openBox(grant.BoxedKey, grant.Nonce, senderEd)
+}
+
+// openBox unboxes a base64 `boxed`/`nonce` pair that `senderEd` (an ed25519 public key, base64)
+// sealed to the relay's grant key. Shared by key grants and archive wraps (issue #980): the sender
+// is whatever the *caller* has decided to trust for that row, never chosen here.
+func (k *GrantKey) openBox(boxedB64, nonceB64, senderEd string) ([]byte, bool) {
 	senderRaw, err := base64.StdEncoding.DecodeString(senderEd)
 	if err != nil || len(senderRaw) != ed25519.PublicKeySize {
 		return nil, false
@@ -98,11 +105,11 @@ func (k *GrantKey) open(grant KeyGrant, senderEd string) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	nonceRaw, err := base64.StdEncoding.DecodeString(grant.Nonce)
+	nonceRaw, err := base64.StdEncoding.DecodeString(nonceB64)
 	if err != nil || len(nonceRaw) != 24 {
 		return nil, false
 	}
-	boxed, err := base64.StdEncoding.DecodeString(grant.BoxedKey)
+	boxed, err := base64.StdEncoding.DecodeString(boxedB64)
 	if err != nil {
 		return nil, false
 	}
