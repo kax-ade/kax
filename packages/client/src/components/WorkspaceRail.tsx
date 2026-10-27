@@ -12,6 +12,7 @@ import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 import { useRemoteFeatures } from "./use-remote-features.js";
 import { Tooltip } from "./ui/tooltip.js";
 import { describeCombo } from "./SessionHeader.js";
+import { useRailHold } from "./chrome/RailHost.js";
 
 /**
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
@@ -28,6 +29,8 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   const railChord = useSessionState((s) => s.keybindings.toggleRailAutoHide);
   const store = useStoreApi();
   const [addOpen, setAddOpen] = useState(false);
+  // An auto-hidden rail stays out while the workspace dialog it opened is up (`RailHost`).
+  useRailHold(addOpen);
   /*
     Off (Settings › Experiments, the desktop default) leaves the rail as Local and Settings: no
     server corner, no `+`, no workspaces. Everything below the Local icon is a way to a server, and
