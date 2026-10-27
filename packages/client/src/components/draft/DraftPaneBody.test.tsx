@@ -54,7 +54,7 @@ describe("DraftPaneBody", () => {
     expect(spacer).not.toBeNull();
     const close = screen.getByRole("button", { name: DISCARD });
     expect(spacer!.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(bar.querySelector("span")!.className).not.toMatch(/flex-1/);
+    expect(bar.querySelector("span")!.classList.contains("flex-1")).toBe(false);
     slot.remove();
     resetWindowChromeForTest();
   });
