@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -9,6 +9,9 @@ import { draftLabel } from "../sessionLabels.js";
 import type { SessionState } from "../../store/store.js";
 
 const DISCARD = "Close and discard this new chat";
+
+// The frameless cases below switch the window chrome on; never let one leak into the next.
+afterEach(() => resetWindowChromeForTest());
 
 function mount(layout: "buddy" | "workbench", headerSlot: HTMLElement | undefined) {
   const store = createSessionStore();
@@ -56,14 +59,12 @@ describe("DraftPaneBody", () => {
     expect(spacer!.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(bar.querySelector("span")!.classList.contains("flex-1")).toBe(false);
     slot.remove();
-    resetWindowChromeForTest();
   });
 
   it("drawn inline, the same gap is only a gap", () => {
     resetWindowChromeForTest({ ...INACTIVE, active: true, right: ["close"], doubleClick: "maximize" });
     mount("buddy", undefined);
     expect(document.querySelector("[data-draft-title-bar] [data-drag-spacer]")).toBeNull();
-    resetWindowChromeForTest();
   });
 
   it("draws it inline in buddy mode when the strip could not be claimed", () => {

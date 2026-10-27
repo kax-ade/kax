@@ -30,7 +30,7 @@ export function DraftTitleBar({ machineId, onClose, hoisted = false }: { machine
     <div data-draft-title-bar className="flex items-center gap-2 px-3 py-1">
       <span className="min-w-0 flex-[0_1_auto] truncate text-base font-semibold tracking-tight">{title}</span>
       <DragSpacer drag={hoisted} />
-      <Tooltip label={t("spawn.draft.discard")}><button
+      <Tooltip label={t("spawn.draft.discard")} anchorClassName="shrink-0"><button
         type="button"
         data-testid="draft-close"
         aria-label={t("spawn.draft.discard")}
