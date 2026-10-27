@@ -1096,7 +1096,8 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	}
 
 	// Relay-held archive keys (issue #980, design note 2026-10-26 addendum D): every epoch the
-	// caller holds no grant for is re-sealed from the relay's wrap to the caller's live devices. After the whole admission above -- the machine gate in findArchive and `CanRead` --
+	// caller holds no grant for is re-sealed from the relay's wrap to the caller's live devices.
+	// Only after the whole admission above -- the machine gate in findArchive, then `CanRead` --
 	// and decided again on every read, because nothing is stored.
 	if !namedGrants {
 		served, err := a.relayUnwraps(ctx, principal, row, keyIDs, unwraps)
