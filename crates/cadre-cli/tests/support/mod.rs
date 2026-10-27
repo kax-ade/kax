@@ -2,6 +2,7 @@
 //! so Cargo does not build it as a test target of its own.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
 
 /// The ports [`free_port`] hands out: below every ephemeral range these tests run under. Linux
 /// starts its range at 32768, and macOS and Windows at 49152.
@@ -21,15 +22,21 @@ pub const PORTS: std::ops::Range<u16> = 20_000..32_000;
 /// collide with each other, and a port something already holds - or one Windows has reserved, which
 /// refuses the bind - is skipped.
 pub fn free_port() -> u16 {
+    // The offset is fixed once per process and only the counter moves, so two calls in this process
+    // land on different ports until the whole span has been walked.
+    static START: OnceLock<u32> = OnceLock::new();
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let span = u32::from(PORTS.end - PORTS.start);
-    let seed = std::process::id().wrapping_mul(7919)
-        ^ std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.subsec_nanos())
-            .unwrap_or(0);
+    let start = *START.get_or_init(|| {
+        std::process::id().wrapping_mul(7919)
+            ^ std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.subsec_nanos())
+                .unwrap_or(0)
+    });
     for _ in 0..span {
-        let offset = seed.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % span;
+        let step = NEXT.fetch_add(1, Ordering::Relaxed);
+        let offset = (start % span + step % span) % span;
         let port = PORTS.start + u16::try_from(offset).expect("the span fits a u16");
         if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return port;
@@ -47,9 +54,17 @@ fn a_free_port_is_outside_every_ephemeral_range() {
     }
 }
 
+/// Concurrent cases each get their own port: none of these is bound after it is handed out, which
+/// is the window a daemon start races in.
 #[test]
-fn consecutive_free_ports_differ() {
-    let first = free_port();
-    let second = free_port();
-    assert_ne!(first, second);
+fn concurrent_free_ports_never_repeat() {
+    let threads: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(|| (0..100).map(|_| free_port()).collect::<Vec<_>>()))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for thread in threads {
+        for port in thread.join().expect("an allocating thread") {
+            assert!(seen.insert(port), "{port} was handed out twice");
+        }
+    }
 }
