@@ -31,6 +31,8 @@
 //! | `.with_machine_identity(..)` dropped from `binding_host` | `a_relay_fork_reaches_the_restorer_through_the_chain` |
 //! | the binding check in `handle_session_rotate_key_for` removed | `a_rotate_key_for_another_bindings_session_is_ignored` |
 //! | `RelayModelsHost::seed_mentions` removed | `every_wrapper_forwards_every_host_method` |
+//! | `SharedMachineHost::default_machine_name` asks the inner host but answers `None` | `every_wrapper_forwards_every_host_method` |
+//! | `binding_host` gives every binding the same machine identity | `a_relay_fork_reaches_the_restorer_through_the_chain` |
 //! | `drive` stops calling `handle_signal` (a trait method `drive` was not taught) | `the_probe_drives_every_trait_method` |
 
 #[path = "../../cadre-daemon/tests/common/archive.rs"]
@@ -501,15 +503,18 @@ fn wrapper_impls_in_crate() -> BTreeSet<String> {
             if path.is_dir() {
                 walk(&path, found);
             } else if path.extension().is_some_and(|ext| ext == "rs") {
+                // Whitespace collapsed first, so an `impl` that rustfmt splits across lines
+                // (`impl<T> ForwarderHost\n    for Foo<T>`) is found like a one-line one.
                 let text = std::fs::read_to_string(&path).expect("read source");
-                for line in text.lines() {
-                    let Some(at) = line.find("ForwarderHost for ") else {
-                        continue;
-                    };
-                    if !line.trim_start().starts_with("impl") {
+                let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                for (at, _) in flat.match_indices("ForwarderHost for ") {
+                    // The item this sits in starts after the previous `;`, `{` or `}`; it is an
+                    // impl only if that item begins with `impl`.
+                    let item_start = flat[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+                    if !flat[item_start..at].trim_start().starts_with("impl") {
                         continue;
                     }
-                    let name: String = line[at + "ForwarderHost for ".len()..]
+                    let name: String = flat[at + "ForwarderHost for ".len()..]
                         .chars()
                         .take_while(|c| c.is_alphanumeric() || *c == '_')
                         .collect();
@@ -556,6 +561,13 @@ async fn every_wrapper_forwards_every_host_method() {
             .expect("the same wrapper")
             .1;
         drive(host.as_ref()).await;
+        // Reaching the inner host is half of forwarding; handing back its answer is the other.
+        if !answered_by(name).contains(&"handles_binary") && !host.handles_binary() {
+            dropped.push(format!("{name}::handles_binary (answer replaced)"));
+        }
+        if host.default_machine_name().as_deref() != Some("recorded") {
+            dropped.push(format!("{name}::default_machine_name (answer replaced)"));
+        }
         let reached = recorder.reached();
         for method in &methods {
             if !reached.contains(method) && !answered_by(name).contains(&method.as_str()) {
@@ -610,10 +622,20 @@ fn archiving() -> Archiving {
 
 /// [`crate::daemon::binding_host`] for binding `binding_id`, over `manager`.
 fn chain(binding_id: &str, manager: &SessionManager) -> Arc<dyn ForwarderHost> {
+    chain_as(binding_id, "m1", "machine-secret", manager)
+}
+
+/// [`chain`] for a binding that authenticates as `machine_id` with `secret_key`.
+fn chain_as(
+    binding_id: &str,
+    machine_id: &str,
+    secret_key: &str,
+    manager: &SessionManager,
+) -> Arc<dyn ForwarderHost> {
     crate::daemon::binding_host(
         binding_id,
-        "m1",
-        "machine-secret",
+        machine_id,
+        secret_key,
         manager,
         Arc::new(AdapterRegistry::new()),
         shells(),
@@ -738,7 +760,10 @@ async fn a_rotate_key_for_another_bindings_session_is_ignored() {
 #[tokio::test]
 async fn a_relay_fork_reaches_the_restorer_through_the_chain() {
     let b = archiving();
-    let host = chain("b1", &b.manager);
+    // Two bindings with different identities, as a daemon enrolled on two relays has. The fork
+    // arrives on the second, and must be restored with the second's key and filed under it.
+    let _first = chain_as("b1", "m1", "secret-b1", &b.manager);
+    let host = chain_as("b2", "m2", "secret-b2", &b.manager);
     // A fork needs the requester to hold `owner` or `collaborator` here; the relay says who owns
     // the machine through the same chain.
     host.set_machine_owner("u-owner");
@@ -755,13 +780,13 @@ async fn a_relay_fork_reaches_the_restorer_through_the_chain() {
     assert_eq!(seen[0].0, fork, "the event verbatim");
     assert_eq!(
         (seen[0].1.as_str(), seen[0].2.as_str()),
-        ("m1", "machine-secret"),
-        "restored with this binding's machine identity"
+        ("m2", "secret-b2"),
+        "restored with the identity of the binding the fork arrived on"
     );
     assert!(
         eventually(|| b
             .manager
-            .list_session_summaries_for("b1")
+            .list_session_summaries_for("b2")
             .iter()
             .any(|s| s.session_id == "s-forked"))
         .await,
