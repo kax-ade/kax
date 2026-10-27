@@ -57,7 +57,9 @@ pub fn free_port() -> u16 {
 /// daemon` about once every five runs of `daemon_lifecycle`.
 ///
 /// So on macOS this connects instead: refused means nothing listens. A connecting socket that leaks
-/// the same way holds an ephemeral local port, never `port`. Elsewhere the bind probe is kept, and
+/// the same way holds an ephemeral local port, never `port`. What it cannot see is a socket bound to
+/// `port` that is not listening - in this range only an outgoing socket that chose its own local
+/// port, which nothing on these hosts does. Elsewhere the bind probe is kept, and
 /// is safe: Linux creates the socket with `SOCK_CLOEXEC` in one call, and Windows creates it
 /// non-inheritable - and there a connect to a closed port takes about two seconds of SYN retries,
 /// while the bind also catches the ranges Windows reserves (`netsh int ipv4 show
