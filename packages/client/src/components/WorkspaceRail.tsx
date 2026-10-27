@@ -1,8 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { Monitor, PanelLeftClose, PanelLeftOpen, Plus, Settings } from "lucide-react";
+import { Monitor, Pin, PinOff, Plus, Settings } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
-import { toggleSessionSidebar } from "./sessionSidebarToggle.js";
 import { cn } from "../lib/utils.js";
 import { initials } from "../lib/initials.js";
 import { useT } from "../i18n/index.js";
@@ -11,6 +10,8 @@ import { ServerMenu } from "./ServerMenu.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 import { useRemoteFeatures } from "./use-remote-features.js";
+import { Tooltip } from "./ui/tooltip.js";
+import { describeCombo } from "./SessionHeader.js";
 
 /**
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
@@ -23,7 +24,8 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   const pinnedWorkspaces = useSessionState((s) => s.pinnedWorkspaces);
   const contexts = useSessionState((s) => s.contexts);
   const active = useSessionState((s) => s.active);
-  const sidebarHidden = useSessionState((s) => s.sessionSidebarHidden);
+  const railAutoHide = useSessionState((s) => s.workspaceRailAutoHide);
+  const railChord = useSessionState((s) => s.keybindings.toggleRailAutoHide);
   const store = useStoreApi();
   const [addOpen, setAddOpen] = useState(false);
   /*
@@ -155,33 +157,38 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           </>
         ) : null}
         {/*
-          The rail is the one column that never hides, so the button that hides the next one over
-          lives here: it stays put under the pointer, and is still there to bring the list back.
-          Down here rather than in the stack above, which holds only places (see the top of this
-          component). `aria-pressed` is not used: the label already changes with the state, and
-          both together would announce it twice.
+          The rail's own pin (frameless design, 2026-10-27, §6.1): auto-hide this column, or keep it
+          open once it has slid in over the chat list. A pin rather than a panel icon on purpose -
+          it is about how the rail *behaves*, and the panel icon now belongs to the chat-list toggle
+          beside the machine selector, so the two never look like the same control. The chat-list
+          toggle used to live here; it moved because a toggle parked on a column that can itself
+          auto-hide is a toggle nobody finds. `aria-pressed` is not used: the label already changes
+          with the state, and both together would announce it twice.
         */}
-        <button
-          type="button"
-          aria-label={t(sidebarHidden ? "project.workspaceRail.showSidebarAria" : "project.workspaceRail.hideSidebarAria")}
-          title={t(sidebarHidden ? "project.workspaceRail.showSidebarTitle" : "project.workspaceRail.hideSidebarTitle")}
-          data-session-sidebar-toggle
-          className={`mb-1 flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
-          // Through the chord's own path: on macOS WebKit a click does not focus this button, so
-          // focus inside the column would otherwise fall to the body when it is hidden.
-          onClick={() => toggleSessionSidebar(store)}
+        <Tooltip
+          label={`${t(railAutoHide ? "project.workspaceRail.keepRailOpenTitle" : "project.workspaceRail.autoHideRailTitle")} (${describeCombo(railChord)})`}
+          side="right"
         >
-          {sidebarHidden ? <PanelLeftOpen className="h-4 w-4" aria-hidden /> : <PanelLeftClose className="h-4 w-4" aria-hidden />}
-        </button>
-        <button
-          type="button"
-          aria-label={t("project.workspaceRail.settingsAria")}
-          title={t("project.workspaceRail.settingsTitle")}
-          className={`flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
-          onClick={onOpenSettings}
-        >
-          <Settings className="h-4 w-4" aria-hidden />
-        </button>
+          <button
+            type="button"
+            aria-label={t(railAutoHide ? "project.workspaceRail.keepRailOpenAria" : "project.workspaceRail.autoHideRailAria")}
+            data-rail-pin
+            className={`mb-1 flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+            onClick={() => store.getState().setWorkspaceRailAutoHide(!railAutoHide)}
+          >
+            {railAutoHide ? <Pin className="h-4 w-4" aria-hidden /> : <PinOff className="h-4 w-4" aria-hidden />}
+          </button>
+        </Tooltip>
+        <Tooltip label={t("project.workspaceRail.settingsTitle")} side="right">
+          <button
+            type="button"
+            aria-label={t("project.workspaceRail.settingsAria")}
+            className={`flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+            onClick={onOpenSettings}
+          >
+            <Settings className="h-4 w-4" aria-hidden />
+          </button>
+        </Tooltip>
       </div>
     </nav>
   );
