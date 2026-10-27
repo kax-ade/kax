@@ -262,14 +262,17 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
         `minmax(0, max-content)` and `min-w-0` let the cell give way on a narrow row, where the
         name truncates before anything after it moves - and the spacer below keeps its 56px.
       */}
-      <span data-session-title className="-mx-1 grid min-w-0 flex-[0_1_auto] grid-cols-[minmax(0,max-content)]">
-        <span aria-hidden className="invisible col-start-1 row-start-1 overflow-hidden whitespace-pre px-1 text-base font-semibold tracking-tight">
+      <span data-session-title className="-mx-1.5 grid min-w-0 flex-[0_1_auto] grid-cols-[minmax(0,max-content)]">
+        <span aria-hidden className="invisible col-start-1 row-start-1 overflow-hidden whitespace-pre px-1.5 text-base font-semibold tracking-tight">
           {name || " "}
         </span>
       <input
         aria-label={t("session.sessionHeader.nameAria")}
         spellCheck={false}
-        className={`col-start-1 row-start-1 w-full min-w-0 text-ellipsis rounded bg-transparent px-1 text-base font-semibold tracking-tight hover:bg-accent focus:underline ${FOCUS_RING}`}
+        // One column wide on its own, so the cell is sized by the copy of the name alone: an input's
+        // default `size` is twenty characters, which put a short name in a box twice its width.
+        size={1}
+        className={`col-start-1 row-start-1 w-full min-w-0 text-ellipsis rounded-md bg-transparent px-1.5 text-base font-semibold tracking-tight hover:bg-accent focus:underline ${FOCUS_RING}`}
         value={name}
         ref={inputRef}
         onFocus={(e) => {
