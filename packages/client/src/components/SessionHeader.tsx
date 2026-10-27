@@ -108,6 +108,14 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
 }) {
   const t = useT();
   const closeCombo = useSessionState((s) => s.keybindings.closeSession);
+  /*
+    In buddy mode this row is the window's top strip, and in the chat-only layout its right end is
+    the window's own minimize / maximize / close. A second `x` there, one button away from the one
+    that closes the app, reads as the same control (owner, 2026-10-27). So the chat's close moves into
+    the "…" menu, as its last item, with its chord beside it. Elsewhere the row is inside a pane and
+    the button stays where a tab's close sits.
+  */
+  const closeInMenu = hoisted && onClose !== undefined;
   const controller = useController();
   const project = useSessionState((s) => (session.projectId ? s.projects.get(session.projectId) : undefined));
   const worktree = useSessionState(useShallow((s) => {
@@ -320,7 +328,7 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
         On a narrow row (#998) it also takes the worktree actions, which is the other reason it is
         a menu: it is the one control here that costs the same 24px however many verbs it holds.
       */}
-      {branch === undefined && menuActions.length === 0 ? null : (
+      {branch === undefined && menuActions.length === 0 && !closeInMenu ? null : (
         <DropdownMenu>
           <Tooltip label={t("session.branch.headerMenuAria")}><DropdownMenuTrigger
             aria-label={t("session.branch.headerMenuAria")}
@@ -342,6 +350,16 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
                 {t("session.branch.headerFromHere")}
               </DropdownMenuItem>
             )}
+            {closeInMenu ? (
+              <>
+                {menuActions.length > 0 || branch !== undefined ? <DropdownMenuSeparator /> : null}
+                <DropdownMenuItem data-testid="session-close" onSelect={onClose}>
+                  <X className="h-3.5 w-3.5" aria-hidden />
+                  {t("session.sessionHeader.closeInMenu")}
+                  <span className="ml-auto pl-4 text-xs text-muted-foreground">{describeCombo(closeCombo)}</span>
+                </DropdownMenuItem>
+              </>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
@@ -352,7 +370,7 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
         label says "Close" and the tooltip says the rest: beside a running agent, an unexplained `x`
         could read as "stop".
       */}
-      {onClose === undefined ? null : (
+      {onClose === undefined || closeInMenu ? null : (
         <Tooltip label={t("session.sessionHeader.closeHint", { combo: describeCombo(closeCombo) })}><button
           type="button"
           data-testid="session-close"
