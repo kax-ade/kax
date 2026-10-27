@@ -88,6 +88,7 @@ fn takeover(session_id: &str) -> ClientCommand {
         user_id: ALICE.0.to_string(),
         client_msg_id: "c-1".to_string(),
         force: false,
+        kill: false,
     })
 }
 

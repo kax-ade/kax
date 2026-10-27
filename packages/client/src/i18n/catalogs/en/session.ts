@@ -154,7 +154,23 @@ export const session = {
     takeOverPidCaveat:
       "Taking over asks {{who}} to finish what it is writing and exit, then continues this "
       + "conversation in CADRE. If it cannot be asked, or will not exit, CADRE leaves it running "
-      + "and tells you.",
+      + "and offers to force stop it.",
+    /**
+     * The overlay once a graceful stop failed in a way a forced stop can end - on Windows, every
+     * time, because there is no request a console process answers there.
+     */
+    forceStopLine: "{{who}} did not stop when asked - click to force stop it.",
+    forceStopDialogTitle: "Force stop this process?",
+    /**
+     * The warning the user asked for, said before the kill rather than after: what a forced stop
+     * does that a graceful one does not, and what it can cost.
+     */
+    forceStopCaveat:
+      "Force stopping ends {{who}} immediately, without letting it finish. Anything it is in the "
+      + "middle of - a reply, a tool call, a file it is writing - is cut off, and the last entry of "
+      + "this conversation may be lost. CADRE then continues the conversation here.",
+    forceStopCta: "Force stop",
+    forceStopping: "Force stopping that process…",
     /**
      * Found but not identified. "Cannot tell which one" is the honest limit and it stays, but it
      * is no longer the whole sentence: the reader is told what it means for them (read-only) and,

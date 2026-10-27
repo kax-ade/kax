@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { rowStatus } from "../store/sessionStatus.js";
 import { Trans } from "react-i18next";
 import { createPortal } from "react-dom";
-import { Key } from "lucide-react";
+import { Key, Loader2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@cadre/protocol";
 import { providerCan, providerLabel, takeoverRefusal } from "@cadre/protocol";
@@ -550,7 +550,11 @@ export function SessionPanel({
    * `process` and `caveat` in the dialog; `confirm` on its button; `pending` back on the overlay
    * while the daemon is at work.
    */
-  const occupancy: { line: string; says: string; process: ReactNode; caveat: string; confirm: string; pending: string } =
+  const occupancy: {
+    line: string; says: string; process: ReactNode; caveat: string; confirm: string; pending: string;
+    /** Present once a graceful stop failed in a way a forced stop can end. See `forceStop`. */
+    force?: { line: string; caveat: string; confirm: string; pending: string };
+  } =
     occupant?.kind === "process" && occupant.pid !== undefined
       ? (() => {
           // The executable's name beside the pid when the daemon read one (`claude.exe, process
@@ -584,6 +588,12 @@ export function SessionPanel({
           // process outside CADRE to stop and waits for it to finish writing, which is seconds
           // during which the only other feedback is silence.
           pending: t("session.sessionPanel.stoppingProcess"),
+          force: {
+            line: t("session.sessionPanel.forceStopLine", { who }),
+            caveat: t("session.sessionPanel.forceStopCaveat", { who }),
+            confirm: t("session.sessionPanel.forceStopCta"),
+            pending: t("session.sessionPanel.forceStopping"),
+          },
           };
         })()
       : {
@@ -707,7 +717,21 @@ export function SessionPanel({
    * did nothing.
    */
   const [sentCommand, setSentCommand] = useState<"takeover" | "keyboard" | undefined>(undefined);
-  const takeoverSent = sentCommand === "takeover";
+  /**
+   * The take-over stop this session has in flight, or the forceable failure of the last one -
+   * from the store, so every pane showing this session agrees and only one stop is sent at a time.
+   */
+  const takeoverStop = useSessionState((s) => s.takeoverStops.get(sessionId));
+  const stopPending = occupied && takeoverStop?.pending !== undefined;
+  const takeoverSent = sentCommand === "takeover" || stopPending;
+  /**
+   * Offer "Force stop" once a graceful stop came back `stopFailed` - on Windows, the first and only
+   * answer a graceful stop can get - and only where the occupant has a pid the strings can name.
+   */
+  const forceStop = occupied && !stopPending && takeoverStop?.forceable !== undefined ? occupancy.force : undefined;
+  const pendingLine = takeoverStop?.pending?.kill === true && occupancy.force !== undefined
+    ? occupancy.force.pending
+    : occupancy.pending;
   const keyboardSent = sentCommand === "keyboard";
   /**
    * Cleared by the outcome, whichever way it goes - the process is no longer holding the
@@ -2129,7 +2153,14 @@ export function SessionPanel({
                   data-occupied-composer-notice
                   className="pointer-events-none relative z-30 col-start-1 row-start-1 flex min-h-16 items-center justify-center px-4 py-3 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]"
                 >
-                  {isObserver ? <>{occupancy.says} {t(OBSERVER_NO_TAKEOVER)}</> : takeoverSent ? occupancy.pending : occupancy.line}
+                  {isObserver ? <>{occupancy.says} {t(OBSERVER_NO_TAKEOVER)}</> : takeoverSent ? (
+                    // The spinner is the whole point of this arm: stopping a process outside CADRE
+                    // takes seconds, and the line alone read as a control that did nothing.
+                    <span data-takeover-stopping className="inline-flex items-center gap-2">
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
+                      {pendingLine}
+                    </span>
+                  ) : forceStop !== undefined ? forceStop.line : occupancy.line}
                 </span>
               }
               footer={
@@ -2189,7 +2220,8 @@ export function SessionPanel({
                   type="button"
                   data-occupied-takeover
                   className={cn(OCCUPIED_OVERLAY, "hover:text-foreground", takeoverSent ? "cursor-wait" : "cursor-pointer", FOCUS_RING)}
-                  aria-label={takeoverSent ? occupancy.pending : occupancy.line}
+                  data-force-stop={forceStop !== undefined ? "" : undefined}
+                  aria-label={takeoverSent ? pendingLine : forceStop !== undefined ? forceStop.line : occupancy.line}
                   aria-busy={takeoverSent}
                   onClick={() => setConfirmingTakeover(true)}
                 >
@@ -2201,17 +2233,24 @@ export function SessionPanel({
               the dialog *and* sends in one handler, so the pending line is on the overlay by the
               time focus comes back to it.
             */}
+            {/*
+              The same dialog asks the second question too. After a graceful stop came back
+              `stopFailed`, confirming sends `kill`, so the warning about what a forced stop costs is
+              the caveat - said before the kill, at the moment of deciding, not after.
+            */}
             <TakeoverDialog
               open={confirmingTakeover}
+              title={forceStop !== undefined ? t("session.sessionPanel.forceStopDialogTitle") : undefined}
+              destructive={forceStop !== undefined}
               process={occupancy.process}
-              caveat={occupancy.caveat}
-              confirmLabel={occupancy.confirm}
-              pendingLabel={occupancy.pending}
+              caveat={forceStop?.caveat ?? occupancy.caveat}
+              confirmLabel={forceStop?.confirm ?? occupancy.confirm}
+              pendingLabel={pendingLine}
               sent={takeoverSent}
               onConfirm={() => {
                 setConfirmingTakeover(false);
                 setSentCommand("takeover");
-                controller.takeover(sessionId);
+                controller.takeover(sessionId, false, forceStop !== undefined);
               }}
               onClose={() => setConfirmingTakeover(false)}
             />

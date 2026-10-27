@@ -45,11 +45,45 @@ pub use process::{
     DefaultProcessProbe, ProcessProbe,
 };
 
+/// Why a stop did not happen, and whether a **forced** stop could make it happen.
+///
+/// `forceable` is true only for the refusals `stop_pid` reaches after the process was identified
+/// and re-verified: the graceful request could not be delivered (always, on Windows) or was ignored
+/// past the deadline. Every other refusal - nothing nameable, a pid the registry now describes
+/// differently, a Codex app-server running other conversations - would be refused again by a
+/// forced stop, so offering one would only be a second way to read the same sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopRefusal {
+    pub message: String,
+    pub forceable: bool,
+}
+
+impl StopRefusal {
+    /// A refusal a forced stop would repeat.
+    #[must_use]
+    pub fn fixed(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            forceable: false,
+        }
+    }
+
+    /// The process is the right one and would not stop when asked; a forced stop can end it.
+    #[must_use]
+    pub fn forceable(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            forceable: true,
+        }
+    }
+}
+
 /// What is executing a vendor conversation, and how to make it stop.
 ///
-/// `stop` resolves to `None` when the process stopped, or to a refusal message when it did not.
-/// An unstoppable process is a reason to stop rather than an obstacle to route around, so callers
-/// must refuse rather than escalate.
+/// `stop` resolves to `None` when the process stopped, or to a [`StopRefusal`] when it did not.
+/// An unstoppable process is a reason to refuse rather than an obstacle to route around, **unless
+/// the caller passes `kill`** - which only a person who was warned that the process will be ended
+/// mid-write can ask for.
 #[async_trait::async_trait]
 pub trait LivenessProbe: Send + Sync {
     /// What is executing this vendor conversation right now, or `None` for "nothing that I can
@@ -70,12 +104,17 @@ pub trait LivenessProbe: Send + Sync {
     /// was asked with. The occupant alone names a pid, and a pid is not a conversation: one Codex
     /// process holds one lock per thread it runs and can move between threads, so a probe has to
     /// re-read and confirm the pid still holds *this* one before it signals anything.
+    ///
+    /// `kill` escalates a graceful stop that failed to a forced one (`TerminateProcess`, `SIGKILL`).
+    /// It never skips the re-verification: a forced stop of the wrong pid is the worst outcome
+    /// this module can produce.
     async fn stop(
         &self,
         vendor: Vendor,
         native_id: &str,
         occupant: &SessionOccupant,
-    ) -> Option<String>;
+        kill: bool,
+    ) -> Option<StopRefusal>;
 }
 
 /// One `~/.claude/sessions/<pid>.json` entry, reduced to the fields that answer liveness.

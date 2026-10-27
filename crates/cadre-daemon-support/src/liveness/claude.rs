@@ -8,6 +8,7 @@ use std::time::Duration;
 use cadre_protocol::generated::{SessionOccupant, SessionOccupantKind, Vendor};
 
 use super::process::{stop_pid, DefaultProcessProbe, ProcessProbe};
+use super::StopRefusal;
 use super::{LiveSessionEntry, LivenessProbe, RegistrySnapshot};
 
 pub struct ClaudeLivenessOptions {
@@ -192,12 +193,13 @@ impl LivenessProbe for ClaudeLiveness {
         _vendor: Vendor,
         _native_id: &str,
         occupant: &SessionOccupant,
-    ) -> Option<String> {
+        kill: bool,
+    ) -> Option<StopRefusal> {
         let pid = occupant.pid;
         if occupant.kind != SessionOccupantKind::Process || pid.is_none() {
-            return Some(
-                "nothing nameable is running this session, so there is nothing to stop".into(),
-            );
+            return Some(StopRefusal::fixed(
+                "nothing nameable is running this session, so there is nothing to stop",
+            ));
         }
         let pid = pid.expect("checked above");
         // A non-positive pid is refused inside `stop_pid` too, but it is refused *here first*: the
@@ -205,9 +207,9 @@ impl LivenessProbe for ClaudeLiveness {
         // triggering, and the test for this rule asserts nothing was signalled — not that the
         // refusal arrived after some work.
         if pid <= 0 {
-            return Some(format!(
+            return Some(StopRefusal::fixed(format!(
                 "pid {pid} is not a process id; refusing to signal it"
-            ));
+            )));
         }
 
         // **Re-verified before anything is signalled**, not only afterwards. The occupant was
@@ -228,9 +230,9 @@ impl LivenessProbe for ClaudeLiveness {
             current.proc_start.as_deref(),
         ) {
             if seen != now {
-                return Some(format!(
+                return Some(StopRefusal::fixed(format!(
                     "pid {pid} is no longer the process CADRE saw; refusing to stop it"
-                ));
+                )));
             }
         }
 
@@ -239,6 +241,7 @@ impl LivenessProbe for ClaudeLiveness {
             pid,
             self.stop_timeout,
             self.stop_poll,
+            kill,
         )
         .await
     }

@@ -13,6 +13,8 @@
 
 use cadre_protocol::generated::{SessionOccupant, Vendor};
 
+pub use cadre_daemon_support::liveness::StopRefusal;
+
 #[async_trait::async_trait]
 pub trait LivenessProbe: Send + Sync {
     /// What is executing this vendor conversation right now, or `None` for "nothing that I can see".
@@ -27,9 +29,10 @@ pub trait LivenessProbe: Send + Sync {
     /// Stop the process named by a `process` occupant: ask, **wait** so a CLI mid-write finishes its
     /// line, then verify it is gone by pid *and* its start token.
     ///
-    /// `None` when it stopped, or a refusal message when it did not. An unstoppable process is a
-    /// reason to stop rather than an obstacle to route around, so callers must refuse rather than
-    /// escalate to a kill.
+    /// `None` when it stopped, or a [`StopRefusal`] when it did not. An unstoppable process is a
+    /// reason to stop rather than an obstacle to route around, so callers refuse rather than
+    /// escalate to a kill - **unless `kill` is set**, which only `session.takeover { kill: true }`
+    /// sets, and only a person who was warned the process ends mid-write can send.
     ///
     /// `native_id` is the conversation this stop is *about* — the same id `occupant_of` was asked
     /// with — and it is here because the occupant alone cannot say. A `SessionOccupant` names a pid;
@@ -41,5 +44,6 @@ pub trait LivenessProbe: Send + Sync {
         vendor: Vendor,
         native_id: &str,
         occupant: SessionOccupant,
-    ) -> Option<String>;
+        kill: bool,
+    ) -> Option<StopRefusal>;
 }

@@ -153,6 +153,30 @@ export interface KeyBindings { navBack: string; navForward: string; openSearch: 
  * erase another's only surviving draft, and one session's failure overwrite another's - so the
  * mechanism that exists to stop text disappearing would be the thing that lost it.
  */
+/**
+ * A take-over that has to stop a process outside CADRE, per session.
+ *
+ * Held in the store rather than in the pane because "one stop per session at a time" is a property
+ * of the session, not of a view: the overlay over the composer and the terminal note both send
+ * `session.takeover`, a session can be open in two panes, and a guard local to one of them would
+ * guard none of the others. The daemon refuses an overlapping stop too (`stopInProgress`); this is
+ * what keeps the client from asking.
+ */
+export interface TakeoverStop {
+  /** Sent and not yet answered: the daemon is asking the process to stop and waiting for it. */
+  pending?: { clientMsgId: string; kill: boolean };
+  /**
+   * The daemon's sentence for the last graceful stop that failed in a way a forced stop can end
+   * (`takeover: "stopFailed"`). Present is what offers "Force stop".
+   */
+  forceable?: string;
+  /**
+   * The occupant's pid when the stop failed. The offer is about *that* process: if the session is
+   * still occupied but by another one, the failure says nothing about it and is dropped.
+   */
+  pid?: number;
+}
+
 export interface SendFailure {
   sessionId: string;
   /** What did not take effect, in the user's terms ("Your message", "Your keystrokes"). */
@@ -637,6 +661,8 @@ export interface SessionState {
   activeDraftMachineId?: string;
   /** Per session, the last command that could not be handed to a transport. See {@link SendFailure}. */
   sendFailures: Map<string, SendFailure>;
+  /** Per session, the take-over stopping its occupying process. See {@link TakeoverStop}. */
+  takeoverStops: Map<string, TakeoverStop>;
   /** The last spawn that produced no session, until dismissed. See {@link SpawnFailure}. */
   spawnFailure?: SpawnFailure;
   /**
@@ -1134,6 +1160,8 @@ export interface SessionState {
   setSendFailure(sessionId: string, failure?: SendFailure): void;
   /** Drop every recorded failure - what a deliberate disconnect and a fresh connection do. */
   clearSendFailures(): void;
+  /** Record (or, with no `stop`, forget) this session's take-over stop. */
+  setTakeoverStop(sessionId: string, stop?: TakeoverStop): void;
   /** Record (or, with no `failure`, dismiss) the spawn that produced no session. */
   setSpawnFailure(failure?: SpawnFailure): void;
   /** Hand a just-created subagent to the shell to open. */
@@ -3321,6 +3349,7 @@ export function createSessionStore(options: {
     activeSessionId: undefined,
     sessionEditorActive: undefined,
     sendFailures: new Map<string, SendFailure>(),
+    takeoverStops: new Map<string, TakeoverStop>(),
     subagentsToOpen: [],
     composerSeeds: new Map<string, string>(),
     machineDialFailures: new Map<string, MachineDialFailure>(),
@@ -3626,6 +3655,16 @@ export function createSessionStore(options: {
       return { sendFailures };
     }),
     clearSendFailures: () => set((s) => (s.sendFailures.size === 0 ? s : { sendFailures: new Map() })),
+    setTakeoverStop: (sessionId, stop) => set((s) => {
+      if (stop === undefined && !s.takeoverStops.has(sessionId)) return s;
+      const takeoverStops = new Map(s.takeoverStops);
+      if (stop === undefined || (stop.pending === undefined && stop.forceable === undefined)) {
+        takeoverStops.delete(sessionId);
+      } else {
+        takeoverStops.set(sessionId, stop);
+      }
+      return { takeoverStops };
+    }),
     // A no-op when nothing changes, like every other setter here: the banner subscribes to this
     // field, and publishing an identical value would re-render it on every dismiss of nothing.
     setSpawnFailure: (failure) => set((s) => (s.spawnFailure === failure ? s : { spawnFailure: failure })),

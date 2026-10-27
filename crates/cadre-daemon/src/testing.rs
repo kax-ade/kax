@@ -15,7 +15,7 @@ use crate::adapter::{
     AdapterAvailability, AdapterCapabilities, AgentAdapter, AgentError, AgentSession,
     ApprovalDecider, ApprovalScope, Decision, NormalizedEvent, SpawnOptions, StartedAgent,
 };
-use crate::liveness::LivenessProbe;
+use crate::liveness::{LivenessProbe, StopRefusal};
 use crate::manager::{Cancel, SessionManager, Timers};
 
 /// Run a send-queue flush directly, bypassing the two things that normally trigger one.
@@ -1058,32 +1058,64 @@ pub fn seq_ids(ids: &[&str]) -> Arc<dyn Fn() -> String + Send + Sync> {
 /// model's read-only-forever behaviour look intentional.
 pub struct FixedProbe {
     occupant: Option<SessionOccupant>,
-    stop_refusal: Option<String>,
+    stop_refusal: Option<StopRefusal>,
     stopped: Mutex<Vec<SessionOccupant>>,
+    kills: Mutex<Vec<bool>>,
+    /// While set, `stop` waits for a permit before answering - a stop that is still in flight.
+    hold: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl FixedProbe {
     #[must_use]
     pub fn reporting(occupant: Option<SessionOccupant>) -> Arc<Self> {
-        Arc::new(Self {
-            occupant,
-            stop_refusal: None,
-            stopped: Mutex::new(Vec::new()),
-        })
+        Self::build(occupant, None, None)
     }
 
+    /// Refuses every stop, killed or not, the way a refusal a forced stop would repeat does.
     #[must_use]
     pub fn refusing(occupant: Option<SessionOccupant>, refusal: &str) -> Arc<Self> {
+        Self::build(occupant, Some(StopRefusal::fixed(refusal)), None)
+    }
+
+    /// Refuses a graceful stop as forceable and **succeeds** when asked to kill - Windows, where
+    /// the graceful request can never be delivered.
+    #[must_use]
+    pub fn refusing_gracefully(occupant: Option<SessionOccupant>, refusal: &str) -> Arc<Self> {
+        Self::build(occupant, Some(StopRefusal::forceable(refusal)), None)
+    }
+
+    /// Every stop waits on `hold` for a permit before answering as [`Self::reporting`] would.
+    #[must_use]
+    pub fn holding(
+        occupant: Option<SessionOccupant>,
+        hold: Arc<tokio::sync::Semaphore>,
+    ) -> Arc<Self> {
+        Self::build(occupant, None, Some(hold))
+    }
+
+    fn build(
+        occupant: Option<SessionOccupant>,
+        stop_refusal: Option<StopRefusal>,
+        hold: Option<Arc<tokio::sync::Semaphore>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             occupant,
-            stop_refusal: Some(refusal.to_string()),
+            stop_refusal,
             stopped: Mutex::new(Vec::new()),
+            kills: Mutex::new(Vec::new()),
+            hold,
         })
     }
 
     #[must_use]
     pub fn stopped(&self) -> Vec<SessionOccupant> {
         self.stopped.lock().unwrap().clone()
+    }
+
+    /// The `kill` flag of every stop asked for, in order.
+    #[must_use]
+    pub fn kills(&self) -> Vec<bool> {
+        self.kills.lock().unwrap().clone()
     }
 }
 
@@ -1102,9 +1134,17 @@ impl LivenessProbe for FixedProbe {
         _vendor: Vendor,
         _native_id: &str,
         occupant: SessionOccupant,
-    ) -> Option<String> {
+        kill: bool,
+    ) -> Option<StopRefusal> {
         self.stopped.lock().unwrap().push(occupant);
-        self.stop_refusal.clone()
+        self.kills.lock().unwrap().push(kill);
+        if let Some(hold) = &self.hold {
+            hold.acquire().await.expect("hold closed").forget();
+        }
+        match &self.stop_refusal {
+            Some(refusal) if refusal.forceable && kill => None,
+            other => other.clone(),
+        }
     }
 }
 
@@ -1151,7 +1191,8 @@ impl LivenessProbe for MutableProbe {
         _vendor: Vendor,
         _native_id: &str,
         _occupant: SessionOccupant,
-    ) -> Option<String> {
+        _kill: bool,
+    ) -> Option<StopRefusal> {
         None
     }
 }

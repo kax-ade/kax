@@ -196,7 +196,7 @@ pub use contact_channel::{
     ApprovalContext, ChannelDecision, ContactChannel, InMemoryContactChannel,
 };
 pub use durability::VendorTranscriptPath;
-pub use liveness::LivenessProbe;
+pub use liveness::{LivenessProbe, StopRefusal};
 pub use manager::{
     ConnectionChannel, Deps, PtyTuning, ReplyContext, ResolvedTarget, SessionManager,
     SpawnTargetResolver, Timers,
