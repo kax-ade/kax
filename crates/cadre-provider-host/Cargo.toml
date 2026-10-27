@@ -13,6 +13,7 @@ publish.workspace = true
 description = "Supervises a native agent-provider worker over cadre-provider-ipc and presents it as a cadre-adapter AgentAdapter."
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 cadre-protocol = { path = "../cadre-protocol" }
 cadre-adapter = { path = "../cadre-adapter" }
 cadre-provider-ipc = { path = "../cadre-provider-ipc" }

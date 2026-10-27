@@ -312,7 +312,7 @@ async fn read_start_token(pid: i64) -> Option<String> {
         )
     };
 
-    let mut command = tokio::process::Command::new(program);
+    let mut command = cadre_process::tokio_command(program);
     command.args(args);
     // CREATE_NO_WINDOW. Without it every stop attempt flashes a console window at the user,
     // which Node's `execFile` avoids by defaulting `windowsHide: true`.
@@ -942,7 +942,7 @@ mod platform {
     pub(super) fn holders_of(path: &std::path::Path) -> Option<Vec<i64>> {
         // `-w` silences the warnings `lsof` otherwise writes about filesystems it cannot stat, so
         // that anything on stderr below is an error about *this* question.
-        let output = std::process::Command::new("lsof")
+        let output = cadre_process::command("lsof")
             .arg("-t")
             .arg("-w")
             .arg("--")
@@ -1009,7 +1009,7 @@ mod tests {
     /// going away. An `OpenProcess`-only probe answered "alive" here (#1414).
     #[test]
     fn an_exited_child_whose_handle_is_still_held_is_not_alive() {
-        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        let mut child = cadre_process::command(std::env::current_exe().expect("test binary"))
             .arg("--list")
             .stdout(std::process::Stdio::null())
             .spawn()
@@ -1029,7 +1029,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_unreaped_exited_child_is_not_running() {
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = cadre_process::command("/bin/sleep")
             .arg("30")
             .spawn()
             .expect("spawn");
@@ -1066,7 +1066,7 @@ mod tests {
         // Past the coarsest tick any platform reports (Linux counts 10ms clock ticks), so the child
         // cannot share this process's start time by starting in the same tick.
         std::thread::sleep(Duration::from_millis(30));
-        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" })
+        let mut child = cadre_process::command(if cfg!(windows) { "cmd" } else { "sleep" })
             .args(if cfg!(windows) {
                 vec!["/C", "ping -n 5 127.0.0.1 >NUL"]
             } else {
@@ -1088,7 +1088,7 @@ mod tests {
     fn a_child_reports_the_directory_it_was_started_in() {
         let dir = std::env::temp_dir().join(format!("cadre-cwd-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
-        let mut child = std::process::Command::new("sleep")
+        let mut child = cadre_process::command("sleep")
             .arg("5")
             .current_dir(&dir)
             .spawn()

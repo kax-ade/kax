@@ -10,7 +10,7 @@
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
@@ -93,7 +93,7 @@ impl Drop for TempDir {
 fn spawn_against(port: u16, name: &str) -> (Option<i32>, String, Duration) {
     // An empty state directory: no `daemon.lock`, so no token — and nothing of the developer's.
     let state = TempDir::new(name);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let mut child = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args([
             "spawn",
             "--vendor",

@@ -80,7 +80,7 @@ fn probe_hostname() -> String {
             return trimmed.to_string();
         }
     }
-    let mut command = std::process::Command::new("hostname");
+    let mut command = cadre_process::command("hostname");
     #[cfg(windows)]
     {
         /*

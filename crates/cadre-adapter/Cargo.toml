@@ -33,6 +33,7 @@ publish.workspace = true
 description = "CADRE's agent adapters: the PTY binding and its PreToolUse approval gate, the Claude/Codex transcript mirrors, and the codex app-server driver."
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 # `EventKind` (the normalized log's own vocabulary) and `PermissionWithdrawalCause`. Restating
 # either here would fork the artifact, which is the drift `cadre-protocol` exists to prevent.
 cadre-protocol = { path = "../cadre-protocol" }

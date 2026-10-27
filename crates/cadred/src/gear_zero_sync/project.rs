@@ -347,7 +347,7 @@ pub fn copy_snapshot(root: &Path, destination: &Path, files: &[File]) -> Result<
 // (`overwrite_scoped`); `ignore_tests.rs` still exercises the merge path.
 #[cfg(test)]
 fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = cadre_process::command("git");
     for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("GIT_")) {
         cmd.env_remove(k);
     }

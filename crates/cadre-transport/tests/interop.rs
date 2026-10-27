@@ -12,8 +12,6 @@
 //! ```sh
 //! CADRE_TS_REPO=/c/Users/you/cadre cargo test -p cadre-transport --test interop -- --ignored --nocapture
 //! ```
-
-use std::process::Command;
 use std::sync::Arc;
 
 use cadre_protocol::generated::{
@@ -79,7 +77,7 @@ async fn the_typescript_client_talks_to_the_rust_server() {
     // socket the child is about to connect to.
     let repo_for_child = repo.clone();
     let status = tokio::task::spawn_blocking(move || {
-        Command::new("node")
+        cadre_process::command("node")
             .arg(&script)
             .arg(&repo_for_child)
             .arg(port.to_string())

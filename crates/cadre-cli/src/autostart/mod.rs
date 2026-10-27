@@ -200,7 +200,7 @@ impl RealHost {
 /// (`systemctl --user` addresses the caller's own manager) and Windows has no uid at all.
 fn current_uid(home: &str) -> u32 {
     #[cfg(target_os = "macos")]
-    if let Ok(output) = std::process::Command::new("id").arg("-u").output() {
+    if let Ok(output) = cadre_process::command("id").arg("-u").output() {
         if let Ok(uid) = String::from_utf8_lossy(&output.stdout)
             .trim()
             .parse::<u32>()
@@ -242,7 +242,7 @@ impl AutostartHost for RealHost {
     }
 
     async fn exec(&self, exe: &str, args: &[&str]) -> ExecResult {
-        let mut command = tokio::process::Command::new(exe);
+        let mut command = cadre_process::tokio_command(exe);
         command.args(args);
         #[cfg(windows)]
         {

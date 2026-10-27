@@ -1279,7 +1279,7 @@ fn a_claim_the_snapshot_has_no_evidence_for_is_stale_rather_than_absent() {
 fn the_installed_codex_still_matches_the_snapshot() {
     let executable = std::env::var("CADRE_CODEX_PATH").unwrap_or_else(|_| "codex".to_string());
     let out = tempfile::tempdir().expect("a temp dir");
-    let status = std::process::Command::new(&executable)
+    let status = cadre_process::command(&executable)
         .args(["app-server", "generate-json-schema", "--out"])
         .arg(out.path())
         .status()

@@ -7,7 +7,7 @@
 //! against the fake host in `src/uninstall.rs`.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 mod support;
 use support::free_port;
@@ -51,7 +51,7 @@ impl Drop for StateDir {
 }
 
 fn cadre(state_dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadre"));
+    let mut command = cadre_process::command(env!("CARGO_BIN_EXE_cadre"));
     command
         .args(args)
         .args(["--state-dir", &state_dir.to_string_lossy()])

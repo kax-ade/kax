@@ -202,7 +202,7 @@ impl Prober for DriverProber {
 
 /// Run `path args…` to completion under [`PROBE_TIMEOUT`] and return its stdout.
 fn run_bounded(path: &Path, args: &[&str]) -> Result<String, String> {
-    let mut command = std::process::Command::new(path);
+    let mut command = cadre_process::command(path);
     command
         .args(args)
         .env("DO_NOT_TRACK", "1")
@@ -281,7 +281,7 @@ impl Permissions for DriverPermissions {
     fn request(&self, driver: &Path) -> Result<(), String> {
         // Detached and not waited for: it launches `CuaDriver.app` through LaunchServices, which
         // walks the person through System Settings at their own pace and then stays running.
-        let mut command = std::process::Command::new(driver);
+        let mut command = cadre_process::command(driver);
         command
             .args(["permissions", "grant"])
             .env("DO_NOT_TRACK", "1")

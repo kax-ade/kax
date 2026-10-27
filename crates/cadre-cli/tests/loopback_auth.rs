@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
@@ -62,7 +62,7 @@ impl Drop for Up {
 }
 
 fn up(state_dir: &Path, require_token: Option<&str>) -> Up {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadre"));
+    let mut command = cadre_process::command(env!("CARGO_BIN_EXE_cadre"));
     command
         .args([
             "up",
@@ -272,7 +272,7 @@ fn the_cli_verbs_still_reach_a_token_protected_daemon() {
     let daemon = up(dir.path(), None);
     let port = daemon.port.to_string();
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
+        let output = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
             .args(args)
             .args([
                 "--port",
@@ -316,7 +316,7 @@ fn cadre_spawn_presents_the_token_it_reads_from_the_lock() {
     let url = format!("ws://127.0.0.1:{}", daemon.port);
     let cwd = dir.path().to_string_lossy().to_string();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let mut child = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args([
             "spawn",
             "--vendor",
@@ -370,7 +370,7 @@ fn cadre_spawn_reading_another_state_dir_fails_fast_instead_of_hanging() {
     let url = format!("ws://127.0.0.1:{}", daemon.port);
     let cwd = dir.path().to_string_lossy().to_string();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let mut child = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args([
             "spawn",
             "--vendor",

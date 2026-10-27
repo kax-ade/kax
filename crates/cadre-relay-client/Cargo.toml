@@ -77,6 +77,7 @@ async-trait = { workspace = true }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 
 [dev-dependencies]
+cadre-process = { path = "../cadre-process" }
 # The live fence mints its own EdDSA tokens and publishes the matching JWKS, so the Go relay
 # under test verifies a credential this crate produced — `internal/auth`'s verifier against a
 # Rust signer, which is a cross-language check the Go test suite cannot make of itself.

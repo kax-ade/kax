@@ -524,7 +524,7 @@ impl Launcher for SystemLauncher {
 
 #[cfg(target_os = "macos")]
 fn os_command(action: NativeAction, path: &Path) -> Result<std::process::Command, String> {
-    let mut command = std::process::Command::new("/usr/bin/open");
+    let mut command = cadre_process::command("/usr/bin/open");
     if action == NativeAction::Reveal {
         command.arg("-R");
     }
@@ -544,7 +544,7 @@ fn os_command(action: NativeAction, path: &Path) -> Result<std::process::Command
     if plain.contains('"') {
         return Err("that path cannot be handed to Explorer".into());
     }
-    let mut command = std::process::Command::new("explorer.exe");
+    let mut command = cadre_process::command("explorer.exe");
     match action {
         NativeAction::Reveal => command.raw_arg(format!("/select,\"{plain}\"")),
         NativeAction::Open => command.raw_arg(format!("\"{plain}\"")),
@@ -562,7 +562,7 @@ fn os_command(action: NativeAction, path: &Path) -> Result<std::process::Command
         NativeAction::Reveal if !path.is_dir() => path.parent().unwrap_or(path),
         _ => path,
     };
-    let mut command = std::process::Command::new("xdg-open");
+    let mut command = cadre_process::command("xdg-open");
     command.arg(target);
     Ok(command)
 }

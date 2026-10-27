@@ -569,7 +569,7 @@ fn does_not_exclude_source_that_merely_contains_an_excluded_name() {
 // those two is where every bug this layer has had actually lived.
 
 async fn git(cwd: &Path, args: &[&str]) {
-    let output = tokio::process::Command::new("git")
+    let output = cadre_process::tokio_command("git")
         .args(args)
         .current_dir(cwd)
         .output()
@@ -2221,7 +2221,7 @@ impl Harness {
 }
 
 async fn branch_exists(repo: &Path, name: &str) -> bool {
-    tokio::process::Command::new("git")
+    cadre_process::tokio_command("git")
         .args([
             "show-ref",
             "--verify",

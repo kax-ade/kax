@@ -203,6 +203,10 @@ fn watched_paths() -> Vec<(&'static str, PathBuf)> {
 /// caller does the same thing for all of them: stamp nothing.
 fn git(args: &[&str]) -> Option<String> {
     let dir = std::env::var("CARGO_MANIFEST_DIR").ok()?;
+    // A build script runs `git` once, single-threaded, before anything binds a socket; there is
+    // nothing for `cadre_process` to keep out of it (#1526), and a build dependency would be cost
+    // for no protection.
+    #[allow(clippy::disallowed_methods)]
     let out = Command::new("git")
         .args(args)
         .current_dir(dir)

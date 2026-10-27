@@ -508,7 +508,7 @@ async fn run_update(
     deadline: Duration,
     on_output: &(dyn Fn(String) + Send + Sync),
 ) -> Result<String, String> {
-    let mut command = tokio::process::Command::new(executable);
+    let mut command = cadre_process::tokio_command(executable);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -819,7 +819,7 @@ mod tests {
         /// Start one fake CLI process, wait until the OS lists it, and reap it the moment it exits
         /// (as a real parent does) -- an unreaped child stays a zombie that `kill -0` still finds.
         async fn spawn(&self) -> (i64, std::thread::JoinHandle<std::process::ExitStatus>) {
-            let mut child = std::process::Command::new(&self.cli)
+            let mut child = cadre_process::command(&self.cli)
                 .current_dir(self.dir.path())
                 .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
                 .env(SLEEPER, "1")
@@ -1120,7 +1120,7 @@ mod tests {
                     .filter(|(_, path)| path.starts_with(&root))
                     .collect()
             }));
-        let mut child = std::process::Command::new(&renamed)
+        let mut child = cadre_process::command(&renamed)
             .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
             .env(SLEEPER, "1")
             .stdout(Stdio::null())
