@@ -62,11 +62,11 @@
           "type": "string"
         },
         "questions": {
+          "minItems": 1,
           "type": "array",
           "items": {
             "$ref": "#/$defs/AgentQuestion"
-          },
-          "minItems": 1
+          }
         },
         "allowNotes": {
           "type": "boolean"
@@ -344,8 +344,8 @@
           "$ref": "#/$defs/ArchiveStatusSchema"
         },
         "currentKeyId": {
-          "type": "number",
-          "default": 0
+          "default": 0,
+          "type": "number"
         },
         "chunkCount": {
           "type": "number"
@@ -376,7 +376,8 @@
         },
         "projectionRevision": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -399,9 +400,10 @@
       "type": "object",
       "properties": {
         "keyId": {
+          "default": 0,
           "type": "integer",
           "minimum": 0,
-          "default": 0
+          "maximum": 9007199254740991
         },
         "recipient": {
           "$ref": "#/$defs/ArchiveKeyWrapRecipientSchema"
@@ -419,10 +421,14 @@
           "minLength": 1
         },
         "fenceEpoch": {
-          "$ref": "#/$defs/Shared_fenceEpoch"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
         },
         "writerId": {
-          "$ref": "#/$defs/Shared_writerId"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [
@@ -445,7 +451,8 @@
       "properties": {
         "revision": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "keyId": {
           "type": "number"
@@ -458,7 +465,8 @@
         },
         "coversBytes": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "getUrl": {
           "type": "string",
@@ -486,10 +494,14 @@
           "maxLength": 200
         },
         "fenceEpoch": {
-          "$ref": "#/$defs/Shared_fenceEpoch"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
         },
         "writerId": {
-          "$ref": "#/$defs/Shared_writerId"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "additionalProperties": false
@@ -513,10 +525,14 @@
           "$ref": "#/$defs/ArchiveStatusSchema"
         },
         "fenceEpoch": {
-          "$ref": "#/$defs/Shared_fenceEpoch"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
         },
         "writerId": {
-          "$ref": "#/$defs/Shared_writerId"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [
@@ -670,7 +686,8 @@
         },
         "size": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "data": {
           "type": "string"
@@ -695,7 +712,8 @@
         },
         "size": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "asset": {
           "type": "string",
@@ -719,7 +737,8 @@
       "properties": {
         "seq": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "ts": {
           "$ref": "#/$defs/Timestamp"
@@ -774,7 +793,8 @@
         },
         "version": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "provider": {
           "type": "string",
@@ -782,7 +802,8 @@
         },
         "revision": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "producedAt": {
           "$ref": "#/$defs/Timestamp"
@@ -825,11 +846,13 @@
           "properties": {
             "embedded": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 9007199254740991
             },
             "omitted": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -856,19 +879,23 @@
       "properties": {
         "total_prompt_tokens": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "total_completion_tokens": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "total_cached_tokens": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "total_steps": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "additionalProperties": false
@@ -885,7 +912,8 @@
         },
         "index": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -907,26 +935,31 @@
       "properties": {
         "prompt_tokens": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "completion_tokens": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "cached_tokens": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "extra": {
           "type": "object",
           "properties": {
             "cache_creation_input_tokens": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 9007199254740991
             },
             "reasoning_output_tokens": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "additionalProperties": false
@@ -964,7 +997,8 @@
       "properties": {
         "step_id": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "timestamp": {
           "$ref": "#/$defs/Timestamp"
@@ -1008,7 +1042,8 @@
         },
         "llm_call_count": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "extra": {
           "type": "object",
@@ -1113,11 +1148,11 @@
           "$ref": "#/$defs/AtifAgent"
         },
         "steps": {
+          "minItems": 1,
           "type": "array",
           "items": {
             "$ref": "#/$defs/AtifStep"
-          },
-          "minItems": 1
+          }
         },
         "notes": {
           "type": "string"
@@ -1205,14 +1240,14 @@
           "minLength": 1
         },
         "role": {
-          "$ref": "#/$defs/AuthKeyRole",
-          "default": "member"
+          "default": "member",
+          "$ref": "#/$defs/AuthKeyRole"
         },
         "maxUses": {
+          "default": 1,
           "type": "integer",
           "minimum": 0,
-          "maximum": 2147483647,
-          "default": 1
+          "maximum": 2147483647
         },
         "ttlSeconds": {
           "type": "integer",
@@ -1258,11 +1293,13 @@
         },
         "maxUses": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "uses": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "createdByUserId": {
           "$ref": "#/$defs/UserId"
@@ -1407,7 +1444,8 @@
         },
         "seq": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "final": {
           "type": "boolean"
@@ -1476,11 +1514,11 @@
           "type": "boolean"
         },
         "lost": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string"
-          },
-          "default": []
+          }
         },
         "by": {
           "$ref": "#/$defs/RebindActor"
@@ -1522,10 +1560,14 @@
           }
         },
         "cols": {
-          "$ref": "#/$defs/Shared_cols"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
         },
         "rows": {
-          "$ref": "#/$defs/Shared_cols"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
         }
       },
       "required": [
@@ -1549,7 +1591,8 @@
         },
         "seq": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "side": {
           "$ref": "#/$defs/BranchSide"
@@ -1571,11 +1614,13 @@
         },
         "turns": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "omittedTurns": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "truncated": {
           "type": "boolean"
@@ -1645,17 +1690,23 @@
         },
         "size": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "expectedKeyId": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "fenceEpoch": {
-          "$ref": "#/$defs/Shared_fenceEpoch"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
         },
         "writerId": {
-          "$ref": "#/$defs/Shared_writerId"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [
@@ -1697,17 +1748,23 @@
       "properties": {
         "index": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "expectedKeyId": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "fenceEpoch": {
-          "$ref": "#/$defs/Shared_fenceEpoch"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
         },
         "writerId": {
-          "$ref": "#/$defs/Shared_writerId"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [
@@ -2294,7 +2351,14 @@
           "$ref": "#/$defs/ConfigEditTarget"
         },
         "path": {
-          "$ref": "#/$defs/Shared_path"
+          "minItems": 1,
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
         },
         "file": {
           "type": "string",
@@ -2338,7 +2402,14 @@
           "$ref": "#/$defs/ConfigEditTarget"
         },
         "path": {
-          "$ref": "#/$defs/Shared_path"
+          "minItems": 1,
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
         }
       },
       "required": [
@@ -2709,11 +2780,13 @@
         },
         "pid": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "port": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "url": {
           "type": "string",
@@ -2790,7 +2863,8 @@
         },
         "activeSessions": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -3020,7 +3094,8 @@
         },
         "interval": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "expiresAt": {
           "$ref": "#/$defs/Timestamp"
@@ -3313,11 +3388,11 @@
           "type": "string"
         },
         "models": {
+          "maxItems": 256,
           "type": "array",
           "items": {
             "type": "string"
-          },
-          "maxItems": 256
+          }
         },
         "edit": {
           "$ref": "#/$defs/ConfigEdit"
@@ -3349,7 +3424,14 @@
           "$ref": "#/$defs/ConfigEditTarget"
         },
         "path": {
-          "$ref": "#/$defs/Shared_path"
+          "minItems": 1,
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
         },
         "backup": {
           "type": "string",
@@ -3592,7 +3674,9 @@
           "type": "string"
         },
         "errno": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
         "syscall": {
           "type": "string"
@@ -3865,7 +3949,8 @@
         },
         "chunks": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "mtime": {
           "type": "number"
@@ -4235,23 +4320,28 @@
         },
         "turns": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "tokensUsed": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "elapsedMs": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "tokenBudget": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "maxTurns": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "lastCheck": {
           "$ref": "#/$defs/GoalCheck"
@@ -4299,12 +4389,12 @@
       "type": "object",
       "properties": {
         "urls": {
+          "minItems": 1,
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1
-          },
-          "minItems": 1
+          }
         },
         "username": {
           "type": "string"
@@ -4329,7 +4419,8 @@
         },
         "ttlSeconds": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -4346,7 +4437,8 @@
         },
         "chars": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -4443,7 +4535,8 @@
         },
         "keyId": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -4563,7 +4656,8 @@
         },
         "fires": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "lastFireAt": {
           "$ref": "#/$defs/Timestamp"
@@ -4573,7 +4667,8 @@
         },
         "maxFires": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "setBy": {
           "$ref": "#/$defs/UserId"
@@ -4607,7 +4702,8 @@
         },
         "delaySeconds": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -4624,7 +4720,8 @@
         },
         "everySeconds": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -4982,11 +5079,11 @@
           "$ref": "#/$defs/RequestId"
         },
         "issues": {
+          "maxItems": 512,
           "type": "array",
           "items": {
             "$ref": "#/$defs/EnvironmentIssue"
-          },
-          "maxItems": 512
+          }
         }
       },
       "required": [
@@ -5038,7 +5135,8 @@
         },
         "fenceEpoch": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -5081,11 +5179,11 @@
           "type": "string"
         },
         "capabilities": {
+          "default": [],
           "type": "array",
           "items": {
             "$ref": "#/$defs/Vendor"
-          },
-          "default": []
+          }
         },
         "adapters": {
           "$ref": "#/$defs/MachineCapabilitiesField"
@@ -5146,11 +5244,11 @@
           "$ref": "#/$defs/ModelOrigin"
         },
         "efforts": {
+          "maxItems": 16,
           "type": "array",
           "items": {
             "$ref": "#/$defs/ModelEffort"
-          },
-          "maxItems": 16
+          }
         },
         "defaultEffort": {
           "$ref": "#/$defs/ModelEffort"
@@ -5677,8 +5775,8 @@
           ]
         },
         "shared": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         },
         "roles": {
           "$ref": "#/$defs/MachineRoleGrid"
@@ -5745,13 +5843,13 @@
           "$ref": "#/$defs/PluginShadowed"
         },
         "blocked": {
+          "maxItems": 32,
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1,
             "maxLength": 500
-          },
-          "maxItems": 32
+          }
         }
       },
       "required": [
@@ -5984,7 +6082,8 @@
         },
         "revision": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "requestId": {
           "$ref": "#/$defs/RequestId"
@@ -6005,18 +6104,18 @@
           }
         },
         "broken": {
+          "maxItems": 256,
           "type": "array",
           "items": {
             "$ref": "#/$defs/MachinePluginBroken"
-          },
-          "maxItems": 256
+          }
         },
         "unreadable": {
+          "maxItems": 256,
           "type": "array",
           "items": {
             "$ref": "#/$defs/MachinePluginUnreadable"
-          },
-          "maxItems": 256
+          }
         },
         "installing": {
           "type": "array",
@@ -6190,11 +6289,11 @@
           "type": "string"
         },
         "profiles": {
+          "default": [],
           "type": "array",
           "items": {
             "$ref": "#/$defs/ProviderProfile"
-          },
-          "default": []
+          }
         },
         "reference": {
           "$ref": "#/$defs/ProviderReference"
@@ -6280,7 +6379,8 @@
         },
         "sessions": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "sessionIds": {
           "type": "array",
@@ -6390,11 +6490,13 @@
         },
         "sessions": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "ended": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "survivors": {
           "type": "array",
@@ -6519,7 +6621,8 @@
         },
         "reported": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -6970,7 +7073,8 @@
         },
         "tools": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "error": {
           "type": "string"
@@ -7010,7 +7114,8 @@
     },
     "MentionOffset": {
       "type": "integer",
-      "minimum": 0
+      "minimum": 0,
+      "maximum": 9007199254740991
     },
     "MentionRef": {
       "type": "object",
@@ -7030,7 +7135,8 @@
         },
         "len": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -7055,7 +7161,8 @@
           "type": "object",
           "additionalProperties": {
             "type": "integer",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
           }
         }
       },
@@ -7207,7 +7314,8 @@
         },
         "minimumMajor": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -7393,13 +7501,16 @@
         },
         "threshold": {
           "type": "integer",
-          "minimum": 2
+          "minimum": 2,
+          "maximum": 9007199254740991
         },
         "totalShares": {
           "type": "integer",
-          "minimum": 2
+          "minimum": 2,
+          "maximum": 9007199254740991
         },
         "shares": {
+          "minItems": 2,
           "type": "array",
           "items": {
             "type": "object",
@@ -7428,8 +7539,7 @@
               "senderPublicKey"
             ],
             "additionalProperties": false
-          },
-          "minItems": 2
+          }
         }
       },
       "required": [
@@ -8269,11 +8379,11 @@
           }
         },
         "tools": {
+          "maxItems": 32,
           "type": "array",
           "items": {
             "$ref": "#/$defs/PluginAgentTool"
-          },
-          "maxItems": 32
+          }
         },
         "cancellable": {
           "type": "boolean"
@@ -8569,9 +8679,9 @@
         },
         "registry": {
           "type": "string",
-          "format": "uri",
           "maxLength": 2048,
-          "pattern": "^https?:\\/\\/"
+          "pattern": "^https?:\\/\\/",
+          "format": "uri"
         },
         "pluginId": {
           "$ref": "#/$defs/PluginId"
@@ -8597,9 +8707,9 @@
         },
         "url": {
           "type": "string",
-          "format": "uri",
           "maxLength": 2048,
-          "pattern": "^https?:\\/\\/"
+          "pattern": "^https?:\\/\\/",
+          "format": "uri"
         }
       },
       "required": [
@@ -8697,18 +8807,18 @@
           }
         },
         "skills": {
+          "maxItems": 16,
           "type": "array",
           "items": {
             "$ref": "#/$defs/PluginAgentSkill"
-          },
-          "maxItems": 16
+          }
         },
         "prompts": {
+          "maxItems": 32,
           "type": "array",
           "items": {
             "$ref": "#/$defs/PluginAgentPrompt"
-          },
-          "maxItems": 32
+          }
         },
         "vcsStatus": {
           "$ref": "#/$defs/PluginVcsStatus"
@@ -8770,7 +8880,8 @@
         },
         "sizeBytes": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "url": {
           "$ref": "#/$defs/PluginRegistryPath"
@@ -9251,13 +9362,13 @@
       "type": "object",
       "properties": {
         "kinds": {
+          "minItems": 1,
+          "maxItems": 8,
           "type": "array",
           "items": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,31}$"
-          },
-          "minItems": 1,
-          "maxItems": 8
+          }
         },
         "method": {
           "type": "string",
@@ -9315,11 +9426,13 @@
         },
         "callSeq": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "resultSeq": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "succeeded": {
           "type": [
@@ -9344,7 +9457,8 @@
         },
         "version": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "provider": {
           "type": "string",
@@ -9352,7 +9466,8 @@
         },
         "revision": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "sessionId": {
           "$ref": "#/$defs/SessionId"
@@ -9416,11 +9531,13 @@
         },
         "sourceBytes": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "omittedEvents": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -9435,7 +9552,8 @@
       "properties": {
         "seq": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "ts": {
           "$ref": "#/$defs/Timestamp"
@@ -9475,9 +9593,9 @@
         },
         "url": {
           "type": "string",
-          "format": "uri",
           "maxLength": 2048,
-          "pattern": "^https?:\\/\\/"
+          "pattern": "^https?:\\/\\/",
+          "format": "uri"
         },
         "repository": {
           "type": "string",
@@ -9525,7 +9643,8 @@
           "$ref": "#/$defs/DisplayName"
         },
         "avatar": {
-          "$ref": "#/$defs/Shared_avatar"
+          "type": "string",
+          "minLength": 1
         },
         "role": {
           "$ref": "#/$defs/Role"
@@ -9603,8 +9722,8 @@
           "type": "string"
         },
         "health": {
-          "$ref": "#/$defs/VcsHealth",
-          "default": "ok"
+          "default": "ok",
+          "$ref": "#/$defs/VcsHealth"
         },
         "parentProjectId": {
           "$ref": "#/$defs/ProjectId"
@@ -9726,12 +9845,12 @@
           "$ref": "#/$defs/MachineId"
         },
         "paths": {
+          "maxItems": 500,
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1
-          },
-          "maxItems": 500
+          }
         },
         "requestId": {
           "$ref": "#/$defs/RequestId"
@@ -9782,17 +9901,23 @@
         },
         "size": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "expectedKeyId": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "fenceEpoch": {
-          "$ref": "#/$defs/Shared_fenceEpoch"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
         },
         "writerId": {
-          "$ref": "#/$defs/Shared_writerId"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [
@@ -9811,17 +9936,23 @@
         },
         "coversBytes": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "expectedKeyId": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "fenceEpoch": {
-          "$ref": "#/$defs/Shared_fenceEpoch"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
         },
         "writerId": {
-          "$ref": "#/$defs/Shared_writerId"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [
@@ -10058,7 +10189,8 @@
       "properties": {
         "pid": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "executable": {
           "type": "string"
@@ -10334,12 +10466,12 @@
           "type": "boolean"
         },
         "models": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1
-          },
-          "default": []
+          }
         }
       },
       "required": [
@@ -10367,12 +10499,12 @@
           "type": "string"
         },
         "models": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1
-          },
-          "default": []
+          }
         }
       },
       "required": [
@@ -10420,12 +10552,12 @@
       "type": "object",
       "properties": {
         "paths": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1
-          },
-          "default": []
+          }
         },
         "baseUrl": {
           "type": "string"
@@ -10532,7 +10664,8 @@
         },
         "seq": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "dataB64": {
           "type": "string"
@@ -10587,21 +10720,25 @@
         },
         "cols": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "rows": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "seq": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
         "dataB64": {
           "type": "string"
         },
         "truncated": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
@@ -10648,6 +10785,7 @@
           ]
         },
         "answers": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "object",
@@ -10656,11 +10794,11 @@
                 "type": "string"
               },
               "optionIds": {
+                "default": [],
                 "type": "array",
                 "items": {
                   "type": "string"
-                },
-                "default": []
+                }
               },
               "other": {
                 "type": "string"
@@ -10670,8 +10808,7 @@
               "questionId"
             ],
             "additionalProperties": false
-          },
-          "default": []
+          }
         },
         "notes": {
           "type": "string"
@@ -10832,10 +10969,14 @@
           }
         },
         "cols": {
-          "$ref": "#/$defs/Shared_cols"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
         },
         "rows": {
-          "$ref": "#/$defs/Shared_cols"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
         },
         "restart": {
           "type": "boolean"
@@ -10893,11 +11034,11 @@
           "minLength": 1
         },
         "deviceWraps": {
+          "default": [],
           "type": "array",
           "items": {
             "$ref": "#/$defs/RecoveryWrapEntry"
-          },
-          "default": []
+          }
         }
       },
       "required": [
@@ -10955,13 +11096,16 @@
         },
         "threshold": {
           "type": "integer",
-          "minimum": 2
+          "minimum": 2,
+          "maximum": 9007199254740991
         },
         "totalShares": {
           "type": "integer",
-          "minimum": 2
+          "minimum": 2,
+          "maximum": 9007199254740991
         },
         "shares": {
+          "minItems": 2,
           "type": "array",
           "items": {
             "type": "object",
@@ -10990,8 +11134,7 @@
               "senderPublicKey"
             ],
             "additionalProperties": false
-          },
-          "minItems": 2
+          }
         }
       },
       "required": [
@@ -11044,16 +11187,20 @@
       "type": "object",
       "properties": {
         "deviceId": {
-          "$ref": "#/$defs/Shared_deviceId"
+          "type": "string",
+          "minLength": 1
         },
         "boxed": {
-          "$ref": "#/$defs/Shared_boxed"
+          "type": "string",
+          "minLength": 1
         },
         "nonce": {
-          "$ref": "#/$defs/Shared_nonce"
+          "type": "string",
+          "minLength": 1
         },
         "senderPublicKey": {
-          "$ref": "#/$defs/Shared_senderPublicKey"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -11068,16 +11215,20 @@
       "type": "object",
       "properties": {
         "deviceId": {
-          "$ref": "#/$defs/Shared_deviceId"
+          "type": "string",
+          "minLength": 1
         },
         "boxed": {
-          "$ref": "#/$defs/Shared_boxed"
+          "type": "string",
+          "minLength": 1
         },
         "nonce": {
-          "$ref": "#/$defs/Shared_nonce"
+          "type": "string",
+          "minLength": 1
         },
         "senderPublicKey": {
-          "$ref": "#/$defs/Shared_senderPublicKey"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -11281,7 +11432,8 @@
           "type": "object",
           "additionalProperties": {
             "type": "integer",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
           }
         }
       },
@@ -11303,8 +11455,8 @@
           "$ref": "#/$defs/MachineId"
         },
         "state": {
-          "$ref": "#/$defs/SessionState",
-          "default": "dead"
+          "default": "dead",
+          "$ref": "#/$defs/SessionState"
         },
         "status": {
           "$ref": "#/$defs/RegistrySessionStatus"
@@ -11659,11 +11811,13 @@
       "properties": {
         "start": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "len": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -11692,9 +11846,10 @@
           "$ref": "#/$defs/SessionId"
         },
         "fromSeq": {
+          "default": 0,
           "type": "integer",
           "minimum": 0,
-          "default": 0
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -11856,7 +12011,8 @@
         },
         "turns": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "truncated": {
           "type": "boolean"
@@ -11941,7 +12097,8 @@
         },
         "seq": {
           "type": "integer",
-          "minimum": -1
+          "minimum": -1,
+          "maximum": 9007199254740991
         },
         "ts": {
           "$ref": "#/$defs/Timestamp"
@@ -12029,11 +12186,13 @@
         },
         "tokenBudget": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "maxTurns": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "requestId": {
           "$ref": "#/$defs/RequestId"
@@ -12113,7 +12272,8 @@
       "properties": {
         "seq": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "ts": {
           "$ref": "#/$defs/Timestamp"
@@ -12205,19 +12365,19 @@
           "$ref": "#/$defs/ClientMsgId"
         },
         "mentions": {
+          "default": [],
           "type": "array",
           "items": {
             "$ref": "#/$defs/MentionRef"
-          },
-          "default": []
+          }
         },
         "queueWhenBusy": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         },
         "steer": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         },
         "pluginOrigin": {
           "$ref": "#/$defs/PluginTurnOrigin"
@@ -12405,7 +12565,8 @@
         },
         "maxFires": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "requestId": {
           "$ref": "#/$defs/RequestId"
@@ -12484,7 +12645,8 @@
         },
         "pid": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "procStart": {
           "type": "string"
@@ -12659,12 +12821,12 @@
           "$ref": "#/$defs/RebindTarget"
         },
         "acceptTier": {
-          "$ref": "#/$defs/RebindTier",
-          "default": "T0"
+          "default": "T0",
+          "$ref": "#/$defs/RebindTier"
         },
         "interrupt": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
@@ -12765,7 +12927,8 @@
         },
         "toolCalls": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "complete": {
           "type": "boolean"
@@ -12847,7 +13010,8 @@
         },
         "count": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "rounds": {
           "type": "array",
@@ -12897,13 +13061,13 @@
           "$ref": "#/$defs/RequestId"
         },
         "terms": {
+          "maxItems": 32,
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1,
             "maxLength": 512
-          },
-          "maxItems": 32
+          }
         },
         "sessionIds": {
           "type": "array",
@@ -12933,10 +13097,14 @@
           }
         },
         "after": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
         "before": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
         "limit": {
           "type": "integer",
@@ -12968,7 +13136,9 @@
           "$ref": "#/$defs/Vendor"
         },
         "seq": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
         "ts": {
           "$ref": "#/$defs/Timestamp"
@@ -13039,11 +13209,13 @@
         },
         "scannedSessions": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "scannedBytes": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "truncated": {
           "type": "boolean"
@@ -13158,8 +13330,8 @@
           "$ref": "#/$defs/SpawnTarget"
         },
         "args": {
-          "$ref": "#/$defs/SpawnArgs",
-          "default": {}
+          "default": {},
+          "$ref": "#/$defs/SpawnArgs"
         },
         "conversationId": {
           "$ref": "#/$defs/ConversationId"
@@ -13273,8 +13445,8 @@
           "type": "string"
         },
         "name": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "title": {
           "type": "string",
@@ -13303,11 +13475,13 @@
           "$ref": "#/$defs/Timestamp"
         },
         "lastSeq": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
         "state": {
-          "$ref": "#/$defs/SessionState",
-          "default": "dead"
+          "default": "dead",
+          "$ref": "#/$defs/SessionState"
         },
         "occupant": {
           "$ref": "#/$defs/SessionOccupant"
@@ -13392,8 +13566,8 @@
           "$ref": "#/$defs/ClientMsgId"
         },
         "force": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
@@ -13427,7 +13601,8 @@
         },
         "offset": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "maxBytes": {
           "type": "integer",
@@ -13469,11 +13644,13 @@
         },
         "offset": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "size": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "error": {
           "type": "string"
@@ -13497,67 +13674,6 @@
         "collaborator",
         "observer"
       ]
-    },
-    "Shared_avatar": {
-      "type": "string",
-      "minLength": 1
-    },
-    "Shared_boxed": {
-      "type": "string",
-      "minLength": 1
-    },
-    "Shared_cols": {
-      "type": "integer",
-      "exclusiveMinimum": 0,
-      "maximum": 1000
-    },
-    "Shared_cols_2": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 1000
-    },
-    "Shared_deviceId": {
-      "type": "string",
-      "minLength": 1
-    },
-    "Shared_fenceEpoch": {
-      "type": "integer",
-      "exclusiveMinimum": 0,
-      "maximum": 2147483647
-    },
-    "Shared_nonce": {
-      "type": "string",
-      "minLength": 1
-    },
-    "Shared_path": {
-      "type": "array",
-      "items": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 4096
-      },
-      "minItems": 1,
-      "maxItems": 8
-    },
-    "Shared_rows": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 1000
-    },
-    "Shared_senderPublicKey": {
-      "type": "string",
-      "minLength": 1
-    },
-    "Shared_url": {
-      "type": "string",
-      "format": "uri",
-      "maxLength": 2048,
-      "pattern": "^https?:\\/\\/"
-    },
-    "Shared_writerId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 64
     },
     "ShellActivity": {
       "type": "object",
@@ -13648,7 +13764,9 @@
           "$ref": "#/$defs/ShellClosedReason"
         },
         "exitCode": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -13721,10 +13839,14 @@
           "$ref": "#/$defs/ProjectId"
         },
         "cols": {
-          "$ref": "#/$defs/Shared_cols_2"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
         },
         "rows": {
-          "$ref": "#/$defs/Shared_rows"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
         },
         "shell": {
           "type": "string"
@@ -13831,10 +13953,14 @@
           "maxLength": 4096
         },
         "cols": {
-          "$ref": "#/$defs/Shared_cols_2"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
         },
         "rows": {
-          "$ref": "#/$defs/Shared_rows"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
         }
       },
       "required": [
@@ -13875,7 +14001,8 @@
         },
         "seq": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "dataB64": {
           "type": "string"
@@ -13917,10 +14044,14 @@
           "$ref": "#/$defs/ShellPtyTarget"
         },
         "cols": {
-          "$ref": "#/$defs/Shared_cols_2"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
         },
         "rows": {
-          "$ref": "#/$defs/Shared_rows"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
         }
       },
       "required": [
@@ -13942,20 +14073,26 @@
           "$ref": "#/$defs/TerminalId"
         },
         "cols": {
-          "$ref": "#/$defs/Shared_cols_2"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
         },
         "rows": {
-          "$ref": "#/$defs/Shared_rows"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
         },
         "seq": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
         "dataB64": {
           "type": "string"
         },
         "truncated": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
@@ -14052,7 +14189,8 @@
         },
         "sdpMLineIndex": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -14209,10 +14347,14 @@
           "$ref": "#/$defs/PermissionMode"
         },
         "cols": {
-          "$ref": "#/$defs/Shared_cols"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
         },
         "rows": {
-          "$ref": "#/$defs/Shared_cols"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
         }
       },
       "additionalProperties": true
@@ -14349,22 +14491,26 @@
         },
         "depth": {
           "type": "integer",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
         },
         "status": {
           "$ref": "#/$defs/SubagentStatus"
         },
         "totalTokens": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "toolUses": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "durationMs": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "lastToolName": {
           "type": "string"
@@ -14553,11 +14699,11 @@
           }
         },
         "capabilities": {
+          "default": [],
           "type": "array",
           "items": {
             "$ref": "#/$defs/Vendor"
-          },
-          "default": []
+          }
         },
         "adapters": {
           "$ref": "#/$defs/MachineCapabilitiesField"
@@ -14573,10 +14719,14 @@
           "minLength": 1
         },
         "fenceEpoch": {
-          "$ref": "#/$defs/Shared_fenceEpoch"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
         },
         "writerId": {
-          "$ref": "#/$defs/Shared_writerId"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [
@@ -14641,7 +14791,8 @@
           "type": "object",
           "additionalProperties": {
             "type": "integer",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "from": {
@@ -14760,11 +14911,13 @@
       "properties": {
         "used": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "size": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "cost": {
           "$ref": "#/$defs/UsageCost"
@@ -14874,11 +15027,13 @@
         },
         "added": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "removed": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "binary": {
           "type": "boolean"
@@ -15000,11 +15155,13 @@
         },
         "added": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "removed": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "binary": {
           "type": "boolean"
@@ -15047,11 +15204,13 @@
         },
         "totalFiles": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "patchTruncatedFiles": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "error": {
           "type": "string"
@@ -15150,7 +15309,9 @@
             "type": "object",
             "properties": {
               "number": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
               },
               "title": {
                 "type": "string"
@@ -15159,7 +15320,10 @@
                 "type": "string"
               },
               "url": {
-                "$ref": "#/$defs/Shared_url"
+                "type": "string",
+                "maxLength": 2048,
+                "pattern": "^https?:\\/\\/",
+                "format": "uri"
               }
             },
             "required": [
@@ -15176,13 +15340,18 @@
             "type": "object",
             "properties": {
               "number": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
               },
               "title": {
                 "type": "string"
               },
               "url": {
-                "$ref": "#/$defs/Shared_url"
+                "type": "string",
+                "maxLength": 2048,
+                "pattern": "^https?:\\/\\/",
+                "format": "uri"
               },
               "state": {
                 "type": "string"
@@ -15200,7 +15369,8 @@
           "type": "array",
           "items": {
             "type": "integer",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "issuesUnavailable": {
@@ -15246,11 +15416,13 @@
         },
         "ahead": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "behind": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "commits": {
           "type": "array",
@@ -15467,7 +15639,8 @@
           "$ref": "#/$defs/DisplayName"
         },
         "avatar": {
-          "$ref": "#/$defs/Shared_avatar"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -15484,7 +15657,8 @@
         },
         "archiveRetentionDays": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "recoveryMode": {
           "type": "string",
@@ -15590,8 +15764,8 @@
       "type": "object",
       "properties": {
         "role": {
-          "$ref": "#/$defs/AuthKeyRole",
-          "default": "member"
+          "default": "member",
+          "$ref": "#/$defs/AuthKeyRole"
         }
       },
       "additionalProperties": false
@@ -15755,7 +15929,8 @@
         },
         "diskBytes": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -15923,15 +16098,18 @@
         },
         "changedFiles": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "ahead": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "behind": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "summary": {
           "type": "string"
@@ -15974,10 +16152,14 @@
       "type": "object",
       "properties": {
         "fenceEpoch": {
-          "$ref": "#/$defs/Shared_fenceEpoch"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
         },
         "writerId": {
-          "$ref": "#/$defs/Shared_writerId"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [
@@ -15990,10 +16172,14 @@
       "type": "object",
       "properties": {
         "fenceEpoch": {
-          "$ref": "#/$defs/Shared_fenceEpoch"
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647
         },
         "writerId": {
-          "$ref": "#/$defs/Shared_writerId"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "additionalProperties": false

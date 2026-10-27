@@ -116,6 +116,6 @@ export function decodeTheme(input: unknown): Theme {
   return ThemeSchema.parse(input);
 }
 
-export function safeDecodeTheme(input: unknown): z.SafeParseReturnType<unknown, Theme> {
+export function safeDecodeTheme(input: unknown): z.ZodSafeParseResult<Theme> {
   return ThemeSchema.safeParse(input);
 }

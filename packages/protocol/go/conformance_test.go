@@ -5,7 +5,7 @@
 // language that has never seen the zod source, reads only
 // schema/generated/protocol.schema.json and reproduces the TypeScript verdicts — including
 // the four cross-field constraints that exist in TypeScript only inside `.refine()`
-// closures and that zod-to-json-schema drops. Those are spliced into the artifact as
+// closures and that no JSON Schema emitter can see. Those are spliced into the artifact as
 // `if`/`then`/`else`, so no predicate is ported per language; the validator enforces them.
 //
 // Counterpart of schema/vectors.test.ts and schema/compile.test.ts over the same artifact
@@ -659,7 +659,7 @@ func TestConformanceVectors(t *testing.T) {
 		t.Errorf("no vectors were skipped, but %v are .catch()-dependent: the skip list is stale", keys(catchDependent))
 	}
 
-	// `ran > 0` and `skipped > 0` together still admit 1 ran of 89, which would be a green
+	// `ran > 0` and `skipped > 0` together still admit 1 ran of 90, which would be a green
 	// run validating almost nothing. The TypeScript runner pins its own per-file counts but
 	// cannot observe how many vectors reach *this* validator: a typo in the skip map, or a
 	// genuine port of a fallback, changes the split here and nowhere else.
@@ -747,7 +747,8 @@ var wantRan = []string{
 	"PtyOutput/and minus one is outside it",
 	"PtyOutput/an `integer` is not a `number`: a fractional sequence number is refused by all three",
 	"PtyOutput/JavaScript's largest exact integer crosses all three parsers unchanged",
-	"PtyOutput/2^63 satisfies every validator and does not fit the i64 the Rust type renders",
+	"PtyOutput/and one past it is refused by all three: an `int` is a safe integer, and `maximum` says so",
+	"PtyOutput/2^63 is refused before the i64 the Rust type renders has to",
 	"PtyOutput/a repeated key is last-wins to zod and to a validator, and a refusal to serde",
 	"PtyTarget/inside a union the same duplication is accepted, because dispatch buffers first",
 	"PtyTarget/the agent arm carries a sessionId",

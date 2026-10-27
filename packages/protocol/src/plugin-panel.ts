@@ -4,7 +4,7 @@ export const PLUGIN_PANEL_RENDER = "cadre-plugin-bridge.panel.render";
 export const PLUGIN_PANEL_ACTION = "cadre-plugin-bridge.panel.action";
 
 const literal = z.string().max(8192);
-const text = z.union([literal, z.object({ message: z.string().max(256), values: z.record(z.union([literal, z.number(), z.boolean()])).optional() }).strict()]);
+const text = z.union([literal, z.object({ message: z.string().max(256), values: z.record(z.string(), z.union([literal, z.number(), z.boolean()])).optional() }).strict()]);
 const id = z.string().min(1).max(256);
 /**
  * A section, group or disclosure ID: it becomes part of a persisted fold key, joined with `.`, so it

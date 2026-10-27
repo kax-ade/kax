@@ -55,11 +55,12 @@ the published artifact alone gets none of the warnings below.
 | `generated/protocol.codegen.schema.json` | `false` | **struct generation only** |
 
 They are produced in one pass from one reading of the barrel (`generate.ts` collects once),
-and differ by exactly one emitter option: `removeAdditionalStrategy`.
+and differ in one thing: the `additionalProperties` `emit.ts` writes on a strip-mode object.
 
-The permissive one has to exist because **zod *strips* unknown keys while the emitter's
-default is to *reject* them.** There is no `.strict()` in the source, yet `zod-to-json-schema`
-writes `additionalProperties: false` for every plain `z.object` — which inverts the policy the
+The permissive one has to exist because **zod *strips* unknown keys, and the closed form
+*rejects* them.** There is no `.strict()` in the source, yet a strip-mode `z.object` emitted as
+`additionalProperties: false` — what `zod-to-json-schema` wrote by default, and what zod 4's own
+`toJSONSchema` writes for `io: "output"` — inverts the policy the
 whole protocol rests on. Ship only the closed form and a Go peer rejects every message from a
 newer TypeScript peer, i.e. additive forward compatibility is gone. `strip.test.ts` measures
 both halves of that equivalence, and pins the only two schemas that legitimately stay closed:
@@ -80,15 +81,15 @@ anything. Validating real traffic against it rejects legitimate messages — see
 | `generate.ts` | the only module that writes to disk |
 | `testing.ts` | `compileArtifact()` / `validatorFor()` — the ajv 2020 harness the fences share |
 | `fence.ts` | `findConstraintSites()` — textual scan of the zod sources for constraint sites |
-| `vectors/*.json` | 89 conformance vectors over 20 schemas, executed by all three runners |
+| `vectors/*.json` | 90 conformance vectors over 20 schemas, executed by all three runners |
 | `go/conformance_test.go` | the Go runner (`go test -count=1`; see its package comment for why) |
 | `../../../crates/cadre-protocol` | the Rust runner, over generated types as well as the artifact |
 
-**What the 639 `$defs` are, and which ones you dispatch on.** 627 are the barrel's exported
-zod schemas, one `$def` per export name. The other 12 are synthetic: `Shared_*` (`Shared_cols`,
-`Shared_nonce`, `Shared_fenceEpoch`, …) are shared property leaves hoisted out of whichever
-`$def` the emitter happened to see first — they are not protocol types and no message is ever
-validated against one. Nothing in the artifact says which `$defs` are wire entry points: the
+**What the 627 `$defs` are, and which ones you dispatch on.** 627 are the barrel's exported
+zod schemas, one `$def` per export name, and that is all of them. (Before the zod 4 migration
+there were 12 more, synthetic `Shared_*` leaves hoisted out of `zod-to-json-schema`'s deep
+`$ref`s. zod 4 inlines a reused leaf, so `hoistDeepRefs` finds nothing to hoist and they are
+gone; they were never protocol types.) Nothing in the artifact says which `$defs` are wire entry points: the
 top-level envelopes are `ClientCommand` (client → daemon), `DaemonEvent` (daemon → client),
 `UplinkMessage` (daemon → relay), `RegistryEvent` (relay → subscribers), `RoomRequest`
 (client → relay), and `RelayFrame` (peer → peer through the relay); every other object is
@@ -98,17 +99,21 @@ on the discriminant field itself (`type`, `kind` or `status`) rather than trying
 `anyOf` does not require uniqueness, so try-each is both slow on the 98-arm `ClientCommand`
 and capable of selecting a wrong branch.
 
-Two emitter choices worth knowing before you touch it: the target is `jsonSchema7` with
-`$schema` rewritten to 2020-12 (the `jsonSchema2019-09` target emits the draft-4 boolean form
-of `exclusiveMinimum` at 11 sites, which ajv 2020 refuses to load), and the 4 zod
-`.refine`/`.superRefine` predicates are invisible to any emitter, so they are spliced back in
-from `refinements.json`.
+Two emitter choices worth knowing before you touch it. The emitter is zod 4's own
+`z.toJSONSchema` over a registry of the exports, targeting draft 2020-12, and its output is
+**normalised back to the shapes the old `zod-to-json-schema` artifact had** — `anyOf` rather
+than `oneOf` for a discriminated union, no `propertyNames` on a string-keyed record, no
+built-in regex beside `format: "email"`/`"date-time"`, `format: "uri"` on a `.url()`, and
+`anyOf: [{"not": {}}, X]` for a `$def` that is `X.optional()` — because the Rust generator, the
+Go runner and these fences were all built against those shapes. `convert()` in `emit.ts` lists
+each rewrite and what it undoes. And the 4 zod `.refine`/`.superRefine` predicates are invisible
+to any emitter, so they are spliced back in from `refinements.json`.
 
 ## What the corpus is for, and what its coverage number means
 
-**The corpus decides verdicts for 20 of the 639 `$defs`, in 89 vectors.** Read that as a
+**The corpus decides verdicts for 20 of the 627 `$defs`, in 90 vectors.** Read that as a
 statement about *mechanisms*, not about breadth, because breadth is not what it is for. A
-conformance suite over 639 definitions would be a second copy of the schema, maintained by hand,
+conformance suite over 627 definitions would be a second copy of the schema, maintained by hand,
 and the schema is already checked against itself by the fences below. What the artifact cannot do
 is settle the cases where **two implementations that both satisfy it still answer differently** —
 and those are finite, enumerable, and the only thing a vector buys.
@@ -123,7 +128,7 @@ where the file name is the mechanism:
 | `session-state.json` | `z.preprocess` (gap 1) | one artifact rejects every legacy row, the other accepts it and derives nothing |
 | `path-style.json` | `.catch()` (gap 7) | zod absorbs an unreadable enum, both artifacts refuse the message |
 | `open-enum.json` | `x-open-enum` | an unknown member must be *preserved*, and the marker must not have become a constraint |
-| `numbers.json` | integer width | JS doubles, Go's `json.Number`, Rust's `i64` narrow one JSON type three ways |
+| `numbers.json` | integer width | JS doubles, Go's `json.Number`, Rust's `i64` narrow one JSON type three ways; the safe-integer `maximum` is where they now agree to stop |
 | `nullability.json` | presence x nullness | `undefined`/`null`, a Go pointer, and serde's `Option` conflating absent with `null` |
 | `base64.json` | `pattern` | three regex engines, and JSON Schema's `pattern` is unanchored by default |
 | `unions.json` | discriminated dispatch | `anyOf` names no discriminant; serde's own union modes get it wrong in both directions |
@@ -167,11 +172,12 @@ three runners so a corpus cannot load in one and not another.
   Rust runner additionally checks that the same payload's last-wins value *does* go through, so the
   duplication is established as the cause rather than assumed.
 
-  Its two uses are the same finding from two directions: serde's derive is stricter than every
-  validator here. `duplicate field \`seq\`` where RFC 8259 leaves the answer open, and `expected
-  i64` for a 2^63 the artifact calls an `integer`. Both are the *safe* direction — a Rust peer
-  refuses rather than misreads — but both are a peer rejecting traffic a TypeScript peer accepts,
-  which is gap 7's failure mode reached by a different route, and neither was written down before.
+  Its one use is serde's derive being stricter than every validator here: `duplicate field
+  \`seq\`` where RFC 8259 leaves the answer open. That is the *safe* direction — a Rust peer
+  refuses rather than misreads — but it is a peer rejecting traffic a TypeScript peer accepts,
+  which is gap 7's failure mode reached by a different route. There used to be a second, `expected
+  i64` for a 2^63 the artifact called an `integer`; zod 4's safe-integer `maximum` made that an
+  ordinary `ok: false` vector (gap 8).
 
 ## The fences
 
@@ -179,7 +185,7 @@ Fourteen test files, each guarding one class of silent loss.
 `pnpm --filter @cadre/protocol test` runs all of them.
 
 - **`emit.test.ts`** — census: 627 exported zod schemas found, 627 `$defs` emitted pre-hoist
-  (the committed artifact has 639 — see above), 0 conversion failures. Catches a schema that
+  (the committed artifact has 627 too — see above), 0 conversion failures. Catches a schema that
   stopped converting, or stopped being exported.
 - **`compile.test.ts`** — the whole artifact loads under `ajv/dist/2020` with `strict: true`
   and every `$def` resolves individually. Catches an emitter-target regression and a broken
@@ -205,7 +211,7 @@ Fourteen test files, each guarding one class of silent loss.
   literal, which emits inline and gives a struct generator no name to use.
 - **`generated.test.ts`** — both committed artifacts are byte-identical to a fresh build, and
   `VARIANTS` is pinned against a literal. Catches a stale artifact and a shrunken gate.
-- **`vectors.test.ts`** — the 89-vector corpus executed against zod: verdict, asserted parsed
+- **`vectors.test.ts`** — the 90-vector corpus executed against zod: verdict, asserted parsed
   output, asserted absent keys, pinned per-file counts, no duplicate labels, an empty corpus
   directory is an error, the coverage ratio below is computed rather than quoted, and the two
   divergences — the legacy migration of gap 1 and the `.catch()` fallback of gap 7 — are asserted
@@ -217,7 +223,7 @@ Fourteen test files, each guarding one class of silent loss.
   `expect.rejectedBy` (see "What the corpus is for"): zod *and* the artifact must admit every
   input the corpus says another language refuses, or the divergence is not one.
 - **`go/conformance_test.go`** — the portability claim: a validator in a language that has
-  never seen the zod source compiles all 639 `$defs` and reproduces 83 of the 89 verdicts. 68
+  never seen the zod source compiles all 627 `$defs` and reproduces 84 of the 90 verdicts. 69
   come from the artifact alone; the other 15 are gap 1's, and run through a hand-port of the
   `stateFromLegacyClass` migration **before** validation, then through a strip and the
   artifact's `default`s, so their asserted `output`/`absent` are checked and not only their
@@ -232,8 +238,9 @@ Fourteen test files, each guarding one class of silent loss.
   becoming skipped while a skipped one starts executing — leaves every count unchanged and
   still names all four movements here.
 - **`divergence.test.ts`** — the boundary cases gap 3 states as measured, executed: all 5
-  `format` sites, the `datetime({offset: true})` grammar, the UTF-16-vs-code-point length
-  count, and gap 8's 2^53 rounding. The first three assert the *pair* of verdicts (zod's and the
+  `format` sites and the `datetime({offset: true})` grammar, plus two divergences zod 4 closed
+  and that stay pinned as agreements — string length in code points, and gap 8's 2^53 rounding
+  now refused by both engines. The first two assert the *pair* of verdicts (zod's and the
   artifact's), so the direction of a
   gap is pinned rather than only its existence. Catches a documented divergence that has
   silently closed, widened or inverted — the last of which would be a second counterexample to
@@ -319,12 +326,11 @@ a second implementation that passes the artifact and is still wrong.
    about the second, and the same applies to `email` and `uri` versus zod's `.email()`/`.url()`
    lexical rules.
 
-   **`minLength`/`maxLength` count differently in the two engines.** JavaScript — so zod —
-   measures `String.prototype.length`, in UTF-16 code units; JSON Schema measures Unicode code
-   points. Measured: a `TerminalId` (`z.string().min(1).max(128)`) of 100 astral characters is
-   200 code units and 100 code points, so **zod rejects it and the artifact accepts it**. This
-   affects every string bound where astral input is possible — the 7 `maxLength` sites most
-   sharply.
+   **`minLength`/`maxLength` used to count differently in the two engines, and no longer do.**
+   zod 3 measured `String.prototype.length`, in UTF-16 code units, while JSON Schema measures
+   Unicode code points, so a `TerminalId` (`z.string().min(1).max(128)`) of 100 astral
+   characters — 200 units, 100 points — failed zod and passed the artifact. zod 4.6 counts code
+   points, and `divergence.test.ts` now pins the agreement.
 
    **Every "measured" above is `divergence.test.ts`, not prose.** All 5 format sites, the four
    datetime grammar cases and the astral length case run on each suite, asserting the *pair* of
@@ -402,37 +408,29 @@ a second implementation that passes the artifact and is still wrong.
    one respect in which it is strictly better than the `.catch()` situation: there is no
    artifact-vs-zod divergence to skip. `vectors/open-enum.json` runs the claim in all three.
 
-8. **A JSON integer between 2^53 and 2^63 means two different numbers, and every validator says
-   yes.** JSON has one number type and so does JavaScript: a double. `JSON.parse` rounds
-   `9007199254740993` to `9007199254740992` before zod or ajv is asked, and the rounded value is a
-   perfectly good `{"type": "integer"}`, so nothing anywhere records the loss. Go's `json.Number`
-   and Rust's `i64` keep the exact digits — measured on both sides,
-   `divergence.test.ts` ("rounds an integer above 2^53") and
-   `crates/cadre-protocol/tests/generated_types.rs`
-   (`a_json_integer_above_2_pow_53_keeps_its_digits`) — so a TypeScript peer and a Rust peer hold
-   different sequence numbers for the same bytes and both consider the message valid. There are 49
-   `integer` sites; the ones where a large value is even conceivable are the eight `seq`/`lastSeq`/
+8. **A JSON integer above 2^53 used to mean two different numbers. It is now refused.** JSON
+   has one number type and so does JavaScript: a double. `JSON.parse` rounds `9007199254740993` to
+   `9007199254740992` before zod or ajv is asked, while Go's `json.Number` and Rust's `i64` keep the
+   exact digits (`a_json_integer_above_2_pow_53_keeps_its_digits` in
+   `crates/cadre-protocol/tests/generated_types.rs`). Under zod 3 the rounded value was a perfectly
+   good integer, so a TypeScript peer and a Rust peer held different sequence numbers for the same
+   bytes and both considered the message valid.
+
+   zod 4's `.int()` is a *safe* integer, and the artifact says so: every `{"type": "integer"}`
+   carries `maximum: 9007199254740991`, and `minimum: -9007199254740991` where nothing tighter is
+   stated. Every value the rounding can land on is past that bound, so zod and every validator now
+   refuse the message rather than one of them misreading it — `divergence.test.ts` ("refuses an
+   integer above 2^53"). The bounds are annotations to the Rust generator, so no generated type
+   changed. The sites where a large value was even conceivable are the eight `seq`/`lastSeq`/
    `fromSeq` stream positions (`PtyOutput`, `ShellOutput`, `PtySnapshot`, `ShellSnapshot`,
    `SessionEvent`, `SessionSummary`, `SessionAttach` and `BinaryFrameHeader`), none of which
-   reaches 2^53 in practice — the point is that nothing in the protocol *says* they cannot, and the
-   failure would be silent when one did. Timestamps are not among them: `createdAt`/`updatedAt` and
-   the byte counters are `number`, so they are lossy above 2^53 in *every* language rather than only
-   in one.
+   reaches 2^53 in practice. Timestamps are not among them: `createdAt`/`updatedAt` and the byte
+   counters are `number`, so they are lossy above 2^53 in *every* language rather than only in one.
 
-   **This is why it is not a conformance vector.** A vector carries one verdict, and here the
-   verdicts agree; what differs is the value each peer ends up with. The corpus could not state it
-   even if the format allowed a per-language expectation, because it is authored as JSON and its own
-   TypeScript loader would round the vector's `input` on the way in — the assertion would compare
-   the rounded value against itself and pass while measuring nothing. `vectors/numbers.json` covers
-   the two edges that *are* exact in all three languages: 2^53 - 1, and 2^63, which is exactly
-   representable because it is a power of two and is the one the generated Rust refuses.
-
-   The 2^63 case is also the *fourth* mechanism by which a generated peer refuses traffic zod
-   accepts (after gap 7, and beside the duplicate key): `{"type": "integer"}` renders as `i64`, so
-   an `integer` above `i64::MAX` is admissible to all three validators and unrepresentable in Rust.
-   Unlike gap 7 this one is not closable in the artifact either — the schema does not say which
-   width a consumer picked — and it is left as is deliberately, since a `u64`/`i128` field would
-   only move the boundary.
+   `vectors/numbers.json` covers the edges that are exact in all three languages — 2^53 - 1
+   accepted, 2^53 and 2^63 refused. The 2^63 vector used to be the corpus's second
+   `expect.rejectedBy` (admissible to every validator, unrepresentable in an `i64`); it is an
+   ordinary `ok: false` vector now.
 
 Plus everything named at the top of this document: framing, the version handshake, and the
 helper predicates. None of it is here, and the corpus does not cover it.
@@ -455,11 +453,9 @@ generated types.
 
 **And the invariant is about the artifact, which is narrower than "a peer".** A peer that
 validates and *then* deserialises has a second gate, and it can be stricter than both zod and the
-artifact: a duplicate key (`duplicate-keys.json`) and an `integer` above `i64::MAX` (gap 8's last
-paragraph, `numbers.json`) are two inputs the artifact admits and the generated Rust
-refuses, neither of them expressible as a schema keyword and neither reachable by making the
-artifact stricter. Gap 8's *other* half is not one of them — Rust accepts `9007199254740993` and
-keeps it; there it is JavaScript that quietly changes the value. They are the safe direction — refusing rather than misreading — but they are
+artifact: a duplicate key (`duplicate-keys.json`) is an input the artifact admits and the
+generated Rust refuses, not expressible as a schema keyword and not reachable by making the
+artifact stricter. It is the safe direction — refusing rather than misreading — but it is
 still a peer rejecting traffic a TypeScript peer accepts, so the honest form of the invariant is
 "the artifact is no stricter than zod", not "a generated peer is no stricter than zod". The corpus's
 `expect.rejectedBy` exists to keep that second list explicit rather than discovered in production.
@@ -468,8 +464,8 @@ Be precise about how strongly the rest is established, because it is weaker than
 is actually measured is: the strip fence covers unknown-key semantics across all 627 schemas;
 the differential fuzz covers 4 refinement targets over 20,000 inputs; the corpus decides verdicts
 for 20 schemas over 9 divergence mechanisms; and `compile.test.ts` plus the Go and Rust runners
-cover loadability of all 639
-`$defs`. Nothing compares all 627 zod parsers against all 639 definitions over arbitrary input,
+cover loadability of all 627
+`$defs`. Nothing compares all 627 zod parsers against all 627 definitions over arbitrary input,
 so the invariant is a well-fenced expectation rather than an exhaustive result — and gap 7 is
 the reminder that "no counterexample found" was, in fact, a counterexample nobody had run.
 
@@ -482,5 +478,5 @@ tolerated-but-not-stripped keys travel back out across a trust boundary a TypeSc
 have closed.
 
 So the artifact is **not yet a substitute for zod**. What closes the remainder is the
-conformance corpus, and it closes it only for the 20 schemas and 89 cases that exist — with 6
-of those 89 not yet executed by any Go code, all of them the gap 7 `.catch()` vectors.
+conformance corpus, and it closes it only for the 20 schemas and 90 cases that exist — with 6
+of those 90 not yet executed by any Go code, all of them the gap 7 `.catch()` vectors.

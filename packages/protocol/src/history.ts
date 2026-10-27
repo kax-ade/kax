@@ -145,7 +145,7 @@ export const SessionHistoryEvent = z.object({
   ts: Timestamp,
   event: z.object({
     kind: EventKind,
-    data: z.unknown(),
+    data: z.unknown().optional(),
   }),
 });
 export type SessionHistoryEventMsg = z.infer<typeof SessionHistoryEvent>;

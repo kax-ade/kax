@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { ZodSchema, z } from "zod";
+import { ZodType as ZodSchema, z } from "zod";
 import * as protocol from "../src/index.js";
 import { buildArtifact } from "./build.js";
 import { compileArtifact, validatorFor } from "./testing.js";
@@ -33,7 +33,7 @@ const REJECTORS = ["rust-serde"] as const;
 const Vector = z.strictObject({
   schema: z.string().min(1),
   label: z.string().min(1),
-  input: z.unknown(),
+  input: z.unknown().optional(),
   /**
    * The input as an **ordered key/value list**, for the one input class `input` cannot carry: a
    * JSON object with the same key twice.
@@ -57,9 +57,8 @@ const Vector = z.strictObject({
      *
      * The corpus's one per-language expectation, and it exists because two conforming readers of
      * the same artifact can still disagree about whether a document is admissible at all — a
-     * duplicate key is last-wins to `JSON.parse` and a `duplicate field` error to serde's derive,
-     * and 2^63 is an `integer` to every validator and out of range for the `i64` the generated
-     * Rust renders. Before this key the corpus could only say "everyone accepts" or "everyone
+     * duplicate key is last-wins to `JSON.parse` and a `duplicate field` error to serde's derive.
+     * Before this key the corpus could only say "everyone accepts" or "everyone
      * rejects", so those cases could not be written down at all.
      *
      * The message substring is what keeps the assertion from passing for the wrong reason:
@@ -69,9 +68,9 @@ const Vector = z.strictObject({
      * vocabulary is closed, so a future entry naming a consumer *this* runner speaks for cannot
      * be waved through as someone else's problem.
      */
-    rejectedBy: z.record(z.enum(REJECTORS), z.string().min(1)).optional(),
+    rejectedBy: z.partialRecord(z.enum(REJECTORS), z.string().min(1)).optional(),
     /** Keys whose *parsed* value is asserted — defaults applied, transforms run. */
-    output: z.record(z.unknown()).optional(),
+    output: z.record(z.string(), z.unknown()).optional(),
     /** Keys the parse must have *removed* from the output — zod's strip. */
     absent: z.array(z.string().min(1)).optional(),
     /**
@@ -311,7 +310,7 @@ describe("conformance vectors", () => {
       "base64.json": 7,
       "duplicate-keys.json": 2,
       "nullability.json": 7,
-      "numbers.json": 5,
+      "numbers.json": 6,
       "open-enum.json": 10,
       "path-style.json": 9,
       "refinements.json": 24,
@@ -363,7 +362,7 @@ describe("conformance vectors", () => {
       "WorkspaceArchiveSettingsRequest",
     ]);
     const defs = Object.keys((await buildArtifact("permissive")).$defs);
-    expect(defs.length).toBe(639);
+    expect(defs.length).toBe(627);
     // Every named schema has to be a `$def`, or the ratio is being computed against a
     // denominator the numerator is not drawn from.
     expect(named.filter((name) => !defs.includes(name))).toEqual([]);
@@ -472,7 +471,6 @@ describe("conformance vectors", () => {
       (v) => v.expect.rejectedBy !== undefined,
     );
     expect(diverging.map((v) => `${v.schema}/${v.label}`).sort()).toEqual([
-      "PtyOutput/2^63 satisfies every validator and does not fit the i64 the Rust type renders",
       "PtyOutput/a repeated key is last-wins to zod and to a validator, and a refusal to serde",
     ]);
     const ajv = compileArtifact(await buildArtifact("permissive"));
