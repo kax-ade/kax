@@ -1027,6 +1027,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
 .cadre-session-titlebar > * {
   min-width: 0;
   flex: 1 1 auto;
+  align-self: stretch;
   padding-top: 0;
   padding-bottom: 0;
 }
@@ -1095,4 +1096,46 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
    --------------------------------------------------------------------------- */
 [data-rail-host="overlay"] > nav {
   background: transparent;
+}
+
+/* ---------------------------------------------------------------------------
+   The frameless window's share of the editor strips (frameless design,
+   2026-10-27, §3-§4). `workbench/windowChromeSlots.ts` inserts the nodes.
+
+   **The drag spacer never drops under 56px.** In a strip that holds one, the
+   tabs give way first: their wrapper stops claiming the whole row (VS Code
+   gives it `flex: 1`) and shrinks to its tabs, scrolling them once they no
+   longer fit. The group's own actions give way next, clipped rather than
+   pushed off the edge, so a narrow host keeps its spacer and the box the
+   window controls sit over. Gated on the spacer's presence, so a browser - or
+   a strip below the top row - keeps VS Code's layout exactly.
+   --------------------------------------------------------------------------- */
+.monaco-workbench .part.editor > .content .editor-group-container > .title
+  > .tabs-and-actions-container:has(> .cadre-strip-spacer)
+  > .monaco-scrollable-element {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.monaco-workbench .part.editor > .content .editor-group-container > .title
+  > .tabs-and-actions-container:has(> .cadre-strip-spacer)
+  > .editor-actions {
+  min-width: 0;
+  overflow: hidden;
+  flex-shrink: 1;
+}
+.cadre-strip-spacer {
+  flex: 1 0 56px;
+  min-width: 56px;
+  align-self: stretch;
+}
+/* The room kept under the editor column's two layers (`EditorChromeLayers`). */
+.cadre-strip-lead {
+  flex: none;
+  order: -1;
+  width: var(--cadre-chrome-left, 0px);
+}
+.cadre-strip-controls {
+  flex: none;
+  order: 10;
+  width: var(--cadre-chrome-right, 0px);
 }

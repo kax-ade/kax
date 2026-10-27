@@ -37,7 +37,21 @@ export function DragSpacer({ className, drag = true }: { className?: string; dra
  * the group (which would move the caret into the composer) nor opens an untitled editor on the
  * empty strip.
  */
-export function onSpacerMouseDown(event: MouseEvent, doubleClick: DoubleClickAction): void {
+/** What a press needs to carry: a React mouse event and a DOM one both qualify. */
+export interface SpacerPress {
+  button: number;
+  detail: number;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  target: EventTarget | null;
+  currentTarget: EventTarget | null;
+  stopPropagation(): void;
+  preventDefault(): void;
+}
+
+export function onSpacerMouseDown(event: SpacerPress, doubleClick: DoubleClickAction): void {
   if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target !== event.currentTarget) return;
   event.stopPropagation();
