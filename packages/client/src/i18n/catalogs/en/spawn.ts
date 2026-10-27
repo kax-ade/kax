@@ -61,6 +61,8 @@ export const spawn = {
   draft: {
     /** The editor tab. `{{machine}}` is a machine's own name and is never translated. */
     tabTitle: "New chat · {{machine}}",
+    /** The draft header's close button in buddy mode, which throws the unsent chat away. */
+    discard: "Close and discard this new chat",
     /** The control row's accessible name, so its controls are announced as one group. */
     controlsAria: "new chat settings",
     /**
