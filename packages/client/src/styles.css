@@ -1085,3 +1085,14 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   .message-hover-only:hover,
   .message-hover-only:focus-within { opacity: 1; }
 }
+
+/* ---------------------------------------------------------------------------
+   The auto-hidden rail's overlay (frameless design, 2026-10-27, §6).
+
+   `RailHost` paints the overlay itself - `bg-card` at 70%, blurred - so the rail
+   inside gives up its own opaque card fill, or the translucency would be painted
+   over by the very column it is meant to show through.
+   --------------------------------------------------------------------------- */
+[data-rail-host="overlay"] > nav {
+  background: transparent;
+}

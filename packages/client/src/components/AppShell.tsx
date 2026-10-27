@@ -65,6 +65,8 @@ import { useT } from "../i18n/index.js";
 import { useRemoteFeatures } from "./use-remote-features.js";
 import { MachineSettingsDialog } from "./machine/MachineSettingsDialog.js";
 import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
+import { RailHost } from "./chrome/RailHost.js";
+import { startWindowChrome, useWindowChrome } from "../platform/windowChrome.js";
 
 function isScenarioPage(): boolean {
   return typeof window !== "undefined" && window.location.pathname.endsWith("/scenarios.html");
@@ -153,6 +155,9 @@ export function AppShell() {
   useEffect(() => { closeMachineSettingsDialog(); }, [dialogContextId]);
   const activeId = useSessionState((s) => s.activeSessionId);
   const keybindings = useSessionState((s) => s.keybindings);
+  // The frameless window's layout (`platform/windowChrome.ts`); inactive in a browser.
+  const windowChrome = useWindowChrome();
+  useEffect(() => startWindowChrome(), []);
   // `server` stays for the (correctly relay-scoped) registry effect below.
   const server = useSessionState(selectActiveServer);
   const setMachines = useSessionState((s) => s.setMachines);
@@ -274,9 +279,17 @@ export function AppShell() {
     const s = store.getState();
     return s.sessionEditorActive === true && s.activeDraftMachineId === undefined && s.activeSessionId !== undefined;
   }, [store]);
-  // The same path as the rail's button, so the chord and the click keep focus alike.
+  // The same path as the chat-list toggle, so the chord and the click keep focus alike.
   const toggleSessionSidebar = useCallback(() => toggleSessionSidebarIn(store), [store]);
-  useKeybindings(keybindings, chatEditorActive, toggleSessionSidebar);
+  const toggleRailAutoHide = useCallback(() => {
+    const s = store.getState();
+    // Pinning or hiding the rail with focus inside it would strand focus on a moving column.
+    if (document.activeElement?.closest("[data-rail-host]")) {
+      document.querySelector<HTMLElement>(".part.editor textarea:not([disabled])")?.focus();
+    }
+    s.setWorkspaceRailAutoHide(!s.workspaceRailAutoHide);
+  }, [store]);
+  useKeybindings(keybindings, chatEditorActive, toggleSessionSidebar, toggleRailAutoHide);
   /*
     Puts the reader back in the chat the newly-entered workspace's project was last left on, once
     that workspace's roster has landed. Mounted here rather than beside the chat list because it is
@@ -850,11 +863,16 @@ export function AppShell() {
         `e2e/workbench.spec.ts`'s "every mounted part has a non-zero box" measures on
         first paint.
       */}
-      <div className="flex min-h-0 flex-1 gap-1.5 bg-background p-1.5">
-        {/* The rail as a card - fill and radius, like the two panels beside it. */}
-        <div className="flex shrink-0 overflow-hidden rounded-lg">
+      <div className="relative flex min-h-0 flex-1 gap-1.5 bg-background p-1.5">
+        {/*
+          The rail as a card - fill and radius, like the two panels beside it - or, auto-hidden,
+          an overlay that slides in from the window's left edge (`RailHost`). Its hot zone and
+          overlay start below the row holding the window controls, when there is one, so the rail
+          never covers them.
+        */}
+        <RailHost top={windowChrome.left.length > 0 ? 46 : 6}>
           <WorkspaceRail onOpenSettings={() => openSettings()} />
-        </div>
+        </RailHost>
         {/* A definite width - the stored one, or the drag's - so the sidebar part has a box to lay
             out into. Dragged by its right edge and hidden from the rail; see `SessionSidebarFrame`. */}
         <SessionSidebarFrame>

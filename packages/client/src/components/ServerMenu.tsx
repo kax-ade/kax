@@ -7,6 +7,7 @@ import { t as translate, useT } from "../i18n/index.js";
 import { selectRailServer, selectScopeForServer, type JoinedServer } from "../store/context.js";
 import { SignInDialog } from "./SignInDialog.js";
 import { useSignOut } from "./useSignOut.js";
+import { useRailHold } from "./chrome/RailHost.js";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -49,6 +50,9 @@ export function ServerMenu() {
   const ensureContextForServer = useSessionState((s) => s.ensureContextForServer);
   const lastServerId = useSessionState((s) => s.lastServerId);
   const [joining, setJoining] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  // An auto-hidden rail stays out while this menu, or the sign-in it opens, is up (`RailHost`).
+  useRailHold(menuOpen || joining);
   /*
     The server this corner is *showing*, and the same one the workspace stack above it lists - which
     on Local is the last one you were on rather than none at all. It used to be
@@ -82,7 +86,7 @@ export function ServerMenu() {
 
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
