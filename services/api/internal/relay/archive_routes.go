@@ -1076,6 +1076,9 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 			})
 		}
 	}
+	// Which device each consulted grant was sealed to, by epoch: a grant opens on its own device
+	// only, so the relay re-seal below must not count one device's grant as covering another's.
+	grantDevices := map[int]map[string]bool{}
 	if len(unwraps) == 0 {
 		machineID := ""
 		if row.MachineID != nil {
@@ -1092,6 +1095,15 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 				return
 			}
 			unwraps = append(unwraps, grantUnwrapsFor(grants, sessionID, keyIDs)...)
+			for _, grant := range grants {
+				if grant.Scope != "session" || grant.Session() != sessionID || grant.GranteeDeviceID == "" {
+					continue
+				}
+				if grantDevices[grant.Epoch()] == nil {
+					grantDevices[grant.Epoch()] = map[string]bool{}
+				}
+				grantDevices[grant.Epoch()][grant.GranteeDeviceID] = true
+			}
 		}
 	}
 
@@ -1100,7 +1112,7 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	// Only after the whole admission above -- the machine gate in findArchive, then `CanRead` --
 	// and decided again on every read, because nothing is stored.
 	if !namedGrants {
-		served, err := a.relayUnwraps(ctx, principal, row, keyIDs, unwraps)
+		served, err := a.relayUnwraps(ctx, principal, row, keyIDs, grantDevices)
 		if err != nil {
 			a.storeFailure(w, err, "re-seal the relay's archive keys")
 			return
@@ -1346,8 +1358,9 @@ func (a *ArchiveRoutes) relayHolds(ctx context.Context, row SessionArchive) (boo
 //  2. Only the archive's owner (the user the daemon authenticates as) may deposit it. A relay wrap
 //     is what every reader is served, so a workspace manager -- who may deposit an org wrap --
 //     must not be able to name the key behind it.
-//  3. The box must open under the relay's current key against the sender it names, or the answer
-//     is 400. A wrap for a retired key, or garbage, is refused rather than stored and skipped.
+//  3. The box must open under the relay's current key against the sender it names, to exactly a
+//     32-byte session key, or the answer is 400. A wrap for a retired key, or garbage, is refused
+//     rather than stored and skipped (or served).
 func (a *ArchiveRoutes) admitRelayWrap(w http.ResponseWriter, ctx context.Context, principal auth.Principal, row SessionArchive, wrap UpsertKeyWrapInput) bool {
 	holds, err := a.relayHolds(ctx, row)
 	if err != nil {
@@ -1359,26 +1372,33 @@ func (a *ArchiveRoutes) admitRelayWrap(w http.ResponseWriter, ctx context.Contex
 		return false
 	}
 	key, ok := a.deps.GrantKey.openBox(wrap.Boxed, wrap.Nonce, wrap.SenderPublicKey)
-	if !ok {
+	defer clear(key)
+	// An authenticated box is not yet a session key: anything else would be re-sealed to every
+	// reader, and the archive reader takes the first unwrap that opens as the epoch's key.
+	if !ok || len(key) != archiveSessionKeyBytes {
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return false
 	}
-	clear(key)
 	return true
 }
 
-// relayUnwraps re-seals the relay's archive wraps to the caller's live devices, for every epoch in
-// `keyIDs` that `have` holds no `grant` for. Only a grant counts as covering an epoch, because it is
-// the only kind a device opens on its own: an owner wrap needs the account root and an org wrap the
-// reconstructed org secret, and an owner who has lost their root is exactly the reader this exists
-// for (#649). Returns nothing for a caller that is not a user, a relay with no grant key, or an
-// archive outside a trusted workspace.
+// archiveSessionKeyBytes is the length of K_s, a secretbox key.
+const archiveSessionKeyBytes = 32
+
+// relayUnwraps re-seals the relay's archive wraps to the caller's live devices, for every
+// (epoch, device) in `keyIDs` that `held` -- the devices the daemon's own grants were sealed to, by
+// epoch -- does not already cover. Coverage is per device, as on `/keys`: device A's grant does not
+// open on device B. And only a grant counts, because it is the only kind a device opens on its
+// own: an owner wrap needs the account root and an org wrap the reconstructed org secret, and an
+// owner who has lost their root is exactly the reader this exists for (#649). Returns nothing for
+// a caller that is not a user, a relay with no grant key, or an archive outside a trusted
+// workspace.
 //
 // Each re-seal is a `grant` unwrap whose sender is the relay's grant key -- the archive reader opens
 // a grant with the device key against the sender it is given -- and is never stored. A wrap that
 // does not open (sealed before a key replacement) is skipped and logged rather than failing a read
 // the caller's other material may still serve.
-func (a *ArchiveRoutes) relayUnwraps(ctx context.Context, principal auth.Principal, row SessionArchive, keyIDs []int, have []archiveUnwrap) ([]archiveUnwrap, error) {
+func (a *ArchiveRoutes) relayUnwraps(ctx context.Context, principal auth.Principal, row SessionArchive, keyIDs []int, held map[int]map[string]bool) ([]archiveUnwrap, error) {
 	if !principal.IsUser() || len(keyIDs) == 0 {
 		return nil, nil
 	}
@@ -1386,20 +1406,11 @@ func (a *ArchiveRoutes) relayUnwraps(ctx context.Context, principal auth.Princip
 	if err != nil || !holds {
 		return nil, err
 	}
-	covered := map[int]bool{}
-	for _, unwrap := range have {
-		if unwrap.Kind == "grant" {
-			covered[unwrap.KeyID] = true
-		}
-	}
 	var devices []DeviceKey
 	resolved := false
 	key := a.deps.GrantKey
 	var out []archiveUnwrap
 	for _, keyID := range keyIDs {
-		if covered[keyID] {
-			continue
-		}
 		wrap, err := a.deps.Archives.FindArchiveKeyWrap(ctx, row.ID, WrapRelay, keyID)
 		if errors.Is(err, ErrNotFound) {
 			continue
@@ -1422,12 +1433,16 @@ func (a *ArchiveRoutes) relayUnwraps(ctx context.Context, principal auth.Princip
 			return nil, nil
 		}
 		sessionKey, ok := key.openBox(wrap.Boxed, wrap.Nonce, wrap.SenderPublicKey)
-		if !ok {
-			a.deps.log().Warn("relay: a relay-held archive wrap did not open under the current grant key",
+		if !ok || len(sessionKey) != archiveSessionKeyBytes {
+			clear(sessionKey)
+			a.deps.log().Warn("relay: a relay-held archive wrap did not open to a session key under the current grant key",
 				"archive", row.ID, "keyId", keyID)
 			continue
 		}
 		for _, device := range devices {
+			if held[keyID][device.DeviceID] {
+				continue
+			}
 			boxed, nonce, ok := key.sealTo(sessionKey, device.PublicKey)
 			if !ok {
 				continue

@@ -400,6 +400,11 @@ pub struct SessionArchiver {
     /// F1: so a permanently unclaimed lease is reported once, not every tick and not never.
     reported_unestablished_lease: AtomicBool,
     timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// A rotation owed to a withdrawn or replaced relay key (#980): `Some(operation id)` until the
+    /// fresh epoch is claimed and installed. Held across the whole claim-and-install, so two relay
+    /// changes cannot claim two epochs at once and leave the earlier one without wraps; and while
+    /// it is `Some`, nothing is sealed, because the current key is one the retired relay key holds.
+    relay_rotation: tokio::sync::Mutex<Option<String>>,
 }
 
 impl SessionArchiver {
@@ -415,6 +420,7 @@ impl SessionArchiver {
             current_flush: Mutex::new(None),
             reported_unestablished_lease: AtomicBool::new(false),
             timer: Mutex::new(None),
+            relay_rotation: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -584,6 +590,12 @@ impl SessionArchiver {
         if self.status() != Some(ArchiverStatus::Active) {
             return;
         }
+        // A rotation still owed to a relay key change means the last flush sealed nothing, so the
+        // archive is not whole and the projection would go under a retired key. Left `active`, for
+        // the reason a failed status patch is: a later run resumes it under a fresh epoch.
+        if self.relay_rotation.lock().await.is_some() {
+            return;
+        }
         // The portable transcript is sealed *after* the last raw chunk is durable and *before* the
         // archive is marked complete, so a complete archive's projection describes the history its
         // chunks hold. Never fatal: the raw transcript is the archive, and the projection is a
@@ -737,13 +749,19 @@ impl SessionArchiver {
             return Ok(());
         }
         if rotate {
-            // One id for both attempts, as on resume: a retry after a lost response returns the
-            // epoch the first attempt created rather than burning another.
-            let operation_id = format!("relay-key-{}-{}", self.init.session_id, (self.deps.now)());
-            let response = self.claim_epoch(&operation_id).await?;
-            // The relay also echoes `session.rotate-key`; whichever lands first rotates and the
-            // other is the `new_key_id <= state.key_id` no-op.
-            return self.rotate_key(f64_to_i64(response.new_key_id)).await;
+            let mut pending = self.relay_rotation.lock().await;
+            // One id until the rotation lands, as on resume: a retry after a lost response returns
+            // the epoch the first attempt created rather than burning another. A second relay
+            // change while one is still owed reuses it -- the install wraps to whatever grantee is
+            // offered *then*, so one fresh epoch answers both.
+            if pending.is_none() {
+                *pending = Some(format!(
+                    "relay-key-{}-{}",
+                    self.init.session_id,
+                    (self.deps.now)()
+                ));
+            }
+            return self.finish_relay_rotation(&mut pending).await;
         }
         let _guard = self.key_op.lock().await;
         let Some(state) = self.state() else {
@@ -759,6 +777,41 @@ impl SessionArchiver {
         self.post_relay_wrap(&archive, &session_key, state.key_id)
             .await;
         Ok(())
+    }
+
+    /// Claim and install the rotation `pending` names, clearing it once it has landed (or once the
+    /// archiver has failed, when there is nothing left to rotate). A claim that fails leaves it
+    /// owed: [`Self::flush`] retries it, and seals nothing until it lands.
+    async fn finish_relay_rotation(&self, pending: &mut Option<String>) -> Result<()> {
+        let Some(operation_id) = pending.clone() else {
+            return Ok(());
+        };
+        if self.status() != Some(ArchiverStatus::Active) {
+            *pending = None;
+            return Ok(());
+        }
+        let response = self.claim_epoch(&operation_id).await?;
+        // The relay also echoes `session.rotate-key`; whichever lands first rotates and the other
+        // is the `new_key_id <= state.key_id` no-op.
+        let installed = self.rotate_key(f64_to_i64(response.new_key_id)).await;
+        *pending = None;
+        installed
+    }
+
+    /// Whether a relay-driven rotation is still owed after one more attempt at it. See
+    /// [`Self::relay_rotation`](SessionArchiver).
+    async fn relay_rotation_owed(&self) -> bool {
+        let mut pending = self.relay_rotation.lock().await;
+        if pending.is_some() {
+            if let Err(err) = self.finish_relay_rotation(&mut pending).await {
+                eprintln!(
+                    "[archiver] {}: the rotation owed to a relay key change has not landed ({err}); \
+                     nothing is sealed until it does",
+                    self.init.session_id
+                );
+            }
+        }
+        pending.is_some()
     }
 
     /// Seal the portable transcript as the next revision and upload it beside the raw chunks.
@@ -1285,7 +1338,9 @@ impl SessionArchiver {
         // before. The difference is one concurrent caller briefly waiting on a flush that turns
         // out to be a no-op; making it match exactly would mean holding the slot lock across the
         // state lock for no behavioural gain.
-        if self.status() == Some(ArchiverStatus::Active) {
+        // A rotation owed to a relay key change comes first, and while it is owed nothing is sealed:
+        // the current key is one the retired relay key holds (#980, design note addendum E).
+        if self.status() == Some(ArchiverStatus::Active) && !self.relay_rotation_owed().await {
             // Sealing shares the key lock with rotation: a chunk must be sealed with the key
             // that is wrapped at the epoch it will be registered under. The check above is only
             // a fast path — it goes stale while queued, since a rotation ahead of us can fail

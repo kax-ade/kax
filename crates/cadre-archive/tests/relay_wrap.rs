@@ -13,6 +13,9 @@
 //! | `post_relay_wrap` moved above the `posted == 0` check and counted | `a_relay_wrap_alone_does_not_satisfy_the_durability_precondition` |
 //! | the relay-wrap error propagated with `?` | `a_relay_wrap_the_relay_refuses_does_not_fail_the_epoch` |
 //! | `refresh_relay_wrap(true)` posting at the current epoch instead of rotating | `a_withdrawn_relay_key_rotates_the_archive_and_seals_nothing_to_the_relay`, `a_replaced_relay_key_rotates_and_seals_only_to_the_new_key` |
+//! | `flush` sealing without first settling an owed relay rotation | `a_rotation_the_relay_could_not_take_is_retried_and_nothing_is_sealed_meanwhile`, `nothing_is_sealed_while_a_relay_rotation_is_owed` |
+//! | the `relay_rotation` lock dropped before the claim | `concurrent_relay_rotations_claim_one_epoch_at_a_time` |
+//! | `finalize` not stopping while a relay rotation is owed | `nothing_is_sealed_while_a_relay_rotation_is_owed` |
 
 mod support;
 
@@ -376,4 +379,155 @@ async fn an_archiver_that_is_not_active_does_not_rotate_for_the_relay() {
         .expect("a disabled archive is not an error");
     archiver.refresh_relay_wrap(true).await.expect("no-op");
     assert_eq!(client.count("rotateKeyEpoch"), 0);
+}
+
+/// A rotation owed to a relay key change survives a relay that cannot be reached: nothing is sealed
+/// under the retired key meanwhile, and the next flush claims the epoch with the **same** operation
+/// id, then seals under the new key.
+#[tokio::test]
+async fn a_rotation_the_relay_could_not_take_is_retried_and_nothing_is_sealed_meanwhile() {
+    let relay = generate_signing_key_pair();
+    let client = MockClient::new();
+    let transcript = support::FakeTranscript::new();
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        s.create_archive
+            .always_ok(archive_info(Some(OWNER.public_key.clone())));
+        s.post_key_wrap.always_ok(());
+        // Both attempts of the first claim fail; the retry on the next flush lands.
+        s.rotate_key_epoch
+            .once_err(Fail::Message("relay unreachable".to_owned()))
+            .once_err(Fail::Message("relay unreachable".to_owned()))
+            .always_ok(ArchiveRotateKeyResponse { new_key_id: 1.0 });
+        s.register_chunk.always_ok(support::register_response(0, 1));
+        s.put_object.always_ok(());
+        s.confirm_chunk.always_ok(());
+    });
+    let offer = Offer::of(&relay, "W");
+    let mut d = deps(client.clone(), Some(offer.source()));
+    d.transcript = transcript.clone();
+    let old = generate_symmetric_key();
+    let archiver = SessionArchiver::new(init(old.clone()), d);
+    archiver.start().await.expect("start");
+
+    offer.set(None, "W");
+    assert!(archiver.refresh_relay_wrap(true).await.is_err());
+    assert_eq!(archiver.session_key(), old, "nothing was installed");
+
+    // While the rotation is owed, a flush retries it first -- and here it lands, so the chunk is
+    // sealed under the new key at the new epoch.
+    transcript.set(vec![1u8; 64]);
+    archiver.tick().await;
+    let claims: Vec<_> = client
+        .calls_named("rotateKeyEpoch")
+        .into_iter()
+        .map(|call| {
+            let Call::RotateKeyEpoch(_, operation_id, _) = call else {
+                unreachable!()
+            };
+            operation_id
+        })
+        .collect();
+    assert_eq!(claims.len(), 3);
+    assert!(claims.iter().all(|id| id == &claims[0]), "{claims:?}");
+    assert_eq!(archiver.state().unwrap().key_id, 1);
+    assert_ne!(archiver.session_key(), old);
+    let Call::RegisterChunk(_, body) = &client.calls_named("registerChunk")[0] else {
+        unreachable!()
+    };
+    assert_eq!(
+        body["expectedKeyId"], 1,
+        "sealed only after the rotation landed"
+    );
+}
+
+/// The same, with the relay still unreachable at the flush: nothing is registered at all.
+#[tokio::test]
+async fn nothing_is_sealed_while_a_relay_rotation_is_owed() {
+    let relay = generate_signing_key_pair();
+    let client = MockClient::new();
+    let transcript = support::FakeTranscript::new();
+    client.script(|s| {
+        s.find_archive.always_ok(None);
+        s.create_archive
+            .always_ok(archive_info(Some(OWNER.public_key.clone())));
+        s.post_key_wrap.always_ok(());
+        s.rotate_key_epoch
+            .always_err(Fail::Message("relay unreachable".to_owned()));
+        s.register_chunk.always_ok(support::register_response(0, 0));
+        s.put_object.always_ok(());
+        s.confirm_chunk.always_ok(());
+        s.patch_status.always_ok(archive_info(None));
+    });
+    let offer = Offer::of(&relay, "W");
+    let mut d = deps(client.clone(), Some(offer.source()));
+    d.transcript = transcript.clone();
+    let archiver = SessionArchiver::new(init(generate_symmetric_key()), d);
+    archiver.start().await.expect("start");
+    offer.set(None, "W");
+    let _ = archiver.refresh_relay_wrap(true).await;
+
+    transcript.set(vec![1u8; 64]);
+    archiver.tick().await;
+    archiver.finalize().await;
+    assert_eq!(
+        client.count("registerChunk"),
+        0,
+        "sealed under a retired key"
+    );
+    assert_eq!(
+        client.count("patchStatus"),
+        0,
+        "marked complete with history unsealed"
+    );
+}
+
+/// Two relay changes in a row, the first still in flight: one claim at a time, so no epoch is
+/// claimed that nothing wraps.
+#[tokio::test]
+async fn concurrent_relay_rotations_claim_one_epoch_at_a_time() {
+    let relay = generate_signing_key_pair();
+    let client = MockClient::new();
+    fresh_archive(&client);
+    client.script(|s| {
+        s.rotate_key_epoch
+            .once_ok(ArchiveRotateKeyResponse { new_key_id: 1.0 })
+            .once_ok(ArchiveRotateKeyResponse { new_key_id: 2.0 });
+    });
+    let gate = support::Gate::new();
+    client.gate(|g| g.rotate_key_epoch = Some(gate.clone()));
+    let offer = Offer::of(&relay, "W");
+    let archiver = SessionArchiver::new(
+        init(generate_symmetric_key()),
+        deps(client.clone(), Some(offer.source())),
+    );
+    archiver.start().await.expect("start");
+
+    let first = {
+        let archiver = Arc::clone(&archiver);
+        tokio::spawn(async move { archiver.refresh_relay_wrap(true).await })
+    };
+    gate.wait_entered().await;
+    let second = {
+        let archiver = Arc::clone(&archiver);
+        tokio::spawn(async move { archiver.refresh_relay_wrap(true).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        client.count("rotateKeyEpoch"),
+        1,
+        "a second claim raced the first"
+    );
+    client.gate(|g| g.rotate_key_epoch = None);
+    gate.release_ok();
+    first.await.unwrap().expect("first rotation");
+    second.await.unwrap().expect("second rotation");
+
+    // Every epoch claimed has its owner wrap.
+    let owner_epochs: Vec<i64> = wraps(&client)
+        .into_iter()
+        .filter(|(recipient, _, _)| recipient == "owner")
+        .map(|(_, key_id, _)| key_id)
+        .collect();
+    assert_eq!(owner_epochs, vec![0, 1, 2]);
 }
