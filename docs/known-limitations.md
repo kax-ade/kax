@@ -642,3 +642,4 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 "Tracked follow-ups". The alpha scope decisions are in
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
+
