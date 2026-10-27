@@ -17,7 +17,14 @@ const home = (page: Page) => page.locator("[data-cadre-workspace-page='home']");
 const pane = (page: Page, sessionId: string) =>
   page.locator(`[data-cadre-session-pane][data-session-id='${sessionId}']`);
 const chats = (page: Page) => page.getByRole("region", { name: "chats" });
-const closeButton = (page: Page) => page.getByTestId("session-close");
+/**
+ * Close the chat from its header. These scenarios are buddy mode, where the header is the window's
+ * top strip and Close is a "…" menu item rather than an `x` beside the window's own close.
+ */
+async function closeChat(page: Page): Promise<void> {
+  await page.getByTestId("session-header-more").click();
+  await page.getByTestId("session-close").click();
+}
 
 /**
  * Commands that would stop, end or delete a conversation. Closing must send none of them.
@@ -41,12 +48,11 @@ test("closing a local chat returns to the machine's home page, and the chat keep
   const listed = await rows.count();
   await expect(chats(page).locator("[aria-current='page']")).toHaveCount(1);
 
-  const close = closeButton(page);
-  await expect(close).toHaveAccessibleName("Close");
-  await expect(close).toHaveAttribute("title", /keeps running/);
-  const box = await close.boundingBox();
-  expect(box?.width).toBeGreaterThanOrEqual(24);
-  expect(box?.height).toBeGreaterThanOrEqual(24);
+  // No second `x` in the strip: the window's close is the only one up there.
+  await expect(page.locator(".cadre-session-titlebar").getByRole("button", { name: "Close" })).toHaveCount(0);
+  await page.getByTestId("session-header-more").click();
+  const close = page.getByRole("menuitem", { name: /Close chat/ });
+  await expect(close).toBeVisible();
   await close.click();
 
   // The machine's home page, not the shared workspaces' Start page.
@@ -72,7 +78,7 @@ test("closing a local chat returns to the machine's home page, and the chat keep
 test("closing a chat in a shared workspace returns to the Start page", async ({ page }) => {
   await gotoScenario(page, "session-close-relay");
   await expect(pane(page, "session-editor")).toBeVisible();
-  await closeButton(page).click();
+  await closeChat(page);
   await expect(home(page).getByRole("heading", { level: 2, name: "Start" })).toBeVisible();
   await expect(home(page).getByTestId("home-import-projects")).toHaveCount(0);
   await expect(chats(page).locator("[aria-current='page']")).toHaveCount(0);
@@ -87,7 +93,7 @@ test("closing one of two chat tabs shows the other, not the start page", async (
   const other = active === "session-editor" ? "session-second" : "session-editor";
 
   // The workbench layout shows the tabs, so the header offers no second close: the tab's is it.
-  await expect(closeButton(page)).toHaveCount(0);
+  await expect(page.getByTestId("session-close")).toHaveCount(0);
   const tab = page.locator(".tabs-container .tab.active");
   await tab.hover();
   await tab.locator(".tab-actions .codicon-close, .tab-actions [aria-label^='Close']").first().click();
@@ -142,7 +148,7 @@ test("a closed chat is forgotten by both stores a reload restores from", async (
   await expect.poll(async () => (await remembered()).includes("session-editor")).toBe(true);
   expect(await memento()).toContain("session-editor");
 
-  await closeButton(page).click();
+  await closeChat(page);
   await expect(home(page)).toBeVisible();
 
   // The selection memory `useRememberedSession` restores from no longer names it...

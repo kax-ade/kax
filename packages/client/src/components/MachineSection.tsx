@@ -14,6 +14,7 @@ import { ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
 import type { HostGroup } from "./session-list.js";
 import { SECTION_LABEL } from "./ui/typography.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * **Is this machine's session count still outstanding?**
@@ -318,7 +319,9 @@ export function MachineSection({
             *about*: this row describes a machine as it was, not as it is. The date is in its
             `title`; the reason is on the bar above the workbench. */}
         <CachedBadge seeded={host.seeded} takenAt={snapshotTakenAt} />
-        <button
+        <Tooltip label={t(collapsed ? "session.chatList.expandAria" : "session.chatList.collapseAria", {
+            machine: host.name,
+          })}><button
           ref={foldRef}
           type="button"
           aria-expanded={!collapsed}
@@ -333,7 +336,7 @@ export function MachineSection({
           ) : (
             <ChevronDown className="h-3 w-3" aria-hidden />
           )}
-        </button>
+        </button></Tooltip>
         {/* The gap that separates identity from state. `aria-hidden` and empty: it is layout, and a
             screen reader announcing a blank element between the name and the count would be reading
             out a margin. */}

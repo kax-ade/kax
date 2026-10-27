@@ -1022,6 +1022,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
 .cadre-session-titlebar > * {
   min-width: 0;
   flex: 1 1 auto;
+  align-self: stretch;
   padding-top: 0;
   padding-bottom: 0;
 }
@@ -1079,4 +1080,75 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   .group\/actions:focus-within .message-hover-only,
   .message-hover-only:hover,
   .message-hover-only:focus-within { opacity: 1; }
+}
+
+/* ---------------------------------------------------------------------------
+   The auto-hidden rail's overlay (frameless design, 2026-10-27, §6).
+
+   `RailHost` paints the overlay itself - `bg-card` at 70%, blurred - so the rail
+   inside gives up its own opaque card fill, or the translucency would be painted
+   over by the very column it is meant to show through.
+   --------------------------------------------------------------------------- */
+[data-rail-host="overlay"] > nav {
+  background: transparent;
+}
+
+/* ---------------------------------------------------------------------------
+   The frameless window's share of the editor strips (frameless design,
+   2026-10-27, §3-§4). `workbench/windowChromeSlots.ts` inserts the nodes.
+
+   **The drag spacer never drops under 56px.** In a strip that holds one, the
+   tabs give way first: their wrapper stops claiming the whole row (VS Code
+   gives it `flex: 1`) and shrinks to its tabs, scrolling them once they no
+   longer fit. The group's own actions give way next, clipped rather than
+   pushed off the edge, so a narrow host keeps its spacer and the box the
+   window controls sit over. Gated on the spacer's presence, so a browser - or
+   a strip below the top row - keeps VS Code's layout exactly.
+   --------------------------------------------------------------------------- */
+.monaco-workbench .part.editor > .content .editor-group-container > .title
+  > .tabs-and-actions-container:has(> .cadre-strip-spacer)
+  > .monaco-scrollable-element {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.monaco-workbench .part.editor > .content .editor-group-container > .title
+  > .tabs-and-actions-container:has(> .cadre-strip-spacer)
+  > .editor-actions {
+  min-width: 0;
+  overflow: hidden;
+  flex-shrink: 1;
+}
+.cadre-strip-spacer {
+  flex: 1 0 56px;
+  min-width: 56px;
+  align-self: stretch;
+}
+/* The room kept under the editor column's two layers (`EditorChromeLayers`). */
+.cadre-strip-lead {
+  flex: none;
+  order: -1;
+  width: var(--cadre-chrome-left, 0px);
+}
+.cadre-strip-controls {
+  flex: none;
+  order: 10;
+  width: var(--cadre-chrome-right, 0px);
+}
+
+/* The drawn close button's hover (frameless design, 2026-10-27): Windows' own close red. A platform
+   convention rather than a theme colour - the OS draws it the same under every theme, and a close
+   button that turned the accent colour would read as some other action. */
+[data-window-button="close"]:hover,
+[data-window-button="close"]:focus-visible {
+  background-color: #e81123;
+  color: #fff;
+}
+
+/* The session title's invisible sizing copy (`SessionHeader`, `[data-session-title]`) has to be set
+   exactly like the input it sizes. Inside a workbench part VS Code gives every input
+   `font-size: 100%` (`.monaco-workbench-part input`), which beats the input's own `text-base`, so the
+   copy takes the same rule here - or it measures a 16px name for a 13px field, and the box runs past
+   the end of the title. */
+.monaco-workbench-part [data-session-title] > span {
+  font-size: 100%;
 }

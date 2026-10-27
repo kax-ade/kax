@@ -6,6 +6,7 @@ import { FOCUS_RING } from "../ui/focus.js";
 import type { MessageKey } from "../../i18n/index.js";
 import type { AttachBlocker, DraftAttachment } from "./draftAttach.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * The paperclip, and the chips for what it has taken.
@@ -58,7 +59,7 @@ export function AttachButton({
           if (chosen.length > 0) onFiles(chosen);
         }}
       />
-      <button
+      <Tooltip label={t("spawn.draft.attachAria")}><button
         type="button"
         aria-label={t("spawn.draft.attachAria")}
         /*
@@ -87,7 +88,7 @@ export function AttachButton({
         )}
       >
         <Paperclip className="h-3.5 w-3.5" aria-hidden />
-      </button>
+      </button></Tooltip>
       {reason === undefined ? null : (
         <span id={reasonId} className="sr-only">
           {reason}
@@ -122,7 +123,7 @@ export function AttachmentChips({
             <FileText className="h-3 w-3 shrink-0 opacity-70" aria-hidden />
           )}
           <span className="truncate">{attachment.name}</span>
-          <button
+          <Tooltip label={t("spawn.draft.attachmentRemoveAria", { name: attachment.name })}><button
             type="button"
             aria-label={t("spawn.draft.attachmentRemoveAria", { name: attachment.name })}
             disabled={disabled}
@@ -134,7 +135,7 @@ export function AttachmentChips({
             )}
           >
             <X className="h-3 w-3" aria-hidden />
-          </button>
+          </button></Tooltip>
         </li>
       ))}
     </ul>

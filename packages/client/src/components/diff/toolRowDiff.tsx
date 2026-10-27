@@ -22,6 +22,7 @@ import { openReview } from "../openReview.js";
 import { DiffBlock } from "./DiffBlock.js";
 import { DiffCounts } from "./DiffCounts.js";
 import { useSessionEdits } from "./useSessionEdits.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /** Rows an inline diff mounts before "show more": a tool card is a glance, the Review is the read. */
 const INLINE_ROWS = 60;
@@ -129,16 +130,15 @@ function OpenDiffAction({ call }: { call: ToolCallView }) {
   return (
     <span className="flex items-center gap-1.5">
       {applied && <DiffCounts added={total.added} removed={total.removed} className="text-2xs" />}
-      <button
+      <Tooltip label={t("session.review.openDiff")}><button
         type="button"
         aria-label={t("session.review.openDiff")}
-        title={t("session.review.openDiff")}
         data-tool-open-diff=""
         onClick={() => void openReview(sessionId, { kind: "tool", toolCallId })}
         className={cn("rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground", HIT_TARGET_24, FOCUS_RING)}
       >
         <PanelRight aria-hidden className="h-3.5 w-3.5" />
-      </button>
+      </button></Tooltip>
     </span>
   );
 }

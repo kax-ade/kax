@@ -1478,6 +1478,7 @@ export function SessionPanel({
       <SessionHeader
         session={session}
         onClose={onClose}
+        hoisted={headerSlot !== undefined}
         summaryToggle={kind === "chat" ? <SummaryToggle ref={summaryToggle} state={summary} controls={summaryId} reading={readingHistory} /> : undefined}
       />
       {branchDialog}

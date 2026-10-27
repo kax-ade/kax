@@ -4,6 +4,7 @@ import { useT } from "../i18n/index.js";
 import { usePlatform } from "../platform/context.js";
 import { Button } from "../components/ui/button.js";
 import { isIos, isStandalone, type BeforeInstallPromptEvent } from "./pwa.js";
+import { Tooltip } from "../components/ui/tooltip.js";
 
 const DISMISSED_KEY = "cadre.mobile.installDismissed";
 
@@ -83,14 +84,14 @@ export function InstallHint() {
           {t("mobile.install.install")}
         </Button>
       ) : null}
-      <button
+      <Tooltip label={t("mobile.install.dismiss")}><button
         type="button"
         aria-label={t("mobile.install.dismiss")}
         className="mobile-tap flex shrink-0 items-center justify-center rounded-md hover:bg-accent"
         onClick={dismiss}
       >
         <X className="h-4 w-4" aria-hidden />
-      </button>
+      </button></Tooltip>
     </div>
   );
 }

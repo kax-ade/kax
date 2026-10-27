@@ -39,6 +39,7 @@ import { HIT_TARGET_24 } from "../ui/hit-target.js";
 import { PluginSectionIcon } from "./summarySectionIcon.js";
 import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
 import { PluginPanelContent } from "./PluginPanelContent.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /** The two things a placeholder needs, held together so one `useState` covers both. */
 type PlaceholderShown = Pick<PluginTabPlaceholderProps, "state" | "target">;
@@ -187,17 +188,16 @@ export function PluginSectionFrame({
         <PluginSectionIcon icon={icon} />
         <span>{title}</span>
         {collapsible ? (
-          <button
+          <Tooltip label={collapsed ? t("summary.section.expand") : t("summary.section.collapse")} anchorClassName="ml-auto -mr-1"><button
             type="button"
             data-testid={`summary-section-toggle-${pluginId}-${contributionId}`}
             aria-expanded={!collapsed}
             aria-label={collapsed ? t("summary.section.expand") : t("summary.section.collapse")}
-            title={collapsed ? t("summary.section.expand") : t("summary.section.collapse")}
             onClick={onToggle}
-            className={cn("ml-auto -mr-1 flex items-center justify-center rounded-sm text-muted-foreground hover:text-foreground", HIT_TARGET_24, FOCUS_RING)}
+            className={cn("flex items-center justify-center rounded-sm text-muted-foreground hover:text-foreground", HIT_TARGET_24, FOCUS_RING)}
           >
             <ChevronDown aria-hidden className={cn("h-3 w-3 transition-transform", collapsed && "-rotate-90")} />
-          </button>
+          </button></Tooltip>
         ) : null}
       </h3> : null}
       {panelState === undefined || collapsed ? null : <PluginPanelContent document={panelState.document} namespace={`${pluginId}:${contributionId}`} onAction={panelState.onAction} />}

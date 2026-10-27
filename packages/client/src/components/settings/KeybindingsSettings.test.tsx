@@ -33,7 +33,7 @@ describe("KeybindingsSettings", () => {
    */
   it("reads out the combo currently bound", () => {
     const store = createSessionStore();
-    store.getState().setKeybindings({ navBack: "Ctrl+9", navForward: "Ctrl+0", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" });
+    store.getState().setKeybindings({ navBack: "Ctrl+9", navForward: "Ctrl+0", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", toggleRailAutoHide: "Ctrl+Alt+b", enhancePrompt: "Ctrl+Shift+E" });
     render(
       <AppProvider value={{ store, controller: noop() }}>
         <KeybindingsSettings />
@@ -103,7 +103,7 @@ describe("KeybindingsSettings", () => {
 
   it("resets to defaults", () => {
     const store = createSessionStore();
-    store.getState().setKeybindings({ navBack: "Ctrl+1", navForward: "Ctrl+2", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Ctrl+Shift+E" });
+    store.getState().setKeybindings({ navBack: "Ctrl+1", navForward: "Ctrl+2", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", toggleRailAutoHide: "Ctrl+Alt+b", enhancePrompt: "Ctrl+Shift+E" });
     render(
       <AppProvider value={{ store, controller: noop() }}>
         <KeybindingsSettings />

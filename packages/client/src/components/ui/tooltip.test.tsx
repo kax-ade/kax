@@ -201,3 +201,12 @@ describe("Tooltip", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("the anchor", () => {
+  it("carries a marker and its label, readable without a hover", () => {
+    render(<Tooltip label="Close"><button type="button" aria-label="close">x</button></Tooltip>);
+    const anchor = screen.getByRole("button", { name: "close" }).closest("[data-tooltip-anchor]");
+    expect(anchor?.getAttribute("data-tooltip-label")).toBe("Close");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});

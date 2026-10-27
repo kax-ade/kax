@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Check, ChevronsUpDown, Settings, UserPlus } from "lucide-react";
 import { useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
@@ -11,6 +11,7 @@ import { NewWorkspaceDialog } from "./OrgDialogs.js";
 import { openWorkspacePage } from "./workspacePages/route.js";
 import { useActiveWorkspace } from "./use-active-workspace.js";
 import { Tooltip } from "./ui/tooltip.js";
+import { ChatListToggle } from "./chrome/ChatListToggle.js";
 import { MachineAccessMark } from "./MachineSharingToggle.js";
 import { CachedBadge } from "./MachineRowMarks.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
@@ -57,7 +58,8 @@ import { Menu as DropdownMenuPrimitive } from "@base-ui/react/menu";
 export function MachineSwitcher() {
   const { machine, machines } = useMachineRoster();
   const setActiveMachineId = useSessionState((s) => s.setActiveMachineId);
-  return <MachineSwitcherView machines={machines} active={machine} onSelect={setActiveMachineId} />;
+  // The chat-list toggle leads the row while the list is shown (frameless design, 2026-10-27, §6.1).
+  return <MachineSwitcherView machines={machines} active={machine} onSelect={setActiveMachineId} leading={<ChatListToggle placement="sidebar" />} />;
 }
 
 /**
@@ -70,10 +72,13 @@ export function MachineSwitcherView({
   machines,
   active,
   onSelect,
+  leading,
 }: {
   machines: { online: HostGroup[]; offline: HostGroup[] };
   active?: HostGroup;
   onSelect: (machineId: string) => void;
+  /** Drawn first in the row, before the selector: the chat-list toggle. */
+  leading?: ReactNode;
 }) {
   const t = useT();
   const connection = useSessionState((s) => s.connection);
@@ -99,6 +104,7 @@ export function MachineSwitcherView({
   return (
     <div className="p-2">
       <div className="flex min-w-0 items-center gap-1">
+        {leading}
         <DropdownMenu>
           <Tooltip label={scopeTooltip} side="bottom" anchorClassName="min-w-0 flex-1">
           <DropdownMenuTrigger

@@ -15,6 +15,7 @@ import type { SessionEventMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { contextUsageOf, isLongConversation } from "./longConversation.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /** The occupancy a dismissal was made at, per session, for the life of the window. */
 const dismissedAt = new Map<string, number>();
@@ -64,7 +65,7 @@ export function LongConversationHint({
           {t("session.longConversation.newChat")}
         </Button>
       ) : null}
-      <Button
+      <Tooltip label={t("session.longConversation.dismiss")}><Button
         size="sm"
         variant="ghost"
         className="h-7 w-7 shrink-0 p-0"
@@ -73,7 +74,7 @@ export function LongConversationHint({
         onClick={() => { dismissedAt.set(sessionId, usage.ratio); rerender((n) => n + 1); }}
       >
         <X aria-hidden className="size-3.5" />
-      </Button>
+      </Button></Tooltip>
     </div>
   );
 }

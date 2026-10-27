@@ -126,7 +126,10 @@ function rowOrder(header: HTMLElement): string[] {
     if (child.getAttribute("data-slot") === "access") {
       return child.querySelector("[aria-label]")?.getAttribute("aria-label") ?? "access slot";
     }
-    return child.getAttribute("aria-label") ?? child.textContent ?? "";
+    /* A control wrapped in its `<Tooltip>` is spoken as the control: the anchor is a layout span with
+       no role, so read through it to what it holds. */
+    const control = child.hasAttribute("data-tooltip-anchor") ? child.firstElementChild ?? child : child;
+    return control.getAttribute("aria-label") ?? control.textContent ?? "";
   });
 }
 

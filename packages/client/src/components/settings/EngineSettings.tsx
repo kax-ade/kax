@@ -37,6 +37,7 @@ import { Button } from "../ui/button.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { parseRegistryUrl, type RegistryUrlRefusal } from "../../plugins/registryUrl.js";
 import { useRemoteFeatures } from "../use-remote-features.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * How long the Registry URL field holds an admissible value before committing it.
@@ -166,7 +167,7 @@ export function EngineSettings({ setup = false }: { setup?: boolean } = {}) {
       {/* The bundled-daemon spec's running-daemon surface: origin, versions and the Stop it only
           offers for a daemon this session started. Renders nothing where there is no local daemon
           to manage (the web build, and any caller that did not mount `LocalDaemonProvider`). */}
-      <LocalDaemonSettings connectionControl={setup ? <Button variant="ghost" size="icon" title={t("settings.quickSetup.engineAddress")} aria-label={t("settings.quickSetup.engineAddress")} aria-expanded={showAddress} onClick={() => setShowAddress((value) => !value)}><Settings2 className="text-muted-foreground" aria-hidden /></Button> : undefined} />
+      <LocalDaemonSettings connectionControl={setup ? <Tooltip label={t("settings.quickSetup.engineAddress")}><Button variant="ghost" size="icon" aria-label={t("settings.quickSetup.engineAddress")} aria-expanded={showAddress} onClick={() => setShowAddress((value) => !value)}><Settings2 className="text-muted-foreground" aria-hidden /></Button></Tooltip> : undefined} />
 
       {!setup || showAddress ? <div className="flex flex-col gap-1">
         <Label htmlFor="settings-daemon-url" className="text-xs font-medium text-muted-foreground">{t("settings.connection.daemonUrl")}</Label>

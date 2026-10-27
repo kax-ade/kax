@@ -33,6 +33,7 @@ import { FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import type { TileSize } from "./ChatImages.js";
 import { GifCompositor, isGif, nextFrame, parseGif, playable, timeline, type GifIndex } from "./gif.js";
 import type { LoadedImage } from "./source.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * The GIF behind a drawn image, when it is one the player should take: animated, indexable and of
@@ -199,18 +200,17 @@ export function GifPlayer({
           playing ? "opacity-0" : "opacity-100",
         )}
       >
-        <Button
+        <Tooltip label={playing ? t("session.images.pause") : t("session.images.play")}><Button
           type="button"
           variant="secondary"
           size="xs"
           onClick={togglePlay}
           aria-label={playing ? t("session.images.pause") : t("session.images.play")}
-          title={playing ? t("session.images.pause") : t("session.images.play")}
           data-chat-gif-play=""
           className={cn("w-7 shrink-0 px-0", compact && "border border-border shadow-md")}
         >
           {playing ? <Pause aria-hidden /> : <Play aria-hidden />}
-        </Button>
+        </Button></Tooltip>
         {compact ? null : (
           <>
             <input
@@ -228,14 +228,13 @@ export function GifPlayer({
             <span aria-hidden className="hidden shrink-0 px-0.5 text-2xs tabular-nums text-muted-foreground @[13rem]:inline">
               {seconds(starts[frame]!)}/{seconds(duration)}
             </span>
-            <Button
+            <Tooltip label={t("session.images.loop")}><Button
               type="button"
               variant="secondary"
               size="xs"
               onClick={() => setLoop((value) => !value)}
               aria-label={t("session.images.loop")}
               aria-pressed={loop}
-              title={t("session.images.loop")}
               data-chat-gif-loop={loop ? "on" : "off"}
               className={cn(
                 "w-7 shrink-0 px-0",
@@ -243,19 +242,18 @@ export function GifPlayer({
               )}
             >
               <Repeat aria-hidden />
-            </Button>
-            <Button
+            </Button></Tooltip>
+            <Tooltip label={t("session.images.openLarger")}><Button
               type="button"
               variant="secondary"
               size="xs"
               onClick={onOpen}
               aria-label={t("session.images.open", { name: label })}
-              title={t("session.images.openLarger")}
               data-chat-gif-open=""
               className="w-7 shrink-0 px-0"
             >
               <Maximize2 aria-hidden />
-            </Button>
+            </Button></Tooltip>
           </>
         )}
       </span>

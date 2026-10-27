@@ -1657,6 +1657,17 @@ describe("theme slice", () => {
     expect(next.sessionSidebarHidden).toBe(true);
   });
 
+  it("persists the workspace rail's auto-hide, and only for a literal true", () => {
+    const store = createSessionStore();
+    expect(store.getState().workspaceRailAutoHide).toBe(false);
+    store.getState().setWorkspaceRailAutoHide(true);
+    expect(createSessionStore().getState().workspaceRailAutoHide).toBe(true);
+    store.getState().setWorkspaceRailAutoHide(false);
+    expect(createSessionStore().getState().workspaceRailAutoHide).toBe(false);
+    localStorage.setItem("cadre.settings", JSON.stringify({ workspaceRailAutoHide: "yes" }));
+    expect(createSessionStore().getState().workspaceRailAutoHide).toBe(false);
+  });
+
   it("holds the session column's width inside its bounds, on the way in and on the way out", () => {
     const store = createSessionStore();
     store.getState().setSessionSidebarWidth(10);
@@ -1823,9 +1834,10 @@ describe("keybindings slice", () => {
       openSearch: "Ctrl+Shift+F",
       closeSession: DEFAULT_KEYBINDINGS.closeSession,
       toggleSidebar: DEFAULT_KEYBINDINGS.toggleSidebar,
+      toggleRailAutoHide: DEFAULT_KEYBINDINGS.toggleRailAutoHide,
       enhancePrompt: DEFAULT_KEYBINDINGS.enhancePrompt,
     });
-    const rebound = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+P", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", enhancePrompt: "Alt+e" };
+    const rebound = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+P", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", toggleRailAutoHide: "Alt+r", enhancePrompt: "Alt+e" };
     store.getState().setKeybindings(rebound);
     expect(createSessionStore().getState().keybindings).toEqual(rebound);
   });
@@ -1849,6 +1861,7 @@ describe("keybindings slice", () => {
       openSearch: "Ctrl+Shift+F",
       closeSession: DEFAULT_KEYBINDINGS.closeSession,
       toggleSidebar: DEFAULT_KEYBINDINGS.toggleSidebar,
+      toggleRailAutoHide: DEFAULT_KEYBINDINGS.toggleRailAutoHide,
       enhancePrompt: DEFAULT_KEYBINDINGS.enhancePrompt,
     });
   });

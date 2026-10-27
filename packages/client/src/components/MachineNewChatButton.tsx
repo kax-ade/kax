@@ -5,6 +5,7 @@ import { cn } from "../lib/utils.js";
 import { useOpenNewChat } from "./newChat.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * The `+` on one machine's row: start a chat **here**, with no target to infer.
@@ -55,14 +56,11 @@ export function MachineNewChatButton({
   const blocked = !known;
 
   return (
-    <button
+    <Tooltip label={blocked
+          ? t("project.projectActions.newChatUnknown", { machine: name })
+          : t("project.projectActions.newChatTitle", { machine: name })}><button
       type="button"
       aria-label={t("project.projectActions.newChatAria", { machine: name })}
-      title={
-        blocked
-          ? t("project.projectActions.newChatUnknown", { machine: name })
-          : t("project.projectActions.newChatTitle", { machine: name })
-      }
       {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
       className={cn(
         `flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground ${HIT_TARGET_24} ${FOCUS_RING}`,
@@ -79,6 +77,6 @@ export function MachineNewChatButton({
           {t("project.projectActions.newChatUnknown", { machine: name })}
         </span>
       ) : null}
-    </button>
+    </button></Tooltip>
   );
 }

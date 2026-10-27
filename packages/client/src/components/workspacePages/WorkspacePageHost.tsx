@@ -45,6 +45,8 @@ import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
+import { DragSpacer } from "../chrome/DragSpacer.js";
+import { TAB_HEIGHT } from "../../workbench/chrome.js";
 import {
   closeWorkspacePage,
   takeProjectPanelOpener,
@@ -63,6 +65,7 @@ import { NewProjectPage } from "../project/NewProjectPage.js";
 import { ProjectSettingsPage } from "../project/ProjectSettingsPage.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
   home: "workspace.page.homeTitle",
@@ -87,6 +90,7 @@ export function WorkspacePageHost({
   const t = useT();
   const route = useWorkspaceRoute();
   const setupActive = useSessionState((s) => s.quickSetupActive);
+  const listHidden = useSessionState((s) => s.sessionSidebarHidden);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
   /** Home is the local machine's page in the local workspace and the start page elsewhere (#944). */
@@ -256,8 +260,24 @@ export function WorkspacePageHost({
     >
       {/* `border-divider`, not `border-border`: the rule under the header is a seam, and the
           opaque border token is calibrated to be the visible edge of an input. See `styles.css`. */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-divider px-3 py-2">
-        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h1>
+      {/*
+        The column's top row while a page covers it, so it does what the strips under the page do
+        (frameless design, 2026-10-27, §3-§4): as tall as a tab strip, room kept at each end for the
+        layers `EditorChromeLayers` draws over it (the chat-list toggle on the left while the list
+        is hidden, the window controls on the right), and somewhere to drag the window by. The
+        variables are unset in a browser, so the padding there is the 12px it always was.
+      */}
+      <div
+        data-page-header
+        className="flex shrink-0 items-center gap-2 border-b border-divider"
+        style={{
+          height: TAB_HEIGHT,
+          paddingLeft: listHidden ? "calc(var(--cadre-chrome-left, 0px) + 12px)" : 12,
+          paddingRight: "calc(var(--cadre-chrome-right, 0px) + 12px)",
+        }}
+      >
+        <h1 className="min-w-0 flex-[0_1_auto] truncate text-sm font-medium">{title}</h1>
+        <DragSpacer />
         {/*
           Last in the row, where a tab's own close sits (#975) and where the session panel beside
           this one draws its `x` - the format the instruction asked these pages to match.
@@ -271,7 +291,7 @@ export function WorkspacePageHost({
           worse than no `x`. See {@link closeOf}.
         */}
         {close === null ? null : (
-          <button
+          <Tooltip label={t(close.labelKey)}><button
             type="button"
             data-testid="workspace-page-close"
             aria-label={t(close.labelKey)}
@@ -279,7 +299,7 @@ export function WorkspacePageHost({
             onClick={close.go}
           >
             <X className="h-4 w-4" aria-hidden />
-          </button>
+          </button></Tooltip>
         )}
       </div>
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
