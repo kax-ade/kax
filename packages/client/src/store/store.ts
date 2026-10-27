@@ -132,7 +132,7 @@ export type { ConnectionState } from "./context.js";
  * member would arrive as `undefined`, typed as a `string`, and `useKeybindings` would then compare
  * every keypress against it.
  */
-export interface KeyBindings { navBack: string; navForward: string; openSearch: string; closeSession: string; toggleSidebar: string; enhancePrompt: string }
+export interface KeyBindings { navBack: string; navForward: string; openSearch: string; closeSession: string; toggleSidebar: string; toggleRailAutoHide: string; enhancePrompt: string }
 
 /**
  * A command of this session's that did not take effect.
@@ -252,6 +252,11 @@ export const DEFAULT_KEYBINDINGS: KeyBindings = {
     why `useKeybindings` claims it in the capture phase.
   */
   toggleSidebar: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+b" : "Ctrl+b",
+  /*
+    Auto-hide or pin the workspace rail (frameless design, 2026-10-27, §6): the chat-list chord plus
+    Alt, so the two collapsible columns sit on neighbouring keys.
+  */
+  toggleRailAutoHide: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+Alt+b" : "Ctrl+Alt+b",
   /*
     The composer's Enhance prompt (#1001): Cmd+Shift+E on macOS, Ctrl+Shift+E elsewhere. `E` in upper
     case because Shift is held, which is what `eventToCombo` records. Answered by the composer the
@@ -959,11 +964,17 @@ export interface SessionState {
    */
   sessionSidebarWidth: number;
   /**
-   * The session column is hidden, so the chat takes the window's width. Switched by the rail's
-   * sidebar button and the `toggleSidebar` chord. Persisted like `turnLockExperiment`: hidden only
+   * The session column is hidden, so the chat takes the window's width. Switched by the chat-list
+   * toggle (beside the machine selector, or before the title when hidden) and the `toggleSidebar` chord. Persisted like `turnLockExperiment`: hidden only
    * for a literal `true`, so a document that cannot be read never opens with the list gone.
    */
   sessionSidebarHidden: boolean;
+  /**
+   * The workspace rail auto-hides: it takes no width and slides in over the chat list when the pointer
+   * reaches the window's left edge (frameless design, 2026-10-27, §6). Persisted with the same
+   * strictness as `sessionSidebarHidden`: only a literal `true` hides it.
+   */
+  workspaceRailAutoHide: boolean;
   /**
    * When a session that needs the person — a finished task, a permission to approve, a question, an
    * @-mention — becomes a desktop notification. See `notifications/mode.ts` for the three values;
@@ -1367,6 +1378,8 @@ export interface SessionState {
   setSessionSidebarWidth(width: number): void;
   /** See {@link SessionState.sessionSidebarHidden}. Set from the rail and the `toggleSidebar` chord. */
   setSessionSidebarHidden(hidden: boolean): void;
+  /** See {@link SessionState.workspaceRailAutoHide}. Set from the rail's pin and the `toggleRailAutoHide` chord. */
+  setWorkspaceRailAutoHide(autoHide: boolean): void;
   /** See {@link SessionState.notificationMode}. Set from Settings › Notifications. */
   setNotificationMode(mode: NotificationMode): void;
   /** See {@link SessionState.stallMinutes}. Set from Settings › Notifications. */
@@ -1619,6 +1632,7 @@ interface PersistedSettings {
   showAutomatedSessions: boolean;
   sessionSidebarWidth: number;
   sessionSidebarHidden: boolean;
+  workspaceRailAutoHide: boolean;
   notificationMode: NotificationMode;
   stallMinutes: number;
   notifyBackgroundTasks: boolean;
@@ -1779,6 +1793,7 @@ function defaultSettings(): PersistedSettings {
     // The width the column had while it was fixed, and shown. See {@link SessionState.sessionSidebarWidth}.
     sessionSidebarWidth: SESSION_SIDEBAR_DEFAULT_WIDTH,
     sessionSidebarHidden: false,
+    workspaceRailAutoHide: false,
     // Only while the app is not in front. See {@link SessionState.notificationMode}.
     notificationMode: DEFAULT_NOTIFICATION_MODE,
     // See {@link SessionState.stallMinutes}.
@@ -1866,6 +1881,7 @@ function loadKeybindings(value: unknown, fallback: KeyBindings): KeyBindings {
     openSearch: pick("openSearch"),
     closeSession: pick("closeSession"),
     toggleSidebar: pick("toggleSidebar"),
+    toggleRailAutoHide: pick("toggleRailAutoHide"),
     enhancePrompt: pick("enhancePrompt"),
   };
 }
@@ -2307,6 +2323,8 @@ function parseSettings(raw: string | null | undefined): {
       sessionSidebarWidth: clampSessionSidebarWidth(persistedFields.sessionSidebarWidth),
       // Same strictness: anything but a literal `true` opens with the list on screen.
       sessionSidebarHidden: persistedFields.sessionSidebarHidden === true,
+      // Same strictness: anything but a literal `true` keeps the rail pinned.
+      workspaceRailAutoHide: persistedFields.workspaceRailAutoHide === true,
       // An unrecognised value takes the default alone, as `logLevel` does.
       notificationMode: isNotificationMode(persistedFields.notificationMode)
         ? persistedFields.notificationMode
@@ -2816,6 +2834,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     showAutomatedSessions: s.showAutomatedSessions,
     sessionSidebarWidth: s.sessionSidebarWidth,
     sessionSidebarHidden: s.sessionSidebarHidden,
+    workspaceRailAutoHide: s.workspaceRailAutoHide,
     notificationMode: s.notificationMode,
     stallMinutes: s.stallMinutes,
     notifyBackgroundTasks: s.notifyBackgroundTasks,
@@ -3301,6 +3320,7 @@ export function createSessionStore(options: {
     showAutomatedSessions: initial.showAutomatedSessions,
     sessionSidebarWidth: initial.sessionSidebarWidth,
     sessionSidebarHidden: initial.sessionSidebarHidden,
+    workspaceRailAutoHide: initial.workspaceRailAutoHide,
     notificationMode: initial.notificationMode,
     stallMinutes: initial.stallMinutes,
     notifyBackgroundTasks: initial.notifyBackgroundTasks,
@@ -4485,6 +4505,7 @@ export function createSessionStore(options: {
       saveSettings(currentSettings(get));
     },
     setSessionSidebarHidden: (hidden) => { set({ sessionSidebarHidden: hidden }); saveSettings(currentSettings(get)); },
+    setWorkspaceRailAutoHide: (autoHide) => { set({ workspaceRailAutoHide: autoHide }); saveSettings(currentSettings(get)); },
     setNotificationMode: (mode) => { set({ notificationMode: mode }); saveSettings(currentSettings(get)); },
     setStallMinutes: (minutes) => {
       if (!isStallMinutes(minutes)) return;

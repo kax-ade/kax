@@ -12,6 +12,7 @@ const ROWS = [
   { key: "openSearch", labelKey: "settings.keybindings.openSearch" },
   { key: "closeSession", labelKey: "settings.keybindings.closeSession" },
   { key: "toggleSidebar", labelKey: "settings.keybindings.toggleSidebar" },
+  { key: "toggleRailAutoHide", labelKey: "settings.keybindings.toggleRailAutoHide" },
   { key: "enhancePrompt", labelKey: "settings.keybindings.enhancePrompt" },
 ] as const satisfies readonly { key: keyof KeyBindings; labelKey: MessageKey }[];
 
