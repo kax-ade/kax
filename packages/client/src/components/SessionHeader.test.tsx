@@ -670,6 +670,26 @@ describe("SessionHeader close", () => {
     unmount();
   });
 
+  /*
+    Hoisted into the window's top strip (buddy mode), the row's right end is beside the window's own
+    close, so the chat's close is a "…" menu item there instead of a second `x`.
+  */
+  it("moves Close into the menu when the row is the window's top strip", async () => {
+    const store = createSessionStore();
+    store.getState().setKeybindings({ ...store.getState().keybindings, closeSession: "Ctrl+w" });
+    const onClose = vi.fn();
+    render(
+      <AppProvider value={{ store, controller: makeController() }}><SessionHeader session={session} onClose={onClose} hoisted /></AppProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    const item = await screen.findByRole("menuitem", { name: /Close chat/ });
+    expect(item.textContent).toContain("Ctrl+W");
+    await user.click(item);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("reports the press, names the chord, and leaves the session alone", async () => {
     const store = createSessionStore();
     store.getState().setKeybindings({ ...store.getState().keybindings, closeSession: "Ctrl+w" });
