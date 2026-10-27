@@ -10107,6 +10107,8 @@ pub enum QuestionAnsweredDataOutcome {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct QueueEntry {
     pub at: Timestamp,
+    #[serde(rename = "clientMsgId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub client_msg_id: Option<ClientMsgId>,
     pub id: QueuedMessageId,
     pub name: DisplayName,
     #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -13845,6 +13847,8 @@ pub type UserId = String;
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UserMessageData {
+    #[serde(rename = "clientMsgId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub client_msg_id: Option<ClientMsgId>,
     #[serde(rename = "fullText", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub full_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]

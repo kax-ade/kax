@@ -67,6 +67,9 @@ struct PendingAuthor {
     user_id: String,
     name: String,
     text: String,
+    /// The `clientMsgId` of the send that parked this author, stamped onto the tail's event with
+    /// the name so the sender can confirm the send arrived (#1503).
+    client_msg_id: Option<String>,
     /// Epoch ms, or `None` when the injected clock produced something unparseable. A bad clock keeps
     /// entries rather than dropping them all — the TypeScript gets this from `NaN` comparisons
     /// always being false, which is easy to reproduce and easy to lose.
@@ -239,6 +242,10 @@ pub(crate) struct QueuedMessage {
     /// the person whose connection it arrived on, which is exactly the failure the protocol field
     /// exists to prevent.
     pub plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
+    /// The `clientMsgId` of the `session.input` that queued this message, echoed on the
+    /// `user_message` it becomes — drained or steered — so the sender can confirm it by id (#1503).
+    /// Separate from `id` for the reason `id` gives.
+    pub client_msg_id: Option<String>,
     /// The reasoning effort this message was sent at, which waits with it: the turn it starts is the
     /// one the level was chosen for.
     pub effort: Option<String>,
@@ -641,6 +648,7 @@ impl Session {
     /// Refusing is the whole contract here; see [`QUEUE_LIMIT`]. The caller turns the refusal into
     /// the ordinary `clientMsgId`-addressed error, which is what hands the draft back to whoever
     /// typed it.
+    #[allow(clippy::too_many_arguments)] // one call site, each argument a field of the entry it builds
     pub fn enqueue(
         &mut self,
         user_id: &str,
@@ -648,6 +656,7 @@ impl Session {
         text: &str,
         at: &str,
         plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
+        client_msg_id: Option<String>,
         choices: TurnChoices,
     ) -> Result<String, QueueRefusal> {
         if self.queued.len() >= QUEUE_LIMIT {
@@ -670,6 +679,7 @@ impl Session {
             text: text.to_string(),
             at: at.to_string(),
             plugin_origin,
+            client_msg_id,
             effort: choices.effort,
             reply_language: choices.reply_language,
             steering: false,
@@ -887,16 +897,41 @@ impl Session {
     /// honest outcome — spending the oldest pending identity on whatever arrives would eventually
     /// put one person's name on another's words.
     #[allow(dead_code)]
-    pub fn expect_user_message(&mut self, user_id: &str, name: &str, text: &str, now: &str) {
+    pub fn expect_user_message(
+        &mut self,
+        user_id: &str,
+        name: &str,
+        text: &str,
+        client_msg_id: Option<&str>,
+        now: &str,
+    ) {
         self.drop_stale_authors(now);
         self.pending_authors.push(PendingAuthor {
             user_id: user_id.to_string(),
             name: name.to_string(),
             text: text.to_string(),
+            client_msg_id: client_msg_id.map(str::to_string),
             at: parse_ms(now),
         });
         while self.pending_authors.len() > MAX_PENDING_AUTHORS {
             self.pending_authors.remove(0);
+        }
+    }
+
+    /// Un-park the author a send parked, because that send was refused and its turn will never come
+    /// back (#1503 review).
+    ///
+    /// Left parked, it would be spent on the next identical turn — a later send of the same words,
+    /// or the same words typed straight into the terminal — stamping that turn with this send's name
+    /// and `clientMsgId`, which tells this send's client a refused message arrived. Matched on the id
+    /// rather than the text, so an identical send that *was* accepted keeps its own entry.
+    pub fn forget_expected(&mut self, client_msg_id: &str) {
+        if let Some(index) = self
+            .pending_authors
+            .iter()
+            .position(|p| p.client_msg_id.as_deref() == Some(client_msg_id))
+        {
+            self.pending_authors.remove(index);
         }
     }
 
@@ -956,6 +991,9 @@ impl Session {
         let mut filled = object.clone();
         filled.insert("userId".into(), Value::String(author.user_id));
         filled.insert("name".into(), Value::String(author.name));
+        if let Some(id) = author.client_msg_id {
+            filled.insert("clientMsgId".into(), Value::String(id));
+        }
         Value::Object(filled)
     }
 }
