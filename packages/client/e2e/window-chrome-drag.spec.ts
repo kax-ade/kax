@@ -29,12 +29,23 @@ test("every top strip carries a drag spacer of at least 56px that nothing covers
   }
 });
 
-test("a full tab strip keeps its spacer: tabs scroll instead", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 700 });
+test("a crowded tab strip keeps its spacer: tabs scroll instead", async ({ page }) => {
+  // Narrower than the desktop window may go, with the chat list open, so the one group's strip has
+  // to fit two tabs, its actions, the window controls and the spacer into about 300px. Something has
+  // to give - and it must not be the spacer.
+  await page.setViewportSize({ width: 700, height: 700 });
   await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right" } });
-  // Narrow the window until the two tabs cannot both fit beside the actions and the controls.
-  await page.setViewportSize({ width: 820, height: 700 });
-  await expect.poll(async () => (await spacersHit(page)).every((s) => s.width >= 56 && s.hit)).toBe(true);
+  // Polled: the workbench lays the strips out over a few frames after the page reports ready.
+  await expect.poll(() => page.evaluate(() => {
+    // The group hosting the window controls is the one with least room to spare.
+    const strip = document.querySelector<HTMLElement>(".cadre-strip-controls")?.parentElement;
+    const tabs = strip?.querySelector<HTMLElement>(".tabs-container");
+    return tabs !== undefined && tabs !== null && tabs.scrollWidth > tabs.clientWidth;
+  }), { message: "the strip is not crowded, so this case proves nothing" }).toBe(true);
+  for (const spacer of await spacersHit(page)) {
+    expect(spacer.width).toBeGreaterThanOrEqual(56);
+    expect(spacer.hit).toBe(true);
+  }
 });
 
 test("a long buddy title truncates and the header keeps its drag gap", async ({ page }) => {
