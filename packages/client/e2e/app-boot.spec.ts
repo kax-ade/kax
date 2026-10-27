@@ -357,11 +357,18 @@ test("a new chat highlights its own row, and closing it unfilled throws it away"
   await expect(session.locator("xpath=ancestor::li[1]")).not.toHaveClass(/bg-row-selected/);
 
   /*
-    Nothing was chosen, so the tab is the whole of the draft: closing it is how you throw one away.
-    The row going with it is the visible half of that rule - `store.test.ts` pins the other half,
-    which is that nothing was written to the settings document either.
+    The new chat takes the page, as a conversation does in buddy mode: no tab beside the chat it
+    replaced, and its name and close button in the strip the tab used to fill (`DraftTitleBar`).
   */
-  await page.getByRole("tab", { name: /New chat/ }).getByRole("button", { name: /^Close/ }).click();
+  await expect(page.locator("[data-draft-title-bar]")).toBeVisible();
+  await expect(page.getByRole("tab", { name: /New chat/ })).toBeHidden();
+
+  /*
+    Nothing was chosen, so closing the draft is how you throw it away. The row going with it is the
+    visible half of that rule - `store.test.ts` pins the other half, which is that nothing was
+    written to the settings document either.
+  */
+  await page.getByRole("button", { name: "Close and discard this new chat" }).click();
   await expect(draftRow).toHaveCount(0, { timeout: 15_000 });
 
   /*
