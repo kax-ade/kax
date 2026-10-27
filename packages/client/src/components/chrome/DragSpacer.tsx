@@ -1,4 +1,3 @@
-import type { MouseEvent } from "react";
 import { cn } from "../../lib/utils.js";
 import { useWindowChrome, windowActions, type DoubleClickAction } from "../../platform/windowChrome.js";
 
