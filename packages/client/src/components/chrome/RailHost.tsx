@@ -100,6 +100,10 @@ function RailOverlay({ top, children }: { top: number; children: ReactNode }) {
         className="absolute bottom-0 left-0 z-30 w-1.5"
         style={{ top }}
         onPointerEnter={reveal}
+        // Straight back into the window without crossing the rail: go, after the same grace.
+        onPointerLeave={() => {
+          if (holds.current === 0) hideSoon();
+        }}
       />
       <div
         ref={overlay}

@@ -12,7 +12,9 @@ beforeEach(() => {
   localStorage.clear();
   vi.useFakeTimers({ shouldAdvanceTime: true });
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function HeldMenu() {
   const [open, setOpen] = useState(false);
@@ -67,6 +69,14 @@ describe("RailHost", () => {
     advance(RAIL_HIDE_DELAY_MS - 1);
     expect(isOpen()).toBe(true);
     advance(1);
+    expect(isOpen()).toBe(false);
+  });
+
+  it("hides when the pointer leaves the zone without entering the rail", () => {
+    const { zone, isOpen } = mount(true);
+    fireEvent.pointerEnter(zone());
+    fireEvent.pointerLeave(zone());
+    advance(RAIL_HIDE_DELAY_MS);
     expect(isOpen()).toBe(false);
   });
 

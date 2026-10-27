@@ -20,6 +20,7 @@ import {
 import { useBranchAction } from "./branch/BranchContext.js";
 import { hasCodexControlName } from "./codex-title.js";
 import { sessionTitle } from "./session-list.js";
+import { DragSpacer } from "./chrome/DragSpacer.js";
 
 /**
  * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
@@ -88,8 +89,13 @@ function useRowWidth(element: HTMLElement | null): number {
   return width;
 }
 
-export function SessionHeader({ session, onClose, summaryToggle }: {
+export function SessionHeader({ session, onClose, summaryToggle, hoisted = false }: {
   session: SessionSummary;
+  /**
+   * The row is in an editor group's title strip (buddy mode), at the top of the window, so the
+   * stretch after the title drags the window there. Elsewhere it is only a spacer.
+   */
+  hoisted?: boolean;
   /** Close this chat's tab. Absent where there is no tab to close, and then there is no button. */
   onClose?: (() => void) | undefined;
   /**
@@ -239,10 +245,22 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
         same `bg-accent` the header's own buttons rest on - and the negative margin pays back the
         padding it needs, so the name stays where it was drawn before it grew a hover state.
       */}
+      {/*
+        **As wide as the name, not as wide as the row** (frameless design, 2026-10-27, §5). It used to
+        be `flex-1`, so even "fix-login" claimed the whole strip and left nothing to drag the window
+        by. A grid of one cell sizes it: an invisible copy of the name sets the cell's width and the
+        input fills the cell, which needs no `field-sizing` support from any of the three webviews.
+        `minmax(0, max-content)` and `min-w-0` let the cell give way on a narrow row, where the
+        name truncates before anything after it moves - and the spacer below keeps its 56px.
+      */}
+      <span data-session-title className="-mx-1 grid min-w-0 flex-[0_1_auto] grid-cols-[minmax(0,max-content)]">
+        <span aria-hidden className="invisible col-start-1 row-start-1 overflow-hidden whitespace-pre px-1 text-base font-semibold tracking-tight">
+          {name || " "}
+        </span>
       <input
         aria-label={t("session.sessionHeader.nameAria")}
         spellCheck={false}
-        className={`-mx-1 min-w-0 flex-1 rounded bg-transparent px-1 text-base font-semibold tracking-tight hover:bg-accent focus:underline ${FOCUS_RING}`}
+        className={`col-start-1 row-start-1 w-full min-w-0 text-ellipsis rounded bg-transparent px-1 text-base font-semibold tracking-tight hover:bg-accent focus:underline ${FOCUS_RING}`}
         value={name}
         ref={inputRef}
         onFocus={(e) => {
@@ -254,6 +272,9 @@ export function SessionHeader({ session, onClose, summaryToggle }: {
           if (e.key === "Enter") e.currentTarget.blur();
         }}
       />
+      </span>
+      {/* Between the name and everything after it: the window's drag area when hoisted (§3). */}
+      <DragSpacer drag={hoisted} />
       {/*
         **Immediately to the right of the title**, which is where the instruction put it and where
         the pane's own standing banner used to be answered from.

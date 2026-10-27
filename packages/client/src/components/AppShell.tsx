@@ -66,6 +66,10 @@ import { useRemoteFeatures } from "./use-remote-features.js";
 import { MachineSettingsDialog } from "./machine/MachineSettingsDialog.js";
 import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
 import { RailHost } from "./chrome/RailHost.js";
+import { DragSpacer } from "./chrome/DragSpacer.js";
+import { EditorChromeLayers } from "./chrome/EditorChromeLayers.js";
+import { LeftControlsHost } from "./chrome/LeftControlsHost.js";
+import { TAB_HEIGHT } from "../workbench/chrome.js";
 import { startWindowChrome, useWindowChrome } from "../platform/windowChrome.js";
 
 function isScenarioPage(): boolean {
@@ -157,6 +161,8 @@ export function AppShell() {
   const keybindings = useSessionState((s) => s.keybindings);
   // The frameless window's layout (`platform/windowChrome.ts`); inactive in a browser.
   const windowChrome = useWindowChrome();
+  const sessionSidebarHidden = useSessionState((s) => s.sessionSidebarHidden);
+  const editorColumn = useRef<HTMLDivElement>(null);
   useEffect(() => startWindowChrome(), []);
   // `server` stays for the (correctly relay-scoped) registry effect below.
   const server = useSessionState(selectActiveServer);
@@ -870,12 +876,24 @@ export function AppShell() {
           overlay start below the row holding the window controls, when there is one, so the rail
           never covers them.
         */}
-        <RailHost top={windowChrome.left.length > 0 ? 46 : 6}>
+        <RailHost top={windowChrome.left.length > 0 || sessionSidebarHidden ? 6 + TAB_HEIGHT : 6}>
           <WorkspaceRail onOpenSettings={() => openSettings()} />
         </RailHost>
         {/* A definite width - the stored one, or the drag's - so the sidebar part has a box to lay
             out into. Dragged by its right edge and hidden from the rail; see `SessionSidebarFrame`. */}
         <SessionSidebarFrame>
+          {/*
+            The left window controls' row while the chat list is shown (frameless design,
+            2026-10-27, §4): macOS's traffic lights, or a left-handed Linux layout's drawn buttons,
+            then somewhere to drag the window by. Only where there are left controls - on Windows
+            and in a browser the column starts with the machine switcher, as it always did.
+          */}
+          {windowChrome.active && windowChrome.left.length > 0 ? (
+            <div data-sidebar-head className="flex shrink-0 items-stretch" style={{ height: TAB_HEIGHT }}>
+              <LeftControlsHost />
+              <DragSpacer />
+            </div>
+          ) : null}
           <MachineSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.
@@ -922,7 +940,7 @@ export function AppShell() {
           </div>
         </SessionSidebarFrame>
         {/* Same, and for the same reason - see the sidebar above. */}
-        <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg">
+        <div ref={editorColumn} data-editor-column className="relative min-w-0 flex-1 overflow-hidden rounded-lg">
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {/* Before the two notices below, deliberately: a settings page you cannot use because
               the relay is unreachable must not cover the notice that says so. */}
@@ -961,6 +979,9 @@ export function AppShell() {
               />
             </div>
           ) : null}
+          {/* Last, so the window controls and the chat-list toggle sit above every page and notice
+              in this column. See `EditorChromeLayers`. */}
+          {setup ? null : <EditorChromeLayers column={editorColumn} />}
         </div>
       </div>
       <SettingsModal open={settingsOpen && !setup && machineDialog === undefined} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
