@@ -96,7 +96,8 @@ describe("multi-human end-to-end", () => {
       "Bob never saw Alice's message",
     );
     const um = (bob.store.getState().transcripts.get(sessionId) ?? []).find((e) => e.event.kind === "user_message");
-    expect(um?.event.data).toEqual({ userId: "u-a", name: "Alice", text: "hello team" });
+    // The id is Alice's own send's (#1503): opaque to Bob, and present so Alice can confirm it.
+    expect(um?.event.data).toEqual({ userId: "u-a", name: "Alice", text: "hello team", clientMsgId: expect.stringMatching(/^u-a-/) });
     // ...and it reached the agent, once. The broadcast and the delivery are two different paths,
     // and only this one says the message was actually spoken to the CLI.
     await observed.waitFor(() => observed.sent().includes("hello team"), "the message never reached the agent");
