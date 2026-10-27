@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { PluginTurnOrigin } from "./events.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
@@ -87,7 +87,7 @@ export const SessionSpawn = z.object({
    * `forkSession`, …) must keep flowing through untouched — but the four keys that make up the
    * binding now carry a declared shape. See {@link SpawnArgs}.
    */
-  args: SpawnArgs.default({}),
+  args: SpawnArgs.prefault({}),
   /**
    * Continue an existing durable conversation (§2) instead of starting one. Absent means "new
    * conversation", which is every spawn today; the daemon mints an id.

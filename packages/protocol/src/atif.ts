@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import {
   PORTABLE_TRANSCRIPT_FORMAT,
   PortableExecutionEvidence,
@@ -123,7 +123,7 @@ export const AtifCadreEvent = z.object({
   kind: z.string().min(1),
   /** The vendor's own id for the source record, as version 1's `sourceId`. */
   sourceId: z.string().optional(),
-  data: z.unknown(),
+  data: z.unknown().optional(),
   lift: AtifLift.optional(),
   /** The images and files this event carries. A reader adds the out-of-band ones to `data.attachments`. */
   attachments: z.array(AtifCadreAttachment).optional(),
@@ -171,7 +171,7 @@ export const AtifCadreRoot = z.object({
   coverage: PortableTranscriptCoverage,
   evidence: z.array(PortableExecutionEvidence),
   /** The bundle's blobs, by SHA-256. Absent when the history carries no media. */
-  assets: z.record(AtifCadreAsset).optional(),
+  assets: z.record(z.string(), AtifCadreAsset).optional(),
   /**
    * The subagents the session spawned, and how many of them the bundle holds. The ones it holds are
    * the trajectory's `subagent_trajectories`; the rest did not fit beside the history (the history
@@ -231,7 +231,7 @@ export const AtifToolCall = z.object({
   tool_call_id: z.string(),
   function_name: z.string(),
   /** A JSON object; `{}` when the call's input was not one. */
-  arguments: z.record(z.unknown()),
+  arguments: z.record(z.string(), z.unknown()),
   extra: z.object({ cadre: AtifCadreEvents.optional() }).optional(),
 });
 export type AtifToolCall = z.infer<typeof AtifToolCall>;
@@ -259,7 +259,7 @@ export const AtifStep = z.object({
   /** Agent steps only. ATIF allows a number too; CADRE only ever has a vendor's name for it. */
   reasoning_effort: z.string().optional(),
   /** `string | ContentPart[]`; required, and may be the empty string. */
-  message: z.unknown(),
+  message: z.unknown().optional(),
   /** Agent steps only. */
   reasoning_content: z.string().optional(),
   /** Agent steps only. */

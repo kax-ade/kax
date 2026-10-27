@@ -1,4 +1,4 @@
-import { ZodSchema } from "zod";
+import type { ZodSchema } from "zod";
 import { BUILTIN_MODELS } from "../src/binding.js";
 import { PROVIDERS, PROVIDER_IDS } from "../src/providers.js";
 import { builtinProviderManifest } from "../src/provider-plugins.js";

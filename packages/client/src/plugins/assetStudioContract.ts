@@ -9,7 +9,7 @@
  * back, the `{ ok, value } | { ok, error }` envelope every result rides in, and the byte ceilings.
  */
 
-import { z } from "zod";
+import { z } from "../zod.js";
 
 export const ASSET_STUDIO_PLUGIN_ID = "cadre.asset-studio";
 export const ASSET_STUDIO_EDITOR_CONTRIBUTION = "cadre.asset-studio.editor";
@@ -47,7 +47,7 @@ export type StudioErrorMsg = z.infer<typeof StudioError>;
 
 /** Every `plugin.result.result` the daemon sends for this plugin. */
 export const StudioResult = z.union([
-  z.object({ ok: z.literal(true), value: z.unknown() }),
+  z.object({ ok: z.literal(true), value: z.unknown().optional() }),
   z.object({ ok: z.literal(false), error: StudioError }),
 ]);
 export type StudioResultMsg = z.infer<typeof StudioResult>;

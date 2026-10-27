@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { MachineId, RequestId } from "./primitives.js";
 
 /** Restart Codex's shared local app-server daemon on one machine. Owner only. */

@@ -42,8 +42,9 @@ const assertionSiblings = (root: unknown): { pointer: string; siblings: string[]
 /**
  * This fence guards the emitter's load-bearing compromise.
  *
- * `zod-to-json-schema` has no draft 2020-12 target, so the artifact is emitted as
- * draft-7 and then relabelled with the 2020-12 `$schema` URI. That is sound only for
+ * The artifact was emitted as draft-7 by `zod-to-json-schema`, which had no 2020-12 target,
+ * and relabelled with the 2020-12 `$schema` URI. zod 4 emits 2020-12 itself now, but the
+ * artifact is still meant to read the same to a draft-7 consumer, which is sound only for
  * the keyword subset actually emitted — and `$ref` sibling handling is the one place
  * where the two drafts disagree about *validation*, not just about spelling:
  *

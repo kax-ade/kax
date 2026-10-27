@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
 import { SessionHistoryEvent } from "./history.js";
 

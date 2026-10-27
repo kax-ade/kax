@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
 import { EventKind } from "./event-kind.js";
 
@@ -145,7 +145,7 @@ export const SessionHistoryEvent = z.object({
   ts: Timestamp,
   event: z.object({
     kind: EventKind,
-    data: z.unknown(),
+    data: z.unknown().optional(),
   }),
 });
 export type SessionHistoryEventMsg = z.infer<typeof SessionHistoryEvent>;
