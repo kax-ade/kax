@@ -43,7 +43,7 @@
 //!
 //! One spawn is out of reach: the Gemini ACP agent, which the `agent-client-protocol` SDK starts
 //! with its own `std::process::Command` inside `AcpAgent`. Covering it would mean `cadre-acp`
-//! spawning the agent itself and taking over the SDK's process-group teardown.
+//! spawning the agent itself and taking over the SDK's process-group teardown (#1532).
 
 #![deny(unsafe_code)]
 
