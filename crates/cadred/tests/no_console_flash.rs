@@ -217,11 +217,20 @@ fn every_spawn_decides_about_the_console() {
 
     let mut offenders = Vec::new();
     let mut allowed_seen = Vec::new();
+    let mut imports_the_constructor = Vec::new();
 
     for file in &files {
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
+        // `use cadre_process::command;` would let a spawn read as a bare `command(..)`, which
+        // `spawn_calls` cannot tell from any other function. The qualified spelling is the rule.
+        if text.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.contains("use cadre_process") && !trimmed.starts_with("//")
+        }) {
+            imports_the_constructor.push(file.to_string_lossy().replace('\\', "/"));
+        }
         // The doc-comment mention in `cadre-acp` is not a spawn; require the call shape.
         if !text.lines().any(|line| spawn_calls(line) > 0) {
             continue;
@@ -260,6 +269,13 @@ fn every_spawn_decides_about_the_console() {
             offenders.push(relative);
         }
     }
+
+    assert!(
+        imports_the_constructor.is_empty(),
+        "these import from `cadre_process`, which hides their spawns from this scan:\n  {}\n\n\
+         Call `cadre_process::command(..)` / `cadre_process::tokio_command(..)` qualified.",
+        imports_the_constructor.join("\n  "),
+    );
 
     assert!(
         offenders.is_empty(),
