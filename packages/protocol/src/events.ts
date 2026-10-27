@@ -1718,6 +1718,12 @@ export const QueueEntry = z.object({
    * turn's end ({@link SessionQueueDefer}). Absent means it waits for the turn boundary.
    */
   steering: z.boolean().optional(),
+  /**
+   * The `clientMsgId` of the `session.input` that queued it (#1503), and the same id its
+   * `user_message` carries once it drains. Lets the sender confirm *this* send was queued rather
+   * than an identical one; absent from a daemon older than the field.
+   */
+  clientMsgId: ClientMsgId.optional(),
 });
 export type QueueEntry = z.infer<typeof QueueEntry>;
 

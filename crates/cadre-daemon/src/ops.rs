@@ -2638,6 +2638,12 @@ impl SessionManager {
                                     }
                                     state.emit_queue_state(&session_id);
                                 }
+                                // **And un-park the author the `pty` path parked for it**, or the
+                                // next identical turn would be stamped with this refused send's
+                                // name and `clientMsgId`. A no-op on `sdk`, which parks nothing.
+                                if let Some(session) = state.sessions.get_mut(&session_id) {
+                                    session.forget_expected(&msg_id);
+                                }
                                 if started_the_turn {
                                     state.emit_session_event(
                                         &session_id,

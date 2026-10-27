@@ -2365,7 +2365,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   /**
    * The daemon has a message after all - `matches` says which. Stops waiting for an unconfirmed one,
    * or takes its part out of the notice this mechanism raised for it, if that notice is still the one
-   * on screen. Returns the text it confirmed, if any.
+   * on screen. Returns the send it confirmed, if any - its id and text - for {@link oweEcho}.
    */
   function confirmDelivered(sessionId: string, matches: (id: string | undefined, entry: UnconfirmedSend) => boolean): OwedEcho | undefined {
     for (const [id, entry] of unconfirmed) {
@@ -5531,7 +5531,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const seen = seenQueueEntries.get(event.sessionId) ?? new Set<string>();
       for (const entry of event.entries) {
         if (entry.userId === mine && !seen.has(entry.id)) {
-          oweEcho(event.sessionId, confirmDelivered(event.sessionId, (_id, sent) => sent.text === entry.text));
+          // By id when the daemon names the send (#1503): by text, an identical send that was lost
+          // would be confirmed by this one's entry, and this one again by its own echo.
+          const byId = entry.clientMsgId;
+          oweEcho(
+            event.sessionId,
+            confirmDelivered(event.sessionId, (id, sent) => (byId === undefined ? sent.text === entry.text : id === byId)),
+          );
         }
       }
       const current = new Set(event.entries.map((entry) => entry.id));

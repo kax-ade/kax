@@ -918,6 +918,23 @@ impl Session {
         }
     }
 
+    /// Un-park the author a send parked, because that send was refused and its turn will never come
+    /// back (#1503 review).
+    ///
+    /// Left parked, it would be spent on the next identical turn — a later send of the same words,
+    /// or the same words typed straight into the terminal — stamping that turn with this send's name
+    /// and `clientMsgId`, which tells this send's client a refused message arrived. Matched on the id
+    /// rather than the text, so an identical send that *was* accepted keeps its own entry.
+    pub fn forget_expected(&mut self, client_msg_id: &str) {
+        if let Some(index) = self
+            .pending_authors
+            .iter()
+            .position(|p| p.client_msg_id.as_deref() == Some(client_msg_id))
+        {
+            self.pending_authors.remove(index);
+        }
+    }
+
     /// Forget identities whose turn never came back.
     ///
     /// Not merely hygiene: an entry that is never matched is an entry that can be matched by the
