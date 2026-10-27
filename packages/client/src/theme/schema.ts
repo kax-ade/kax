@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "../zod.js";
 
 const Color = z.string().min(1); // hex or oklch(...); kept permissive on purpose
 

@@ -94,6 +94,22 @@ describe("measured artifact/zod divergences", () => {
     expect(diverges("Timestamp", "2026-01-01T00:00:00+01:00")).toEqual(AGREES);
     expect(diverges("Timestamp", "2026-01-01 00:00:00Z")).toEqual(DIVERGES);
     expect(diverges("Timestamp", "2026-01-01T00:00:00")).toEqual(DIVERGES);
+    // zod 4 is RFC 3339 to the letter where zod 3 was looser: a colonless offset and a time without
+    // seconds both parsed before the migration. Every producer writes `+hh:mm` and seconds.
+    expect(diverges("Timestamp", "2026-01-01T00:00:00+0100")).toEqual(DIVERGES);
+    expect(diverges("Timestamp", "2026-01-01T00:00Z")).toEqual(DIVERGES);
+  });
+
+  /**
+   * The one case here in the *other* direction: zod accepts and the artifact refuses. zod 4 skips
+   * an own `__proto__` key in a record without validating its value — its guard against prototype
+   * pollution, where zod 3 assigned it and set the result's prototype — while `additionalProperties`
+   * validates every key. No wire record is keyed by a name a peer could choose to be `__proto__`
+   * (user ids, setting keys, env names), so it is pinned and listed beside gap 7 rather than closed.
+   */
+  it("drops a __proto__ record key the artifact still validates", () => {
+    const message = JSON.parse('{"type":"mention.state","sessionId":"s1","pending":{"__proto__":0}}');
+    expect(diverges("MentionState", message)).toEqual({ zod: true, artifact: false });
   });
 
   /**

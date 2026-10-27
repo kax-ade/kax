@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "../zod.js";
 import { BranchSeed, SessionEvent, SessionSummary, Vendor } from "@cadre/protocol";
 
 /** Forks have their own keys, so they never replace a machine's ordinary new-chat draft. */

@@ -13,7 +13,7 @@ import {
   PortableTranscriptEvent,
 } from "@cadre/protocol";
 import type { NormalizedEvent } from "@cadre/adapter/normalize";
-import { z } from "zod";
+import { z } from "../zod.js";
 
 /**
  * Reading the **portable CADRE transcript** an archive carries beside the vendor's raw one.

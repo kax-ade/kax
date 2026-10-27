@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { ConversationId, DisplayName, UserId, Vendor } from "./primitives.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
 import { PROVIDERS, PROVIDER_IDS, ProviderDescriptor, providerModes } from "./providers.js";

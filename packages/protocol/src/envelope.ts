@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { ClientCommand } from "./commands.js";
 import { DaemonEvent, type DaemonEventMsg } from "./events.js";
 import {

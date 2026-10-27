@@ -17,7 +17,7 @@
  * names, not of bytes.
  */
 
-import { z } from "zod";
+import { z } from "./zod.js";
 
 /**
  * Which path rules a **machine** uses — the wire vocabulary for the one fact about an OS that a

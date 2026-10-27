@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 
 import { MachineCapabilitiesField, MachineModelsField } from "./binding.js";
 import { PathStyleField } from "./paths.js";
