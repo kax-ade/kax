@@ -366,6 +366,8 @@ pub enum ArchiveKeyWrapRecipientSchema {
     Owner,
     #[serde(rename = "org")]
     Org,
+    #[serde(rename = "relay")]
+    Relay,
 }
 
 /// `#/$defs/ArchiveProjectionEntry`

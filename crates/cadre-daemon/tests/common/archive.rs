@@ -319,9 +319,17 @@ pub struct TestArchiveEnv {
     /// selecting an owner, a workspace and an upload route. What gets asked about is therefore
     /// worth asserting on its own.
     asked: Mutex<Vec<String>>,
+    /// The relay grantee source handed to every archiver started from here (#980); `None` is a
+    /// binding whose forwarder holds no relay grantee.
+    relay: Mutex<Option<cadre_archive::RelayGranteeSource>>,
 }
 
 impl TestArchiveEnv {
+    /// Answer `relay_grantee_for` with `source` from now on.
+    pub fn offer_relay(&self, source: cadre_archive::RelayGranteeSource) {
+        *self.relay.lock().unwrap() = Some(source);
+    }
+
     #[must_use]
     pub fn new(client: Arc<dyn ArchiveClientLike>) -> Arc<Self> {
         Arc::new(Self {
@@ -329,6 +337,7 @@ impl TestArchiveEnv {
             owner: Some("u-owner".to_string()),
             workspace: Some("w-1".to_string()),
             asked: Mutex::new(Vec::new()),
+            relay: Mutex::new(None),
         })
     }
 
@@ -352,6 +361,7 @@ impl TestArchiveEnv {
             owner: Some("u-owner".to_string()),
             workspace: None,
             asked: Mutex::new(Vec::new()),
+            relay: Mutex::new(None),
         })
     }
 }
@@ -389,6 +399,13 @@ impl ArchiveEnvironment for TestArchiveEnv {
             owner: Some(TEST_OWNER_ROOT.clone()),
             org: None,
         }
+    }
+    fn relay_grantee_for(
+        &self,
+        _machine_id: &str,
+        _binding_id: Option<&str>,
+    ) -> Option<cadre_archive::RelayGranteeSource> {
+        self.relay.lock().unwrap().clone()
     }
 }
 

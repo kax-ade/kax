@@ -518,7 +518,11 @@ func openArchive(
 		// request, and a bridge that only reached local sockets would drop the fork silently.
 		Emitter: server,
 		Storage: storage,
-		Logger:  logging(),
+		// The same grant key `/machines/{id}/keys` re-seals with (issue #980): archive keys in a
+		// trusted workspace are held and served under it too. Nil keeps the archive plane exactly
+		// as it was.
+		GrantKey: cfg.GrantKey,
+		Logger:   logging(),
 	})
 	if err != nil {
 		return nil, "", err
