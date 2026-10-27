@@ -173,15 +173,18 @@ and then needs all of:
 #1490), then `CanRead`. After that, and only for a **user** caller when the relay holds a grant key
 and the archive's workspace is `trusted`:
 
-- for each epoch the response needs (the chunks' epochs, plus every epoch up to the projection's)
-  for which the response carries no `grant` for the caller, the relay opens the `relay` wrap and
-  re-seals `K_s` to the caller's live devices (`readerDevices`, as `/keys` does: the token's device
-  when it names a live one, otherwise every live device; a token naming a revoked device gets
-  nothing);
+- for each epoch the response needs (the chunks' epochs, plus every epoch up to the projection's),
+  the relay opens the `relay` wrap and re-seals `K_s` to each of the caller's live devices
+  (`readerDevices`, as `/keys` does: the token's device when it names a live one, otherwise every
+  live device; a token naming a revoked device gets nothing) **that holds no daemon grant for that
+  epoch** — coverage is per device, as on `/keys`, because one device's grant does not open on
+  another;
+- a wrap must open to exactly a 32-byte key, at deposit and again when served;
 - each re-seal is returned as a `grant` unwrap whose `senderPublicKey` is the relay grant public key,
   and is **not stored**, so access is decided again on every read;
-- an owner wrap does not count as covering an epoch: it needs the account root, and an owner who
-  lost it is the reader #649 is about. The reader keeps whichever unwrap opens first;
+- an owner or org wrap does not count as covering an epoch: it needs the account root or the org
+  secret, and an owner who lost their root is the reader #649 is about. The reader keeps whichever
+  unwrap opens first;
 - a wrap that does not open (sealed before a key replacement) is skipped and logged;
 - a read that names `grantMachineId`/`grantSessionId` (the fork restore, which opens grants with the
   *machine's* key) gets no re-seals: they are sealed to user devices and would only fail that open.
@@ -195,7 +198,11 @@ sender the response names, and does not pin an archive sender (#927 is private-m
   keys for the relay (`ForwarderHost::refresh_archive_relay_wraps(false)`): every active archiver on
   that binding posts a relay wrap of its current `K_s` at its current epoch, without rotating.
 - **Withdrawn or replaced relay key.** On `RelayChange::Removed` / `Replaced` the forwarder asks its
-  host to rotate archive keys (`refresh_archive_relay_wraps(true)`). Every active archiver on that
+  host to rotate archive keys (`refresh_archive_relay_wraps(true)`). The rotation is **owed until it
+  lands**: if the relay cannot be reached to claim the epoch, every later flush retries it first
+  (with the same operation id) and seals nothing until it succeeds, and `finalize` leaves the
+  archive `active` rather than completing it under the retired key. Rotations are serialised per
+  archive, so two relay changes in a row never claim two epochs at once. Every active archiver on that
   binding claims a fresh epoch (`POST /archives/{id}/rotate-key`, with its lease) and wraps the new
   `K_s` to the owner/org keys and, after a replacement, to the new relay key; after a withdrawal there
   is no relay wrap at the new epoch. Epochs before the rotation keep their relay wraps: after a

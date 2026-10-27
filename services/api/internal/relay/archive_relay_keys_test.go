@@ -37,7 +37,9 @@ Mutation check (each run red, then put back):
     (the admin's deposit lands).
   - admitRelayWrap's openBox check removed: the same test (garbage is stored).
   - `namedGrants` ignored: TestAForkReadNamingGrantsGetsNoRelayReSeal.
-  - an owner wrap counted as covering an epoch: TestTheOwnerWhoLostTheirRootIsStillServed.
+  - coverage keyed by epoch alone (any grant suppressing the re-seal for every device), or ignored:
+    TestADaemonGrantForOneDeviceDoesNotStarveAnother.
+  - the 32-byte check dropped from admitRelayWrap: TestOnlyTheArchivesOwnerMayDepositARelayWrapThatOpens.
 */
 
 // relayArchiveWorld:
@@ -343,6 +345,11 @@ func TestOnlyTheArchivesOwnerMayDepositARelayWrapThatOpens(t *testing.T) {
 		map[string]any{"recipient": "relay", "boxed": "b", "nonce": "n", "senderPublicKey": "p"}); status != http.StatusBadRequest {
 		t.Fatalf("a garbage relay wrap was accepted: %d %s", status, raw)
 	}
+	// A box that opens but does not hold a session key.
+	if status, raw := world.call(t, http.MethodPost, "/archives/s1/keywraps", "u_mowner",
+		sealedWrap(t, world.sessionKey[:31], world.key.curvePublic, "relay")); status != http.StatusBadRequest {
+		t.Fatalf("a relay wrap of a 31-byte payload was accepted: %d %s", status, raw)
+	}
 	// Nor anybody the machine does not admit -- that is the 404 every route gives them.
 	if status, _ := world.call(t, http.MethodPost, "/archives/s1/keywraps", "u_denied",
 		sealedWrap(t, world.sessionKey, world.key.curvePublic, "relay")); status != http.StatusNotFound {
@@ -494,5 +501,39 @@ func TestAnUntrustedWorkspaceIsNeverGivenOrServedARelayWrap(t *testing.T) {
 	}
 	if status, _, raw := harness.callRaw(t, http.MethodPost, path+"/keywraps", testOwner, wrap); status != http.StatusOK {
 		t.Fatalf("the trusted control refused the owner's relay wrap: %d %s", status, raw)
+	}
+}
+
+// A daemon grant opens on the device it was sealed to and no other, so it suppresses the relay's
+// re-seal for that device only: a second device the daemon missed is still served.
+func TestADaemonGrantForOneDeviceDoesNotStarveAnother(t *testing.T) {
+	world := newRelayArchiveWorld(t, "archive_relay_per_device", true)
+	world.depositRelayWrap(t)
+	second := newEdKeypair(t)
+	dbtest.SeedDevice(t, world.dsn, "d-second", "u_member", second.public, "desktop", "second", false)
+	// The daemon sealed epoch 0 to the member's first device only.
+	world.exec(t, `INSERT INTO public."KeyGrant"
+		("machineId", "scope", "sessionId", "granteeUserId", "granteeDeviceId", "keyId", "boxedKey", "nonce", "senderPublicKey")
+		VALUES ('m1', 'session', 's1', 'u_member', 'd-u_member', 0, 'daemon-box', 'daemon-nonce', 'pk-m1')`)
+
+	_, unwraps := world.contents(t, "/archives/s1/contents", "u_member")
+	served := world.relayServed(unwraps)
+	if len(served) != 1 || !world.opensTo(served[0], second.curveSecret) {
+		t.Fatalf("the device the daemon missed was not served (and only it): %+v", unwraps)
+	}
+	if world.opensTo(served[0], world.devices["u_member"].curveSecret) {
+		t.Fatal("the device holding the daemon's grant was re-sealed a duplicate")
+	}
+	// The daemon's own grant is still handed back, beside the re-seal.
+	daemonGrant := false
+	for _, unwrap := range unwraps {
+		daemonGrant = daemonGrant || (unwrap.Kind == "grant" && unwrap.Boxed == "daemon-box")
+	}
+	if !daemonGrant {
+		t.Fatalf("the daemon's grant went missing: %+v", unwraps)
+	}
+	// A token naming the covered device gets the daemon's grant and no re-seal.
+	if _, unwraps := world.contents(t, "/archives/s1/contents", "u_member@d-u_member"); len(world.relayServed(unwraps)) != 0 {
+		t.Fatalf("the covered device's token was re-sealed a duplicate: %+v", unwraps)
 	}
 }
