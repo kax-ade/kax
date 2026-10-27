@@ -707,6 +707,8 @@ importers:
         specifier: ^24.0.0
         version: 24.1.3
 
+  plugins/gear-zero-shared: {}
+
   plugins/gear-zero-sync:
     dependencies:
       '@cadre/plugin-frame-runtime':
