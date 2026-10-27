@@ -1,0 +1,69 @@
+/**
+ * There is always somewhere to drag the window by (frameless design, 2026-10-27, §3, §5).
+ *
+ * Measured as a hit test, not as a width: a 56px spacer covered by something else is not a drag
+ * area, so the point at the spacer's centre has to *be* the spacer.
+ */
+import type { Page } from "@playwright/test";
+import { expect, test } from "./_fixtures.js";
+import { gotoScenario } from "./_ready.js";
+
+async function spacersHit(page: Page): Promise<{ width: number; hit: boolean }[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>("[data-drag-spacer]")]
+      .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+      .filter(({ rect }) => rect.width > 0 && rect.height > 0)
+      .map(({ el, rect }) => ({
+        width: rect.width,
+        hit: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === el,
+      })));
+}
+
+test("every top strip carries a drag spacer of at least 56px that nothing covers", async ({ page }) => {
+  await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right" } });
+  const spacers = await spacersHit(page);
+  expect(spacers.length).toBeGreaterThan(0);
+  for (const spacer of spacers) {
+    expect(spacer.width).toBeGreaterThanOrEqual(56);
+    expect(spacer.hit).toBe(true);
+  }
+});
+
+test("a full tab strip keeps its spacer: tabs scroll instead", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right" } });
+  // Narrow the window until the two tabs cannot both fit beside the actions and the controls.
+  await page.setViewportSize({ width: 820, height: 700 });
+  await expect.poll(async () => (await spacersHit(page)).every((s) => s.width >= 56 && s.hit)).toBe(true);
+});
+
+test("a long buddy title truncates and the header keeps its drag gap", async ({ page }) => {
+  await gotoScenario(page, "buddy-long-title", { query: { windowChrome: "right" } });
+  const header = page.locator(".cadre-session-titlebar [data-drag-spacer]");
+  await expect(header).toHaveCount(1);
+  const [spacer] = (await spacersHit(page)).filter((s) => s.width > 0);
+  expect(spacer).toBeDefined();
+  const sized = await header.boundingBox();
+  expect(sized!.width).toBeGreaterThanOrEqual(56);
+  const hit = await page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>(".cadre-session-titlebar [data-drag-spacer]")!;
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+  });
+  expect(hit).toBe(true);
+});
+
+test("a short buddy title is as wide as its text, not as wide as the row", async ({ page }) => {
+  await gotoScenario(page, "buddy-session-only", { query: { windowChrome: "right" } });
+  const title = await page.locator(".cadre-session-titlebar [data-session-title]").boundingBox();
+  const row = await page.locator(".cadre-session-titlebar").boundingBox();
+  expect(title!.width).toBeLessThan(row!.width / 2);
+});
+
+test("the short title is also content-sized in a browser, where nothing drags", async ({ page }) => {
+  await gotoScenario(page, "buddy-session-only");
+  const title = await page.locator(".cadre-session-titlebar [data-session-title]").boundingBox();
+  const row = await page.locator(".cadre-session-titlebar").boundingBox();
+  expect(title!.width).toBeLessThan(row!.width / 2);
+  await expect(page.locator("[data-drag-spacer]")).toHaveCount(0);
+});

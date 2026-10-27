@@ -16597,6 +16597,19 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * A conversation named with a whole pasted prompt, in buddy mode, where its name is the title in
+     * the strip: the title truncates and the drag gap after it keeps its 56px (frameless design,
+     * 2026-10-27, §5).
+     */
+    id: "buddy-long-title",
+    title: "Buddy - a title longer than the strip",
+    description: "Buddy mode with a 1,920-character session name: the title truncates, and the stretch after it that drags the window keeps its width.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pastedPromptTitle: true });
+    },
+  },
+  {
     id: "workbench-shell-dark",
     title: "Workbench - shell (dark)",
     description: "The same shell under the dark theme, so unstyled parts and missing tokens are visible.",
