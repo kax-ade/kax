@@ -195,6 +195,25 @@ fn token(key: &SigningKey, kid: &str, kind: &str, subject: &str) -> String {
 // The harness
 // ---------------------------------------------------------------------------------------------
 
+/// The port in the relay's `listening on 127.0.0.1:<port> path=...` startup line.
+fn announced_port(line: &str) -> Option<u16> {
+    let (_, rest) = line.split_once("listening on ")?;
+    let address = rest.split_whitespace().next()?;
+    address.rsplit_once(':')?.1.parse().ok()
+}
+
+#[test]
+fn the_startup_line_names_the_bound_port() {
+    assert_eq!(
+        announced_port(
+            "2026/10/27 07:49:31 listening on 127.0.0.1:60405 path=/relay/v1 health=/health"
+        ),
+        Some(60405)
+    );
+    assert_eq!(announced_port("listening on [::1]:0x"), None);
+    assert_eq!(announced_port("relay: starting"), None);
+}
+
 fn relay_binary() -> Option<PathBuf> {
     let path = PathBuf::from(std::env::var_os("CADRE_GO_RELAY_BIN")?);
     path.is_file().then_some(path)
@@ -251,69 +270,47 @@ impl Relay {
         std::fs::write(&fixture, fixture_json).expect("write the fixture");
         std::fs::write(&jwks_path, document).expect("write the jwks");
 
-        // **A fresh port per attempt, retried when the bind loses a race.** The port is claimed by
-        // binding and releasing it, and between that release and the relay's own bind any socket
-        // can take it: this file runs eleven relays concurrently, and every client they serve
-        // dials out from an ephemeral port in the same range. Seen on macOS as
-        // `bind: address already in use` (#754). Nothing here needs a *particular* port - no case
-        // restarts this relay - so a lost race is simply retried on another.
-        let mut attempt = 0;
-        let (port, child, mut lines, announced) = loop {
-            attempt += 1;
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .expect("bind an ephemeral port")
-                .local_addr()
-                .expect("its address")
-                .port();
-            let mut child = tokio::process::Command::new(binary)
-                .env("CADRE_RELAY_ADDR", format!("127.0.0.1:{port}"))
-                .env("CADRE_API_ISSUER", ISSUER)
-                .env("CADRE_API_JWKS_FILE", &jwks_path)
-                .env("CADRE_RELAY_FIXTURE", &fixture)
-                .env("RELAY_TOKEN_AUDIENCE", USER_AUDIENCE)
-                .env("RELAY_UPLINK_AUDIENCE", MACHINE_AUDIENCE)
-                // Not inherited: `DATABASE_URL` on this machine points at a live database, and the
-                // relay refuses to start with both a fixture and a DSN. Cleared rather than hoped
-                // about.
-                .env_remove("DATABASE_URL")
-                .env_remove("CADRE_RELAY_EPOCH_URL")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .expect("spawn cadre-relay");
+        // **Port 0: the relay binds and reports its own port.** This used to claim a port by
+        // binding and releasing it, and between that release and the relay's bind any socket could
+        // take it - this file runs a dozen relays concurrently, and every client they serve dials
+        // out from an ephemeral port in the same range (`bind: address already in use` on macOS,
+        // #754; Go words it "Only one usage of each socket address" on Windows, #1512). Nothing
+        // here needs a *particular* port - no case restarts this relay - so the relay picks one
+        // and the race is gone rather than retried.
+        let mut child = tokio::process::Command::new(binary)
+            .env("CADRE_RELAY_ADDR", "127.0.0.1:0")
+            .env("CADRE_API_ISSUER", ISSUER)
+            .env("CADRE_API_JWKS_FILE", &jwks_path)
+            .env("CADRE_RELAY_FIXTURE", &fixture)
+            .env("RELAY_TOKEN_AUDIENCE", USER_AUDIENCE)
+            .env("RELAY_UPLINK_AUDIENCE", MACHINE_AUDIENCE)
+            // Not inherited: `DATABASE_URL` on this machine points at a live database, and the
+            // relay refuses to start with both a fixture and a DSN. Cleared rather than hoped
+            // about.
+            .env_remove("DATABASE_URL")
+            .env_remove("CADRE_RELAY_EPOCH_URL")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn cadre-relay");
 
-            let stderr = child.stderr.take().expect("piped stderr");
-            let mut lines = BufReader::new(stderr).lines();
-            let mut in_use = false;
-            let announced = tokio::time::timeout(Duration::from_secs(15), async {
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if line.contains("listening on") {
-                        return Some(line);
-                    }
-                    if line.contains("address already in use") {
-                        in_use = true;
-                    }
-                    eprintln!("cadre-relay: {line}");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let mut lines = BufReader::new(stderr).lines();
+        let announced = tokio::time::timeout(Duration::from_secs(15), async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.contains("listening on") {
+                    return Some(line);
                 }
-                None
-            })
-            .await
-            .expect("the relay printed its startup line within 15s");
-            match announced {
-                Some(line) => break (port, child, lines, line),
-                None if in_use && attempt < 5 => {
-                    eprintln!(
-                        "cadre-relay: port {port} was taken before the relay bound it; retrying"
-                    );
-                }
-                None => panic!("the relay printed a listening line"),
+                eprintln!("cadre-relay: {line}");
             }
-        };
-        assert!(
-            announced.contains(&format!("127.0.0.1:{port}")),
-            "the relay bound a different port: {announced}"
-        );
+            None
+        })
+        .await
+        .expect("the relay printed its startup line within 15s")
+        .expect("the relay printed a listening line");
+        let port = announced_port(&announced)
+            .unwrap_or_else(|| panic!("no port in the relay's startup line: {announced}"));
         // Everything after the startup line goes to the test's own stderr, so a relay-side warning
         // is visible when a test fails instead of being swallowed with the pipe.
         tokio::spawn(async move {

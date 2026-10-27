@@ -22,6 +22,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+mod support;
+use support::free_port;
+
 struct Run {
     code: i32,
     stdout: String,
@@ -89,12 +92,6 @@ impl Fixture {
 fn fixture_package() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../cadred/tests/fixtures/plugin-packages/hello-frame")
-}
-
-/// A port nothing is listening on — bounded exactly as `daemon_lifecycle.rs`'s is.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.local_addr().expect("addr").port()
 }
 
 /// Leaves nothing running, whatever the test did or how it failed.
