@@ -1165,4 +1165,95 @@ describe("controller: messages lost in a drop", () => {
 
     expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
   });
+  /*
+    A daemon that echoes `clientMsgId` on `user_message` (#1503). The two cases below are the ones
+    text matching could not settle: an identical message that is *not* the lost one arrives after the
+    reconnect, newer than the lost one's send, and used to vouch for it.
+  */
+  describe("against a daemon that names the send", () => {
+    const echo = (seq: number, text: string, clientMsgId: string): DaemonEventMsg => {
+      const event = userMessage("s-1", seq, text);
+      (event as { event: { data: Record<string, unknown> } }).event.data.clientMsgId = clientMsgId;
+      return event;
+    };
+    const ids = (engine: { sent: unknown[] }) =>
+      (engine.sent as { type: string; clientMsgId: string }[]).filter((c) => c.type === "session.input").map((c) => c.clientMsgId);
+
+    it("does not let an accepted message whose notice was dismissed vouch for an identical one that was lost", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "yes"); // arrives, but its answer is lost in the drop
+      engine.comeBack();
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+      store.getState().setSendFailure("s-1"); // the reader dismisses the notice
+
+      controller.sendInput("s-1", "yes"); // and this one is really lost
+      const [first] = ids(engine);
+      engine.comeBack();
+      engine.fire(echo(3, "yes", first!)); // the replay carries the first one's echo
+
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+    });
+
+    it("does not let an older queued copy draining after the reconnect vouch for one that was lost", async () => {
+      const { store, engine, controller } = await ready();
+      engine.fire({
+        type: "queue.state",
+        sessionId: "s-1",
+        entries: [{ id: "q-1", userId: "u-me", name: "Me", text: "yes", at: "2026-10-26T10:00:00Z" }],
+      } as DaemonEventMsg); // queued before this send, by an earlier send of ours
+      controller.sendInput("s-1", "yes");
+
+      engine.comeBack();
+      engine.fire({ type: "queue.state", sessionId: "s-1", entries: [] } as DaemonEventMsg);
+      engine.fire(echo(3, "yes", "u-me-older-1")); // the queued copy drains
+
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+    });
+
+    it("confirms the send it names, even after its notice went up", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "first");
+      controller.sendInput("s-1", "first");
+      const [, second] = ids(engine);
+      engine.comeBack();
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("first\n\nfirst"));
+
+      engine.fire(echo(3, "first", second!));
+
+      expect(store.getState().sendFailures.get("s-1")?.draft).toBe("first");
+    });
+
+    it("confirms by id an echo whose text the daemon reports differently", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "run it");
+      const [sent] = ids(engine);
+      engine.comeBack();
+      engine.fire(echo(3, "run it ", sent!));
+      await wait(GRACE * 3);
+
+      expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+    });
+  });
+
+  describe("against an older daemon that sends no id", () => {
+    it("still confirms a send by its text", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "run the migration");
+      engine.comeBack();
+      engine.fire(userMessage("s-1", 3, "run the migration")); // no `clientMsgId`
+      await wait(GRACE * 3);
+
+      expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+    });
+
+    it("still reports a send the replay does not show", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "first");
+      controller.sendInput("s-1", "second");
+      engine.comeBack();
+      engine.fire(userMessage("s-1", 3, "first"));
+
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("second"));
+    });
+  });
 });

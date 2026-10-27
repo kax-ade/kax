@@ -1621,6 +1621,13 @@ export const RECONNECT_BASE_MS = 1_000;
  */
 export const UNCONFIRMED_GRACE_MS = 10_000;
 
+/** A confirmed send whose `user_message` has not been seen yet. See `echoesOwed` in {@link createController}. */
+interface OwedEcho {
+  /** Its `clientMsgId`; absent for a part of a notice that was a draft rather than a send. */
+  id?: string;
+  text: string;
+}
+
 /** A message on its way that nothing has confirmed yet. See `unconfirmed` in {@link createController}. */
 interface UnconfirmedSend {
   sessionId: string;
@@ -1937,9 +1944,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    *
    * Confirmed, and dropped from here, by any of the daemon's answers: `session.inputAccepted` for
    * this id, a refusal for it (the refusal path reports that itself), our own entry in the session's
-   * `queue.state`, or our own `user_message` with this text **newer than the transcript was when it
-   * was sent** - the steer and held-mention paths send nothing else, and a replay of an older,
-   * identical message must not count. Only ever *judged* after the connection has been in trouble
+   * `queue.state`, or our own `user_message`. A daemon that echoes `clientMsgId` on `user_message`
+   * (#1503) confirms exactly the send it names; an older one sends no id, and then the echo is
+   * matched by text and must be **newer than the transcript was when it was sent** - the steer and
+   * held-mention paths send nothing else, and a replay of an older, identical message must not
+   * count. Only ever *judged* after the connection has been in trouble
    * ({@link suspectUnconfirmed}), because a healthy connection's slow answer is not a failure.
    */
   const unconfirmed = new Map<string, UnconfirmedSend>();
@@ -1954,20 +1963,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   const reportedNotices = new Map<string, { failure: SendFailure; parts: { id?: string; entry: UnconfirmedSend }[] }>();
   /**
-   * Per session, the texts of our messages the daemon has taken whose `user_message` has not been seen
-   * yet. That echo belongs to the send already confirmed, so it is consumed here instead of vouching
-   * for a second, identical message that may be the one that was lost.
+   * Per session, our messages the daemon has taken whose `user_message` has not been seen yet. That
+   * echo belongs to the send already confirmed, so it is consumed here instead of vouching for a
+   * second, identical message that may be the one that was lost. Kept with the send's id, so an
+   * echo that names it (#1503) settles exactly its own entry; only an id-less echo goes by text.
    */
-  const echoesOwed = new Map<string, string[]>();
+  const echoesOwed = new Map<string, OwedEcho[]>();
   /**
    * Per session, the seqs of our own `user_message`s already weighed. A re-attach replays from the
    * last seq held *inclusive*, so the same echo arrives twice, and the second time it must not count
    * again - it would vouch for an identical message sent after it and lost.
    *
-   * **What text matching cannot settle, stated.** `user_message` carries no `clientMsgId`, so two
-   * messages with the same text sent around one drop can still be told apart only by order: an
-   * accepted one whose notice the reader dismissed, or an older queued copy draining, can be taken
-   * for the lost one. Closing that needs the daemon to echo the id on `user_message` (#1503).
+   * **What text matching cannot settle, stated.** Against a daemon that predates `clientMsgId` on
+   * `user_message`, two messages with the same text sent around one drop can be told apart only by
+   * order: an accepted one whose notice the reader dismissed, or an older queued copy draining, can
+   * be taken for the lost one. A daemon that echoes the id (#1503) never reaches this path - its echo
+   * confirms the send it names or nothing - so the ambiguity is confined to older daemons.
    */
   const weighedEchoSeqs = new Map<string, Set<number>>();
   /** Per session, the queue entries already seen, so only an entry *new* since a send can confirm it. */
@@ -2356,12 +2367,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * or takes its part out of the notice this mechanism raised for it, if that notice is still the one
    * on screen. Returns the text it confirmed, if any.
    */
-  function confirmDelivered(sessionId: string, matches: (id: string | undefined, entry: UnconfirmedSend) => boolean): string | undefined {
+  function confirmDelivered(sessionId: string, matches: (id: string | undefined, entry: UnconfirmedSend) => boolean): OwedEcho | undefined {
     for (const [id, entry] of unconfirmed) {
       if (entry.sessionId === sessionId && matches(id, entry)) {
         unconfirmed.delete(id);
         armUnconfirmedTimer();
-        return entry.text;
+        return { id, text: entry.text };
       }
     }
     const mine = reportedNotices.get(sessionId);
@@ -2375,14 +2386,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (at < 0) return undefined;
     const [confirmed] = mine.parts.splice(at, 1);
     writeReportedNotice(sessionId, mine.parts, current.plugin);
-    return confirmed?.entry.text;
+    return confirmed === undefined ? undefined : { id: confirmed.id, text: confirmed.entry.text };
   }
 
-  /** An acceptance or a queue entry confirmed `text`: its `user_message` is owed and is not evidence. */
-  function oweEcho(sessionId: string, text: string | undefined): void {
-    if (text === undefined) return;
-    const owed = [...(echoesOwed.get(sessionId) ?? []), text];
+  /** An acceptance or a queue entry confirmed a send: its `user_message` is owed and is not evidence. */
+  function oweEcho(sessionId: string, echo: OwedEcho | undefined): void {
+    if (echo === undefined) return;
+    const owed = [...(echoesOwed.get(sessionId) ?? []), echo];
     echoesOwed.set(sessionId, owed.slice(-MAX_UNCONFIRMED_SENDS));
+  }
+
+  /** Settle the owed echo at `at`, if there is one. */
+  function payEcho(sessionId: string, owed: OwedEcho[] | undefined, at: number): boolean {
+    if (owed === undefined || at < 0) return false;
+    owed.splice(at, 1);
+    if (owed.length === 0) echoesOwed.delete(sessionId);
+    return true;
   }
 
   /*
@@ -5474,8 +5493,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       oweEcho(event.sessionId, confirmDelivered(event.sessionId, (id) => id === event.clientMsgId));
     }
     if (event.type === "session.event" && event.event.kind === "user_message") {
-      const data = event.event.data as { userId?: string; text?: string };
-      if (data.userId === store.getState().userId && typeof data.text === "string") {
+      const data = event.event.data as { userId?: string; text?: string; clientMsgId?: unknown };
+      if (data.userId === store.getState().userId && typeof data.clientMsgId === "string") {
+        /*
+          **The daemon named the send (#1503): confirm that one and nothing else.** No text, no
+          order, no replay bookkeeping - an echo of a send already confirmed, a replay of one already
+          weighed, and an identical message that is not this one all simply match nothing. Falling
+          back to text when the id matches nothing would bring back exactly the ambiguity the id
+          removes, so it does not.
+        */
+        const id = data.clientMsgId;
+        confirmDelivered(event.sessionId, (sentId) => sentId === id);
+        const owed = echoesOwed.get(event.sessionId);
+        payEcho(event.sessionId, owed, owed?.findIndex((echo) => echo.id === id) ?? -1);
+      } else if (data.userId === store.getState().userId && typeof data.text === "string") {
+        // A daemon older than `clientMsgId` on `user_message`: match by text and order.
         const text = data.text;
         const seq = event.seq;
         const weighed = weighedEchoSeqs.get(event.sessionId) ?? new Set<number>();
@@ -5484,11 +5516,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         if (weighed.size > MAX_REMEMBERED_SENDS) weighed.delete(weighed.values().next().value as number);
         weighedEchoSeqs.set(event.sessionId, weighed);
         const owed = replayed ? undefined : echoesOwed.get(event.sessionId);
-        const at = owed?.indexOf(text) ?? -1;
-        if (owed !== undefined && at >= 0) {
-          owed.splice(at, 1);
-          if (owed.length === 0) echoesOwed.delete(event.sessionId);
-        } else if (!replayed && unconfirmed.size + reportedNotices.size > 0) {
+        const paid = payEcho(event.sessionId, owed, owed?.findIndex((echo) => echo.text === text) ?? -1);
+        if (!paid && !replayed && unconfirmed.size + reportedNotices.size > 0) {
           confirmDelivered(event.sessionId, (_id, sent) => sent.text === text && seq > sent.afterSeq);
         }
       }
