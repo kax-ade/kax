@@ -18,6 +18,10 @@
  */
 export const session = {
   /** #1383: suggested once the conversation fills much of the model's context window. */
+  /** The context meter on the composer's model line (`ContextMeter.tsx`): exact counts on hover. */
+  contextMeter: {
+    label: "Context: {{used}} of {{size}} tokens ({{percent}}%)",
+  },
   longConversation: {
     title: "This conversation is using {{percent}}% of the model's context",
     body: "Instructions from early on, such as which language to reply in, are followed less reliably in a long conversation. Starting a new chat keeps answers focused.",

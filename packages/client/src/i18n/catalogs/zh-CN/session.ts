@@ -1,5 +1,8 @@
 /** session strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const session = {
+  contextMeter: {
+    label: "上下文：已用 {{used}} / {{size}} tokens（{{percent}}%）",
+  },
   longConversation: {
     title: "本对话已占用模型上下文的 {{percent}}%",
     body: "对话越长，开头给出的要求（例如用什么语言回复）越容易被忽略。新开一个对话可以让回答保持专注。",
