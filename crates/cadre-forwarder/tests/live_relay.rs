@@ -1430,9 +1430,12 @@ impl HttpTransport for ClientRest {
                 "token": token(&self.key, &self.kid, "user", self.user),
             }));
         }
-        if request.url.ends_with("/keys")
-            || request.url.ends_with("/relay-key")
-            || request.url.ends_with("/machines")
+        // GET only: `loopback_get` sends a GET whatever it is handed, so a client that used another
+        // method on one of these routes would otherwise be answered as if the relay accepted it.
+        if request.method == "GET"
+            && (request.url.ends_with("/keys")
+                || request.url.ends_with("/relay-key")
+                || request.url.ends_with("/machines"))
         {
             let bearer = request
                 .headers

@@ -242,20 +242,27 @@ async fn a_revocation_naming_the_relay_grantee_is_ignored() {
         serde_json::json!({ "machineId": "m-relay-revoke", "userId": RELAY_GRANTEE_USER_ID }),
     );
     // `revoke_sharee` retracts the role unconditionally, so this is the moment it has run.
-    for _ in 0..200 {
-        let done = h
-            .host
+    let revoked = || {
+        h.host
             .log
             .lock()
             .expect("log")
             .revoked_roles
             .iter()
-            .any(|user| user == RELAY_GRANTEE_USER_ID);
-        if done {
+            .any(|user| user == RELAY_GRANTEE_USER_ID)
+    };
+    for _ in 0..200 {
+        if revoked() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // Otherwise the new session below could be sealed before the revocation ran, and pass for that
+    // reason rather than because the revocation was ignored.
+    assert!(
+        revoked(),
+        "the share.revoked naming the relay grantee was never handled"
+    );
     h.host
         .sessions
         .lock()
