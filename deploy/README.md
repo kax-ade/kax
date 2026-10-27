@@ -663,10 +663,22 @@ key in a **trusted** workspace (#980): daemons seal their keys to it, and `GET /
 re-seals them to any reader the relay's authorization admits. A reader then never sits connected
 with nothing to decrypt because a daemon missed one of their devices.
 
-What it costs: the relay can read the session traffic of trusted workspaces. That is what
-`trustMode: "trusted"` already trusts it with, but it is no longer only a policy, so update the
-privacy notice you publish before you turn it on. Every node must share one key. Changing it
-makes every daemon rotate its keys, and removing it does the same.
+Session **archives** in those workspaces are covered too: the daemon also wraps each archive key to
+the relay, and `GET /archives/{id}/contents` re-seals it to any reader the archive routes admit
+(the producing machine's permissions, then the workspace role), so an archive stays readable to its
+members — and to an owner who has lost their recovery key — without a per-device grant. Archives in
+an untrusted workspace, and every archive on a relay without this key, are untouched.
+
+What it costs: the relay can read the session traffic **and the archived transcripts** of trusted
+workspaces. That is what `trustMode: "trusted"` already trusts it with, but it is no longer only a
+policy, so update the privacy notice you publish before you turn it on — including what it says
+about archives. Every node must share one key. Changing it makes every daemon rotate its keys
+(live keys, and each active archive moves to a new epoch), and removing it does the same. After a
+change the relay can no longer serve archive epochs sealed to the old key; readers keep whatever
+other key material they had for them.
+
+The hosted relay at `cadre.tc-imba.com` does **not** set this key (owner decision, 2026-10-26): it
+stays off there until the hosted privacy notice is updated and signed off. Self-hosters can opt in.
 
 Generate one with `openssl rand -base64 32`. A malformed value, or both variables set, stops the
 service, and the message never quotes the key. The design is
