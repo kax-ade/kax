@@ -165,9 +165,8 @@ const WANT_DIRECT: &[&str] = &[
 /// the artifact gained a `maximum` to match; it is an ordinary `ok: false` vector now. A vector
 /// leaving this set means the divergence has closed, which is a change to what a Rust peer can be
 /// handed and has to be an explicit edit.
-const WANT_REJECTED: &[&str] = &[
-    "PtyOutput/a repeated key is last-wins to zod and to a validator, and a refusal to serde",
-];
+const WANT_REJECTED: &[&str] =
+    &["PtyOutput/a repeated key is last-wins to zod and to a validator, and a refusal to serde"];
 
 /// Every vector this runner migrates before validating — the same 15 the Go runner migrates.
 ///
