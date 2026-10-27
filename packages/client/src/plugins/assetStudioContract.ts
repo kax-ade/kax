@@ -47,7 +47,7 @@ export type StudioErrorMsg = z.infer<typeof StudioError>;
 
 /** Every `plugin.result.result` the daemon sends for this plugin. */
 export const StudioResult = z.union([
-  z.object({ ok: z.literal(true), value: z.unknown() }),
+  z.object({ ok: z.literal(true), value: z.unknown().optional() }),
   z.object({ ok: z.literal(false), error: StudioError }),
 ]);
 export type StudioResultMsg = z.infer<typeof StudioResult>;

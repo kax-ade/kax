@@ -1403,12 +1403,12 @@ export const McpServerConfig = z.union([
     type: z.literal("stdio").optional(),
     command: z.string().min(1),
     args: z.array(z.string()).optional(),
-    env: z.record(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
   }),
   z.object({
     type: z.enum(["sse", "http"]),
     url: z.string().min(1),
-    headers: z.record(z.string()).optional(),
+    headers: z.record(z.string(), z.string()).optional(),
   }),
 ]);
 export type McpServerConfig = z.infer<typeof McpServerConfig>;
@@ -1440,9 +1440,9 @@ export const SpawnArgs = z
      * Extra environment for the agent process, merged *over* the daemon's own. This is how an
      * endpoint override reaches the vendor; see {@link endpointEnv}.
      */
-    env: z.record(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
     /** Per-conversation MCP servers, by name. */
-    mcpServers: z.record(McpServerConfig).optional(),
+    mcpServers: z.record(z.string(), McpServerConfig).optional(),
     /** Base URL for the vendor's API — the "GPT behind Claude" lever (§11). */
     endpoint: z.string().min(1).optional(),
     mode: SessionMode.optional(),
@@ -1902,7 +1902,7 @@ export const RebindTarget = z.object({
   /** See {@link BindingSpec.permissionMode}. Priced by {@link rebindTier} at T0. */
   permissionMode: PermissionMode.optional(),
   endpoint: z.string().min(1).optional(),
-  mcpServers: z.record(McpServerConfig).optional(),
+  mcpServers: z.record(z.string(), McpServerConfig).optional(),
   /** Terminal size for the resulting binding (§7.3). Only meaningful when it ends up in `pty`. */
   cols: TerminalAxis.optional(),
   rows: TerminalAxis.optional(),

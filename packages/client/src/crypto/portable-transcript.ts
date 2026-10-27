@@ -99,7 +99,7 @@ const AtifEnvelope = z.object({
   steps: z.array(z.unknown()),
   extra: z.object({
     cadre: AtifCadreRoot.omit({ evidence: true, assets: true }).extend({
-      assets: z.record(z.unknown()).optional(),
+      assets: z.record(z.string(), z.unknown()).optional(),
     }),
   }),
 });

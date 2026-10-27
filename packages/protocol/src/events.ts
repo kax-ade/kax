@@ -67,7 +67,7 @@ export const SessionEvent = z.object({
   ts: Timestamp,
   event: z.object({
     kind: EventKind,
-    data: z.unknown(),
+    data: z.unknown().optional(),
   }),
   /**
    * The command this event answers, when it answers one — set today only on a spawn refusal, whose
@@ -1670,7 +1670,7 @@ export const MentionState = z.object({
    * package is single-argument for the same reason — see `binding.ts`'s `env` and `mcpServers`,
    * whose keys are likewise constrained only in prose.
    */
-  pending: z.record(z.number().int().positive()),
+  pending: z.record(z.string(), z.number().int().positive()),
 });
 export type MentionStateMsg = z.infer<typeof MentionState>;
 

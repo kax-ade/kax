@@ -207,7 +207,7 @@ export const UplinkMentionState = z.object({
   type: z.literal("uplink.mention.state"),
   sessionId: SessionId,
   /** `userId` -> unanswered mentions, omitting anyone at zero. Keys are {@link UserId}s. */
-  pending: z.record(z.number().int().positive()),
+  pending: z.record(z.string(), z.number().int().positive()),
   /** Who sent the message that caused this change. Decoration for a future inbox view. */
   from: UserId.optional(),
 });
@@ -225,7 +225,7 @@ export const RegistryMentionState = z.object({
   type: z.literal("mention.state"),
   machineId: MachineId,
   sessionId: SessionId,
-  pending: z.record(z.number().int().positive()),
+  pending: z.record(z.string(), z.number().int().positive()),
 });
 export type RegistryMentionState = z.infer<typeof RegistryMentionState>;
 

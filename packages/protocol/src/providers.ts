@@ -141,7 +141,7 @@ export type ProviderCapabilities = z.infer<typeof ProviderCapabilities>;
  */
 export const ProviderModelCatalog = z.object({
   /** Short alias → the complete id it is believed to resolve to. A proposal, never a name. */
-  aliases: z.record(z.string()).optional(),
+  aliases: z.record(z.string(), z.string()).optional(),
   /** Floor ids CADRE claims a `[1m]` sibling for when the harvest has not said. */
   longContext: z.array(z.string().min(1)).optional(),
 });

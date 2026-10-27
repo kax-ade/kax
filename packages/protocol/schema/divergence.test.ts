@@ -22,15 +22,15 @@ import { compileArtifact, validatorFor } from "./testing.js";
  * to describe something no validator can be expected to decide. The corpus stays the set of
  * cases where agreement is required, and disagreement is measured here.
  *
- * All but the last case below are the artifact accepting what zod rejects — the forward-compatible
+ * The divergences below are the artifact accepting what zod rejects — the forward-compatible
  * direction, harmless to the one-directional invariant (see "The direction of the residual
  * gap"). If one ever inverts, this test fails and the invariant has a second counterexample
  * beside gap 7.
  *
- * The last one is a different animal and is here for the same reason the others are: it is a
- * disagreement, so it cannot be a vector. Both engines *accept* an integer above 2^53 and this
- * engine has silently changed its value by the time they do, so what diverges is not the verdict
- * but the number the two peers now hold. See gap 8.
+ * The last two cases are divergences zod 4 closed: string length in two units, and an integer
+ * above 2^53 that both engines accepted after `JSON.parse` had rounded it (gap 8). They stay,
+ * pinned as agreements, so either reopening is a failing test rather than a README that quietly
+ * became true again.
  */
 
 const artifact = await buildArtifact("permissive");
@@ -48,6 +48,7 @@ const diverges = (name: string, input: unknown) => ({
 });
 const DIVERGES = { zod: false, artifact: true };
 const AGREES = { zod: true, artifact: true };
+const REFUSED = { zod: false, artifact: false };
 
 describe("measured artifact/zod divergences", () => {
   /**
@@ -96,51 +97,46 @@ describe("measured artifact/zod divergences", () => {
   });
 
   /**
-   * JavaScript measures `String.prototype.length` in UTF-16 code units; JSON Schema measures
-   * code points. `TerminalId` is `z.string().min(1).max(128)`, so 100 astral characters are
-   * 200 units and 100 points.
+   * Closed by zod 4, and kept so it cannot reopen unseen. JavaScript measures
+   * `String.prototype.length` in UTF-16 code units and JSON Schema measures code points; zod 3
+   * used the first, so 100 astral characters (200 units, 100 points) failed zod's `max(128)` on
+   * `TerminalId` and passed the artifact's `maxLength: 128`. zod 4.6 counts code points too.
    *
    * The bound is read out of the artifact rather than written down, and the two counts are
-   * asserted to straddle it. Otherwise the case stops being a boundary case the moment
-   * `TerminalId`'s bound moves: at `max(150)` a 100-astral string still diverges, so the
-   * verdicts alone would stay green while the boundary this documents had shifted.
+   * asserted to straddle it, so the case stays a boundary case if `TerminalId`'s bound moves.
    */
-  it("counts a string's length in two different units", () => {
+  it("counts a string's length in code points, as the artifact does", () => {
     const bound = (artifact.$defs["TerminalId"] as { maxLength?: number }).maxLength;
     expect(bound).toBe(128);
 
     const astral = "\u{1F600}".repeat(100);
     expect(astral.length).toBe(200);
     expect([...astral].length).toBe(100);
-    // Straddling the bound is what makes the two engines disagree; without it the case
-    // would be measuring nothing but "a long string is long".
     expect(astral.length).toBeGreaterThan(bound!);
     expect([...astral].length).toBeLessThanOrEqual(bound!);
+    expect(diverges("TerminalId", astral)).toEqual(AGREES);
 
-    expect(diverges("TerminalId", astral)).toEqual(DIVERGES);
-    // Under the bound in both units, so both accept: the bound itself still travels.
-    const short = "\u{1F600}".repeat(50);
-    expect(short.length).toBeLessThanOrEqual(bound!);
-    expect(diverges("TerminalId", short)).toEqual(AGREES);
+    // Past the bound in code points, both refuse: the bound itself still travels.
+    expect(diverges("TerminalId", "\u{1F600}".repeat(bound! + 1))).toEqual(REFUSED);
   });
 
   /**
    * The number window `vectors/numbers.json` cannot cover, measured here instead.
    *
    * JSON has one number type and JavaScript has one too: a double. Between 2^53 and 2^63 a JSON
-   * integer is a perfectly good `{"type": "integer"}` and is **not** representable as a double, so
-   * `JSON.parse` rounds it to the nearest one and hands zod a value that validates. Go's
-   * `json.Number` and Rust's `i64` both keep the exact digits, so the three peers agree that the
-   * message is fine and disagree about what it says — for `PtyOutput.seq`, a stream position, and
-   * for `PtySnapshot.seq`, which decides whether a delta is applied or discarded.
+   * integer is **not** representable as a double, so `JSON.parse` rounds it to the nearest one —
+   * for `PtyOutput.seq`, a stream position, and for `PtySnapshot.seq`, which decides whether a
+   * delta is applied or discarded. Under zod 3 both engines then accepted the rounded value while
+   * Go and Rust kept the exact digits, so three peers agreed the message was fine and disagreed
+   * about what it said.
    *
-   * A conformance vector cannot state this. The corpus is authored as JSON and this runner's own
-   * loader rounds the vector's `input` on the way in, so the assertion would compare the rounded
-   * value against itself and pass while measuring nothing. `numbers.json` therefore stops at the
-   * two edges that *are* exact in all three (2^53 - 1, and 2^63 because a power of two is
-   * representable) and points here for the interval between them.
+   * zod 4's `.int()` is a safe integer and the artifact carries the matching `maximum`, so every
+   * value the rounding can land on is past the bound and the message is refused instead.
+   *
+   * A conformance vector cannot state the rounding: this runner's own loader rounds the vector's
+   * `input` on the way in, so the assertion would compare the rounded value against itself.
    */
-  it("rounds an integer above 2^53 before either engine sees it", () => {
+  it("refuses an integer above 2^53 rather than reading a rounded one", () => {
     const sent = "9007199254740993"; // 2^53 + 1, one above the largest exact double
     const seq = (JSON.parse(`{"seq":${sent}}`) as { seq: number }).seq;
     // The rounding, first: what arrived is not what was sent, and nothing has objected yet.
@@ -149,18 +145,11 @@ describe("measured artifact/zod divergences", () => {
     expect(Number.isSafeInteger(seq)).toBe(false);
 
     const message = { type: "pty.output", sessionId: "s1", seq, dataB64: "" };
-    // And both engines accept the rounded value, so no verdict anywhere records the loss.
-    expect(diverges("PtyOutput", message)).toEqual(AGREES);
-    // Nothing here can show the artifact holding the *exact* value, and the attempt is instructive
-    // rather than a gap in the test: ajv runs on the same doubles zod does, and a `BigInt` is not a
-    // `number` to it, so it refuses the only JavaScript type that could carry `sent`. The other
-    // half of the divergence — Go and Rust keeping the digits — is measured where those languages
-    // are: `a_json_integer_above_2_pow_53_keeps_its_digits` in
-    // `crates/cadre-protocol/tests/generated_types.rs`.
-    expect(artifactAccepts("Timestamp", BigInt(sent) as unknown as number)).toBe(false);
-    // The boundary is where it is claimed to be: one below is exact, and stays exact.
-    expect(String((JSON.parse('{"seq":9007199254740991}') as { seq: number }).seq)).toBe(
-      "9007199254740991",
-    );
+    // Both engines refuse it, so the loss is a refusal rather than a silent misread.
+    expect(diverges("PtyOutput", message)).toEqual(REFUSED);
+    // The boundary is where it is claimed to be: one below is exact, stays exact, and parses.
+    const max = (JSON.parse('{"seq":9007199254740991}') as { seq: number }).seq;
+    expect(String(max)).toBe("9007199254740991");
+    expect(diverges("PtyOutput", { ...message, seq: max })).toEqual(AGREES);
   });
 });
