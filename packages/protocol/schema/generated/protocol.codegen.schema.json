@@ -14968,6 +14968,9 @@
         },
         "steer": {
           "type": "boolean"
+        },
+        "clientMsgId": {
+          "$ref": "#/$defs/ClientMsgId"
         }
       },
       "required": [

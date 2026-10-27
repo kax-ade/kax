@@ -785,6 +785,17 @@ export const UserMessageData = z.object({
    * "Steer" and must not start a new round on it. Absent for every ordinary turn.
    */
   steer: z.boolean().optional(),
+  /**
+   * The `clientMsgId` of the `session.input` this message was logged for (#1503).
+   *
+   * Lets the client that sent it confirm *which* of its sends arrived without matching on text —
+   * two identical prompts around a dropped connection are indistinguishable by text and order.
+   * Present on every path that logs a client's send: direct delivery, a queued send drained after a
+   * turn, a steer, and a held @mention. Absent when no client sent the turn (automation, a mirrored
+   * terminal prompt) and on every event from a daemon older than this field, so a client must keep a
+   * fallback for its absence. Other viewers see an opaque id they did not mint and ignore it.
+   */
+  clientMsgId: ClientMsgId.optional(),
 });
 export type UserMessageData = z.infer<typeof UserMessageData>;
 
