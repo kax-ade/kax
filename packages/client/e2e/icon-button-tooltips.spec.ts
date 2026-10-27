@@ -28,3 +28,15 @@ for (const [scenario, query] of [
     expect(missing).toEqual([]);
   });
 }
+
+/*
+  Chromium and WebKit both deliver pointer events to a disabled button (checked against WebKit 27.2
+  too), so the tooltip's span hears the pointer arrive with no help - this pins that it stays so.
+*/
+test("a disabled icon button still explains itself on hover", async ({ page }) => {
+  await gotoScenario(page, "workbench-shell");
+  const send = page.getByRole("button", { name: "Send message" });
+  await expect(send).toBeDisabled();
+  await send.hover({ force: true });
+  await expect(page.getByRole("tooltip")).toHaveText("Send message");
+});

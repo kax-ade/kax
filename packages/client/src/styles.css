@@ -1140,14 +1140,6 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   width: var(--cadre-chrome-right, 0px);
 }
 
-/* A disabled control gets no pointer events at all, so its tooltip's span - which is where hover is
-   listened for - would never hear the pointer arrive. Letting the press fall through to the span
-   is what keeps a greyed-out button explaining itself; it was not going to act on a click anyway. */
-[data-tooltip-anchor] > :disabled,
-[data-tooltip-anchor] > [aria-disabled="true"] {
-  pointer-events: none;
-}
-
 /* The drawn close button's hover (frameless design, 2026-10-27): Windows' own close red. A platform
    convention rather than a theme colour - the OS draws it the same under every theme, and a close
    button that turned the accent colour would read as some other action. */

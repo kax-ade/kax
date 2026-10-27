@@ -443,3 +443,42 @@ and the Tauri/tao sources:
     rule is now an explicit 200px threshold.
   - 30: "seen failing first" is the repo's process rule, kept as stated. Each test now also names
     its assertion.
+
+## 11. As built
+
+Where the implementation differs from the sections above, and why. This section takes precedence
+over them.
+
+- **§3.3 and the 270px host minimum.** No pane minimum is raised. CADRE's panes could report one,
+  but VS Code's file editors cannot, and a split is usually a file. Instead, the host strip's
+  `.editor-actions` may shrink and clip, after the tabs and before the spacer. The spacer (56px)
+  plus the controls (at most 138px) is 194px, which fits inside VS Code's 220px group minimum, so
+  the gap and the controls always survive. `e2e/window-chrome-drag.spec.ts` crowds a strip to
+  prove it.
+- **§4: where the controls are drawn.** The controls are not drawn inside VS Code's strips. They
+  sit in two *layers* pinned to the editor column's top corners
+  (`components/chrome/EditorChromeLayers.tsx`), because the column also holds things that cover the
+  strips: workspace pages, the engine notices, and Settings opened as a page. Window controls that
+  vanish under a page are not window controls. Each layer measures its own width into
+  `--cadre-chrome-left` / `--cadre-chrome-right`, and two kinds of row make room by reading those
+  widths:
+  - the strips, through empty reserving boxes (`workbench/windowChromeSlots.ts`);
+  - the workspace page header, through its padding.
+
+  The column's corners are, by construction, the top-left and top-right groups' strip ends. The
+  left layer holds the left controls and the chat-list toggle while the list is hidden, so there
+  is exactly one toggle on screen.
+- **§2.1: re-applying the macOS inset.** The inset is re-applied on Tauri's `Resized`,
+  `ScaleFactorChanged` and `Focused` window events instead of on NSNotification observers. Leaving
+  fullscreen and a display change both arrive as one of those. The page also re-sends the inset
+  whenever the host row moves.
+- **§5: title sizing.** The title is sized by a one-cell grid holding an invisible copy of the name,
+  in every webview, rather than `field-sizing` with a fallback. That needs no feature detection
+  and behaves the same in WebView2, WKWebView and WebKitGTK.
+- **§7: disabled triggers.** No `pointer-events` rule was needed. Chromium and WebKit 27.2 both
+  deliver pointer events to a disabled button, so the tooltip's anchor hears the pointer anyway.
+  This was measured with the rule removed in both engines, and an e2e case pins it. The source guard
+  also covers assistant-ui's composer primitives (`ComposerPrimitive.Send` and the like), which
+  render a button of their own. The rendered guard caught those.
+- **Tests.** The e2e scenarios set the chrome through the `?windowChrome=` query (§2.2), and the
+  module honours it only outside Tauri.

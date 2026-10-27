@@ -43,7 +43,8 @@ test("closing a local chat returns to the machine's home page, and the chat keep
 
   const close = closeButton(page);
   await expect(close).toHaveAccessibleName("Close");
-  await expect(close).toHaveAttribute("title", /keeps running/);
+  // The tooltip, read off its anchor: the app's own tooltip replaced the native `title`.
+  await expect(close.locator("xpath=ancestor::*[@data-tooltip-anchor][1]")).toHaveAttribute("data-tooltip-label", /keeps running/);
   const box = await close.boundingBox();
   expect(box?.width).toBeGreaterThanOrEqual(24);
   expect(box?.height).toBeGreaterThanOrEqual(24);
