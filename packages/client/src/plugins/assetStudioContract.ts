@@ -9,7 +9,7 @@
  * back, the `{ ok, value } | { ok, error }` envelope every result rides in, and the byte ceilings.
  */
 
-import { z } from "zod";
+import { z } from "../zod.js";
 
 export const ASSET_STUDIO_PLUGIN_ID = "cadre.asset-studio";
 export const ASSET_STUDIO_EDITOR_CONTRIBUTION = "cadre.asset-studio.editor";

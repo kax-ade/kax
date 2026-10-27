@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { openEnum, type OpenEnum } from "./open-enum.js";
 import type { Vendor } from "./primitives.js";
 

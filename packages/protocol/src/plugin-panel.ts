@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 
 export const PLUGIN_PANEL_RENDER = "cadre-plugin-bridge.panel.render";
 export const PLUGIN_PANEL_ACTION = "cadre-plugin-bridge.panel.action";

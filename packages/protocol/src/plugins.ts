@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { PLUGIN_SCOPE_LEVELS } from "./plugin-anchors.js";
 import { openEnum } from "./open-enum.js";
 import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";

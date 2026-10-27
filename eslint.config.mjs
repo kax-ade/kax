@@ -104,6 +104,19 @@ export default defineConfig(
     rules: { '@typescript-eslint/no-explicit-any': 'off' },
   },
   {
+    // zod 4 probes `new Function` when it builds a schema unless it is configured `jitless` first,
+    // and the client's CSP reports the probe as a violation. Each package's `src/zod.ts` sets that
+    // and re-exports `z`; importing zod directly can build a schema before it has run. Types are
+    // fine, and tests run in Node, where there is no policy to trip.
+    files: ['packages/protocol/src/**/*.{ts,tsx}', 'packages/client/src/**/*.{ts,tsx}'],
+    ignores: ['packages/*/src/zod.ts', '**/*.{test,spec}.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        paths: [{ name: 'zod', message: 'Import `z` from the package\'s src/zod.ts, which configures zod for the CSP.', allowTypeImports: true }],
+      }],
+    },
+  },
+  {
     // `plugins/` is the gear-cadre-plugins submodule, with its own repository, PRs and CI. Whether
     // its code may use `any` is decided there, not by this repository's lint floor.
     files: ['plugins/**'],

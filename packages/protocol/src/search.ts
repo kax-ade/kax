@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { MachineId, RequestId, SessionId, Timestamp, Vendor } from "./primitives.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
 import { EventKind } from "./event-kind.js";

@@ -451,6 +451,13 @@ paragraph below as saying the artifact is never stricter than zod; read it as sa
 one place where it is, it is enumerated, and it is fenced in the two languages that have
 generated types.
 
+**zod 4 added a second, narrow one.** A record key spelled `__proto__` is skipped by zod 4
+without its value being validated — a guard against prototype pollution — while the artifact's
+`additionalProperties` still validates it, so `{"pending": {"__proto__": 0}}` parses in zod and
+fails the artifact. No record on the wire is keyed by anything a peer could set to `__proto__`,
+and `divergence.test.ts` ("drops a __proto__ record key") pins it rather than leaving it to be
+found.
+
 **And the invariant is about the artifact, which is narrower than "a peer".** A peer that
 validates and *then* deserialises has a second gate, and it can be stricter than both zod and the
 artifact: a duplicate key (`duplicate-keys.json`) is an input the artifact admits and the
