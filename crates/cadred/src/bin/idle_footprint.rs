@@ -100,7 +100,7 @@ fn main() {
     println!("sessions : 0");
     println!();
 
-    let mut child = std::process::Command::new(&exe)
+    let mut child = cadre_process::command(&exe)
         // Port 0: never contend with a daemon the developer is already running.
         .args(["up", "--port", "0"])
         .env("CADRE_CONFIG_DIR", &state_dir)

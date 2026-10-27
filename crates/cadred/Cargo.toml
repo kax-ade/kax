@@ -48,6 +48,7 @@ description = "CADRE's daemon: the composition root that wires the adapters, the
 fake-adapter = []
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 base64 = { workspace = true }
 tempfile = "3"
 # One non-blocking `peek` on an accepted debugger socket (`godot_play/runtime.rs`): Windows reports

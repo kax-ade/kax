@@ -901,13 +901,13 @@ async fn first_source_push_confirms_rules_preserves_git_index_and_ignored_files(
     let (router, cloud, root, dir, mut state) = fixture(temp.path());
     std::fs::write(root.join(".gitignore"), "ignored.bin\n").unwrap();
     std::fs::write(root.join("ignored.bin"), "keep local bytes").unwrap();
-    assert!(std::process::Command::new("git")
+    assert!(cadre_process::command("git")
         .args(["init", "-q"])
         .current_dir(&root)
         .status()
         .unwrap()
         .success());
-    assert!(std::process::Command::new("git")
+    assert!(cadre_process::command("git")
         .args(["add", "index.html"])
         .current_dir(&root)
         .status()

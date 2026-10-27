@@ -278,7 +278,7 @@ fn discovers_active_nested_rules_without_touching_the_users_git_index() {
         vec!["init", "--quiet"],
         vec!["add", "-f", "artifacts/history.mp4"],
     ] {
-        assert!(std::process::Command::new("git")
+        assert!(cadre_process::command("git")
             .arg("-C")
             .arg(root)
             .args(args)

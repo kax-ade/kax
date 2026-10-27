@@ -20,7 +20,7 @@
 //! no in-process fake would.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 mod support;
 use support::free_port;
@@ -69,7 +69,7 @@ impl Fixture {
 
     /// The `cadre` binary, with the environment every case in this file needs.
     fn cadre(&self, args: &[&str]) -> Run {
-        let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
+        let output = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
             .args(args)
             // The fixture's state dir as the config dir too: `cadre plugin` reads the loopback token
             // from `daemon.lock` there (#746), and the daemon was started with `--state-dir` on it.

@@ -94,6 +94,7 @@ webpki-roots = "1"
 bytes = "1"
 
 [dev-dependencies]
+cadre-process = { path = "../cadre-process" }
 # `test-util` is not in tokio's `full`: it is what lets the auth-deadline test advance the clock
 # two seconds without waiting two seconds.
 tokio = { workspace = true, features = ["test-util"] }

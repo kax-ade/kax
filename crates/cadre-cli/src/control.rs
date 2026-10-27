@@ -576,7 +576,7 @@ fn spawn_detached(
     options: &StartOptions,
     target: &ResolvedTarget,
 ) -> Result<std::process::Child, Failure> {
-    let mut command = std::process::Command::new(exe);
+    let mut command = cadre_process::command(exe);
     command.arg("up");
     command.args(["--port", &target.port.to_string()]);
     // Always passed, never left to the environment: the child is detached and inherits whatever
@@ -1248,7 +1248,7 @@ async fn force_kill(pid: i64) {
 
 /// `Some(())` when the command ran and succeeded.
 async fn run_quiet(program: &str, args: &[String]) -> Option<()> {
-    let mut command = tokio::process::Command::new(program);
+    let mut command = cadre_process::tokio_command(program);
     command.args(args);
     // CREATE_NO_WINDOW, so a force-kill never flashes a console at the user.
     #[cfg(windows)]
@@ -1839,11 +1839,11 @@ mod tests {
     /// but not yet exited.
     fn lingering_process() -> std::process::Child {
         let mut command = if cfg!(windows) {
-            let mut command = std::process::Command::new("ping");
+            let mut command = cadre_process::command("ping");
             command.args(["-n", "60", "127.0.0.1"]);
             command
         } else {
-            let mut command = std::process::Command::new("sleep");
+            let mut command = cadre_process::command("sleep");
             command.arg("60");
             command
         };

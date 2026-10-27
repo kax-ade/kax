@@ -43,6 +43,7 @@ path = "src/main.rs"
 fake-adapter = ["cadred/fake-adapter"]
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 cadred = { path = "../cadred" }
 cadre-adapter = { path = "../cadre-adapter" }
 # For `HttpTransport`, not for the archive. `fanout.ts` takes `fetchImpl?: typeof fetch`; Rust has

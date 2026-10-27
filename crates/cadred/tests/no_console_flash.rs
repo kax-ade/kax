@@ -83,6 +83,11 @@ const ALLOWED: &[(&str, &str)] = &[
          #[cfg(any(target_os = \"linux\", target_os = \"macos\"))]; the shipped code spawns nothing",
     ),
     (
+        "cadre-process/src/lib.rs",
+        "the constructor every other spawn goes through (#1526); hiding the console is each \
+         caller's decision, and this scan holds each caller to it",
+    ),
+    (
         "cadred/src/godot_play/runtime.rs",
         "Godot Play refuses every operation with PLATFORM_UNSUPPORTED before creating a run \
          on non-macOS hosts; these owned process groups only run on macOS",
@@ -145,15 +150,28 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 ///
 /// A preceding identifier character disqualifies a match; `::`, whitespace and `(` do not, so
 /// `std::process::Command::new(`, `process::Command::new(` and a bare `Command::new(` all count.
+///
+/// So do `cadre_process::command(` and `cadre_process::tokio_command(`, which is how the workspace
+/// spells a spawn since #1526 (`crates/clippy.toml` refuses the two `Command::new`s). Without them
+/// this scan would see almost nothing.
 fn spawn_calls(line: &str) -> usize {
-    line.match_indices("Command::new(")
-        .filter(|(at, _)| {
-            line[..*at]
-                .chars()
-                .next_back()
-                .is_none_or(|previous| !previous.is_alphanumeric() && previous != '_')
-        })
-        .count()
+    [
+        "Command::new(",
+        "cadre_process::command(",
+        "cadre_process::tokio_command(",
+    ]
+    .iter()
+    .map(|call| {
+        line.match_indices(call)
+            .filter(|(at, _)| {
+                line[..*at]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|previous| !previous.is_alphanumeric() && previous != '_')
+            })
+            .count()
+    })
+    .sum()
 }
 
 #[test]
@@ -161,6 +179,9 @@ fn the_scan_reads_a_real_spawn_and_not_a_type_whose_name_ends_in_command() {
     assert_eq!(spawn_calls("let mut c = Command::new(\"git\");"), 1);
     assert_eq!(spawn_calls("std::process::Command::new(\"git\")"), 1);
     assert_eq!(spawn_calls("tokio::process::Command::new(\"git\")"), 1);
+    assert_eq!(spawn_calls("cadre_process::command(\"git\")"), 1);
+    assert_eq!(spawn_calls("cadre_process::tokio_command(\"git\")"), 1);
+    assert_eq!(spawn_calls("not_cadre_process::command(\"git\")"), 0);
     // The ACP type that prompted this, and its siblings.
     assert_eq!(spawn_calls("AvailableCommand::new(name, description)"), 0);
     assert_eq!(spawn_calls("let x = MyCommand::new();"), 0);
@@ -196,11 +217,20 @@ fn every_spawn_decides_about_the_console() {
 
     let mut offenders = Vec::new();
     let mut allowed_seen = Vec::new();
+    let mut imports_the_constructor = Vec::new();
 
     for file in &files {
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
+        // `use cadre_process::command;` would let a spawn read as a bare `command(..)`, which
+        // `spawn_calls` cannot tell from any other function. The qualified spelling is the rule.
+        if text.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.contains("use cadre_process") && !trimmed.starts_with("//")
+        }) {
+            imports_the_constructor.push(file.to_string_lossy().replace('\\', "/"));
+        }
         // The doc-comment mention in `cadre-acp` is not a spawn; require the call shape.
         if !text.lines().any(|line| spawn_calls(line) > 0) {
             continue;
@@ -239,6 +269,13 @@ fn every_spawn_decides_about_the_console() {
             offenders.push(relative);
         }
     }
+
+    assert!(
+        imports_the_constructor.is_empty(),
+        "these import from `cadre_process`, which hides their spawns from this scan:\n  {}\n\n\
+         Call `cadre_process::command(..)` / `cadre_process::tokio_command(..)` qualified.",
+        imports_the_constructor.join("\n  "),
+    );
 
     assert!(
         offenders.is_empty(),

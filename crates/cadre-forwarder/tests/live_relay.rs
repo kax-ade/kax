@@ -277,7 +277,7 @@ impl Relay {
         // #754; Go words it "Only one usage of each socket address" on Windows, #1512). Nothing
         // here needs a *particular* port - no case restarts this relay - so the relay picks one
         // and the race is gone rather than retried.
-        let mut child = tokio::process::Command::new(binary)
+        let mut child = cadre_process::tokio_command(binary)
             .env("CADRE_RELAY_ADDR", "127.0.0.1:0")
             .env("CADRE_API_ISSUER", ISSUER)
             .env("CADRE_API_JWKS_FILE", &jwks_path)

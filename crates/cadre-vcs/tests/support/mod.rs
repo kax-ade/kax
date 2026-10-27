@@ -6,7 +6,6 @@
 #![allow(dead_code)] // Each test binary uses a subset; the unused half is not dead in the crate.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Resolve a freshly created temp directory to the spelling `git` will answer with.
 ///
@@ -86,7 +85,7 @@ impl Drop for TempDir {
 /// tests exist is that the parsers must agree with a real git. If git is genuinely unavailable
 /// the run should say so in the failure, not in a log line nobody reads.
 pub fn git_available() -> bool {
-    Command::new("git")
+    cadre_process::command("git")
         .arg("--version")
         .output()
         .is_ok_and(|output| output.status.success())
@@ -94,7 +93,7 @@ pub fn git_available() -> bool {
 
 /// Run a real `git` in `cwd`, panicking with its stderr if it fails.
 pub fn git(cwd: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = cadre_process::command("git")
         .arg("-C")
         .arg(cwd)
         .args(args)

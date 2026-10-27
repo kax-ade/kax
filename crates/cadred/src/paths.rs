@@ -3558,7 +3558,7 @@ mod tests {
     fn two_processes_do_not_lose_each_others_plugin_toggle() {
         let dir = temp_dir("plugin-cross-process");
         let marker = dir.join("child-read");
-        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        let mut command = cadre_process::command(std::env::current_exe().expect("test binary"));
         command
             .args([
                 "--exact",

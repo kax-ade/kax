@@ -334,7 +334,7 @@ fn alive(pid: u32) -> bool {
 /// Is there a `node` to compute a marker with? A skip is **printed**, never silent: a skip that
 /// looks like a pass is the false-green shape this repository keeps finding.
 fn has_node() -> bool {
-    std::process::Command::new("node")
+    cadre_process::command("node")
         .arg("--version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

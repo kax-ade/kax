@@ -421,7 +421,7 @@ impl WorkerProcess {
             }
         }
         #[allow(unused_mut)]
-        let mut command = tokio::process::Command::new(&executable);
+        let mut command = cadre_process::tokio_command(&executable);
         #[cfg(windows)]
         {
             // CREATE_NO_WINDOW, as every long-lived child of a GUI-launched daemon.

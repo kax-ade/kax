@@ -756,7 +756,7 @@ mod tests {
         #[cfg(windows)]
         let planted = {
             use std::os::windows::process::CommandExt as _;
-            let mut mklink = std::process::Command::new("cmd");
+            let mut mklink = cadre_process::command("cmd");
             mklink.args(["/c", "mklink", "/J"]).arg(&link).arg(&outside);
             // `CREATE_NO_WINDOW`: a test has no more business flashing a console than the CLI does.
             mklink.creation_flags(0x0800_0000);
