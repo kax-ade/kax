@@ -9,6 +9,7 @@ import { seedSession, seedTranscript } from "../scenarios/seed.js";
 import { SessionHeader } from "./SessionHeader.js";
 import * as problems from "../workbench/problems.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
+import { tooltipLabel } from "../test-support/tooltipLabel.js";
 
 /**
  * `registerPluginEditor()` reaches for the VS Code service graph, which this file never stands
@@ -678,7 +679,7 @@ describe("SessionHeader close", () => {
       <AppProvider value={{ store, controller }}><SessionHeader session={session} onClose={onClose} /></AppProvider>,
     );
     const close = screen.getByRole("button", { name: "Close" });
-    expect(close.getAttribute("title")).toBe("Close (Ctrl+W). The chat keeps running and stays in the sidebar.");
+    expect(tooltipLabel(close)).toBe("Close (Ctrl+W). The chat keeps running and stays in the sidebar.");
     // The 24px target the design system asks of an icon-only control.
     expect(close.className.split(/\s+/)).toEqual(expect.arrayContaining(["h-6", "w-6"]));
     await userEvent.click(close);

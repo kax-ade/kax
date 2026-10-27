@@ -15,6 +15,7 @@ import { WorktreeRemoveDialog } from "./WorktreeRemoveDialog.js";
 import { classifyWorktreeFailure } from "./worktreeErrors.js";
 import { IdleWorktreesDialog } from "./IdleWorktreesDialog.js";
 import { stillIdle } from "./idleWorktrees.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * **A project's linked checkouts, and everything that acts on them** (#1138).
@@ -116,10 +117,9 @@ export function WorktreesSection({ entry }: { entry: ProjectEntry }) {
           {worktrees === undefined ? t("project.worktrees.loading") : null}
         </span>
         <div className="flex items-center gap-1">
-          <button
+          <Tooltip label={t("project.worktrees.reloadAria")}><button
             type="button"
             aria-label={t("project.worktrees.reloadAria")}
-            title={t("project.worktrees.reloadAria")}
             className={cn(
               "flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground",
               HIT_TARGET_24,
@@ -128,7 +128,7 @@ export function WorktreesSection({ entry }: { entry: ProjectEntry }) {
             onClick={() => projectId !== undefined && controller.listWorktrees(projectId)}
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden />
-          </button>
+          </button></Tooltip>
           {/*
             **Absent, not disabled, for a role that cannot create.** A disabled button whose reason is
             on another part of the screen is the worse answer — and the relay's own answer is what says

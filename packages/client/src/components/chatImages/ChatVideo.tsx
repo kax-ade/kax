@@ -35,6 +35,7 @@ import { Button } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { FRAME, TileStatus, retryable, useFailureText, type TileSize } from "./ChatImages.js";
 import { useImage, type GalleryImage } from "./source.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 export function ChatVideo({
   video,
@@ -100,26 +101,25 @@ export function ChatVideo({
             onError={() => state.markBroken("unplayable")}
             className="block h-full max-w-full bg-black object-contain"
           />
-          <Button
+          <Tooltip label={t("session.images.loop")} anchorClassName="absolute right-1 top-1"><Button
             type="button"
             variant="secondary"
             size="xs"
             onClick={() => setLoop((value) => !value)}
             aria-label={t("session.images.loop")}
             aria-pressed={loop}
-            title={t("session.images.loop")}
             data-chat-video-loop={loop ? "on" : "off"}
             className={cn(
               // Opaque and bordered, like the image tile's panel button: it sits on the picture. Kept
               // visible while pressed, so a looping video says so without a hover.
-              "absolute right-1 top-1 w-7 border border-border px-0 shadow-md transition-opacity group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100",
+              "w-7 border border-border px-0 shadow-md transition-opacity group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100",
               loop
                 ? "bg-primary text-primary-foreground opacity-100 hover:bg-primary"
                 : "bg-background text-foreground opacity-0 hover:bg-background",
             )}
           >
             <Repeat aria-hidden />
-          </Button>
+          </Button></Tooltip>
           <TileFileActions source={video.source} />
         </>
       ) : (

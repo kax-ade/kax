@@ -130,10 +130,9 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
         create one there. Joining a *server* is the corner's job, below.
       */}
       {remote ? <div className="flex w-full shrink-0 flex-col items-center pt-3">
-        <button
+        <Tooltip label={t("project.workspaceRail.addWorkspaceTitle")}><button
           type="button"
           aria-label={t("project.workspaceRail.addWorkspaceAria")}
-          title={t("project.workspaceRail.addWorkspaceTitle")}
           // The dashed circle became a filled one, so the hover has to go *past* the resting fill:
           // `hover:bg-accent` on top of `bg-accent` is the same colour twice and the button would
           // stop acknowledging the pointer. Same 14% step the outline button variant takes.
@@ -141,7 +140,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           onClick={() => setAddOpen((open) => !open)}
         >
           <Plus className="h-4 w-4" aria-hidden />
-        </button>
+        </button></Tooltip>
       </div> : null}
       {remote && addOpen ? <WorkspaceDialog onClose={() => setAddOpen(false)} /> : null}
 

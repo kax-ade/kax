@@ -21,6 +21,7 @@ import { useBranchAction } from "./branch/BranchContext.js";
 import { hasCodexControlName } from "./codex-title.js";
 import { sessionTitle } from "./session-list.js";
 import { DragSpacer } from "./chrome/DragSpacer.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
@@ -321,14 +322,13 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
       */}
       {branch === undefined && menuActions.length === 0 ? null : (
         <DropdownMenu>
-          <DropdownMenuTrigger
+          <Tooltip label={t("session.branch.headerMenuAria")}><DropdownMenuTrigger
             aria-label={t("session.branch.headerMenuAria")}
-            title={t("session.branch.headerMenuAria")}
             data-testid="session-header-more"
             className={CLOSE_BUTTON}
           >
             <MoreHorizontal aria-hidden />
-          </DropdownMenuTrigger>
+          </DropdownMenuTrigger></Tooltip>
           <DropdownMenuContent align="end">
             {menuActions.map((action) => (
               <DropdownMenuItem key={action.id} data-testid={`session-header-${action.id}`} onSelect={action.run}>
@@ -353,16 +353,15 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
         could read as "stop".
       */}
       {onClose === undefined ? null : (
-        <button
+        <Tooltip label={t("session.sessionHeader.closeHint", { combo: describeCombo(closeCombo) })}><button
           type="button"
           data-testid="session-close"
           aria-label={t("session.sessionHeader.close")}
-          title={t("session.sessionHeader.closeHint", { combo: describeCombo(closeCombo) })}
           className={CLOSE_BUTTON}
           onClick={onClose}
         >
           <X aria-hidden />
-        </button>
+        </button></Tooltip>
       )}
     </div>
   );

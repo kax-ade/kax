@@ -38,6 +38,7 @@ import {
 } from "./draftSpawn.js";
 import type { MachineFolderGroup } from "./draftSpawn.js";
 import { normalizePath } from "../machine-overview.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * A chat before it exists.
@@ -633,7 +634,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                   : `${VENDOR_LABELS[draft?.vendor ?? "claude"]} chat`
               }
             />
-            <button
+            <Tooltip label={t("spawn.draft.sendAria")}><button
               type="button"
               aria-label={t("spawn.draft.sendAria")}
               disabled={!sendable}
@@ -641,7 +642,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
               className={COMPOSER_SEND}
             >
               <SendHorizontal className="h-3.5 w-3.5" aria-hidden />
-            </button>
+            </button></Tooltip>
           </div>
         </div>
 
