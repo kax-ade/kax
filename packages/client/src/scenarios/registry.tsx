@@ -15158,6 +15158,40 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "occupied-session-stopping",
+    title: "Occupied session - stopping the process",
+    description:
+      "A take-over is waiting on the process outside CADRE to stop: the locked composer spins, and no "
+      + "second stop can be sent for this session until the first is answered.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = occupiedSession("session-occupied-stopping");
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, transcriptSample());
+      store.getState().setTakeoverStop(session.sessionId, { pending: { clientMsgId: "scenario-1", kill: false } });
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
+    id: "occupied-session-force-stop",
+    title: "Occupied session - graceful stop failed",
+    description:
+      "The process would not stop when asked (on Windows it cannot be asked at all), so the line offers "
+      + "a forced stop; clicking it opens a warning before anything is killed.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = occupiedSession("session-occupied-force-stop");
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, transcriptSample());
+      store.getState().setTakeoverStop(session.sessionId, {
+        forceable: "take-over refused: CADRE cannot ask pid 4821 to stop gracefully on Windows",
+      });
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
     /**
      * The occupied session mid-round: a mirror carries no `state_update`, so its newest round has no
      * lifecycle edge. It used to fold to its last tool call under a frozen "cooked for" — the reader

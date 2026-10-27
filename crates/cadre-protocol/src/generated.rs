@@ -11247,6 +11247,8 @@ pub struct SessionErrorData {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub denied: Option<ModeRefusalReason>,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub takeover: Option<String>,
 }
 
 /// `#/$defs/SessionEvent`
@@ -12324,6 +12326,8 @@ pub struct SessionTakeover {
     pub client_msg_id: ClientMsgId,
     #[serde(default = "default_session_takeover_force")]
     pub force: bool,
+    #[serde(default = "default_session_takeover_kill")]
+    pub kill: bool,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     pub r#type: String,
@@ -14795,6 +14799,11 @@ fn default_session_takeover_force() -> bool {
     serde_json::from_str("false").expect("artifact default parses as its own field type")
 }
 
+/// `SessionTakeover.kill`'s `default` in the artifact: `false`.
+fn default_session_takeover_kill() -> bool {
+    serde_json::from_str("false").expect("artifact default parses as its own field type")
+}
+
 /// `ShellSnapshot.truncated`'s `default` in the artifact: `false`.
 fn default_shell_snapshot_truncated() -> bool {
     serde_json::from_str("false").expect("artifact default parses as its own field type")
@@ -14848,6 +14857,7 @@ mod default_selfcheck {
         let _ = super::default_session_summary_name();
         let _ = super::default_session_summary_state();
         let _ = super::default_session_takeover_force();
+        let _ = super::default_session_takeover_kill();
         let _ = super::default_shell_snapshot_truncated();
         let _ = super::default_uplink_hello_capabilities();
         let _ = super::default_workspace_invite_request_role();

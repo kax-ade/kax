@@ -52,7 +52,13 @@ export const session = {
     takeOverDialogProcessInCwd: "<who>{{who}}</who>（工作目录 {{cwd}}）正在运行它。",
     takeOverCancel: "取消",
     takeOverPidCaveat:
-      "接管会请求{{who}}写完当前内容后退出，然后在 CADRE 中继续这段对话。若无法向它发出请求，或它不肯退出，CADRE 会让它继续运行，并告知你。",
+      "接管会请求{{who}}写完当前内容后退出，然后在 CADRE 中继续这段对话。若无法向它发出请求，或它不肯退出，CADRE 会让它继续运行，并提供强制停止的选项。",
+    forceStopLine: "{{who}}未响应停止请求——点击强制停止。",
+    forceStopDialogTitle: "要强制停止该进程吗？",
+    forceStopCaveat:
+      "强制停止会立即结束{{who}}，不给它收尾的机会。它正在进行的回复、工具调用或文件写入都会被中断，这段对话的最后一条记录可能丢失。随后 CADRE 会在这里继续这段对话。",
+    forceStopCta: "强制停止",
+    forceStopping: "正在强制停止该进程…",
     occupiedUnnamed: "CADRE 之外的另一个程序似乎正在运行这段对话，但 CADRE 无法判断是哪一个进程，因此这里只能只读查看。",
     takeOverCta: "接管",
     takeOverUnnamedCaveat: "由于 CADRE 无法判断是哪个进程，它不会替你停止任何东西。请先在那个程序里关闭这段对话，再回到这里接管。",

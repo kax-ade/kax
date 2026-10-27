@@ -349,7 +349,7 @@ describe("SessionPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: /click to take over/ }));
       fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Take over" }));
       expect(controller.takeover).toHaveBeenCalledTimes(1);
-      expect(controller.takeover).toHaveBeenCalledWith("s-1");
+      expect(controller.takeover).toHaveBeenCalledWith("s-1", false, false);
       expect(screen.queryByRole("dialog")).toBeNull();
       // ...and the region says so, and stays focusable: the dialog hands focus back to it, and a
       // `disabled` button cannot take focus - `TakeKeyboardConfirm` learned the same thing. The
@@ -363,6 +363,46 @@ describe("SessionPanel", () => {
       expect(confirm.disabled).toBe(true);
       fireEvent.click(confirm);
       expect(controller.takeover).toHaveBeenCalledTimes(1);
+    });
+
+    /**
+     * Stopping a process outside CADRE takes seconds, so the locked composer says it is working with
+     * a spinner - and says so in every pane, because the stop in flight is the store's, not this
+     * pane's click.
+     */
+    it("spins on the composer while the store has a stop in flight", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      store.getState().setTakeoverStop("s-1", { pending: { clientMsgId: "c-1", kill: false } });
+      const { container } = render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      const stopping = container.querySelector("[data-takeover-stopping]");
+      expect(stopping?.textContent).toMatch(/Stopping that process/);
+      expect(stopping?.querySelector(".animate-spin")).not.toBeNull();
+      expect(screen.getByRole("button", { name: /Stopping that process/ }).getAttribute("aria-busy")).toBe("true");
+    });
+
+    /**
+     * Windows: the graceful stop can never be delivered, so the take-over came back `stopFailed`.
+     * The overlay then offers a forced stop, and the dialog warns what it costs before it sends
+     * `kill`.
+     */
+    it("offers a warned force stop once the graceful stop failed, and sends kill", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      store.getState().setTakeoverStop("s-1", { forceable: "take-over refused: cannot ask pid 4821" });
+      const controller = noop();
+      render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      fireEvent.click(screen.getByRole("button", { name: /did not stop when asked - click to force stop/ }));
+      const dialog = screen.getByRole("dialog", { name: "Force stop this process?" });
+      expect(dialog.textContent).toMatch(/ends process 4821 immediately, without letting it finish/);
+      expect(dialog.textContent).toMatch(/may be lost/);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Force stop" }));
+      expect(controller.takeover).toHaveBeenCalledWith("s-1", false, true);
+    });
+
+    it("says it is force stopping while a kill is in flight", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      store.getState().setTakeoverStop("s-1", { pending: { clientMsgId: "c-2", kill: true }, forceable: "refused" });
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      expect(screen.getByRole("button", { name: /Force stopping that process/ })).toBeDefined();
     });
 
     /**
@@ -1288,7 +1328,7 @@ describe("saying why there is no terminal", () => {
     expect(dialog.textContent).toMatch(/being run by process 4821, working in \/x/);
     expect(dialog.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
     fireEvent.click(within(dialog).getByRole("button", { name: "Take over" }));
-    expect(controller.takeover).toHaveBeenCalledWith("s-1");
+    expect(controller.takeover).toHaveBeenCalledWith("s-1", false, false);
     // ...and it is acknowledged as sent on the region, which stays focusable for the dialog's
     // focus restore (the guard against a second send is the dialog's dead confirm).
     expect(screen.getByRole("button", { name: /Stopping that process/ }).getAttribute("aria-busy")).toBe("true");
@@ -1676,7 +1716,7 @@ describe("controls an observer's role forbids", () => {
     expect(screen.queryByLabelText("takeover unavailable")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /click to take over/i }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Take over" }));
-    expect(controller.takeover).toHaveBeenCalledWith("s-1");
+    expect(controller.takeover).toHaveBeenCalledWith("s-1", false, false);
     // Acknowledged as sent rather than left looking clickable.
     expect(screen.getByText(/Stopping that process/)).toBeDefined();
   });

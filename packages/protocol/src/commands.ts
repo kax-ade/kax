@@ -519,9 +519,21 @@ export const SessionTakeover = z.object({
    * `occupied` one all proceed without it — none of them interrupts anyone.
    *
    * Deliberately **not** a general override: it does not force a process that will not stop, and
-   * `stop`'s refusal ignores it.
+   * `stop`'s refusal ignores it. That is {@link SessionTakeover}'s `kill`.
    */
   force: z.boolean().default(false),
+  /**
+   * End the occupying process **forcibly** when it will not stop when asked (`TerminateProcess` on
+   * Windows, `SIGKILL` elsewhere).
+   *
+   * Sent only after a take-over came back refused with `takeover: "stopFailed"` and the person
+   * confirmed a warning that the process is ended mid-write. On Windows that refusal is the only
+   * answer a graceful stop can get - there is no polite request a console process answers - so
+   * without this an occupied conversation there could never be taken over. It escalates nothing
+   * else: a refusal that is not `stopFailed` (the pid is no longer the process CADRE saw, a Codex
+   * app-server running other conversations) is refused again with it set.
+   */
+  kill: z.boolean().default(false),
 });
 export type SessionTakeoverMsg = z.infer<typeof SessionTakeover>;
 

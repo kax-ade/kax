@@ -1964,6 +1964,7 @@ async fn take_over_of_an_occupied_conversation_refuses_an_unstoppable_process() 
                 user_id: "u-1".to_string(),
                 client_msg_id: "m".to_string(),
                 force: true,
+                kill: false,
             }),
             &ctx("c-1", Some(("u-1", "Alice")), &replies),
         )
@@ -2011,6 +2012,7 @@ async fn take_over_of_an_occupied_conversation_stops_the_process_then_awakens() 
                 user_id: "u-1".to_string(),
                 client_msg_id: "m".to_string(),
                 force: false,
+                kill: false,
             }),
             &quiet_ctx("c-1", Some(("u-1", "Alice"))),
         )
@@ -2018,6 +2020,154 @@ async fn take_over_of_an_occupied_conversation_stops_the_process_then_awakens() 
     h.settle().await;
     assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
     assert_eq!(h.manager.list_sessions(), vec!["mirror-1".to_string()]);
+}
+
+fn takeover_cmd(client_msg_id: &str, kill: bool) -> ClientCommand {
+    ClientCommand::SessionTakeover(SessionTakeover {
+        r#type: SessionTakeover::TYPE.to_string(),
+        session_id: "mirror-1".to_string(),
+        user_id: "u-1".to_string(),
+        client_msg_id: client_msg_id.to_string(),
+        force: false,
+        kill,
+    })
+}
+
+fn occupied_harness(probe: Arc<FixedProbe>) -> Harness {
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(probe),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        SessionStatus::Running,
+    );
+    h
+}
+
+/// The take-over refusals on `replies`, as `(takeover reason, requestId)`.
+fn takeover_refusals(replies: &Sink) -> Vec<(Option<String>, Option<String>)> {
+    replies
+        .session_events(EventKind::Error)
+        .into_iter()
+        .map(|e| {
+            let reason = e
+                .event
+                .data
+                .as_ref()
+                .and_then(|d| d.get("takeover"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            (reason, e.request_id)
+        })
+        .collect()
+}
+
+/// Windows: a graceful stop can never be delivered. The refusal says a forced stop could end the
+/// process (`stopFailed`) and answers the command that asked; a take-over with `kill` then stops it
+/// and awakens the conversation.
+#[tokio::test]
+async fn a_graceful_stop_that_fails_is_forceable_and_kill_takes_over() {
+    let probe = FixedProbe::refusing_gracefully(Some(process_occupant()), "cannot ask pid 4821");
+    let h = occupied_harness(probe.clone());
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            takeover_cmd("m-1", false),
+            &ctx("c-1", Some(("u-1", "Alice")), &replies),
+        )
+        .await;
+    assert_eq!(
+        takeover_refusals(&replies),
+        vec![(Some("stopFailed".to_string()), Some("m-1".to_string()))]
+    );
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Occupied);
+
+    h.manager
+        .handle(
+            takeover_cmd("m-2", true),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(probe.kills(), vec![false, true]);
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
+}
+
+/// A refusal a forced stop would only repeat carries no `takeover` reason, so no client offers one.
+#[tokio::test]
+async fn a_refusal_a_kill_would_repeat_is_not_offered_as_forceable() {
+    let probe = FixedProbe::refusing(Some(process_occupant()), "pid 4821 runs other threads");
+    let h = occupied_harness(probe.clone());
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            takeover_cmd("m-1", true),
+            &ctx("c-1", Some(("u-1", "Alice")), &replies),
+        )
+        .await;
+    assert_eq!(
+        takeover_refusals(&replies),
+        vec![(None, Some("m-1".to_string()))]
+    );
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Occupied);
+}
+
+/// One stop per session at a time: a second take-over while the first is still waiting on the
+/// process is refused `stopInProgress` without signalling it again, and the first still finishes.
+#[tokio::test]
+async fn a_second_take_over_while_one_is_stopping_is_refused() {
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    let probe = FixedProbe::holding(Some(process_occupant()), Arc::clone(&hold));
+    let h = occupied_harness(probe.clone());
+    let first = Sink::new();
+    let second = Sink::new();
+    let first_ctx = ctx("c-1", Some(("u-1", "Alice")), &first);
+    let second_ctx = ctx("c-2", Some(("u-1", "Alice")), &second);
+    // Bounded: a second take-over that is *not* refused waits on `hold` like the first, and with
+    // nobody left to release it the defect would read as a hang rather than a failure.
+    let both = async {
+        tokio::join!(
+            h.manager.handle(takeover_cmd("m-1", false), &first_ctx),
+            async {
+                while probe.stopped().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                h.manager
+                    .handle(takeover_cmd("m-2", true), &second_ctx)
+                    .await;
+                hold.add_permits(1);
+            },
+        )
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), both)
+        .await
+        .expect("the second take-over waited on the first one's stop instead of being refused");
+    h.settle().await;
+    assert_eq!(
+        takeover_refusals(&second),
+        vec![(Some("stopInProgress".to_string()), Some("m-2".to_string()))]
+    );
+    assert_eq!(
+        probe.stopped().len(),
+        1,
+        "the second take-over signalled it again"
+    );
+    assert!(
+        takeover_refusals(&first).is_empty(),
+        "{}",
+        first.error_text()
+    );
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
 }
 
 // ------------------------------------------------------------ mark helpers
