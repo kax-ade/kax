@@ -180,7 +180,7 @@ fn a_withdrawal_missing_a_field_is_left_missing_rather_than_defaulted() {
 #[test]
 fn a_parked_sender_is_stamped_onto_the_matching_tail_event() {
     let mut s = session(SessionOptions::default());
-    s.expect_user_message("u-1", "Alice", "hello", T);
+    s.expect_user_message("u-1", "Alice", "hello", None, T);
     let data = s.from_agent(EventKind::UserMessage, json!({ "text": "hello" }), T);
     assert_eq!(
         data,
@@ -188,10 +188,23 @@ fn a_parked_sender_is_stamped_onto_the_matching_tail_event() {
     );
 }
 
+/// The terminal path's half of #1503: the sender's `clientMsgId` is parked with its name and lands
+/// on the tail's own event, in send order, so two identical texts keep their own ids.
+#[test]
+fn a_parked_sender_carries_its_client_msg_id_onto_the_tail_event() {
+    let mut s = session(SessionOptions::default());
+    s.expect_user_message("u-1", "Alice", "hello", Some("m-1"), T);
+    s.expect_user_message("u-1", "Alice", "hello", Some("m-2"), T);
+    let first = s.from_agent(EventKind::UserMessage, json!({ "text": "hello" }), T);
+    let second = s.from_agent(EventKind::UserMessage, json!({ "text": "hello" }), T);
+    assert_eq!(first["clientMsgId"], json!("m-1"));
+    assert_eq!(second["clientMsgId"], json!("m-2"));
+}
+
 #[test]
 fn a_parked_sender_is_spent_once() {
     let mut s = session(SessionOptions::default());
-    s.expect_user_message("u-1", "Alice", "hello", T);
+    s.expect_user_message("u-1", "Alice", "hello", None, T);
     s.from_agent(EventKind::UserMessage, json!({ "text": "hello" }), T);
     let second = s.from_agent(EventKind::UserMessage, json!({ "text": "hello" }), T);
     assert_eq!(
@@ -207,7 +220,7 @@ fn a_non_matching_text_stays_unattributed() {
     // spending the oldest pending identity on whatever arrives -- would eventually put one
     // participant's name on another's words.
     let mut s = session(SessionOptions::default());
-    s.expect_user_message("u-1", "Alice", "/compact", T);
+    s.expect_user_message("u-1", "Alice", "/compact", None, T);
     let data = s.from_agent(EventKind::UserMessage, json!({ "text": "Compacted." }), T);
     assert_eq!(data, json!({ "text": "Compacted." }));
 }
@@ -215,7 +228,7 @@ fn a_non_matching_text_stays_unattributed() {
 #[test]
 fn an_event_that_already_names_a_sender_is_left_alone() {
     let mut s = session(SessionOptions::default());
-    s.expect_user_message("u-1", "Alice", "hello", T);
+    s.expect_user_message("u-1", "Alice", "hello", None, T);
     let data = s.from_agent(
         EventKind::UserMessage,
         json!({ "text": "hello", "userId": "u-2", "name": "Bob" }),
@@ -230,7 +243,7 @@ fn an_event_that_already_names_a_sender_is_left_alone() {
 #[test]
 fn a_parked_sender_expires_rather_than_naming_a_later_identical_turn() {
     let mut s = session(SessionOptions::default());
-    s.expect_user_message("u-1", "Alice", "hello", "2026-06-09T00:00:00.000Z");
+    s.expect_user_message("u-1", "Alice", "hello", None, "2026-06-09T00:00:00.000Z");
     // An hour later somebody types the same words at the terminal.
     let data = s.from_agent(
         EventKind::UserMessage,
@@ -244,7 +257,7 @@ fn a_parked_sender_expires_rather_than_naming_a_later_identical_turn() {
 fn parked_senders_are_bounded_and_the_oldest_goes_first() {
     let mut s = session(SessionOptions::default());
     for n in 0..MAX_PENDING_AUTHORS + 4 {
-        s.expect_user_message(&format!("u-{n}"), "Someone", &format!("msg-{n}"), T);
+        s.expect_user_message(&format!("u-{n}"), "Someone", &format!("msg-{n}"), None, T);
     }
     // The oldest are dropped, not the newest: the newest is the one still plausibly in flight.
     let oldest = s.from_agent(EventKind::UserMessage, json!({ "text": "msg-0" }), T);
@@ -260,7 +273,7 @@ fn parked_senders_are_bounded_and_the_oldest_goes_first() {
 #[test]
 fn a_clock_a_test_made_up_keeps_parked_senders_rather_than_dropping_them_all() {
     let mut s = session(SessionOptions::default());
-    s.expect_user_message("u-1", "Alice", "hello", "T");
+    s.expect_user_message("u-1", "Alice", "hello", None, "T");
     let data = s.from_agent(EventKind::UserMessage, json!({ "text": "hello" }), "T");
     assert_eq!(data.get("name").and_then(Value::as_str), Some("Alice"));
 }
