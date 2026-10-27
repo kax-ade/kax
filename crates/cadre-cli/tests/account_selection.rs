@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
 struct Run {
@@ -74,7 +74,7 @@ impl Drop for ConfigDir {
 }
 
 fn cadre(config: &Path, args: &[&str]) -> Run {
-    let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let output = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args(args)
         .env("CADRE_CONFIG_DIR", config)
         .env_remove("CADRE_STARTED_BY")

@@ -46,11 +46,11 @@ fn main() {
 
     for (name, cwd) in cases {
         let mut command = if cfg!(windows) {
-            let mut c = std::process::Command::new("cmd.exe");
+            let mut c = cadre_process::command("cmd.exe");
             c.args(["/c", "cd"]);
             c
         } else {
-            let mut c = std::process::Command::new("/bin/sh");
+            let mut c = cadre_process::command("/bin/sh");
             c.args(["-c", "pwd"]);
             c
         };

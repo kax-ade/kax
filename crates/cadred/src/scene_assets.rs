@@ -422,7 +422,7 @@ impl Router {
     ) -> StudioResult<()> {
         let log_path = job.join("worker.log");
         let log = std::fs::File::create(&log_path).map_err(io)?;
-        let mut child = tokio::process::Command::new(engine)
+        let mut child = cadre_process::tokio_command(engine)
             .args(["--headless", "--path"])
             .arg(job)
             .args(args)
@@ -798,7 +798,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let output = tokio::process::Command::new(engine)
+        let output = cadre_process::tokio_command(engine)
             .args(["--headless", "--path"])
             .arg(job.path())
             .args(["--script", "res://scene-assets.gd", "--"])

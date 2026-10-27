@@ -410,7 +410,7 @@ impl Router {
                 let path = reveal_target(Path::new(&workspace.root), string(&params, "path")?)?;
                 self.check(generation, &owner, view)?;
                 self.same_credential(&server, &credential)?;
-                let status = tokio::process::Command::new("/usr/bin/open")
+                let status = cadre_process::tokio_command("/usr/bin/open")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())

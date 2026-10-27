@@ -520,7 +520,7 @@ async fn run(
     timeout: Duration,
 ) -> Result<Output, String> {
     use std::process::Stdio;
-    let mut command = tokio::process::Command::new(program);
+    let mut command = cadre_process::tokio_command(program);
     command.args(args);
     if let Some(dir) = dir {
         command.current_dir(dir);

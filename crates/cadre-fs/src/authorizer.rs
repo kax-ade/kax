@@ -2624,7 +2624,7 @@ mod tests {
             // `raw_arg`: normal argument escaping would wrap the command in quotes nested inside
             // the ones the paths need, and `cmd` would parse a mangled path.
             let line = format!(r#"mklink /J "{}" "{}""#, link.display(), target.display());
-            std::process::Command::new("cmd")
+            cadre_process::command("cmd")
                 .arg("/c")
                 // CREATE_NO_WINDOW: this spawns `cmd` itself, so without it every junction the
                 // daemon creates flashes a console window. `CommandExt` is already imported above

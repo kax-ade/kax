@@ -2179,7 +2179,7 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
         &opts.env,
     );
 
-    let mut command = tokio::process::Command::new(&resolved.command);
+    let mut command = cadre_process::tokio_command(&resolved.command);
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: a GUI-launched daemon flashes a console per spawn without it, and this

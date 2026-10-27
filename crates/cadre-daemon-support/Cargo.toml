@@ -43,6 +43,7 @@ publish.workspace = true
 description = "Liveness probes, mirror discovery, the project registry and the conversation store for cadred."
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 cadre-protocol = { path = "../cadre-protocol" }
 # `VcsProvider`, `VcsRegistry`, `ProviderWorktree`, `MergeResult`. Redefining them would fork the
 # provider contract, and `ProjectManager` is nothing but a driver of it.

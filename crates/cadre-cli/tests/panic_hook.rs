@@ -5,7 +5,7 @@
 //! so the only thing that can make it fail here is the deliberate panic.
 
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn state_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cadre-panic-hook-{name}-{}", std::process::id()));
@@ -14,7 +14,7 @@ fn state_dir(name: &str) -> PathBuf {
 }
 
 fn cadre(state_dir: &PathBuf, args: &[&str], panic: bool) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadre"));
+    let mut command = cadre_process::command(env!("CARGO_BIN_EXE_cadre"));
     command
         .args(args)
         .env("CADRE_CONFIG_DIR", state_dir)

@@ -4414,7 +4414,7 @@ pub(crate) mod tests {
                 // escape this case exists for is reachable here after all, without the privilege.
                 Err(err) => {
                     use std::os::windows::process::CommandExt as _;
-                    let mut mklink = std::process::Command::new("cmd");
+                    let mut mklink = cadre_process::command("cmd");
                     mklink.args(["/c", "mklink", "/J"]).arg(link).arg(target);
                     // `CREATE_NO_WINDOW`, the rule `tests/no_console_flash.rs` holds every spawn in
                     // this tree to: a test has no more business flashing a console than the daemon.

@@ -2,7 +2,7 @@
 //! has to distinguish from a hit. Re-runnable evidence for `reported_images`'s INFO-line handling.
 fn main() {
     for pid in [4u32, 999_999] {
-        let out = std::process::Command::new("tasklist")
+        let out = cadre_process::command("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .output()
             .expect("tasklist");

@@ -7,7 +7,7 @@ use crate::asset_studio::SessionWorkspaces;
 use crate::plugins::ServicePlugin;
 use cadre_fs::{FsAuthorizer, FsRequester, FsRootGrant, FsRootKind};
 use cadre_protocol::generated::{DaemonEvent, PluginContextRef};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use tempfile::TempDir;
 
 const OWNER: &str = "test-owner";
@@ -64,7 +64,7 @@ impl Harness {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/godot_play/fixtures/fake_godot.py");
         static EXECUTABLE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         EXECUTABLE.get_or_init(|| {
-            let output = Command::new(&fixture)
+            let output = cadre_process::command(&fixture)
                 .arg("--fixture-warmup")
                 .output()
                 .unwrap();
@@ -256,14 +256,14 @@ impl Drop for Harness {
         for file in ["descendant.pid", "game.pid", "import.pid"] {
             if let Ok(pid) = std::fs::read_to_string(self.directory.path().join(file)) {
                 if let Ok(pid) = pid.trim().parse::<u32>() {
-                    let command = Command::new("/bin/ps")
+                    let command = cadre_process::command("/bin/ps")
                         .args(["-p", &pid.to_string(), "-o", "command="])
                         .output();
                     if command.is_ok_and(|out| {
                         String::from_utf8_lossy(&out.stdout)
                             .contains(self.directory.path().to_string_lossy().as_ref())
                     }) {
-                        let _ = Command::new("/bin/kill")
+                        let _ = cadre_process::command("/bin/kill")
                             .args(["-KILL", &pid.to_string()])
                             .stdout(Stdio::null())
                             .stderr(Stdio::null())
@@ -276,7 +276,7 @@ impl Drop for Harness {
 }
 
 fn process_running(pid: u32) -> bool {
-    let output = Command::new("/bin/ps")
+    let output = cadre_process::command("/bin/ps")
         .args(["-p", &pid.to_string(), "-o", "stat="])
         .output()
         .unwrap();

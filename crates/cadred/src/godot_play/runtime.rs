@@ -341,7 +341,7 @@ impl Run {
             return Ok(None);
         }
         self.log("stdout", "Importing project resources…\n");
-        let mut import = Command::new(&engine);
+        let mut import = cadre_process::tokio_command(&engine);
         import
             .args(["--headless", "--editor", "--import", "--path"])
             .arg(&project)
@@ -366,7 +366,7 @@ impl Run {
             .await
             .map_err(|e| e.to_string())?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
-        let mut command = Command::new(&engine);
+        let mut command = cadre_process::tokio_command(&engine);
         command
             .arg("--path")
             .arg(&project)
@@ -621,7 +621,7 @@ async fn kill(child: &mut OwnedChild) {
     #[cfg(all(unix, not(target_os = "macos")))]
     if let Some(pid) = child.child.id() {
         // This PID is an owned child created in its own process group, never a client input.
-        let _ = Command::new("/bin/kill")
+        let _ = cadre_process::tokio_command("/bin/kill")
             .args(["-KILL", &format!("-{pid}")])
             .status()
             .await;
@@ -770,7 +770,7 @@ mod tests {
         let mut stranger = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         stranger.write_all(b"stranger").await.unwrap();
         // Stands in for Godot: a child process that connects after the stranger did.
-        let mut godot = tokio::process::Command::new("bash")
+        let mut godot = cadre_process::tokio_command("bash")
             .args([
                 "-c",
                 &format!("exec 3<>/dev/tcp/127.0.0.1/{port}; printf godot >&3; read -r _"),

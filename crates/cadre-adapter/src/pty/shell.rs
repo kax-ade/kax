@@ -336,7 +336,7 @@ fn windows_kill_target(pid: u32) -> KillTarget {
 /// A blank or unparseable answer is `None`, which the caller reads as "do not signal a group".
 #[cfg(not(windows))]
 fn pgid_of(pid: u32) -> Option<u32> {
-    let out = std::process::Command::new("ps")
+    let out = cadre_process::command("ps")
         .args(["-o", "pgid=", "-p", &pid.to_string()])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -371,14 +371,14 @@ pub fn kill_process_tree(pid: u32, force: bool) {
         KillTarget::ProcessOnly => false,
     };
     let mut command = if cfg!(windows) {
-        let mut c = std::process::Command::new("taskkill");
+        let mut c = cadre_process::command("taskkill");
         c.arg("/pid").arg(pid.to_string()).arg("/T");
         if force {
             c.arg("/F");
         }
         c
     } else {
-        let mut c = std::process::Command::new("kill");
+        let mut c = cadre_process::command("kill");
         c.arg(if force { "-KILL" } else { "-TERM" });
         // The negative pid names the group - **only when this pid leads one.** See `kill_target`.
         c.arg(if signal_group {

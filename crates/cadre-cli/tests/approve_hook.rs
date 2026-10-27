@@ -23,7 +23,7 @@
 //! `bypassPermissions` runs the tool.
 
 use std::io::{Read as _, Write as _};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// The payload Claude Code sends a `PreToolUse` hook, reduced to what the shim forwards.
 const HOOK_PAYLOAD: &str =
@@ -60,7 +60,7 @@ fn fake_gate(response: &'static str) -> (u16, std::thread::JoinHandle<String>) {
 }
 
 fn run_shim(env: &[(&str, String)], stdin: &str) -> (i32, String, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadre"));
+    let mut command = cadre_process::command(env!("CARGO_BIN_EXE_cadre"));
     command
         .arg("--approve-hook")
         .stdin(Stdio::piped())
@@ -160,7 +160,7 @@ fn an_unreachable_gate_exits_two_rather_than_letting_the_call_through() {
 /// must do so *without reading stdin* — a shim invocation blocks until a payload arrives, so a
 /// wrongly-accepted line is a `cadre` that hangs.
 fn refuses_as_usage(args: &[&str]) {
-    let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let output = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args(args)
         // Null rather than piped: if the dispatch were wrong, the shim would read EOF and refuse
         // instead of blocking, which is the failure mode this has to be able to observe.

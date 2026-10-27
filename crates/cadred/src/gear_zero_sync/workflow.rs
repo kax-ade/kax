@@ -180,7 +180,7 @@ pub(super) async fn capture(
     if profile.exists() {
         std::fs::remove_dir_all(&profile).map_err(io)?;
     }
-    let mut browser_command = tokio::process::Command::new(chrome);
+    let mut browser_command = cadre_process::tokio_command(chrome);
     browser_command
         .args([
             "--headless=new",
@@ -218,7 +218,7 @@ pub(super) async fn capture(
             }
         }
     }).await.map_err(|_| fail("SCREENSHOT_CHROME", "Chrome 启动超时；请重试截图。"))??;
-    let mut command = tokio::process::Command::new(node.path);
+    let mut command = cadre_process::tokio_command(node.path);
     command
         .arg(&script)
         .arg(op.join("playable"))
@@ -299,7 +299,7 @@ async fn command(
     let error_path = root.join(".gear-zero/build.stderr.log");
     let log = std::fs::File::create(&log_path).map_err(io)?;
     let error_log = std::fs::File::create(&error_path).map_err(io)?;
-    let mut cmd = tokio::process::Command::new(exe);
+    let mut cmd = cadre_process::tokio_command(exe);
     cmd.current_dir(root)
         .args(args)
         .kill_on_drop(true)
@@ -1065,7 +1065,7 @@ esac
         .await
         .unwrap();
         let live = || {
-            let output = std::process::Command::new("ps")
+            let output = cadre_process::command("ps")
                 .args(["-axo", "command"])
                 .output()
                 .unwrap();
@@ -1103,7 +1103,7 @@ esac
         std::fs::write(root.join("export_presets.cfg"), "[preset.0]\nname=\"Web\"\nplatform=\"Web\"\nexport_filter=\"all_resources\"\ninclude_filter=\"\"\nexclude_filter=\"\"\n[preset.0.options]\nvariant/thread_support=false\n").unwrap();
         // Keep the source-side .import metadata but drop generated caches, as
         // happens when Sync freezes a source-only snapshot into build-work.
-        let imported = tokio::process::Command::new("/Applications/Godot.app/Contents/MacOS/Godot")
+        let imported = cadre_process::tokio_command("/Applications/Godot.app/Contents/MacOS/Godot")
             .args(["--headless", "--path", ".", "--import"])
             .current_dir(&root)
             .output()
@@ -1547,7 +1547,7 @@ impl Router {
                     .is_some_and(|b| b["helpRequestId"].is_string())
                 && !root.join(".git").exists()
             {
-                let output = std::process::Command::new("git")
+                let output = cadre_process::command("git")
                     .args(["init", "--initial-branch=main"])
                     .arg(root)
                     .output()

@@ -2,7 +2,6 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::process::Command;
 
 use crate::asset_studio::{StudioError, StudioResult};
 
@@ -198,12 +197,12 @@ pub async fn engine(configured: Option<&str>) -> StudioResult<(PathBuf, String)>
         let Ok(path) = path.canonicalize() else {
             continue;
         };
-        let mut cmd = Command::new(&path);
+        let mut cmd = cadre_process::tokio_command(&path);
         cmd.args(["--headless", "--version"]).kill_on_drop(true);
         if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
             let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             if output.status.success() && supported_version(&version) {
-                let mut help = Command::new(&path);
+                let mut help = cadre_process::tokio_command(&path);
                 help.args(["--headless", "--help"]).kill_on_drop(true);
                 if let Ok(Ok(output)) =
                     tokio::time::timeout(Duration::from_secs(5), help.output()).await
