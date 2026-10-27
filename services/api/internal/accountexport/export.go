@@ -93,7 +93,7 @@ var Excluded = []Exclusion{
 	{"AltchaSolution", "Spent proof-of-work puzzles; not linked to any account."},
 	{"Machine fence columns, MachineFence",
 		"An internal lease that decides which daemon process may write for a machine; no personal data."},
-	{"KeyGrant rows sealed to other people, ArchiveKeyWrap rows for the workspace (recipient \"org\")",
+	{"KeyGrant rows sealed to other people, ArchiveKeyWrap rows for the workspace (recipient \"org\") or the relay (recipient \"relay\")",
 		"Ciphertext sealed to someone else's key: other people's data, and unreadable by this account."},
 	{"RecoveryShare.sealedShare of this account's own recovery shares",
 		"Sealed to the guardians' devices, so only the guardian can open it; the share's metadata is included."},
