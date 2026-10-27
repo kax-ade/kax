@@ -417,6 +417,116 @@ describe("controller", () => {
     expect(engine.sent).toContainEqual({ type: "session.attach", sessionId: "s-7", fromSeq: 0 });
   });
 
+  describe("a take-over that stops a process", () => {
+    const occupy = (_store: ReturnType<typeof createSessionStore>, engine: ReturnType<typeof fakeEngine>, state: "occupied" | "alive" = "occupied") =>
+      engine.fire({
+        type: "session.lifecycle",
+        sessionId: "s-1",
+        change: "created",
+        summary: {
+          sessionId: "s-1", machineId: "m", vendor: "claude", cwd: "/x", name: "x", status: "running",
+          startedAt: "2026-06-08T10:00:00Z", lastSeq: -1, state,
+          ...(state === "occupied" ? { occupant: { kind: "process" as const, pid: 4821 } } : {}),
+        },
+      });
+    const refuse = (engine: ReturnType<typeof fakeEngine>, requestId: string, takeover?: string) =>
+      engine.fire({
+        type: "session.event", sessionId: "s-1", seq: -1, ts: "2026-06-08T10:00:01Z", requestId,
+        event: { kind: "error", data: { message: "take-over refused: cannot ask pid 4821", ...(takeover ? { takeover } : {}) } },
+      });
+    const takeovers = (engine: ReturnType<typeof fakeEngine>) =>
+      engine.sent.filter((c): c is Extract<ClientCommandMsg, { type: "session.takeover" }> => c.type === "session.takeover");
+
+    it("sends one stop per session at a time, and the refusal that answers it re-arms it", () => {
+      const store = createSessionStore();
+      store.getState().setUserId("tester");
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      occupy(store, engine);
+
+      controller.takeover("s-1");
+      controller.takeover("s-1");
+      expect(takeovers(engine)).toHaveLength(1);
+      const first = takeovers(engine)[0]!;
+      expect(store.getState().takeoverStops.get("s-1")?.pending?.clientMsgId).toBe(first.clientMsgId);
+
+      // A refusal for some other command does not settle it.
+      refuse(engine, "someone-else", "stopFailed");
+      expect(store.getState().takeoverStops.get("s-1")?.pending).toBeDefined();
+
+      refuse(engine, first.clientMsgId, "stopFailed");
+      expect(store.getState().takeoverStops.get("s-1")).toEqual({ forceable: "take-over refused: cannot ask pid 4821", pid: 4821 });
+
+      controller.takeover("s-1", false, true);
+      expect(takeovers(engine)).toHaveLength(2);
+      expect(takeovers(engine)[1]).toMatchObject({ kill: true });
+    });
+
+    it("does not offer a force stop for a refusal a kill cannot change, nor after a kill", () => {
+      const store = createSessionStore();
+      store.getState().setUserId("tester");
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      occupy(store, engine);
+
+      controller.takeover("s-1");
+      refuse(engine, takeovers(engine)[0]!.clientMsgId);
+      expect(store.getState().takeoverStops.has("s-1")).toBe(false);
+
+      controller.takeover("s-1", false, true);
+      refuse(engine, takeovers(engine)[1]!.clientMsgId, "stopFailed");
+      expect(store.getState().takeoverStops.has("s-1")).toBe(false);
+    });
+
+    it("drops a force-stop offer once a different process occupies the conversation", () => {
+      const store = createSessionStore();
+      store.getState().setUserId("tester");
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      occupy(store, engine);
+      controller.takeover("s-1");
+      refuse(engine, takeovers(engine)[0]!.clientMsgId, "stopFailed");
+      expect(store.getState().takeoverStops.get("s-1")).toMatchObject({ pid: 4821 });
+
+      // The same process, re-announced: the offer stands.
+      occupy(store, engine);
+      expect(store.getState().takeoverStops.get("s-1")?.forceable).toBeDefined();
+
+      engine.fire({
+        type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: {
+          sessionId: "s-1", machineId: "m", vendor: "claude", cwd: "/x", name: "x", status: "running",
+          startedAt: "2026-06-08T10:00:00Z", lastSeq: -1, state: "occupied", occupant: { kind: "process", pid: 9999 },
+        },
+      });
+      expect(store.getState().takeoverStops.has("s-1")).toBe(false);
+    });
+
+    it("forgets the stop once the conversation is no longer occupied", () => {
+      const store = createSessionStore();
+      store.getState().setUserId("tester");
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      occupy(store, engine);
+      controller.takeover("s-1");
+      expect(store.getState().takeoverStops.has("s-1")).toBe(true);
+      occupy(store, engine, "alive");
+      expect(store.getState().takeoverStops.has("s-1")).toBe(false);
+    });
+
+    it("does not gate a take-over of a session that is not occupied", () => {
+      const store = createSessionStore();
+      store.getState().setUserId("tester");
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      occupy(store, engine, "alive");
+      controller.takeover("s-1", true);
+      controller.takeover("s-1", true);
+      expect(takeovers(engine)).toHaveLength(2);
+      expect(store.getState().takeoverStops.size).toBe(0);
+    });
+  });
+
   it("takeover sends session.takeover and attaches the forked created session", () => {
     const store = createSessionStore();
     store.getState().setUserId("tester");

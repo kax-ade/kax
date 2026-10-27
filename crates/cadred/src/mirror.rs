@@ -1254,6 +1254,7 @@ mod tests {
                         user_id: "u-1".to_string(),
                         client_msg_id: "m-1".to_string(),
                         force: false,
+                        kill: false,
                     },
                 ),
                 &ctx,

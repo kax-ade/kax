@@ -1859,11 +1859,12 @@ impl cadre_daemon::LivenessProbe for BridgedLiveness {
         vendor: cadre_protocol::generated::Vendor,
         native_id: &str,
         occupant: cadre_protocol::generated::SessionOccupant,
-    ) -> Option<String> {
+        kill: bool,
+    ) -> Option<cadre_daemon::StopRefusal> {
         // The one place the two traits are *not* identical: the support crate borrows the occupant
         // and the manager's trait takes it by value. Borrowing here is free; the reverse would have
         // needed a clone.
-        self.0.stop(vendor, native_id, &occupant).await
+        self.0.stop(vendor, native_id, &occupant, kill).await
     }
 }
 

@@ -946,10 +946,20 @@ The locked chatbox keeps its blurred appearance, with the notice and read-only s
 Click that line to take over. CADRE asks you to confirm, because **taking over ends the program
 that is running the conversation**, such as your own `claude` in a terminal. It asks that program to
 finish what it is writing and exit, then continues the conversation as a session CADRE owns. From
-then on you can type into it and approve its tool calls from anywhere. If the program cannot be
-asked, or will not exit, CADRE leaves it running and tells you. On Windows it never stops the
-program for you. When CADRE cannot tell which program holds the conversation, it will not stop
-anything: close the conversation there first, then take over.
+then on you can type into it and approve its tool calls from anywhere. While CADRE waits for the
+program to stop, the locked composer shows a spinner, and the session will not start a second stop
+until the first one has finished, from this window or any other.
+
+If the program cannot be asked, or will not exit, CADRE leaves it running and the line changes to
+*"… did not stop when asked - click to force stop it."* On Windows this is what always happens,
+because Windows offers no way to ask a program to exit gracefully. Clicking it asks you again, and
+warns you first: **force stopping ends the program immediately**, without letting it finish, so a
+reply, tool call or file it was in the middle of is cut off and the conversation's last entry may be
+lost. Confirm, and CADRE ends the program and continues the conversation here.
+
+When CADRE cannot tell which program holds the conversation, it will not stop anything, not even by
+force: close the conversation there first, then take over. The same applies when one program is
+running other conversations as well, such as the Codex desktop app.
 
 Observers cannot take over. If your role on the machine is observer, the app says so, and an owner
 can make you a collaborator.

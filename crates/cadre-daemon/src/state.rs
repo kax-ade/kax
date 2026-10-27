@@ -758,6 +758,12 @@ pub(crate) struct State {
     /// messages typed into a dead conversation in quick succession must not start two agents against
     /// one transcript. A mutex for the same reason [`State::materialising`] is one.
     pub awakening: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// Sessions whose occupying process a take-over is stopping right now. One stop per session at
+    /// a time: a second `session.takeover` while the first is still waiting on the process is
+    /// refused with `stopInProgress` rather than signalling it again - a second graceful request
+    /// would come back as a refusal for work the first is about to finish, and a second *kill*
+    /// would race the awaken that follows the first.
+    pub stopping: HashSet<String>,
     pub turns: HashMap<String, TurnLease>,
     pub last_broadcast_state: HashMap<String, String>,
     pub tracked_sessions: HashMap<String, bool>,
@@ -923,6 +929,7 @@ impl State {
             spawn_requests: HashMap::new(),
             pending_branch_seeds: HashMap::new(),
             awakening: HashMap::new(),
+            stopping: HashSet::new(),
             turns: HashMap::new(),
             last_broadcast_state: HashMap::new(),
             tracked_sessions: HashMap::new(),
@@ -1110,6 +1117,39 @@ impl State {
                     ),
                 },
                 request_id: None,
+            }),
+        );
+    }
+
+    /// A take-over refused for a reason a client acts on: `takeover` names it (`stopFailed`, the
+    /// process would not stop gracefully and a forced stop can end it; `stopInProgress`, another
+    /// take-over is already stopping it), and `answers` is the refused command's `clientMsgId`, so
+    /// the client that sent it - and only that one - stops waiting.
+    pub fn reply_takeover_refusal(
+        &mut self,
+        ctx: &ReplyContext,
+        session_id: &str,
+        message: &str,
+        takeover: Option<&str>,
+        answers: &str,
+    ) {
+        let ts = self.now();
+        let mut data = json!({ "message": message });
+        if let Some(reason) = takeover {
+            data["takeover"] = json!(reason);
+        }
+        self.reply(
+            ctx,
+            DaemonEvent::SessionEvent(SessionEvent {
+                r#type: SessionEvent::TYPE.to_string(),
+                session_id: session_id.to_string(),
+                seq: OUT_OF_BAND_SEQ,
+                ts,
+                event: SessionEventEvent {
+                    kind: EventKind::Error,
+                    data: Some(data),
+                },
+                request_id: Some(answers.to_string()),
             }),
         );
     }

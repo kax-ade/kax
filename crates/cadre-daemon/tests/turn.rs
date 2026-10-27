@@ -47,6 +47,7 @@ fn takeover(session_id: &str, user_id: &str, force: bool) -> ClientCommand {
         user_id: user_id.to_string(),
         client_msg_id: "m".to_string(),
         force,
+        kill: false,
     })
 }
 

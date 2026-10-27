@@ -27,6 +27,8 @@ struct FakeProcess {
     /// The executable behind a pid. Defaults to "cannot say", as the real probe answers on a
     /// platform with no reader.
     name: TokenFn,
+    /// The forced stop. Defaults to "could not", as the trait's default answers.
+    kill: StopFn,
 }
 
 impl Default for FakeProcess {
@@ -38,6 +40,7 @@ impl Default for FakeProcess {
             stop: Box::new(|_| true),
             holders: Box::new(|_| None),
             name: Box::new(|_| None),
+            kill: Box::new(|_| false),
         }
     }
 }
@@ -61,6 +64,9 @@ impl ProcessProbe for FakeProcess {
     }
     fn name_of(&self, pid: i64) -> Option<String> {
         (self.name)(pid)
+    }
+    fn force_stop(&self, pid: i64) -> bool {
+        (self.kill)(pid)
     }
 }
 
@@ -280,7 +286,12 @@ mod stop {
         });
         assert_eq!(
             probes
-                .stop(Vendor::Claude, "sess-a", &process_occupant(1234, None))
+                .stop(
+                    Vendor::Claude,
+                    "sess-a",
+                    &process_occupant(1234, None),
+                    false
+                )
                 .await,
             None
         );
@@ -300,9 +311,15 @@ mod stop {
             processes: Some(probe(FakeProcess::default())),
         });
         let refusal = probes
-            .stop(Vendor::Claude, "sess-a", &process_occupant(1234, None))
+            .stop(
+                Vendor::Claude,
+                "sess-a",
+                &process_occupant(1234, None),
+                false,
+            )
             .await
-            .expect("a refusal");
+            .expect("a refusal")
+            .message;
         assert!(refusal.contains("did not stop"), "{refusal}");
         assert!(refusal.contains("refusing to force-kill"), "{refusal}");
     }
@@ -345,7 +362,12 @@ mod stop {
         });
         assert_eq!(
             probes
-                .stop(Vendor::Claude, "sess-a", &process_occupant(1234, None))
+                .stop(
+                    Vendor::Claude,
+                    "sess-a",
+                    &process_occupant(1234, None),
+                    false
+                )
                 .await,
             None
         );
@@ -362,9 +384,15 @@ mod stop {
             }),
         );
         let refusal = probes
-            .stop(Vendor::Claude, "sess-a", &process_occupant(1234, None))
+            .stop(
+                Vendor::Claude,
+                "sess-a",
+                &process_occupant(1234, None),
+                false,
+            )
             .await
-            .expect("a refusal");
+            .expect("a refusal")
+            .message;
         assert!(
             refusal.contains("could not signal") || refusal.contains("cannot ask"),
             "{refusal}"
@@ -396,9 +424,11 @@ mod stop {
                 Vendor::Claude,
                 "sess-a",
                 &process_occupant(1234, Some("THEN")),
+                false,
             )
             .await
-            .expect("a refusal");
+            .expect("a refusal")
+            .message;
         assert!(
             refusal.contains("no longer the process CADRE saw"),
             "{refusal}"
@@ -428,7 +458,12 @@ mod stop {
         );
         assert_eq!(
             probes
-                .stop(Vendor::Claude, "sess-a", &process_occupant(1234, None))
+                .stop(
+                    Vendor::Claude,
+                    "sess-a",
+                    &process_occupant(1234, None),
+                    false
+                )
                 .await,
             None
         );
@@ -451,9 +486,11 @@ mod stop {
                     process_name: None,
                     detail: None,
                 },
+                false,
             )
             .await
-            .expect("a refusal");
+            .expect("a refusal")
+            .message;
         assert!(refusal.contains("nothing nameable"), "{refusal}");
     }
 
@@ -482,14 +519,254 @@ mod stop {
         );
         for pid in [0, -1] {
             let refusal = probes
-                .stop(Vendor::Claude, "sess-a", &process_occupant(pid, None))
+                .stop(
+                    Vendor::Claude,
+                    "sess-a",
+                    &process_occupant(pid, None),
+                    false,
+                )
                 .await
-                .expect("a refusal");
+                .expect("a refusal")
+                .message;
             assert!(refusal.contains("not a process id"), "{refusal}");
         }
         assert!(
             stopped.lock().unwrap().is_empty(),
             "a process group was signalled"
+        );
+    }
+
+    /// A process that ignores the graceful request: refused as **forceable** without `kill`, and
+    /// nothing is killed - the kill is the person's call, not the probe's.
+    #[tokio::test]
+    async fn an_ignored_request_is_forceable_and_not_killed_unasked() {
+        let dir = with_entry("");
+        let killed = Arc::new(Mutex::new(Vec::new()));
+        let probes = ClaudeLiveness::new(ClaudeLivenessOptions {
+            dir: Some(dir.path().into()),
+            stop_timeout: Duration::from_millis(30),
+            stop_poll: Duration::from_millis(5),
+            processes: Some(probe(FakeProcess {
+                kill: {
+                    let killed = Arc::clone(&killed);
+                    Box::new(move |pid| {
+                        killed.lock().unwrap().push(pid);
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            })),
+        });
+        let refusal = probes
+            .stop(
+                Vendor::Claude,
+                "sess-a",
+                &process_occupant(1234, None),
+                false,
+            )
+            .await
+            .expect("a refusal");
+        assert!(refusal.forceable, "{}", refusal.message);
+        assert!(
+            killed.lock().unwrap().is_empty(),
+            "killed without being asked"
+        );
+    }
+
+    /// Windows: the graceful request can never be delivered. With `kill`, the process is force
+    /// stopped and the stop succeeds once it is gone.
+    #[tokio::test]
+    async fn kill_force_stops_a_process_that_cannot_be_asked() {
+        let dir = with_entry("");
+        let alive = Arc::new(AtomicBool::new(true));
+        let killed = Arc::new(Mutex::new(Vec::new()));
+        let probes = ClaudeLiveness::new(ClaudeLivenessOptions {
+            dir: Some(dir.path().into()),
+            stop_timeout: Duration::from_millis(500),
+            stop_poll: Duration::from_millis(5),
+            processes: Some(probe(FakeProcess {
+                alive: {
+                    let alive = Arc::clone(&alive);
+                    Box::new(move |_| alive.load(Ordering::SeqCst))
+                },
+                stop: Box::new(|_| false),
+                kill: {
+                    let alive = Arc::clone(&alive);
+                    let killed = Arc::clone(&killed);
+                    Box::new(move |pid| {
+                        killed.lock().unwrap().push(pid);
+                        alive.store(false, Ordering::SeqCst);
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            })),
+        });
+        let without = probes
+            .stop(
+                Vendor::Claude,
+                "sess-a",
+                &process_occupant(1234, None),
+                false,
+            )
+            .await
+            .expect("a refusal");
+        assert!(without.forceable, "{}", without.message);
+        assert!(killed.lock().unwrap().is_empty());
+
+        assert_eq!(
+            probes
+                .stop(
+                    Vendor::Claude,
+                    "sess-a",
+                    &process_occupant(1234, None),
+                    true
+                )
+                .await,
+            None
+        );
+        assert_eq!(*killed.lock().unwrap(), vec![1234]);
+    }
+
+    /// A kill the OS refuses is a refusal, and not one a further kill could change.
+    #[tokio::test]
+    async fn a_kill_the_os_refuses_is_reported_and_not_forceable() {
+        let dir = with_entry("");
+        let probes = ClaudeLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                stop: Box::new(|_| false),
+                ..FakeProcess::default()
+            }),
+        );
+        let refusal = probes
+            .stop(
+                Vendor::Claude,
+                "sess-a",
+                &process_occupant(1234, None),
+                true,
+            )
+            .await
+            .expect("a refusal");
+        assert!(!refusal.forceable);
+        assert!(
+            refusal.message.contains("could not force stop"),
+            "{}",
+            refusal.message
+        );
+    }
+
+    /// A probe whose graceful request can never be delivered (Windows) and whose start token reads
+    /// `first` once - the read `stop_pid` takes before asking - then `later` for every read after.
+    fn token_changes_after_the_first_read(
+        first: Option<&'static str>,
+        later: Option<&'static str>,
+        killed: &Arc<Mutex<Vec<i64>>>,
+    ) -> Arc<dyn ProcessProbe> {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let killed = Arc::clone(killed);
+        probe(FakeProcess {
+            token: Box::new(move |_| {
+                let read = reads.fetch_add(1, Ordering::SeqCst);
+                (if read == 0 { first } else { later }).map(str::to_string)
+            }),
+            stop: Box::new(|_| false),
+            kill: Box::new(move |pid| {
+                killed.lock().unwrap().push(pid);
+                true
+            }),
+            ..FakeProcess::default()
+        })
+    }
+
+    /// The re-check `stop_pid` makes **after** the graceful attempt and before the kill, which the
+    /// vendor's registry check cannot stand in for: the pid now names a different process, so the
+    /// one the person confirmed is gone and nothing is killed.
+    #[tokio::test]
+    async fn kill_spares_a_pid_reused_after_the_graceful_attempt() {
+        let dir = with_entry("");
+        let killed = Arc::new(Mutex::new(Vec::new()));
+        let probes = ClaudeLiveness::with_dir(
+            dir.path(),
+            token_changes_after_the_first_read(Some("A"), Some("B"), &killed),
+        );
+        assert_eq!(
+            probes
+                .stop(
+                    Vendor::Claude,
+                    "sess-a",
+                    &process_occupant(1234, None),
+                    true
+                )
+                .await,
+            None
+        );
+        assert!(killed.lock().unwrap().is_empty(), "killed a reused pid");
+    }
+
+    /// Fails closed: a start time that cannot be read is no identification, so nothing is killed.
+    #[tokio::test]
+    async fn kill_refuses_a_pid_whose_start_time_cannot_be_read() {
+        let dir = with_entry("");
+        let killed = Arc::new(Mutex::new(Vec::new()));
+        let probes = ClaudeLiveness::with_dir(
+            dir.path(),
+            token_changes_after_the_first_read(Some("A"), None, &killed),
+        );
+        let refusal = probes
+            .stop(
+                Vendor::Claude,
+                "sess-a",
+                &process_occupant(1234, None),
+                true,
+            )
+            .await
+            .expect("a refusal");
+        assert!(!refusal.forceable);
+        assert!(
+            refusal.message.contains("could not read"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            killed.lock().unwrap().is_empty(),
+            "killed an unidentified pid"
+        );
+    }
+
+    /// `kill` does not skip re-verification: a pid the registry now describes differently is
+    /// refused, not forced, and the refusal is not one a kill could change.
+    #[tokio::test]
+    async fn kill_never_reaches_a_pid_the_registry_now_describes_differently() {
+        let dir = with_entry(r#","procStart":"NOW""#);
+        let killed = Arc::new(Mutex::new(Vec::new()));
+        let probes = ClaudeLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                stop: Box::new(|_| false),
+                kill: {
+                    let killed = Arc::clone(&killed);
+                    Box::new(move |pid| {
+                        killed.lock().unwrap().push(pid);
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            }),
+        );
+        let refusal = probes
+            .stop(
+                Vendor::Claude,
+                "sess-a",
+                &process_occupant(1234, Some("THEN")),
+                true,
+            )
+            .await
+            .expect("a refusal");
+        assert!(!refusal.forceable);
+        assert!(
+            killed.lock().unwrap().is_empty(),
+            "killed the wrong process"
         );
     }
 }
@@ -611,9 +888,10 @@ mod codex {
     async fn refuses_to_stop_what_it_cannot_identify() {
         let probes = CodexLiveness::with_dir("/nope", probe(FakeProcess::default()));
         let refusal = probes
-            .stop(Vendor::Codex, "thread-a", &unnamed())
+            .stop(Vendor::Codex, "thread-a", &unnamed(), false)
             .await
-            .expect("a refusal");
+            .expect("a refusal")
+            .message;
         assert!(refusal.contains("cannot tell which one"), "{refusal}");
     }
 
@@ -651,7 +929,9 @@ mod codex {
         });
         probes.refresh().await;
         assert_eq!(
-            probes.stop(Vendor::Codex, "thread-a", &named(4242)).await,
+            probes
+                .stop(Vendor::Codex, "thread-a", &named(4242), false)
+                .await,
             None
         );
         assert_eq!(*asked.lock().unwrap(), vec![4242]);
@@ -679,9 +959,10 @@ mod codex {
         );
         probes.refresh().await;
         let refusal = probes
-            .stop(Vendor::Codex, "a", &named(7))
+            .stop(Vendor::Codex, "a", &named(7), false)
             .await
-            .expect("a refusal");
+            .expect("a refusal")
+            .message;
         assert!(refusal.contains("2 other codex conversations"), "{refusal}");
         assert!(
             stopped.lock().unwrap().is_empty(),
@@ -722,7 +1003,9 @@ mod codex {
         dir.write("thread-b.lock", "");
 
         assert_eq!(
-            probes.stop(Vendor::Codex, "thread-a", &occupant).await,
+            probes
+                .stop(Vendor::Codex, "thread-a", &occupant, false)
+                .await,
             None
         );
         assert!(
@@ -765,9 +1048,10 @@ mod codex {
         std::fs::remove_dir_all(dir.path()).unwrap();
 
         let refusal = probes
-            .stop(Vendor::Codex, "thread-a", &occupant)
+            .stop(Vendor::Codex, "thread-a", &occupant, false)
             .await
-            .expect("a refusal");
+            .expect("a refusal")
+            .message;
         assert!(refusal.contains("could not read"), "{refusal}");
         assert!(stopped.lock().unwrap().is_empty());
     }
@@ -791,7 +1075,9 @@ mod codex {
             }),
         );
         assert_eq!(
-            probes.stop(Vendor::Codex, "thread-a", &named(4242)).await,
+            probes
+                .stop(Vendor::Codex, "thread-a", &named(4242), false)
+                .await,
             None
         );
         assert!(stopped.lock().unwrap().is_empty());
@@ -912,7 +1198,13 @@ mod vendor_dispatch {
                 self.1.fetch_add(1, Ordering::SeqCst);
                 self.0
             }
-            async fn stop(&self, _: Vendor, _: &str, _: &SessionOccupant) -> Option<String> {
+            async fn stop(
+                &self,
+                _: Vendor,
+                _: &str,
+                _: &SessionOccupant,
+                _: bool,
+            ) -> Option<StopRefusal> {
                 None
             }
         }
@@ -943,9 +1235,11 @@ mod vendor_dispatch {
                     process_name: None,
                     detail: None,
                 },
+                false,
             )
             .await
-            .expect("a refusal");
+            .expect("a refusal")
+            .message;
         assert_eq!(refusal, "this daemon cannot stop a codex process");
     }
 }
