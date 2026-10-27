@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js
 import { joinHistory } from "./transcript/joinHistory.js";
 import { mcpStatusOf, sortForDisplay, summarize, type McpServerRow } from "./transcript/mcp.js";
 import { SECTION_LABEL } from "./ui/typography.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
 
@@ -202,7 +203,7 @@ function ServerCard({
         <span role="status" className={`ml-auto shrink-0 text-xs ${broken ? "text-destructive" : "text-muted-foreground"}`}>
           {asking ? t("session.mcp.refreshing") : statusLabel(t, server.status)}
         </span>
-        <Button
+        <Tooltip label={t(canRequery ? "session.mcp.refreshHint" : "session.mcp.reconnectHint")}><Button
           variant="ghost"
           size="icon"
           className="size-6 shrink-0 text-muted-foreground"
@@ -210,12 +211,11 @@ function ServerCard({
           aria-label={t(canRequery ? "session.mcp.refreshAria" : "session.mcp.reconnectAria", {
             name: server.name,
           })}
-          title={t(canRequery ? "session.mcp.refreshHint" : "session.mcp.reconnectHint")}
           disabled={asking || !actionable}
           onClick={refresh}
         >
           <RefreshGlyph />
-        </Button>
+        </Button></Tooltip>
       </div>
       {confirming ? (
         <RestartConfirm

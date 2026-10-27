@@ -6,6 +6,7 @@ import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
 import { Textarea } from "./ui/textarea.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 export interface RecoveryCeremonyDialogProps {
   flow: "guardians" | "org-key";
@@ -62,9 +63,9 @@ export function RecoveryCeremonyDialog({
               ? t("signin.recoveryCeremony.titleOrgKey")
               : t("signin.recoveryCeremony.titleGuardians")}
           </DialogTitle>
-          <Button variant="ghost" size="icon" aria-label={t("signin.recoveryCeremony.closeAria")} onClick={onClose}>
+          <Tooltip label={t("signin.recoveryCeremony.closeAria")}><Button variant="ghost" size="icon" aria-label={t("signin.recoveryCeremony.closeAria")} onClick={onClose}>
             <X aria-hidden className="h-4 w-4" />
-          </Button>
+          </Button></Tooltip>
         </DialogHeader>
 
         <div className="flex flex-col gap-3">

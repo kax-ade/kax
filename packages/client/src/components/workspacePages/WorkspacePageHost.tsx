@@ -65,6 +65,7 @@ import { NewProjectPage } from "../project/NewProjectPage.js";
 import { ProjectSettingsPage } from "../project/ProjectSettingsPage.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
   home: "workspace.page.homeTitle",
@@ -290,7 +291,7 @@ export function WorkspacePageHost({
           worse than no `x`. See {@link closeOf}.
         */}
         {close === null ? null : (
-          <button
+          <Tooltip label={t(close.labelKey)}><button
             type="button"
             data-testid="workspace-page-close"
             aria-label={t(close.labelKey)}
@@ -298,7 +299,7 @@ export function WorkspacePageHost({
             onClick={close.go}
           >
             <X className="h-4 w-4" aria-hidden />
-          </button>
+          </button></Tooltip>
         )}
       </div>
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows

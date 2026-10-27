@@ -9,7 +9,7 @@ import { Tooltip } from "../ui/tooltip.js";
  *
  * One side at a time, in the order the host gave (`windowChrome.ts`), so a Linux desktop that puts
  * close first gets close first. Full height of whatever strip hosts them, 46px wide, which is the
- * width Windows' own caption buttons use; close turns Windows red under the pointer. Nothing at all
+ * width Windows' own caption buttons use; close turns Windows red under the pointer (`styles.css`). Nothing at all
  * on macOS, whose real traffic lights the page only makes room for.
  */
 export function WindowControls({ side, className }: { side: "left" | "right"; className?: string }) {
@@ -40,7 +40,6 @@ export function WindowControls({ side, className }: { side: "left" | "right"; cl
             }}
             className={cn(
               "flex h-full w-[46px] items-center justify-center text-foreground/80 outline-none transition-colors hover:bg-accent focus-visible:bg-accent",
-              button === "close" && "hover:bg-[#e81123] hover:text-white focus-visible:bg-[#e81123] focus-visible:text-white",
             )}
           >
             {button === "minimize" ? <Minus className="h-4 w-4" aria-hidden /> : null}

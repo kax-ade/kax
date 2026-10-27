@@ -80,6 +80,7 @@ import { pluginSummarySections, SUMMARY_PANEL_ID, SUMMARY_SECTION_ORDER, withPlu
 import { PluginSectionFrame } from "./PluginSectionFrame.js";
 import { useSectionFolds, useSubagentsView } from "./useSummaryPrefs.js";
 import type { SummaryCardState } from "./useSummaryCard.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /** The testid every shell of the card carries, for the e2e specs and the scenarios. */
 export const SUMMARY_CARD_TESTID = "summary-card";
@@ -129,7 +130,7 @@ export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardS
     const base = state.open ? t("summary.card.hide") : t("summary.card.show");
     const label = reading ? `${base} (${t("summary.card.readingHistory")})` : base;
     return (
-      <PopoverAnchor asChild>
+      <Tooltip label={label}><PopoverAnchor asChild>
         <button
           ref={ref}
           type="button"
@@ -139,7 +140,6 @@ export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardS
           // Only while the card exists to point at: an `aria-controls` naming a missing id is an error.
           aria-controls={state.open ? controls : undefined}
           aria-label={label}
-          title={label}
           onClick={() => state.setOpen(!state.open)}
           data-reading={reading ? "" : undefined}
           className={cn(
@@ -158,7 +158,7 @@ export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardS
             />
           ) : null}
         </button>
-      </PopoverAnchor>
+      </PopoverAnchor></Tooltip>
     );
   },
 );
@@ -472,20 +472,19 @@ function SummaryBody({
 
   return (
     <div className="relative py-1.5 text-xs">
-      <button
+      <Tooltip label={t("summary.card.close")} anchorClassName="absolute right-1.5 top-1.5 z-10"><button
         type="button"
         data-testid="summary-close"
         aria-label={t("summary.card.close")}
-        title={t("summary.card.close")}
         onClick={onClose}
         className={cn(
           buttonVariants({ variant: "ghost", size: "icon" }),
-          "absolute right-1.5 top-1.5 z-10 h-6 w-6 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
+          "h-6 w-6 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
           FOCUS_RING,
         )}
       >
         <X aria-hidden />
-      </button>
+      </button></Tooltip>
       {sections.map((section) => (
         <Fragment key={section.id}>
           {section.kind === "builtin" ? (

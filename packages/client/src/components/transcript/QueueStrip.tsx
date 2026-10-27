@@ -17,6 +17,7 @@ import { useT } from "../../i18n/index.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { Button } from "../ui/button.js";
 import { X } from "lucide-react";
+import { Tooltip } from "../ui/tooltip.js";
 
 /** Longer than a sentence and shorter than a paragraph. Queued text is a person's, so it needs a ceiling. */
 const PREVIEW_LIMIT = 140;
@@ -158,14 +159,14 @@ export function QueueStrip({
               </Button>
             ) : null}
             {writable && entry.userId === userId ? (
-              <button
+              <Tooltip label={t("session.queue.removeAria")}><button
                 type="button"
                 aria-label={t("session.queue.removeAria")}
                 className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
                 onClick={() => onRemove(entry.id)}
               >
                 <X className="h-3 w-3" aria-hidden />
-              </button>
+              </button></Tooltip>
             ) : null}
           </li>
         ))}

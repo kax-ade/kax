@@ -195,6 +195,10 @@ export function Tooltip({
       */}
       <span
         ref={setAnchor}
+        // A stable marker for the icon-button guard (`iconButtonTooltips.test.ts`, the e2e twin).
+        data-tooltip-anchor=""
+        // The label, readable without a hover: what a test or an e2e spec checks the words against.
+        data-tooltip-label={label}
         className={cn("inline-flex", anchorClassName)}
         onPointerEnter={() => {
           hovering.current = true;

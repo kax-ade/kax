@@ -7,6 +7,7 @@ import { MachineSharingToggle } from "./MachineSharingToggle.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
 import { renameBlock } from "./machine/GeneralSection.js";
 import { useRelayOffline } from "./relayOffline.js";
+import { tooltipLabel } from "../test-support/tooltipLabel.js";
 
 /**
  * The controls an outage takes away, and the two rules about how.
@@ -101,14 +102,14 @@ describe("the sharing switch", () => {
   it("is refused with the shared sentence while the relay is unreachable", () => {
     mount(<MachineSharingToggle machineId="m-1" />, "offline");
     expect(toggle().disabled).toBe(true);
-    expect(toggle().title).toBe("Unavailable while the relay network is disconnected");
+    expect(tooltipLabel(toggle())).toBe("Unavailable while the relay network is disconnected");
   });
 
   it("works, and keeps its own tooltip, while the relay answers", () => {
     mount(<MachineSharingToggle machineId="m-1" />, "online");
     expect(toggle().disabled).toBe(false);
     // Its own wording, not the outage's: writing a share is what this control is *for*.
-    expect(toggle().title).not.toContain("disconnected");
+    expect(tooltipLabel(toggle())).not.toContain("disconnected");
   });
 });
 

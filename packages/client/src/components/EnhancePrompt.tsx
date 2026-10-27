@@ -28,6 +28,7 @@ import { COMPOSER_ICON_BUTTON } from "./composer-chrome.js";
 import { useMachineAccessState } from "./MachinePermissionIcon.js";
 import { usePromptEnhancement } from "./usePromptEnhancement.js";
 import { COMPOSER_FOCUS_ATTR } from "./transcript/Transcript.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /** The daemon's `DRAFT_MAX_CHARS`, for the truncation notice. */
 const DRAFT_MAX_CHARS = 20000;
@@ -287,23 +288,21 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
         </span>
       ) : null}
       {original !== undefined && !running ? (
-        <button
+        <Tooltip label={t("session.enhance.undo")}><button
           type="button"
           className={COMPOSER_ICON_BUTTON}
           aria-label={t("session.enhance.undoAria")}
-          title={t("session.enhance.undo")}
           onClick={undo}
         >
           <Undo2 className="h-3.5 w-3.5" aria-hidden />
-        </button>
+        </button></Tooltip>
       ) : null}
-      <button
+      <Tooltip label={label}><button
         type="button"
         className={COMPOSER_ICON_BUTTON}
         aria-label={running ? t("session.enhance.cancelAria") : t("session.enhance.actionAria")}
         aria-busy={running}
         aria-keyshortcuts={ariaKeyShortcuts(shortcut)}
-        title={label}
         disabled={!running && (disabled || empty || !offered)}
         onClick={() => (running ? cancel() : void run())}
       >
@@ -312,7 +311,7 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
         ) : (
           <Sparkles className="h-3.5 w-3.5" aria-hidden />
         )}
-      </button>
+      </button></Tooltip>
     </span>
   );
 }
