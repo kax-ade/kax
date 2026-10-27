@@ -154,8 +154,14 @@ describe("the welcome page", () => {
   });
 });
 
-/** jsdom's Blob has no `.text()`; FileReader is what it does implement. */
+/**
+ * Reads the saved blob whichever realm made it. `response.blob()` comes from Node's own fetch, and
+ * which `Blob` it builds depends on the Node version: on 22 (CI) it is Node's, which has `.text()`
+ * but which jsdom's FileReader refuses as "not of type 'Blob'"; on 26 it is jsdom's, which has no
+ * `.text()` and is only readable through FileReader.
+ */
 function readBlob(blob: Blob): Promise<string> {
+  if (typeof blob.text === "function") return blob.text();
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
