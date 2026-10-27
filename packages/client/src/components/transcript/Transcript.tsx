@@ -65,6 +65,7 @@ import { FileLinkProvider } from "./fileLinks.js";
 import { TranscriptSessionProvider } from "./transcriptSession.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 import { responseIdentities, type ResponseIdentity } from "./responseIdentity.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 const ResponseIdentityContext = createContext<{ identities: Map<number, ResponseIdentity>; fallback: ResponseIdentity }>({ identities: new Map(), fallback: {} });
 const EMPTY_IDENTITY: ResponseIdentity = {};
@@ -2595,13 +2596,15 @@ export function TranscriptComposer({
               and the library's own hook would leave it enabled - it reports disabled only for
               `!composer.isEditing`, which a thread composer never is. */}
           {canAttach ? (
-            <ComposerPrimitive.AddAttachment
-              disabled={!attachable}
-              aria-label={tr("session.transcript.attachAria")}
-              className={COMPOSER_ICON_BUTTON}
-            >
-              <Paperclip className="h-3.5 w-3.5" aria-hidden />
-            </ComposerPrimitive.AddAttachment>
+            <Tooltip label={tr("session.transcript.attachAria")}>
+              <ComposerPrimitive.AddAttachment
+                disabled={!attachable}
+                aria-label={tr("session.transcript.attachAria")}
+                className={COMPOSER_ICON_BUTTON}
+              >
+                <Paperclip className="h-3.5 w-3.5" aria-hidden />
+              </ComposerPrimitive.AddAttachment>
+            </Tooltip>
           ) : null}
           {leading}
           {/*
@@ -2611,6 +2614,7 @@ export function TranscriptComposer({
           */}
           <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
             {footer}
+            <Tooltip label={tr("session.transcript.sendAria")}>
             <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND}>
               {/*
                 An icon, not the word. The new-chat card has always sent with this glyph in this
@@ -2620,6 +2624,7 @@ export function TranscriptComposer({
               */}
               <SendHorizontal className="h-3.5 w-3.5" aria-hidden />
             </ComposerPrimitive.Send>
+            </Tooltip>
           </div>
         </div>
       </ComposerPrimitive.AttachmentDropzone>

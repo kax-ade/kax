@@ -25,7 +25,12 @@ import { describe, expect, it } from "vitest";
 const ROOT = join(__dirname, "..");
 
 /** Elements that render a clickable control and take an `aria-label`. */
-const CONTROLS = new Set(["button", "Button", "DropdownMenuTrigger", "PopoverTrigger", "DialogClose"]);
+const CONTROLS = new Set([
+  "button", "Button", "DropdownMenuTrigger", "PopoverTrigger", "DialogClose",
+  // assistant-ui's composer buttons render a <button> of their own.
+  "ComposerPrimitive.Send", "ComposerPrimitive.Cancel", "ComposerPrimitive.AddAttachment",
+  "ActionBarPrimitive.Copy", "ActionBarPrimitive.Edit", "ActionBarPrimitive.Reload",
+]);
 
 /**
  * Icon-only buttons that deliberately have no tooltip, each with the reason. `file:aria-label source`.
