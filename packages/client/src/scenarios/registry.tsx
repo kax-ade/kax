@@ -20,6 +20,7 @@ import {
 import type { ArchiveContentsResponse, EnvironmentIssueMsg, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ClientCommandMsg } from "@cadre/protocol";
+import { PROTOCOL_VERSION } from "@cadre/protocol";
 import type { SessionRoundSummaryMsg } from "@cadre/protocol";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -6914,7 +6915,10 @@ const DAEMON_NONCE = "boot-4f2a91";
 function daemonRunning(
   startedBy: "app" | "cli" | "foreground",
   canStop: boolean,
-  protocolVersion = "0.1.0",
+  // The app's own protocol, for the reason `cadreVersion` below is not a literal: a fixture frozen at
+  // `0.1.0` became a *protocol-skewed* daemon the day the protocol moved to 0.1.1. A scenario about
+  // skew passes its own.
+  protocolVersion = PROTOCOL_VERSION,
   /*
     Absent by default, and that is the honest default: a daemon too old to report its bindings, or one
     whose probe has not answered, is *unknown* rather than unbound - and #51's offer must not appear on
@@ -19123,7 +19127,7 @@ export const SCENARIOS: Scenario[] = [
         sidebarFrame(),
         // `[]` rather than absent: a daemon that has answered and carries no uplink for this relay. An
         // absent list is "unknown" and deliberately produces no row.
-        scenarioDaemon(daemonRunning("app", true, "0.1.0", [])),
+        scenarioDaemon(daemonRunning("app", true, PROTOCOL_VERSION, [])),
       );
     },
   },
@@ -19151,7 +19155,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         withoutRelayDial(controller),
         <AutoClickByLabel label="add this machine to the workspace">{sidebarFrame()}</AutoClickByLabel>,
-        scenarioDaemon(daemonRunning("app", true, "0.1.0", []), {
+        scenarioDaemon(daemonRunning("app", true, PROTOCOL_VERSION, []), {
           /*
             The roster refresh, which the relay performs in production and which nothing here would
             otherwise stand in for. It matters more than it used to: the pending row's own state used
@@ -19198,7 +19202,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         withoutRelayDial(controller),
         <AutoClickByLabel label="add this machine to the workspace">{sidebarFrame()}</AutoClickByLabel>,
-        scenarioDaemon(daemonRunning("app", true, "0.1.0", []), {
+        scenarioDaemon(daemonRunning("app", true, PROTOCOL_VERSION, []), {
           // Plain text, not the `{ error }` JSON a `daemon <verb> --json` failure carries: the host
           // command rejects with the CLI's stderr sentence, which is what the user reads.
           machineAdd: async () => {

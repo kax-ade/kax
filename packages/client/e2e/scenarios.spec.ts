@@ -1,5 +1,6 @@
 import { expect, test } from "./_fixtures.js";
 import type { Locator, Page } from "@playwright/test";
+import { PROTOCOL_VERSION } from "@cadre/protocol";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1500,7 +1501,7 @@ test("a daemon this app started offers Stop and names no origin", async ({ page 
   // The daemon's own version under its own name, and no Node: `cadred` spawns `claude`/`codex`
   // directly, so `nodeVersion` is the sentinel and the segment is dropped. This used to read
   // `node none (rust cadred 0.0.0)` — cadred's version inside the Node field.
-  await expect(block.getByLabel("daemon versions")).toHaveText(`cadred ${APP_VERSION} · protocol 0.1.0 - claude, codex`);
+  await expect(block.getByLabel("daemon versions")).toHaveText(`cadred ${APP_VERSION} · protocol ${PROTOCOL_VERSION} - claude, codex`);
   await expect(page.getByLabel("stop daemon")).toBeVisible();
   await expect(page.getByLabel("daemon origin")).toHaveCount(0);
   // Restart travels with Stop. This daemon's protocol matches the app's, which used to be enough
@@ -1513,7 +1514,7 @@ test("protocol skew warns and offers Restart while keeping the connection", asyn
   await gotoScenario(page, "daemon-version-skew");
 
   await expect(page.getByLabel("daemon protocol skew"))
-    .toContainText("This daemon speaks protocol 0.0.9; the app expects 0.1.0.");
+    .toContainText(`This daemon speaks protocol 0.0.9; the app expects ${PROTOCOL_VERSION}.`);
   await expect(page.getByLabel("restart daemon")).toBeVisible();
   // Kept, not refused: the panel is for a broken connection and this connection is fine.
   await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
