@@ -4,6 +4,7 @@ import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { DraftPaneBody } from "./DraftPaneBody.js";
+import { INACTIVE, resetWindowChromeForTest } from "../../platform/windowChrome.js";
 import { draftLabel } from "../sessionLabels.js";
 import type { SessionState } from "../../store/store.js";
 
@@ -36,6 +37,33 @@ describe("DraftPaneBody", () => {
     fireEvent.click(close);
     expect(onClose).toHaveBeenCalledTimes(1);
     slot.remove();
+  });
+
+  /*
+    Hoisted, the bar is the window's top strip in a frameless window, so it needs what a session's
+    header has there (frameless design, 2026-10-27): a name as wide as itself and somewhere to drag
+    the window by between it and the discard button.
+  */
+  it("hoisted, keeps a drag area between a content-sized name and its discard", () => {
+    resetWindowChromeForTest({ ...INACTIVE, active: true, right: ["close"], doubleClick: "maximize" });
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    mount("buddy", slot);
+    const bar = slot.querySelector<HTMLElement>("[data-draft-title-bar]")!;
+    const spacer = bar.querySelector("[data-drag-spacer]");
+    expect(spacer).not.toBeNull();
+    const close = screen.getByRole("button", { name: DISCARD });
+    expect(spacer!.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(bar.querySelector("span")!.className).not.toMatch(/flex-1/);
+    slot.remove();
+    resetWindowChromeForTest();
+  });
+
+  it("drawn inline, the same gap is only a gap", () => {
+    resetWindowChromeForTest({ ...INACTIVE, active: true, right: ["close"], doubleClick: "maximize" });
+    mount("buddy", undefined);
+    expect(document.querySelector("[data-draft-title-bar] [data-drag-spacer]")).toBeNull();
+    resetWindowChromeForTest();
   });
 
   it("draws it inline in buddy mode when the strip could not be claimed", () => {
