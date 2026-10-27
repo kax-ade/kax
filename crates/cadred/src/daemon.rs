@@ -1574,6 +1574,10 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
         self.inner.release_relay_viewer(connection_id, session_id);
     }
+
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        self.inner.refresh_archive_relay_wraps(rotate);
+    }
 }
 
 /// The host chain one binding's uplink is handed, as one function so a test can build **this** one.

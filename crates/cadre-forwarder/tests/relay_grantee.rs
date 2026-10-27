@@ -16,6 +16,7 @@
 //! | `a_revocation_naming_the_relay_grantee_is_ignored` | `Grantees::revoke` clears the relay slot when named |
 //! | `a_sharee_revocation_rotates_keys_to_the_relay_too` | `Grantees::iter` without the relay chain |
 //! | `a_replaced_relay_key_rotates_every_key` | `RelayChange::Replaced` folded back into `Sealed` |
+//! | `archive_keys_follow_the_relay_grantee` | the connect-time `Sealed` call, then the `Removed` and `Replaced` calls in `apply_relay_wanted`, each removed in turn |
 
 mod common;
 
@@ -582,4 +583,107 @@ async fn a_replacement_is_seen_even_when_the_owner_lookup_is_concealed() {
         Some(held.as_str()),
         "the retired relay key still holds the live key"
     );
+}
+
+/// Archive keys are the archiver's, so the forwarder hands each relay change to its host (#980,
+/// design note 2026-10-26 addendum E): an offer asks for a relay wrap of the current epoch, a
+/// replacement and a withdrawal ask for a rotation. `relay_archive_grantee` names the binding's
+/// workspace, and nothing once the offer is gone.
+#[tokio::test]
+async fn archive_keys_follow_the_relay_grantee() {
+    let first = generate_signing_key_pair();
+    let second = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-archive",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&first, "w-trusted"))),
+        |options| {
+            options.workspace_id = Some("w-trusted".to_owned());
+            options.grantee_refresh_interval = Some(Duration::from_millis(25));
+        },
+    )
+    .await;
+    let refreshes = |h: &common::Harness| {
+        h.host
+            .log
+            .lock()
+            .expect("log")
+            .archive_relay_refreshes
+            .clone()
+    };
+    let wait_until = |h: &common::Harness, want: Vec<bool>, what: &'static str| {
+        let h_host = Arc::clone(&h.host);
+        async move {
+            for _ in 0..200 {
+                if h_host.log.lock().expect("log").archive_relay_refreshes == want {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!(
+                "timed out waiting for {what}: {:?}",
+                h_host.log.lock().expect("log").archive_relay_refreshes
+            );
+        }
+    };
+
+    wait_until(&h, vec![false], "the archive wrap for a new relay grantee").await;
+    let grantee = h
+        .forwarder
+        .relay_archive_grantee()
+        .expect("a relay grantee");
+    assert_eq!(grantee.public_key, first.public_key);
+    assert_eq!(grantee.workspace_id, "w-trusted");
+
+    offer(&h.rest, Some((&second, "w-trusted")));
+    wait_until(
+        &h,
+        vec![false, true],
+        "an archive rotation for a replaced relay key",
+    )
+    .await;
+    assert_eq!(
+        h.forwarder.relay_archive_grantee().map(|g| g.public_key),
+        Some(second.public_key.clone())
+    );
+
+    offer(&h.rest, None);
+    wait_until(
+        &h,
+        vec![false, true, true],
+        "an archive rotation for a withdrawn relay key",
+    )
+    .await;
+    assert_eq!(h.forwarder.relay_archive_grantee(), None);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        refreshes(&h),
+        vec![false, true, true],
+        "an unchanged offer asked again"
+    );
+}
+
+/// A binding with no relay grantee never asks for an archive relay wrap.
+#[tokio::test]
+async fn no_relay_grantee_never_touches_archive_keys() {
+    let relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-archive-none",
+        vec![summary("s-1")],
+        |rest| offer(rest, Some((&relay, "w-elsewhere"))),
+        |options| {
+            options.workspace_id = Some("w-trusted".to_owned());
+            options.grantee_refresh_interval = Some(Duration::from_millis(25));
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(h
+        .host
+        .log
+        .lock()
+        .expect("log")
+        .archive_relay_refreshes
+        .is_empty());
+    assert_eq!(h.forwarder.relay_archive_grantee(), None);
 }

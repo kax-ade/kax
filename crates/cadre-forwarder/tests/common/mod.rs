@@ -861,6 +861,8 @@ pub struct HostLog {
     pub signals: Vec<SignalMessage>,
     pub forks: Vec<cadre_protocol::generated::SessionForkEvent>,
     pub rotations: Vec<cadre_protocol::generated::SessionRotateKeyEvent>,
+    /// `refresh_archive_relay_wraps(rotate)` calls, in order (#980).
+    pub archive_relay_refreshes: Vec<bool>,
 }
 
 impl std::fmt::Debug for HostLog {
@@ -1094,6 +1096,14 @@ impl ForwarderHost for TestHost {
 
     fn handle_session_rotate_key(&self, event: cadre_protocol::generated::SessionRotateKeyEvent) {
         self.log.lock().expect("log mutex").rotations.push(event);
+    }
+
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        self.log
+            .lock()
+            .expect("log mutex")
+            .archive_relay_refreshes
+            .push(rotate);
     }
 
     fn handle_signal(&self, signal: SignalMessage) {
