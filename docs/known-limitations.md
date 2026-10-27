@@ -600,6 +600,17 @@ project. Pick the project's own folder instead. A chat started in one of those f
 but CADRE's file tools will not write there, and the chat shows a notice saying so. The agent
 itself is not affected: it runs as you and writes wherever you can.
 
+## The window has no title bar
+
+The desktop app draws its own window buttons on Windows and Linux. Two things the system's own title
+bar did are missing:
+
+- **Windows 11 Snap Layouts**: hovering the maximize button does not show the layout picker.
+  **Win+Z** opens it, and dragging the window to a screen edge or corner still snaps it.
+- **Linux button layout** is read from GTK's `gtk-decoration-layout` setting. GNOME sets it, and KDE
+  and Xfce copy their own button order into it; a desktop that does neither gets GTK's default
+  (Close only, on the right). Resize from the window's edges as usual.
+
 ## Browser build
 
 The web build of the client, which a relay can serve, reaches machines **only through the relay**,
