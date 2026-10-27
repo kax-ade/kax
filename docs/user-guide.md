@@ -1128,6 +1128,12 @@ chats that CADRE runs report how full their context is after each turn; a chat t
 finished a turn since CADRE started it, and a read-only mirror of a session started elsewhere,
 show no note.
 
+The same reading is shown on the model line under the message box, as a ring and a figure such as
+**42% · 84K / 200K**: the share of the window used, then tokens used and the window's size. Hover it,
+or move focus to it with Tab, for the exact counts. It turns amber at 60% and red at 90%. It
+disappears after you switch model or the conversation is compacted, until the next turn reports
+again.
+
 ### Archiving a session
 
 **Archive** (on a chat's row when you hover it, and in its **⋯** menu) takes a finished chat out of
