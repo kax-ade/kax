@@ -23,8 +23,10 @@ export function DraftPaneBody({ draftMachineId, headerSlot, onClose, panel }: {
   panel: ReactNode;
 }) {
   const buddy = useSessionState((s) => s.layoutMode === "buddy");
+  if (headerSlot !== undefined) {
+    return <>{createPortal(<DraftTitleBar machineId={draftMachineId} onClose={onClose} hoisted />, headerSlot)}{panel}</>;
+  }
   const titleBar = <DraftTitleBar machineId={draftMachineId} onClose={onClose} />;
-  if (headerSlot !== undefined) return <>{createPortal(titleBar, headerSlot)}{panel}</>;
   if (!buddy) return <>{panel}</>;
   return (
     <div className="flex h-full min-h-0 flex-col">
