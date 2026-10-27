@@ -440,7 +440,7 @@ fn run_codex(
     args: &[&str],
     codex_home: Option<&Path>,
 ) -> Option<std::process::Output> {
-    let mut command = std::process::Command::new(codex);
+    let mut command = cadre_process::command(codex);
     command
         .args(args)
         .stdin(std::process::Stdio::null())

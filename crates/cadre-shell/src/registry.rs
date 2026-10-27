@@ -117,7 +117,7 @@ pub fn default_is_alive(pid: u32) -> bool {
     }
     // `kill -0` rather than `libc::kill`: this crate links no libc, for the same reason
     // `cadre_adapter::kill_process_tree` shells out. One `fork` at startup per recorded shell.
-    std::process::Command::new("kill")
+    cadre_process::command("kill")
         .arg("-0")
         .arg(pid.to_string())
         .stdin(std::process::Stdio::null())
@@ -160,7 +160,7 @@ pub fn default_booted_at() -> i64 {
         // runner for the same flag; `std::process::Command` needs the `CommandExt` import that
         // `tokio`'s does not.
         use std::os::windows::process::CommandExt;
-        if let Ok(out) = std::process::Command::new("net")
+        if let Ok(out) = cadre_process::command("net")
             .args(["statistics", "workstation"])
             .creation_flags(0x0800_0000)
             .stdin(std::process::Stdio::null())
@@ -273,7 +273,7 @@ pub fn start_matches(_pid: u32, _recorded: &str) -> bool {
 /// locale is not the developer's.
 #[cfg(not(windows))]
 fn process_started_ms(pid: u32) -> Option<i64> {
-    let out = std::process::Command::new("ps")
+    let out = cadre_process::command("ps")
         .args(["-o", "etime=", "-p", &pid.to_string()])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -325,7 +325,7 @@ pub fn image_matches(pid: u32, image: &str) -> bool {
 fn tasklist_images(pid: u32) -> Vec<String> {
     // `/NH /FO CSV` answers `"cmd.exe","4242",…`, so the image is the first quoted field. Parsed
     // rather than searched: searching is what makes `sh` match `ssh`.
-    let Ok(out) = std::process::Command::new("tasklist")
+    let Ok(out) = cadre_process::command("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -343,7 +343,7 @@ fn tasklist_images(_pid: u32) -> Vec<String> {
 
 #[cfg(not(windows))]
 fn ps_images(pid: u32) -> Vec<String> {
-    let Ok(out) = std::process::Command::new("ps")
+    let Ok(out) = cadre_process::command("ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

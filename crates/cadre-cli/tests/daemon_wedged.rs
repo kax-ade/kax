@@ -11,7 +11,7 @@
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 mod support;
 use support::free_port;
@@ -59,7 +59,7 @@ impl StateDir {
 }
 
 fn cadre(state_dir: &Path, args: &[&str]) -> Run {
-    let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let output = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args(args)
         .args(["--state-dir", &state_dir.to_string_lossy()])
         .env_remove("CADRE_CONFIG_DIR")
@@ -152,7 +152,7 @@ fn a_wedged_daemon_is_reported_unresponsive_and_stop_ends_it_and_says_so_in_its_
     impl Drop for KillOnDrop {
         fn drop(&mut self) {
             if let Some(pid) = self.0 {
-                let _ = Command::new("kill")
+                let _ = cadre_process::command("kill")
                     .args(["-KILL", &pid.to_string()])
                     .stderr(Stdio::null())
                     .status();
@@ -161,7 +161,7 @@ fn a_wedged_daemon_is_reported_unresponsive_and_stop_ends_it_and_says_so_in_its_
     }
     let mut frozen_guard = KillOnDrop(Some(pid));
 
-    let frozen = Command::new("kill")
+    let frozen = cadre_process::command("kill")
         .args(["-STOP", &pid.to_string()])
         .status()
         .expect("kill -STOP");

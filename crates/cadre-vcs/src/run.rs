@@ -149,7 +149,7 @@ pub struct RealGitRunner;
 #[async_trait::async_trait]
 impl GitRunner for RealGitRunner {
     async fn run(&self, cwd: &Path, args: &[&str]) -> Result<RunResult> {
-        let mut command = tokio::process::Command::new("git");
+        let mut command = cadre_process::tokio_command("git");
         command.arg("-C").arg(cwd).args(args);
         apply_env(&mut command);
         // Closed, not inherited: an inherited stdin lets a credential helper or a pager read

@@ -307,7 +307,7 @@ impl Client {
                     .to_string(),
             ),
         )?;
-        std::process::Command::new("/usr/bin/open")
+        cadre_process::command("/usr/bin/open")
             .arg(format!("{server}/desktop/connect"))
             .spawn()
             .map_err(io)?;

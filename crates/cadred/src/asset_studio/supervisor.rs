@@ -161,7 +161,7 @@ impl Launcher for NodeLauncher {
         // take effect on the next call, and the store's cache makes the ask cheap.
         let node = (self.node)()
             .map_err(|reason| std::io::Error::new(std::io::ErrorKind::NotFound, reason))?;
-        let mut command = tokio::process::Command::new(&node);
+        let mut command = cadre_process::tokio_command(&node);
         // CREATE_NO_WINDOW: tokio's `Command` has its own `creation_flags`, so no std trait is needed.
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
@@ -520,7 +520,7 @@ process.stdin.on("data", (chunk) => {
 
     impl Launcher for EchoLauncher {
         fn spawn(&self) -> std::io::Result<Child> {
-            tokio::process::Command::new(test_node())
+            cadre_process::tokio_command(test_node())
                 .arg("-e")
                 .arg(ECHO_SERVICE)
                 .stdin(Stdio::piped())

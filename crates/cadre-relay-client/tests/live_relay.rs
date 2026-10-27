@@ -318,7 +318,7 @@ impl Harness {
         tokio::process::Child,
         tokio::io::Lines<BufReader<tokio::process::ChildStderr>>,
     ) {
-        let mut child = tokio::process::Command::new(&self.binary)
+        let mut child = cadre_process::tokio_command(&self.binary)
             .env("CADRE_RELAY_ADDR", format!("127.0.0.1:{}", self.port))
             .env("CADRE_API_ISSUER", ISSUER)
             .env("CADRE_API_JWKS_FILE", &self.jwks)

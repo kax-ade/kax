@@ -36,7 +36,7 @@ pub async fn restart(
             Platform::host(),
             &BTreeMap::new(),
         );
-        let mut command = tokio::process::Command::new(&resolved.command);
+        let mut command = cadre_process::tokio_command(&resolved.command);
         if let Some(env) = env {
             command.envs(env);
         }
@@ -165,7 +165,7 @@ mod tests {
         // holds that descriptor until its own exec, and Linux refuses to exec a file open for
         // writing (ETXTBSY, "Text file busy"). `sh` only reads it, and still sees the arguments
         // `run_restart` appends as `$*`, with the script's path as `$0`.
-        let mut command = tokio::process::Command::new("/bin/sh");
+        let mut command = cadre_process::tokio_command("/bin/sh");
         command.arg(&path);
         (path, command)
     }
@@ -188,7 +188,7 @@ mod tests {
         );
         std::fs::remove_file(&path).unwrap();
         assert!(
-            run_restart(tokio::process::Command::new(path), RESTART_TIMEOUT)
+            run_restart(cadre_process::tokio_command(path), RESTART_TIMEOUT)
                 .await
                 .is_err()
         );
@@ -235,13 +235,13 @@ mod tests {
             let pid_file = path.with_extension("pid");
             let pid = std::fs::read_to_string(&pid_file)
                 .unwrap_or_else(|err| panic!("{pid_file:?}: {err}; supervisor result: {result:?}"));
-            let alive = std::process::Command::new("kill")
+            let alive = cadre_process::command("kill")
                 .args(["-0", pid.trim()])
                 .status()
                 .unwrap()
                 .success();
             // Stop only the child this test created, after observing that restart left it alive.
-            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+            let _ = cadre_process::command("kill").arg(pid.trim()).status();
             std::fs::remove_file(path).unwrap();
             std::fs::remove_file(pid_file).unwrap();
             assert!(

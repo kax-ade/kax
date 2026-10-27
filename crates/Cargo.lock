@@ -486,6 +486,7 @@ dependencies = [
  "async-trait",
  "base64",
  "cadre-plugin-ipc",
+ "cadre-process",
  "cadre-protocol",
  "chrono",
  "futures",
@@ -530,6 +531,7 @@ dependencies = [
  "cadre-daemon",
  "cadre-daemon-support",
  "cadre-forwarder",
+ "cadre-process",
  "cadre-protocol",
  "cadre-transport",
  "cadred",
@@ -594,6 +596,7 @@ name = "cadre-daemon-support"
 version = "0.2.24"
 dependencies = [
  "async-trait",
+ "cadre-process",
  "cadre-protocol",
  "cadre-vcs",
  "chrono",
@@ -621,6 +624,7 @@ dependencies = [
  "cadre-crypto",
  "cadre-daemon",
  "cadre-fs",
+ "cadre-process",
  "cadre-protocol",
  "cadre-relay-client",
  "cadre-transport",
@@ -643,6 +647,7 @@ version = "0.2.24"
 dependencies = [
  "async-trait",
  "bytes",
+ "cadre-process",
  "cadre-protocol",
  "futures",
  "serde_json",
@@ -655,6 +660,14 @@ version = "0.2.24"
 dependencies = [
  "serde",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "cadre-process"
+version = "0.2.24"
+dependencies = [
+ "libc",
  "tokio",
 ]
 
@@ -673,6 +686,7 @@ version = "0.2.24"
 dependencies = [
  "async-trait",
  "cadre-adapter",
+ "cadre-process",
  "cadre-protocol",
  "cadre-provider-ipc",
  "serde",
@@ -700,6 +714,7 @@ version = "0.2.24"
 dependencies = [
  "async-trait",
  "base64",
+ "cadre-process",
  "cadre-protocol",
  "cadre-transport",
  "ed25519-dalek",
@@ -722,6 +737,7 @@ dependencies = [
  "base64",
  "cadre-adapter",
  "cadre-fs",
+ "cadre-process",
  "cadre-protocol",
  "cadre-transport",
  "chrono",
@@ -738,6 +754,7 @@ version = "0.2.24"
 dependencies = [
  "base64",
  "bytes",
+ "cadre-process",
  "cadre-protocol",
  "futures",
  "rcgen",
@@ -761,6 +778,7 @@ name = "cadre-vcs"
 version = "0.2.24"
 dependencies = [
  "async-trait",
+ "cadre-process",
  "cadre-protocol",
  "cadre-vcs",
  "serde_json",
@@ -801,6 +819,7 @@ dependencies = [
  "cadre-forwarder",
  "cadre-fs",
  "cadre-plugin-ipc",
+ "cadre-process",
  "cadre-protocol",
  "cadre-provider-host",
  "cadre-shell",

@@ -58,7 +58,7 @@ fn the_state_dir_is_owner_and_system_only_with_inheritance_off() {
     );
 
     // And the command the acceptance box names.
-    let out = std::process::Command::new("icacls")
+    let out = cadre_process::command("icacls")
         .arg(&root)
         .output()
         .expect("icacls");

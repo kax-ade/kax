@@ -12,9 +12,9 @@ fn a_temp_file_from_an_exited_child_is_swept_and_a_live_ones_is_kept() {
     // Adopted first, as the daemon's start does: the walk only runs over a marked state dir (#882).
     cadred::paths::ensure_state_dir(dir.path()).expect("state dir");
     #[cfg(unix)]
-    let mut child = std::process::Command::new("true").spawn().expect("spawn");
+    let mut child = cadre_process::command("true").spawn().expect("spawn");
     #[cfg(windows)]
-    let mut child = std::process::Command::new("cmd")
+    let mut child = cadre_process::command("cmd")
         .args(["/C", "exit"])
         .spawn()
         .expect("spawn");

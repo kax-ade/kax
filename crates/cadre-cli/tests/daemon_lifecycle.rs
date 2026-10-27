@@ -21,7 +21,7 @@
 //! the one lever that reaches every verb.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 mod support;
 use support::free_port;
@@ -70,7 +70,7 @@ impl StateDir {
 }
 
 fn cadre(state_dir: &Path, args: &[&str]) -> Run {
-    let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let output = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args(args)
         .args(["--state-dir", &state_dir.to_string_lossy()])
         // A stray `CADRE_CONFIG_DIR` in the developer's shell must not be what these read; the
@@ -286,7 +286,7 @@ fn a_daemon_start_tightens_the_state_dir_and_says_so_in_the_log() {
     let db = dir.path().join("cadre.db");
     std::fs::write(&db, "").expect("db");
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-    let mut writer = Command::new("true").spawn().expect("spawn");
+    let mut writer = cadre_process::command("true").spawn().expect("spawn");
     let dead = writer.id();
     writer.wait().expect("wait");
     drop(writer);
@@ -566,7 +566,7 @@ fn state_dir_actually_redirects_what_a_daemon_verb_reads() {
     // answer.
     let dir = StateDir::new("state-dir");
     let elsewhere = StateDir::new("elsewhere");
-    let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let output = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args([
             "daemon",
             "logs",
@@ -706,7 +706,7 @@ async fn stop_with_only_a_state_dir_whose_daemon_is_gone_stops_nothing() {
     let (_, nonce) = start_on(&theirs, port);
 
     // A pid that has certainly exited.
-    let mut gone = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let mut gone = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .arg("--version")
         .stdout(Stdio::null())
         .spawn()
@@ -742,7 +742,7 @@ async fn stop_with_only_a_state_dir_refuses_a_daemon_its_lock_does_not_record() 
         state_dir: &theirs,
         port,
     };
-    let start = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let start = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args([
             "daemon",
             "start",
@@ -793,7 +793,7 @@ fn an_unknown_verb_exits_two_with_usage() {
 fn help_and_version_answer_without_touching_the_state_dir_or_the_network() {
     // `--version` in particular has to answer on a broken install, which is the install whose
     // version a reporter most needs to quote.
-    let help = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let help = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .arg("--help")
         .output()
         .expect("spawn cadre");
@@ -803,7 +803,7 @@ fn help_and_version_answer_without_touching_the_state_dir_or_the_network() {
         assert!(text.contains(verb), "`{verb}` missing from help: {text}");
     }
 
-    let version = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let version = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .arg("--version")
         .output()
         .expect("spawn cadre");

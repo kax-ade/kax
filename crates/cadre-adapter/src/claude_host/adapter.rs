@@ -144,7 +144,7 @@ impl ClaudeHostAdapter {
     /// resolver's refusal can be reported from.
     fn spawn_host(&self, opts: &SpawnOptions) -> Result<tokio::process::Child, AdapterError> {
         let node = (self.node)().map_err(AdapterError::Unavailable)?;
-        let mut command = tokio::process::Command::new(&node);
+        let mut command = cadre_process::tokio_command(&node);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         /*
@@ -1052,7 +1052,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn close_ends_the_stream_even_when_a_descendant_holds_stdout() {
-        let child = tokio::process::Command::new("sh")
+        let child = cadre_process::tokio_command("sh")
             .args(["-c", "sleep 30 & exec sleep 30"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1076,7 +1076,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_write_to_the_host_is_recorded() {
-        let child = tokio::process::Command::new("sh")
+        let child = cadre_process::tokio_command("sh")
             .args(["-c", "exec 0<&-; sleep 10"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

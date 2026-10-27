@@ -418,7 +418,7 @@ where
 
 async fn host_run(path: &str) -> Result<String, RunFailure> {
     let run = retrying_busy(|| {
-        let mut command = tokio::process::Command::new(path);
+        let mut command = cadre_process::tokio_command(path);
         command.arg("--version").stdin(std::process::Stdio::null());
         #[cfg(windows)]
         {
@@ -1035,7 +1035,7 @@ mod tests {
             if attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
                 held.lock().unwrap().take();
             }
-            let mut command = tokio::process::Command::new(&path);
+            let mut command = cadre_process::tokio_command(&path);
             command.arg("--version");
             let first = &first;
             async move {
