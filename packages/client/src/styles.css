@@ -1148,3 +1148,12 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   background-color: #e81123;
   color: #fff;
 }
+
+/* The session title's invisible sizing copy (`SessionHeader`, `[data-session-title]`) has to be set
+   exactly like the input it sizes. Inside a workbench part VS Code gives every input
+   `font-size: 100%` (`.monaco-workbench-part input`), which beats the input's own `text-base`, so the
+   copy takes the same rule here - or it measures a 16px name for a 13px field, and the box runs past
+   the end of the title. */
+.monaco-workbench-part [data-session-title] > span {
+  font-size: 100%;
+}

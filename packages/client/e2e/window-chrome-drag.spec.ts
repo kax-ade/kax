@@ -71,6 +71,25 @@ test("a short buddy title is as wide as its text, not as wide as the row", async
   expect(title!.width).toBeLessThan(row!.width / 2);
 });
 
+test("the title's hover box hugs the name: the same padding either side, nothing extra", async ({ page }) => {
+  await gotoScenario(page, "buddy-session-only", { query: { windowChrome: "right" } });
+  const fit = await page.getByLabel("session name").evaluate((input) => {
+    const copy = input.parentElement!.firstElementChild!;
+    const range = document.createRange();
+    range.selectNodeContents(copy);
+    const style = getComputedStyle(input);
+    return {
+      box: input.getBoundingClientRect().width,
+      text: range.getBoundingClientRect().width,
+      padding: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
+      sameFont: style.font === getComputedStyle(copy).font,
+    };
+  });
+  // The sizing copy is set exactly like the field (VS Code resizes inputs inside the workbench).
+  expect(fit.sameFont).toBe(true);
+  expect(Math.abs(fit.box - (fit.text + fit.padding))).toBeLessThanOrEqual(1);
+});
+
 test("the short title is also content-sized in a browser, where nothing drags", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
   const title = await page.locator(".cadre-session-titlebar [data-session-title]").boundingBox();
