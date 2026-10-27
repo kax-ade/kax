@@ -52,9 +52,18 @@ export function toggleRailAutoHide(store: StoreApi<SessionState>): void {
   s.setWorkspaceRailAutoHide(!s.workspaceRailAutoHide);
 }
 
-/** The composer of whichever chat is open, or nothing. */
+/**
+ * Somewhere sensible for focus to land when the control holding it is about to go: the open chat's
+ * composer, or - with no chat open - the chat-list toggle, or the editor column itself. Never the
+ * body, where the next Tab would start again from the top of the window.
+ */
 export function focusComposer(): void {
-  document.querySelector<HTMLElement>(".part.editor textarea:not([disabled])")?.focus();
+  const target =
+    document.querySelector<HTMLElement>(".part.editor textarea:not([disabled])")
+    ?? [...document.querySelectorAll<HTMLElement>("[data-session-sidebar-toggle]")].find((el) => el.getClientRects().length > 0)
+    ?? document.querySelector<HTMLElement>("[data-editor-column]");
+  if (target && target.tabIndex < 0 && !target.matches("button, textarea, input, [tabindex]")) target.tabIndex = -1;
+  target?.focus();
 }
 
 /** Two frames: one for React to commit, one for the strip slots to be lent. */

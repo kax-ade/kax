@@ -385,6 +385,21 @@ describe("WorkspaceRail", () => {
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "composer" }));
   });
 
+  it("with no chat open, hands focus to the editor column rather than the body", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <div data-rail-host="pinned"><WorkspaceRail onOpenSettings={vi.fn()} /></div>
+        <div data-editor-column aria-label="editor column" />
+      </AppProvider>,
+    );
+    const pin = screen.getByRole("button", { name: "auto-hide workspace rail" });
+    pin.focus();
+    fireEvent.click(pin);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("editor column");
+  });
+
   it("auto-hides and pins itself, and no longer hides the chat list", () => {
     const store = createSessionStore();
     const { controller } = controllerWithSpy();

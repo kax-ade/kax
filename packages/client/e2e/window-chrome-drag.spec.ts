@@ -73,7 +73,7 @@ test("a short buddy title is as wide as its text, not as wide as the row", async
 
 test("the title's hover box hugs the name: the same padding either side, nothing extra", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only", { query: { windowChrome: "right" } });
-  const fit = await page.getByLabel("session name").evaluate((input) => {
+  const fit = async () => page.getByLabel("session name").evaluate((input) => {
     const copy = input.parentElement!.firstElementChild!;
     const range = document.createRange();
     range.selectNodeContents(copy);
@@ -86,8 +86,14 @@ test("the title's hover box hugs the name: the same padding either side, nothing
     };
   });
   // The sizing copy is set exactly like the field (VS Code resizes inputs inside the workbench).
-  expect(fit.sameFont).toBe(true);
-  expect(Math.abs(fit.box - (fit.text + fit.padding))).toBeLessThanOrEqual(1);
+  const named = await fit();
+  expect(named.sameFont).toBe(true);
+  expect(Math.abs(named.box - (named.text + named.padding))).toBeLessThanOrEqual(1);
+  // A one-letter name too: the field adds no width of its own under the copy's.
+  const input = page.getByLabel("session name");
+  await input.fill("i");
+  const short = await fit();
+  expect(Math.abs(short.box - (short.text + short.padding))).toBeLessThanOrEqual(1);
 });
 
 test("the short title is also content-sized in a browser, where nothing drags", async ({ page }) => {
