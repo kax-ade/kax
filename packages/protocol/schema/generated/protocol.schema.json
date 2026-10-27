@@ -10887,6 +10887,9 @@
         },
         "steering": {
           "type": "boolean"
+        },
+        "clientMsgId": {
+          "$ref": "#/$defs/ClientMsgId"
         }
       },
       "required": [
@@ -14968,6 +14971,9 @@
         },
         "steer": {
           "type": "boolean"
+        },
+        "clientMsgId": {
+          "$ref": "#/$defs/ClientMsgId"
         }
       },
       "required": [

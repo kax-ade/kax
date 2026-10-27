@@ -88,7 +88,7 @@ pub const ORIGIN_PLUGIN: &str = "plugin";
 /// **What that does not enforce, stated because an earlier version of this comment overclaimed it.**
 /// This is a function, not a constructor: a fourth site could still build a `json!` payload by hand
 /// and write `userId` itself. What it buys is that omitting the origin is now *visible* at the call
-/// site — `user_message_author(user, name, text, None)` names its own absence, where a hand-built
+/// site — `user_message_author(user, name, text, None, ..)` names its own absence, where a hand-built
 /// object simply never mentioned it — and that the three sites that exist cannot drift apart from
 /// each other. A type-level guarantee would need the emit path to take this struct rather than a
 /// `Value`, which is a larger change than this fix.
@@ -113,11 +113,18 @@ pub(crate) fn user_message_author(
     name: &str,
     text: &str,
     plugin_origin: Option<&cadre_protocol::generated::PluginTurnOrigin>,
+    client_msg_id: Option<&str>,
 ) -> Value {
     let mut data = json!({ "userId": user_id, "name": name, "text": text });
     if let Some(origin) = plugin_origin {
         data["origin"] = json!(ORIGIN_PLUGIN);
         data["pluginOrigin"] = serde_json::to_value(origin).unwrap_or(Value::Null);
+    }
+    // The `session.input` this turn was logged for, so its sender can confirm *which* send arrived
+    // without matching on text (#1503). Absent rather than `null` when no client sent it. Not an
+    // attribution key: it says nothing about who composed the turn, so `attribution_of` drops it.
+    if let Some(id) = client_msg_id {
+        data["clientMsgId"] = json!(id);
     }
     data
 }

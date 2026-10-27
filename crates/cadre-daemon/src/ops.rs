@@ -1961,6 +1961,7 @@ impl SessionManager {
                         &who.name,
                         &command.text,
                         command.plugin_origin.as_ref(),
+                        Some(&command.client_msg_id),
                     );
                     data["mentions"] = json!(usable);
                     let seq = state.emit_session_event(&session_id, EventKind::UserMessage, data);
@@ -2018,6 +2019,7 @@ impl SessionManager {
                                 &command.text,
                                 &now,
                                 command.plugin_origin.clone(),
+                                Some(command.client_msg_id.clone()),
                                 crate::session::TurnChoices {
                                     effort: effort.clone(),
                                     reply_language: reply_language.clone(),
@@ -2210,7 +2212,13 @@ impl SessionManager {
                     // own event when it arrives.
                     let now = state.now();
                     if let Some(session) = state.sessions.get_mut(&session_id) {
-                        session.expect_user_message(&who.user_id, &who.name, &command.text, &now);
+                        session.expect_user_message(
+                            &who.user_id,
+                            &who.name,
+                            &command.text,
+                            Some(&command.client_msg_id),
+                            &now,
+                        );
                     }
                     // **The carry goes in front of the keystrokes, on one line.** A PTY write is
                     // typing and a newline submits the prompt, so `carry_line` re-marks internal
@@ -2351,6 +2359,7 @@ impl SessionManager {
                     &who.name,
                     &command.text,
                     command.plugin_origin.as_ref(),
+                    Some(&command.client_msg_id),
                 );
                 /*
                   **Where the attribution is true.** A plugin acts over the signed-in person's own
@@ -2628,6 +2637,12 @@ impl SessionManager {
                                         session.restore_queued(carried_queue);
                                     }
                                     state.emit_queue_state(&session_id);
+                                }
+                                // **And un-park the author the `pty` path parked for it**, or the
+                                // next identical turn would be stamped with this refused send's
+                                // name and `clientMsgId`. A no-op on `sdk`, which parks nothing.
+                                if let Some(session) = state.sessions.get_mut(&session_id) {
+                                    session.forget_expected(&msg_id);
                                 }
                                 if started_the_turn {
                                     state.emit_session_event(
@@ -5348,6 +5363,7 @@ fn queued_attribution(message: &QueuedMessage) -> Option<String> {
         &message.name,
         &message.text,
         message.plugin_origin.as_ref(),
+        None,
     ))
 }
 
