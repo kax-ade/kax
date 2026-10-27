@@ -271,17 +271,30 @@ browser.
   Keyboard users reach it through the `toggleRailAutoHide` chord, which pins it. Hiding moves focus
   out first (§6.1).
 
-### 6.1 Rail foot buttons
+### 6.1 The two toggles
 
-At the rail's foot, in this order: **rail button, chat-list button, Settings**. Both toggles stay on
-the rail, so the revealed overlay carries them.
+**Rail foot**, in this order: **auto-hide pin, Settings**. The chat-list toggle leaves the rail.
+
+**Chat-list toggle.** There is exactly one, and where it sits depends on whether the chat list is
+showing:
+
+- **Chat list shown:** the toggle is at the start of the machine-selector row, left of the
+  selector. On macOS the traffic lights keep their own head row above it (§4).
+- **Chat list hidden:** the toggle is at the start of the top strip of the **leftmost** editor
+  group.
+  - In buddy mode it goes left of the hoisted session title.
+  - In workbench mode it goes left of the first tab.
+  - When the left controls are hosted in the same strip (§4), the order is: left controls, then the
+    toggle, then the title or tabs.
+  - When panes are split, only the leftmost group carries it. It is inserted into the strip the
+    same way as the strip spacer (§3.1), and host selection uses the same layout pass as §4.
 
 | Button | State | Icon (lucide) | Tooltip |
 |---|---|---|---|
-| Rail | pinned | `PinOff` | Auto-hide workspace rail (`<chord>`) |
-| Rail | auto-hidden, seen on the overlay | `Pin` | Keep workspace rail open (`<chord>`) |
-| Chat list | shown | `PanelLeftClose` | Hide chat list (`<chord>`) |
-| Chat list | hidden | `PanelLeftOpen` | Show chat list (`<chord>`) |
+| Rail pin | pinned | `PinOff` | Auto-hide workspace rail (`<chord>`) |
+| Rail pin | auto-hidden, seen on the overlay | `Pin` | Keep workspace rail open (`<chord>`) |
+| Chat list | shown (beside the machine selector) | `PanelLeftClose` | Hide chat list (`<chord>`) |
+| Chat list | hidden (left of the title or tabs) | `PanelLeftOpen` | Show chat list (`<chord>`) |
 
 These labels, the `toggleSidebar` keybinding's description, and their `zh-CN` versions now say
 **"chat list"** instead of "sidebar". With two columns that can collapse, "sidebar" no longer says
@@ -290,11 +303,20 @@ which one.
 A new keybinding, `toggleRailAutoHide`, joins `KeyBindings` with a default of `Mod+Alt+B`, and it
 can be changed in Keybindings settings. Tooltips read their chords from the live bindings.
 
-`sessionSidebarToggle.ts`'s rule, which moves focus off a column before it hides, is extended to the
-rail: focus goes to the chat-list toggle if it is visible, otherwise to the composer.
+**Focus.** `sessionSidebarToggle.ts` currently moves focus to the rail's toggle before the column
+hides, because that toggle stays put. The toggle now moves with the state, so:
 
-With both columns collapsed nothing is lost. The rail is reachable through the hot zone and its
-chord, and the chat list through its chord or the rail's button.
+- hiding the chat list with focus inside it moves focus to the strip toggle once it has rendered,
+  and falls back to the composer;
+- showing the chat list from the strip toggle moves focus to the sidebar toggle;
+- hiding the rail with focus inside it moves focus to the composer.
+
+The `data-session-sidebar-toggle` marker moves to both toggle locations, with a state suffix.
+
+With both columns collapsed nothing is lost:
+
+- the rail is reachable through the hot zone and its chord;
+- the chat list through the strip toggle and its chord.
 
 ## 7. Tooltips on every icon-only button
 
@@ -362,6 +384,10 @@ against the broken behaviour before it is trusted.
   - Exactly one right host exists, and it is the top-right group in workbench, buddy-with-preview
     and buddy-only layouts.
   - The left host follows the §4 table in all four rail × chat-list states.
+  - Exactly one chat-list toggle exists:
+    - beside the machine selector when the list is shown;
+    - at the start of the leftmost group's strip when the list is hidden, in buddy and workbench
+      modes and with a split.
   - With 40 open tabs, and with a 300-character buddy title, `document.elementFromPoint` at the
     centre of the spacer returns the spacer, and its box is at least 56px wide.
   - A short buddy title's input is narrower than 50% of its row.
