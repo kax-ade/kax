@@ -1285,8 +1285,16 @@ pub struct RestartOptions {
 pub async fn restart_daemon(options: &RestartOptions) -> Result<StartResult, Failure> {
     restart_with(
         options,
-        |stop| async move { stop_daemon(&stop).await },
-        |start| async move { start_daemon_detached(&start).await },
+        /*
+          **Each half boxed onto the heap.** The CLI polls this on its main thread, whose stack is
+          1 MiB on Windows, and by 0.2.24 a debug build overflowed it in the poll chain under the
+          unboxed halves ("thread 'main' has overflowed its stack", the Windows nightly's
+          `restart_*` cases), while `daemon start` and `daemon stop` alone still fitted. Boxing
+          took restart's own future from 13,568 bytes to 760 and the poll chain under 1 MiB
+          (reproduced and fixed on macOS with `ulimit -s 1024`). The size test below pins it.
+        */
+        |stop| async move { Box::pin(stop_daemon(&stop)).await },
+        |start| async move { Box::pin(start_daemon_detached(&start)).await },
     )
     .await
 }
@@ -1768,6 +1776,22 @@ mod tests {
             },
             pid: None,
         }
+    }
+
+    /// Restart's two halves stay boxed (see [`restart_daemon`]). A **proxy**: the overflow itself is
+    /// in the stack frames a debug build uses while polling the unboxed chain, which no unit test
+    /// can measure, and the future's own size is only its visible symptom -- 760 bytes boxed against
+    /// 13,568 unboxed when this was written. The behaviour is covered by the Windows nightly's
+    /// `restart_*` cases in `tests/daemon_lifecycle.rs`, and reproduces on macOS under
+    /// `ulimit -s 1024`.
+    #[test]
+    fn restarts_future_keeps_its_halves_off_the_stack() {
+        let options = RestartOptions::default();
+        let size = std::mem::size_of_val(&restart_daemon(&options));
+        assert!(
+            size < 4 * 1024,
+            "restart's future is {size} bytes: is a half unboxed again?"
+        );
     }
 
     #[tokio::test]
