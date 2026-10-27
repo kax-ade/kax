@@ -16,6 +16,7 @@
 //! | `a_revocation_naming_the_relay_grantee_is_ignored` | `Grantees::revoke` clears the relay slot when named |
 //! | `a_sharee_revocation_rotates_keys_to_the_relay_too` | `Grantees::iter` without the relay chain |
 //! | `a_replaced_relay_key_rotates_every_key` | `RelayChange::Replaced` folded back into `Sealed` |
+//! | `a_relay_grantee_offered_later_asks_for_archive_wraps_without_rotating` | the `Sealed` call in `apply_relay_wanted` removed |
 //! | `archive_keys_follow_the_relay_grantee` | the connect-time `Sealed` call, then the `Removed` and `Replaced` calls in `apply_relay_wanted`, each removed in turn |
 
 mod common;
@@ -686,4 +687,48 @@ async fn no_relay_grantee_never_touches_archive_keys() {
         .archive_relay_refreshes
         .is_empty());
     assert_eq!(h.forwarder.relay_archive_grantee(), None);
+}
+
+/// A relay grantee offered while the uplink is up (not at connect) also asks for a wrap of the
+/// current archive epochs, without a rotation.
+#[tokio::test]
+async fn a_relay_grantee_offered_later_asks_for_archive_wraps_without_rotating() {
+    let relay = generate_signing_key_pair();
+    let h = harness_with_rest(
+        "m-relay-archive-later",
+        vec![summary("s-1")],
+        |rest| offer(rest, None),
+        |options| {
+            options.workspace_id = Some("w-trusted".to_owned());
+            options.grantee_refresh_interval = Some(Duration::from_millis(25));
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(h
+        .host
+        .log
+        .lock()
+        .expect("log")
+        .archive_relay_refreshes
+        .is_empty());
+    offer(&h.rest, Some((&relay, "w-trusted")));
+    for _ in 0..200 {
+        if !h
+            .host
+            .log
+            .lock()
+            .expect("log")
+            .archive_relay_refreshes
+            .is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        h.host.log.lock().expect("log").archive_relay_refreshes,
+        vec![false]
+    );
 }
