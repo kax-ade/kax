@@ -228,7 +228,7 @@ func decodeKeyWrap(members map[string]json.RawMessage) (UpsertKeyWrapInput, pres
 		return UpsertKeyWrapInput{}, presentedLease{}, false
 	}
 	recipient := ArchiveKeyWrapRecipient(recipientRaw)
-	if recipient != WrapOwner && recipient != WrapOrg {
+	if recipient != WrapOwner && recipient != WrapOrg && recipient != WrapRelay {
 		return UpsertKeyWrapInput{}, presentedLease{}, false
 	}
 	boxed, ok := requiredString(members, "boxed", 1)

@@ -728,14 +728,26 @@ impl RelayForwarder {
             .lock()
             .expect("grantees mutex poisoned")
             .set_owner(&owner);
-        // Silently, for the owner's reason just above: `announce` publishes the initial grants to
-        // every grantee, the relay included, and acting on the change here would seal twice.
-        let _ = self
+        // Silently as far as live keys go, for the owner's reason just above: `announce` publishes
+        // the initial grants to every grantee, the relay included, and acting on the change here
+        // would seal twice. Archive keys are another matter: `announce` never reaches them, so a
+        // relay grantee that appeared, changed or went away while this uplink was down is handed
+        // to the host exactly as a refresh would hand it (#980, design note addendum E).
+        let relay_change = self
             .inner
             .grantees
             .lock()
             .expect("grantees mutex poisoned")
             .set_relay(self.relay_grantee_of(&owner));
+        match relay_change {
+            crate::grants::RelayChange::Unchanged => {}
+            crate::grants::RelayChange::Sealed(_) => {
+                self.inner.host.refresh_archive_relay_wraps(false);
+            }
+            crate::grants::RelayChange::Removed | crate::grants::RelayChange::Replaced => {
+                self.inner.host.refresh_archive_relay_wraps(true);
+            }
+        }
         // `Grantees` is about *keys*: it decides who a registry snapshot is sealed to. The host
         // needs the same fact as a *role*, because the relay never shares a machine with its own
         // owner and so nothing else would ever tell the daemon that this user may read its disk.
@@ -1832,12 +1844,16 @@ impl RelayForwarder {
             crate::grants::RelayChange::Unchanged => {}
             crate::grants::RelayChange::Sealed(device) => {
                 self.publish_all_to(crate::grants::RELAY_GRANTEE_USER_ID, &[device]);
+                // Archive keys are the archiver's, not this crate's: ask for a relay wrap of each
+                // active archive's current epoch (design note 2026-10-26, addendum E).
+                self.inner.host.refresh_archive_relay_wraps(false);
             }
             crate::grants::RelayChange::Removed => {
                 self.log(
                     "[cadred:relay] the relay no longer holds this machine's keys; rotating them",
                 );
                 self.rotate_scope_keys();
+                self.inner.host.refresh_archive_relay_wraps(true);
             }
             crate::grants::RelayChange::Replaced => {
                 self.log(
@@ -1845,6 +1861,7 @@ impl RelayForwarder {
                      the retired key opens nothing sealed from now on",
                 );
                 self.rotate_scope_keys();
+                self.inner.host.refresh_archive_relay_wraps(true);
             }
         }
     }
@@ -2141,6 +2158,23 @@ impl RelayForwarder {
                 owner.as_deref() == Some(user_id.as_str())
                     || shares.iter().any(|share| &share.user_id == user_id)
             });
+    }
+
+    /// The relay grantee an archiver on this binding may seal archive keys to (issue #980, design
+    /// note 2026-10-26 addendum B), or `None`.
+    ///
+    /// Exactly the grantee this forwarder accepted — offered on `/owner` for the workspace the
+    /// binding was enrolled into (see `relay_grantee_of`) — so the workspace named is the binding's
+    /// own. An `ArchiveEnvironment` answers `relay_grantee_for` from this.
+    #[must_use]
+    pub fn relay_archive_grantee(&self) -> Option<cadre_archive::RelayArchiveGrantee> {
+        let workspace_id = self.inner.workspace_id.clone()?;
+        let grantees = self.inner.grantees.lock().expect("grantees mutex poisoned");
+        let relay = grantees.relay()?;
+        Some(cadre_archive::RelayArchiveGrantee {
+            public_key: relay.public_key.clone(),
+            workspace_id,
+        })
     }
 
     /// What this machine's owner should be told about the keys it refused to seal to (issue #924):

@@ -1670,7 +1670,12 @@ export const SessionRotateKeyEvent = z.object({
 });
 export type SessionRotateKeyEvent = z.infer<typeof SessionRotateKeyEvent>;
 
-export const ArchiveKeyWrapRecipientSchema = z.enum(["owner", "org"]);
+/**
+ * Who an archive key wrap is boxed for. `owner` and `org` are recovery keys; `relay` is the relay's
+ * grant key in a trusted workspace (#980, design note 2026-10-26 addendum A), which the relay
+ * re-seals to authorised readers on `GET /archives/{id}/contents` and never stores the re-seals.
+ */
+export const ArchiveKeyWrapRecipientSchema = z.enum(["owner", "org", "relay"]);
 export type ArchiveKeyWrapRecipient = z.infer<typeof ArchiveKeyWrapRecipientSchema>;
 
 export const ArchiveKeyWrapPostRequest = z.object({
