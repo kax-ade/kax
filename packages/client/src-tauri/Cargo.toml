@@ -57,12 +57,12 @@ tokio = { version = "1", features = ["full"] }
 # `menu.rs` sends Close Window to AppKit's key window (`performClose:`), as the predefined item it
 # replaces did. Both are already in the tree through tauri's window layer.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
 # System notifications whose click routes back to the page (`notify.rs`). `UNUserNotificationCenter`
 # rather than `notify-rust`'s macOS backend, which is the deprecated `NSUserNotificationCenter` and
 # holds a thread per notification until it leaves Notification Center. All three are already in the
 # tree through tauri's window layer.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSGeometry", "NSString", "NSUserDefaults"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 block2 = "0.6"
 
@@ -74,6 +74,10 @@ tauri-winrt-notification = "0.8"
 # And on Linux: a freedesktop notification over D-Bus, which reports the click. See `notify.rs`.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 notify-rust = "4"
+# Reads and watches the desktop's `gtk-decoration-layout`, which says which window buttons the
+# frameless window draws on which side (`window_chrome.rs`). Already in the tree through tauri's
+# window layer, at this version.
+gtk = "0.18"
 
 [dev-dependencies]
 # `menu.rs`'s tests parse accelerators with the same `FromStr` tauri uses, and compare them as values.
