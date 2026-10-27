@@ -78,6 +78,9 @@ handling. The relay's minimum desktop version is unchanged.
 - The **Enhance prompt** shortcut can be changed in **Settings › Keybindings** (#1466).
 - A subagent's tab can ask the parent agent to message it (#1475).
 - Accounts can export their own data from the relay (#1480).
+- **How full the context is** shows on the model line under the message box, such as
+  **42% · 84K / 200K**, with exact counts on hover or keyboard focus. It turns amber at 60% and red
+  at 90%, and clears after a model switch or a compaction until the next turn reports (#1520).
 - The `cadre` relay commands accept `--account <id>`, and a revocation error names the account
   and relay and says how to sign in again (#1483).
 - The phone layout's drawer can sign out of the selected server (#1495).
@@ -117,6 +120,7 @@ handling. The relay's minimum desktop version is unchanged.
   archives indefinitely instead of expiring them early (#1478).
 - On Windows, plugin file operations work again in CADRE-managed worktrees (#1494), and a stopped
   engine is no longer reported as running but unresponsive (#1464).
+- On Windows, `cadre daemon restart` no longer crashes with a stack overflow (#1519).
 
 ### Security
 
