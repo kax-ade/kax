@@ -429,6 +429,7 @@ impl BindingUplinks {
         let host = crate::daemon::binding_host(
             &binding.binding_id,
             &binding.machine_id,
+            &binding.secret_key,
             &self.deps.manager,
             Arc::clone(&self.deps.registry),
             Arc::clone(&self.deps.shells),
