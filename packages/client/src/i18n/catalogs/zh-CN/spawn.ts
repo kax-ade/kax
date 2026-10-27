@@ -31,6 +31,7 @@ export const spawn = {
   },
   draft: {
     tabTitle: "新对话 · {{machine}}",
+    discard: "关闭并丢弃这个新对话",
     controlsAria: "新对话设置",
     greeting: "我们来做点什么？",
     folderAria: "文件夹",
