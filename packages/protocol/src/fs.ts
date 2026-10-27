@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { MachineId, RequestId } from "./primitives.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
 

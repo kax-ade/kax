@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { ClientCommand } from "./commands.js";
 import { DaemonEvent, type DaemonEventMsg } from "./events.js";
 import {
@@ -301,7 +301,7 @@ function contributionKindOf(raw: unknown): "unknown-contribution" | undefined {
  * One place a closed enum sits: a path of object keys, where `"*"` means "each entry of this list",
  * and the schema whose members this build knows.
  */
-type EnumSite = readonly [path: readonly string[], schema: z.ZodEnum<[string, ...string[]]>, standIn?: string];
+type EnumSite = readonly [path: readonly string[], schema: z.ZodEnum, standIn?: string];
 
 /**
  * Every closed enum a contribution arm declares, **by kind**.

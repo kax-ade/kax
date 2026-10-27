@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { SessionId, Timestamp } from "./primitives.js";
 
 /**
@@ -51,7 +51,7 @@ export const PortableTranscriptEvent = z.object({
   ts: Timestamp,
   event: z.object({
     kind: z.string().min(1),
-    data: z.unknown(),
+    data: z.unknown().optional(),
   }),
   /**
    * The source record this event came from, when the vendor has a stable id for one — Claude's

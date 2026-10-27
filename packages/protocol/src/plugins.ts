@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { PLUGIN_SCOPE_LEVELS } from "./plugin-anchors.js";
 import { openEnum } from "./open-enum.js";
 import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
@@ -387,7 +387,7 @@ export const PluginAgentTool = z.object({
   /** What the tool does and when to use it, written for the model. */
   description: z.string().min(1).max(2000),
   /** A JSON Schema object for the arguments: `{ "type": "object", ... }`. */
-  inputSchema: z.record(z.unknown()),
+  inputSchema: z.record(z.string(), z.unknown()),
 });
 export type PluginAgentToolMsg = z.infer<typeof PluginAgentTool>;
 
@@ -519,16 +519,16 @@ export const PluginSettingOption = z.object({
   value: z.string().min(1).max(200),
   label: z.string().min(1).max(200),
   /** Translations of `label`, keyed by BCP 47 tag (`zh-CN`). */
-  labels: z.record(z.string().min(1).max(200)).optional(),
+  labels: z.record(z.string(), z.string().min(1).max(200)).optional(),
 });
 export type PluginSettingOptionMsg = z.infer<typeof PluginSettingOption>;
 export const PluginSettingField = z.object({
   key: PluginSettingKey,
   kind: z.enum(["text", "secret", "select"]),
   label: z.string().min(1).max(200),
-  labels: z.record(z.string().min(1).max(200)).optional(),
+  labels: z.record(z.string(), z.string().min(1).max(200)).optional(),
   description: z.string().min(1).max(500).optional(),
-  descriptions: z.record(z.string().min(1).max(500)).optional(),
+  descriptions: z.record(z.string(), z.string().min(1).max(500)).optional(),
   placeholder: z.string().min(1).max(200).optional(),
   /** `select` only: the choices, in display order. */
   options: z.array(PluginSettingOption).optional(),
@@ -1083,8 +1083,8 @@ export const MachinePluginsConfigWriteCmd = z.object({
   type: z.literal("machine.plugins.config.write"),
   machineId: MachineId,
   pluginId: PluginId,
-  values: z.record(z.string().max(2000)),
-  secrets: z.record(z.string().max(4000).nullable()).optional(),
+  values: z.record(z.string(), z.string().max(2000)),
+  secrets: z.record(z.string(), z.string().max(4000).nullable()).optional(),
   requestId: RequestId.optional(),
 });
 export type MachinePluginsConfigWriteCmdMsg = z.infer<typeof MachinePluginsConfigWriteCmd>;
@@ -1095,7 +1095,7 @@ export const MachinePluginsConfigResult = z.object({
   machineId: MachineId,
   pluginId: PluginId,
   requestId: RequestId.optional(),
-  values: z.record(z.string()),
+  values: z.record(z.string(), z.string()),
   secretsSet: z.array(PluginSettingKey),
   /**
    * Values the daemon found on its machine for a declared text setting, keyed by setting, in the
@@ -1103,7 +1103,7 @@ export const MachinePluginsConfigResult = z.object({
    * `godotPath`: the Godot programs installed by WinGet, Scoop, Steam, Homebrew, an app bundle or on
    * `PATH` (#1384). Absent from an older daemon, and for a setting with nothing found.
    */
-  detected: z.record(z.array(z.string().min(1))).optional(),
+  detected: z.record(z.string(), z.array(z.string().min(1))).optional(),
 });
 export type MachinePluginsConfigResultMsg = z.infer<typeof MachinePluginsConfigResult>;
 

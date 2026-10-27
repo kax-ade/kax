@@ -13,7 +13,7 @@ import {
   PortableTranscriptEvent,
 } from "@cadre/protocol";
 import type { NormalizedEvent } from "@cadre/adapter/normalize";
-import { z } from "zod";
+import { z } from "../zod.js";
 
 /**
  * Reading the **portable CADRE transcript** an archive carries beside the vendor's raw one.
@@ -99,7 +99,7 @@ const AtifEnvelope = z.object({
   steps: z.array(z.unknown()),
   extra: z.object({
     cadre: AtifCadreRoot.omit({ evidence: true, assets: true }).extend({
-      assets: z.record(z.unknown()).optional(),
+      assets: z.record(z.string(), z.unknown()).optional(),
     }),
   }),
 });

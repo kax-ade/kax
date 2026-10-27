@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { MachineId, UserId } from "./primitives.js";
 
 // ---- SDP/ICE bodies ----

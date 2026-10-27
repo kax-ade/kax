@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { ProjectId, WorktreeId, MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
 
 export const VcsIsolation = z.enum(["worktree", "workspace", "checkout", "clone", "none"]);

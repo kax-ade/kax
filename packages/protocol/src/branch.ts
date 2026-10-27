@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { MachineId, RequestId, SessionId, Vendor } from "./primitives.js";
 
 /**

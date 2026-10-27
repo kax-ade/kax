@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { SessionId } from "./primitives.js";
 import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "./shell.js";
 
