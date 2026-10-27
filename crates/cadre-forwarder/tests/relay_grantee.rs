@@ -242,20 +242,27 @@ async fn a_revocation_naming_the_relay_grantee_is_ignored() {
         serde_json::json!({ "machineId": "m-relay-revoke", "userId": RELAY_GRANTEE_USER_ID }),
     );
     // `revoke_sharee` retracts the role unconditionally, so this is the moment it has run.
-    for _ in 0..200 {
-        let done = h
-            .host
+    let revoked = || {
+        h.host
             .log
             .lock()
             .expect("log")
             .revoked_roles
             .iter()
-            .any(|user| user == RELAY_GRANTEE_USER_ID);
-        if done {
+            .any(|user| user == RELAY_GRANTEE_USER_ID)
+    };
+    for _ in 0..200 {
+        if revoked() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // Otherwise the new session below could be sealed before the revocation ran, and pass for that
+    // reason rather than because the revocation was ignored.
+    assert!(
+        revoked(),
+        "the share.revoked naming the relay grantee was never handled"
+    );
     h.host
         .sessions
         .lock()
@@ -269,20 +276,29 @@ async fn a_revocation_naming_the_relay_grantee_is_ignored() {
             summary: summary("s-2"),
             r#type: SessionLifecycle::TYPE.to_owned(),
         }));
-    let recorded = h
-        .relay
+    h.relay
         .wait_for("the owner's grant for the new session", |r| {
             r.grants()
                 .iter()
                 .any(|g| g.grantee_user_id == "u-owner" && g.session_id.as_deref() == Some("s-2"))
         })
         .await;
-    assert!(
-        relay_grants(&recorded)
-            .iter()
-            .any(|g| g.session_id.as_deref() == Some("s-2")),
-        "a share.revoked naming the relay's reserved id stopped the relay holding new keys"
-    );
+    // Waited for, not sampled beside the owner's: `publish_grant` seals to each grantee in turn and
+    // the relay comes last (`Grantees::iter`), so its box is a separate frame that can land just
+    // after the owner's -- which on Linux it reliably did, failing this test with the product
+    // correct. A dropped relay grantee still fails it: nothing more is recorded, and the wait times
+    // out on idleness.
+    h.relay
+        .wait_for(
+            "the relay's grant for the new session -- if it never comes, a share.revoked naming \
+             the relay's reserved id stopped the relay holding new keys",
+            |r| {
+                relay_grants(r)
+                    .iter()
+                    .any(|g| g.session_id.as_deref() == Some("s-2"))
+            },
+        )
+        .await;
 }
 
 #[tokio::test]

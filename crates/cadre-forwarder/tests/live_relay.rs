@@ -1346,6 +1346,11 @@ fn open_body(frame: &RelayFrame, key: &str) -> serde_json::Value {
 /// registry (`main.go`: "on a fixture relay it is the in-memory registry — so the machine plane
 /// serves ten routes in both deployments"), so this forwards it to the relay rather than answering
 /// it, and the keys this client unwraps are the rows the relay really stored.
+///
+/// **Nor is `GET /machines/:id/relay-key`** (issue #980): every grant fetch reads it beside the
+/// batch, and the real relay's machine plane serves it in both deployments. It is forwarded too,
+/// so the answer is the relay's own -- `{"held":false}` here, since the test relay is started
+/// without a grant key -- rather than one this fake would have to keep in step with `machines.go`.
 struct ClientRest {
     key: SigningKey,
     kid: String,
@@ -1425,7 +1430,13 @@ impl HttpTransport for ClientRest {
                 "token": token(&self.key, &self.kid, "user", self.user),
             }));
         }
-        if request.url.ends_with("/keys") || request.url.ends_with("/machines") {
+        // GET only: `loopback_get` sends a GET whatever it is handed, so a client that used another
+        // method on one of these routes would otherwise be answered as if the relay accepted it.
+        if request.method == "GET"
+            && (request.url.ends_with("/keys")
+                || request.url.ends_with("/relay-key")
+                || request.url.ends_with("/machines"))
+        {
             let bearer = request
                 .headers
                 .iter()
