@@ -108,6 +108,17 @@ export type SessionEventMsg = z.infer<typeof SessionEvent>;
 export const SessionErrorData = z.object({
   message: z.string(),
   denied: ModeRefusalReason.optional(),
+  /**
+   * Why a `session.takeover` that had to stop a process did not. Absent for every other refusal.
+   *
+   * - **stopFailed** - the process was identified and would not stop gracefully (on Windows it
+   *   cannot be asked at all). A take-over with `kill` can end it.
+   * - **stopInProgress** - another take-over of this session is already stopping it; only one runs
+   *   at a time.
+   *
+   * Open, like `denied`: an unknown value reads as "refused, reason unspecified".
+   */
+  takeover: openEnum(["stopFailed", "stopInProgress"] as const).optional(),
 });
 export type SessionErrorData = z.infer<typeof SessionErrorData>;
 

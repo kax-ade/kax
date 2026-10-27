@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::StopRefusal;
+
 /// The OS questions [`super::ClaudeLiveness`] and [`super::CodexLiveness`] ask about a pid.
 #[async_trait::async_trait]
 pub trait ProcessProbe: Send + Sync {
@@ -42,6 +44,12 @@ pub trait ProcessProbe: Send + Sync {
     }
     /// Prepare optional display metadata off the synchronous event-emission path.
     async fn prepare_name(&self, _pid: i64) {}
+    /// End `pid` now, with no chance to flush. Only ever asked after a graceful stop failed and a
+    /// person confirmed the kill. Returns false when it could not be delivered. Default false, so
+    /// a probe that cannot kill reads as "could not", never as "did".
+    fn force_stop(&self, _pid: i64) -> bool {
+        false
+    }
 }
 
 /// The real probe.
@@ -136,6 +144,10 @@ impl ProcessProbe for DefaultProcessProbe {
         }
         platform::executable_of(pid)
     }
+
+    fn force_stop(&self, pid: i64) -> bool {
+        terminate(pid, true)
+    }
 }
 
 /// The last path component of an executable path, or `None` for an empty one.
@@ -154,12 +166,17 @@ fn file_name_of(path: &str) -> Option<String> {
 /// `None` means the process is gone; `Some` is the refusal. The caller has already done whatever
 /// registry-specific re-verification its vendor supports (Claude compares `procStart` against
 /// itself; Codex checks the lock is still held by this pid); this is the OS half that follows.
+///
+/// With `kill`, a graceful request that could not be delivered or was ignored past `stop_timeout`
+/// is followed by a forced stop, which is then waited for the same way. Without it, both are
+/// [`StopRefusal::forceable`] refusals, which is what lets a client offer the kill.
 pub(super) async fn stop_pid(
     processes: &dyn ProcessProbe,
     pid: i64,
     stop_timeout: Duration,
     stop_poll: Duration,
-) -> Option<String> {
+    kill: bool,
+) -> Option<StopRefusal> {
     // **Not in the TypeScript, and the reason it is here is a defect in it.** `parseEntry`
     // accepts any `number` as a pid, so a corrupt or hostile `~/.claude/sessions/*.json` can
     // publish `pid: 0` or `pid: -1`. On POSIX those are *group* selectors — `kill(0, SIGTERM)`
@@ -167,9 +184,9 @@ pub(super) async fn stop_pid(
     // user can signal. Refusing is the only outcome that is not catastrophic, and no test
     // asserts the other one.
     if pid <= 0 {
-        return Some(format!(
+        return Some(StopRefusal::fixed(format!(
             "pid {pid} is not a process id; refusing to signal it"
-        ));
+        )));
     }
 
     // Captured before the signal so the post-stop comparison has something to compare against.
@@ -177,39 +194,90 @@ pub(super) async fn stop_pid(
     if !processes.is_alive(pid) {
         return None;
     }
-    if !processes.request_stop(pid) {
-        return Some(if cfg!(windows) {
-            format!(
-                "CADRE cannot ask pid {pid} to stop gracefully on Windows — the only stop \
-                 available there kills it mid-write, which is how transcripts get truncated. \
-                 Close that session yourself, then try again"
-            )
-        } else {
-            format!("could not signal pid {pid}; it may belong to another user")
-        });
+    let refusal = if processes.request_stop(pid) {
+        // Waited for, not assumed: a CLI mid-write has to finish its line or the transcript is
+        // truncated, which is the corruption this whole design exists to avoid.
+        if exited(processes, pid, before.as_deref(), stop_timeout, stop_poll).await {
+            return None;
+        }
+        format!(
+            "pid {pid} did not stop within {}ms; refusing to force-kill it without being asked",
+            stop_timeout.as_millis()
+        )
+    } else if cfg!(windows) {
+        format!(
+            "CADRE cannot ask pid {pid} to stop gracefully on Windows - the only stop \
+             available there kills it mid-write, which can truncate the transcript. \
+             Close that session yourself, or force stop it"
+        )
+    } else {
+        format!("could not signal pid {pid}; it may belong to another user")
+    };
+    if !kill {
+        return Some(StopRefusal::forceable(refusal));
     }
 
-    let deadline = Instant::now() + stop_timeout;
-    // Waited for, not assumed: a CLI mid-write has to finish its line or the transcript is
-    // truncated, which is the corruption this whole design exists to avoid.
+    // The person was told the process ends mid-write and confirmed it. Re-checked first: the
+    // graceful wait may have outlived the process, and a pid that is now somebody else's must not
+    // be killed on the strength of a token read before the wait.
+    //
+    // **Fails closed**, unlike the graceful path. There an unreadable token only costs a refusal to
+    // call a reused pid stopped; here it would be a kill of a process nobody has identified. So a
+    // token that cannot be read on either side refuses, and a token that changed means the
+    // original is gone and nothing is killed.
+    if !processes.is_alive(pid) {
+        return None;
+    }
+    let now = processes.start_token_of(pid).await;
+    match (before.as_deref(), now.as_deref()) {
+        (Some(before), Some(now)) if before == now => {}
+        (Some(_), Some(_)) => return None,
+        _ => {
+            return Some(StopRefusal::fixed(format!(
+                "CADRE could not read pid {pid}'s start time to confirm it is still the same \
+                 process, so it will not force stop it - close that session yourself"
+            )));
+        }
+    }
+    if !processes.force_stop(pid) {
+        return Some(StopRefusal::fixed(format!(
+            "could not force stop pid {pid}; it may belong to another user or need elevation"
+        )));
+    }
+    if exited(processes, pid, before.as_deref(), stop_timeout, stop_poll).await {
+        return None;
+    }
+    Some(StopRefusal::fixed(format!(
+        "pid {pid} was force stopped but was still running {}ms later",
+        stop_timeout.as_millis()
+    )))
+}
+
+/// Poll until `pid` has exited - or been reused by a different process, which counts - or
+/// `timeout` passes. True when it is gone.
+async fn exited(
+    processes: &dyn ProcessProbe,
+    pid: i64,
+    before: Option<&str>,
+    timeout: Duration,
+    poll: Duration,
+) -> bool {
+    let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        tokio::time::sleep(stop_poll).await;
+        tokio::time::sleep(poll).await;
         if !processes.is_alive(pid) {
-            return None;
+            return true;
         }
         let now = processes.start_token_of(pid).await;
         // The pid is alive but is a *different* process: the original exited and the number was
         // reused. That counts as stopped, and without this check it would count as unstoppable.
-        if let (Some(before), Some(now)) = (before.as_deref(), now.as_deref()) {
+        if let (Some(before), Some(now)) = (before, now.as_deref()) {
             if before != now {
-                return None;
+                return true;
             }
         }
     }
-    Some(format!(
-        "pid {pid} did not stop within {}ms; refusing to force-kill it",
-        stop_timeout.as_millis()
-    ))
+    false
 }
 
 /// The OS's own start-time for a pid, as a string to compare against a later read of the same thing.

@@ -300,6 +300,7 @@ async fn starts_an_archiver_under_the_same_id_when_a_discovered_conversation_is_
                 user_id: "u-owner".to_string(),
                 client_msg_id: "c-1".to_string(),
                 force: false,
+                kill: false,
             }),
             &quiet_ctx("c-1", Some(("u-owner", "Owner"))),
         )

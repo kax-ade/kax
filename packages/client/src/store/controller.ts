@@ -75,7 +75,7 @@ export interface QuestionAnswerInput {
   answers: { questionId: string; optionIds: string[]; other?: string }[];
   notes?: string;
 }
-import { isBuiltinProviderPlugin } from "@cadre/protocol";
+import { isBuiltinProviderPlugin, SessionErrorData } from "@cadre/protocol";
 
 /** Whether any built-in provider plugin (`cadre.claude`, …) is on in one roster and off in the other. */
 function providerSwitchesChanged(
@@ -132,7 +132,7 @@ import {
   clearMachinePlugins as clearMirroredMachinePlugins,
   setMachinePlugins as mirrorMachinePlugins,
 } from "../workbench/pluginRegistry.js";
-import type { RelayUser, SendFailure, SessionState } from "./store.js";
+import type { RelayUser, SendFailure, SessionState, TakeoverStop } from "./store.js";
 import { HISTORY_TOTAL_MAX_BYTES, historySliceBytes } from "./historyBudget.js";
 import {
   selectActiveServer,
@@ -725,8 +725,13 @@ export interface Controller {
    * @param force proceed even though it takes an **unexpired** lease from somebody who has not
    * finished with it. Only ever passed from a confirmation the user actually gave — the daemon
    * refuses without it, and that refusal is what stops a one-click interruption.
+   * @param kill end an occupying process **forcibly** if it will not stop when asked. Only ever
+   * passed from the force-stop confirmation, which warns that the process is ended mid-write.
+   *
+   * While a take-over of an `occupied` session is stopping its process this is a no-op, from any
+   * pane: one stop per session at a time (see `TakeoverStop`).
    */
-  takeover(sessionId: string, force?: boolean): void;
+  takeover(sessionId: string, force?: boolean, kill?: boolean): void;
   grantRole(sessionId: string, userId: string, role: Role): void;
   acquireTurn(sessionId: string): void;
   releaseTurn(sessionId: string): void;
@@ -4922,6 +4927,62 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     sessionEventFlushTimer = setTimeout(flushSessionEvents, SESSION_EVENT_FLUSH_MS);
   }
 
+  /**
+   * Bounds how long a take-over stop reads as in flight when no answer comes back at all - a dropped
+   * connection, or a daemon that predates `requestId` on take-over refusals. The daemon's own budget
+   * is a five-second graceful wait plus, with `kill`, a five-second wait for the forced stop, then
+   * the awakening; a minute covers that with room, and expiring is what keeps a lost answer from
+   * leaving the control disabled for good.
+   */
+  const TAKEOVER_STOP_TIMEOUT_MS = 60_000;
+  const takeoverStopTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function setTakeoverStop(sessionId: string, stop: TakeoverStop | undefined): void {
+    const timer = takeoverStopTimers.get(sessionId);
+    if (timer !== undefined && stop?.pending === undefined) {
+      clearTimeout(timer);
+      takeoverStopTimers.delete(sessionId);
+    }
+    store.getState().setTakeoverStop(sessionId, stop);
+  }
+
+  /**
+   * Settle the take-over stops this frame answers.
+   *
+   * A refusal is matched by the `requestId` the daemon echoes off the refused command, so only the
+   * take-over this client sent is settled by it. Success has no reply of its own - it is the
+   * conversation leaving `occupied` (awakened here, or the process exiting by itself) - so any
+   * session no longer occupied forgets its stop, which also keeps a later occupation from
+   * inheriting a stale "Force stop".
+   */
+  function settleTakeoverStops(event: DaemonEventMsg): void {
+    const stops = store.getState().takeoverStops;
+    if (stops.size === 0) return;
+    if (event.type === "session.event" && event.event.kind === "error" && event.requestId !== undefined) {
+      const stop = stops.get(event.sessionId);
+      if (stop?.pending !== undefined && stop.pending.clientMsgId === event.requestId) {
+        const data = SessionErrorData.safeParse(event.event.data);
+        const message = data.success ? data.data.message : "";
+        // A forced stop that was refused is not offered again: the daemon only says `stopFailed`
+        // for a refusal `kill` can change, and it just did not.
+        const forceable = data.success && data.data.takeover === "stopFailed" && !stop.pending.kill ? message : undefined;
+        setTakeoverStop(event.sessionId, {
+          forceable,
+          pid: forceable === undefined ? undefined : store.getState().sessions.get(event.sessionId)?.occupant?.pid,
+        });
+      }
+    }
+    const sessions = store.getState().sessions;
+    for (const [sessionId, stop] of [...store.getState().takeoverStops]) {
+      const session = sessions.get(sessionId);
+      if (session?.state !== "occupied") setTakeoverStop(sessionId, undefined);
+      // Still occupied, but by a different process: the failure was about the one that left.
+      else if (stop.forceable !== undefined && session.occupant?.pid !== stop.pid) {
+        setTakeoverStop(sessionId, { pending: stop.pending });
+      }
+    }
+  }
+
   engine.onEvent((event) => {
     /*
      * Deferred only when the rest of this handler has nothing to say about the frame. Everything
@@ -4949,6 +5010,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // terminal or a banner, and a correlated one settles a pending spawn. Returning early here
     // skipped all of that - it cost four PTY rebind tests, which is what caught it.
     if (!deferred) store.getState().applyEvent(event);
+    settleTakeoverStops(event);
     store.getState().setTransportMode(engine.transportInfo());
     // Keep late creation answers after the branch promise times out. A retry must never spawn
     // another agent merely because the first answer arrived after its client-side deadline.
@@ -6862,8 +6924,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         },
       );
     },
-    takeover(sessionId, force = false) {
+    takeover(sessionId, force = false, kill = false) {
       const { userId } = store.getState();
+      const stopping = store.getState().sessions.get(sessionId)?.state === "occupied";
+      if (stopping && store.getState().takeoverStops.get(sessionId)?.pending !== undefined) return;
+      const clientMsgId = `${userId}-${++msgCounter}`;
       // Best-effort follow: selects/attaches the next session created (shared with spawn). Not
       // correlated to this exact takeover - see plan out-of-scope.
       selectOnNextCreate = true;
@@ -6873,10 +6938,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // A take-over that never left asked for nothing, so its focus request must not outlive it:
       // left armed, the next session created by *anybody* - a mirror found on disk, a colleague's
       // spawn over the relay - would take the window this one asked for.
+      // Recorded before the send: a synchronous transport can answer inside it.
+      if (stopping) {
+        setTakeoverStop(sessionId, { ...store.getState().takeoverStops.get(sessionId), pending: { clientMsgId, kill } });
+        takeoverStopTimers.set(sessionId, setTimeout(() => {
+          takeoverStopTimers.delete(sessionId);
+          const stop = store.getState().takeoverStops.get(sessionId);
+          if (stop?.pending?.clientMsgId === clientMsgId) setTakeoverStop(sessionId, { ...stop, pending: undefined });
+        }, TAKEOVER_STOP_TIMEOUT_MS));
+      }
       if (!send(
-        { type: "session.takeover", sessionId, userId, force, clientMsgId: `${userId}-${++msgCounter}` },
+        { type: "session.takeover", sessionId, userId, force, kill, clientMsgId },
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.takeOver") }) },
-      )) selectOnNextCreate = false;
+      )) {
+        selectOnNextCreate = false;
+        if (stopping) setTakeoverStop(sessionId, { ...store.getState().takeoverStops.get(sessionId), pending: undefined });
+      }
     },
     grantRole(sessionId, userId, role) {
       send(

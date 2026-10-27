@@ -247,7 +247,7 @@ describe("SessionPanel take-over overlay for occupied running sessions", () => {
     // Nothing is sent until the dialog's confirm.
     expect(controller.takeover).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    expect(controller.takeover).toHaveBeenCalledWith("s-1");
+    expect(controller.takeover).toHaveBeenCalledWith("s-1", false, false);
   });
 
   it("does not render a take-over button for a session CADRE is running", () => {

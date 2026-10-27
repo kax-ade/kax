@@ -654,6 +654,7 @@ async fn an_awakening_after_a_self_exit_keeps_the_row_of_the_binding_that_replac
                 user_id: "u".to_string(),
                 client_msg_id: "m-1".to_string(),
                 force: false,
+                kill: false,
             }),
             &quiet_ctx("conn", Some(("u", "U"))),
         )

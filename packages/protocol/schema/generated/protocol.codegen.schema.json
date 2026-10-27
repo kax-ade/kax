@@ -12078,6 +12078,10 @@
         },
         "denied": {
           "$ref": "#/$defs/ModeRefusalReason"
+        },
+        "takeover": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -13566,6 +13570,10 @@
           "$ref": "#/$defs/ClientMsgId"
         },
         "force": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kill": {
           "default": false,
           "type": "boolean"
         }

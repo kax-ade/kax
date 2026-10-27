@@ -523,13 +523,13 @@ pub(crate) fn spawn_role_refusal(
                 "observer role is read-only: starting an agent on this machine needs the \
                  collaborator or owner role"
                     .to_string(),
-            )
+            );
         }
         Some(None) => {
             return Some(
                 "this machine is not shared with you, so you cannot start an agent on it"
                     .to_string(),
-            )
+            );
         }
     };
     debug_assert_eq!(role, Role::Collaborator);
@@ -4652,13 +4652,56 @@ impl SessionManager {
             Route::Lease => self.take_lease(command, ctx),
             Route::Awaken => self.awaken(&session_id, ctx, None).await,
             Route::StopAndAwaken => {
-                if self.stop_occupant(&session_id, ctx).await {
+                // One stop per session at a time, claimed under the state lock and held through
+                // the awaken that follows, so "one at a time" covers the whole take-over. Released
+                // by `Drop`, so a panic in a probe or a cancelled handler cannot leave the session
+                // refusing every later take-over as `stopInProgress`.
+                let Some(_claim) = StopClaim::take(&self.inner, &session_id) else {
+                    self.inner.with_state(|state| {
+                        state.reply_takeover_refusal(
+                            ctx,
+                            &session_id,
+                            "take-over refused: this session's process is already being stopped",
+                            Some("stopInProgress"),
+                            &command.client_msg_id,
+                        );
+                    });
+                    return;
+                };
+                if self.stop_occupant(command, ctx).await {
                     self.awaken(&session_id, ctx, None).await;
                 }
             }
         }
     }
+}
 
+/// A session's claim on `State::stopping`, released when dropped. See `takeover`.
+struct StopClaim {
+    inner: Arc<crate::manager::Inner>,
+    session_id: String,
+}
+
+impl StopClaim {
+    /// The claim, or `None` when another take-over of this session already holds it.
+    fn take(inner: &Arc<crate::manager::Inner>, session_id: &str) -> Option<Self> {
+        inner
+            .with_state(|state| state.stopping.insert(session_id.to_string()))
+            .then(|| Self {
+                inner: Arc::clone(inner),
+                session_id: session_id.to_string(),
+            })
+    }
+}
+
+impl Drop for StopClaim {
+    fn drop(&mut self) {
+        self.inner
+            .with_state(|state| state.stopping.remove(&self.session_id));
+    }
+}
+
+impl SessionManager {
     /// §5(a): take the write lease from whoever holds it. Nothing is stopped.
     ///
     /// `acquire_turn` refuses to steal, and that refusal is right for an ordinary acquire — the whole
@@ -4709,9 +4752,12 @@ impl SessionManager {
     /// §5(b): stop the process occupying this conversation. `true` when it stopped.
     ///
     /// The stop is not a kill. It asks, it **waits** — a CLI mid-write has to finish its line or the
-    /// transcript is truncated — and **if the process will not stop it refuses**. `force` does not
-    /// override this: it exists for interrupting a person, not for escalating to a kill.
-    async fn stop_occupant(&self, session_id: &str, ctx: &ReplyContext) -> bool {
+    /// transcript is truncated — and **if the process will not stop it refuses**, saying
+    /// `stopFailed` when a forced stop could end it. `force` does not override this: it exists for
+    /// interrupting a person. `kill` does - it is the second, separately confirmed request a client
+    /// sends after that refusal, once the person has been warned the process ends mid-write.
+    async fn stop_occupant(&self, command: &SessionTakeover, ctx: &ReplyContext) -> bool {
+        let session_id = command.session_id.as_str();
         let target = self.inner.with_state(|state| {
             let vendor = state.summaries.get(session_id).map(|s| s.vendor);
             let occupant = state.occupant_of(session_id);
@@ -4729,22 +4775,24 @@ impl SessionManager {
         };
         let Some(probe) = self.inner.deps.liveness.clone() else {
             self.inner.with_state(|state| {
-                state.reply_error(
+                state.reply_takeover_refusal(
                     ctx,
                     session_id,
                     "this daemon cannot stop the process running this session",
                     None,
+                    &command.client_msg_id,
                 );
             });
             return false;
         };
-        if let Some(refusal) = probe.stop(vendor, &native_id, occupant).await {
+        if let Some(refusal) = probe.stop(vendor, &native_id, occupant, command.kill).await {
             self.inner.with_state(|state| {
-                state.reply_error(
+                state.reply_takeover_refusal(
                     ctx,
                     session_id,
-                    &format!("take-over refused: {refusal}"),
-                    None,
+                    &format!("take-over refused: {}", refusal.message),
+                    refusal.forceable.then_some("stopFailed"),
+                    &command.client_msg_id,
                 );
             });
             return false;
