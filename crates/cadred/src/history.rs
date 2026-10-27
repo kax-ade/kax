@@ -1102,6 +1102,14 @@ impl ForwarderHost for RelayHistoryHost {
         self.inner.refresh_archive_relay_wraps(rotate);
     }
 
+    fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
+        self.inner.seed_mentions(session_id, pending);
+    }
+
+    fn default_machine_name(&self) -> Option<String> {
+        self.inner.default_machine_name()
+    }
+
     fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
         self.inner.handle_signal(signal);
     }

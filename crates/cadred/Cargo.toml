@@ -156,6 +156,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+# `src/relay_forwarding.rs` reuses `cadre-daemon`'s archive test doubles, whose fake relay names a
+# genuine ed25519 owner root (a placeholder would make every wrap assertion pass vacuously).
+cadre-crypto = { path = "../cadre-crypto" }
 tokio = { workspace = true, features = ["test-util"] }
 # `src/fs.rs`'s relay tests build a `BinaryFrameMessage` by hand, whose payload is the `Bytes` the
 # transport slices out of its receive buffer. A dev-dependency only: this crate never constructs one
