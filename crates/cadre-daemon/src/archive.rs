@@ -596,6 +596,40 @@ impl SessionManager {
         let archiver = self
             .inner
             .with_state(|state| state.archivers.get(&event.session_id).cloned());
+        self.rotate_archiver_key(event, archiver).await;
+    }
+
+    /// [`Self::handle_session_rotate_key`] for an event that arrived on relay binding
+    /// `binding_id` (issue #1530): a session filed under another binding is not this relay's to
+    /// rotate, so the event is ignored rather than moving that archive to an epoch a different
+    /// relay named.
+    ///
+    /// A daemon on two relays runs one uplink per binding, and each relay numbers its own archives'
+    /// epochs; the scoping is the same one [`Self::refresh_archive_relay_wraps`] applies.
+    pub async fn handle_session_rotate_key_for(
+        &self,
+        binding_id: &str,
+        event: &SessionRotateKeyEvent,
+    ) {
+        let archiver = self.inner.with_state(|state| {
+            if state
+                .session_bindings
+                .get(&event.session_id)
+                .map(String::as_str)
+                != Some(binding_id)
+            {
+                return None;
+            }
+            state.archivers.get(&event.session_id).cloned()
+        });
+        self.rotate_archiver_key(event, archiver).await;
+    }
+
+    async fn rotate_archiver_key(
+        &self,
+        event: &SessionRotateKeyEvent,
+        archiver: Option<Arc<SessionArchiver>>,
+    ) {
         let Some(archiver) = archiver else { return };
         #[allow(clippy::cast_possible_truncation)]
         let new_key_id = event.new_key_id.trunc() as i64;

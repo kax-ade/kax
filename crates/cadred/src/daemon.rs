@@ -1508,13 +1508,18 @@ pub(crate) fn forwarder_options(
 /// can only ever *lower* what `machine_role_for` reports, never raise it to what a terminal needs.
 /// An `if role != owner` here would read as though `owner` were a share the relay can issue.
 pub(crate) struct SharedMachineHost {
-    inner: cadre_forwarder::ManagerHost,
+    /// `ManagerHost` in production. Held as a trait object, like every other wrapper's inner host,
+    /// so the forwarding of each `ForwarderHost` method is testable with a recording host beneath.
+    inner: Arc<dyn cadre_forwarder::ForwarderHost>,
     shells: Arc<ShellManager>,
 }
 
 impl SharedMachineHost {
     /// Built by [`crate::bindings::BindingUplinks`], the only place an uplink is composed.
-    pub(crate) fn new(inner: cadre_forwarder::ManagerHost, shells: Arc<ShellManager>) -> Self {
+    pub(crate) fn new(
+        inner: Arc<dyn cadre_forwarder::ForwarderHost>,
+        shells: Arc<ShellManager>,
+    ) -> Self {
         Self { inner, shells }
     }
 }
@@ -1577,6 +1582,41 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
 
     fn refresh_archive_relay_wraps(&self, rotate: bool) {
         self.inner.refresh_archive_relay_wraps(rotate);
+    }
+
+    // Every defaulted method below is **forwarded**, not inherited (issue #1530): the default body
+    // is a no-op, so a wrapper that leaves one out compiles and drops that relay event in silence.
+    // `crate::relay_forwarding`'s test fails for any method a wrapper in this crate does not pass down.
+    fn handles_binary(&self) -> bool {
+        self.inner.handles_binary()
+    }
+
+    fn handle_binary<'a>(
+        &'a self,
+        frame: cadre_transport::BinaryFrameMessage,
+        caller: &'a cadre_forwarder::Caller,
+    ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+        self.inner.handle_binary(frame, caller)
+    }
+
+    fn default_machine_name(&self) -> Option<String> {
+        self.inner.default_machine_name()
+    }
+
+    fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
+        self.inner.seed_mentions(session_id, pending);
+    }
+
+    fn handle_session_fork(&self, event: cadre_protocol::generated::SessionForkEvent) {
+        self.inner.handle_session_fork(event);
+    }
+
+    fn handle_session_rotate_key(&self, event: cadre_protocol::generated::SessionRotateKeyEvent) {
+        self.inner.handle_session_rotate_key(event);
+    }
+
+    fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
+        self.inner.handle_signal(signal);
     }
 }
 
@@ -1705,6 +1745,9 @@ pub(crate) fn binding_host(
     // answers with. Per binding rather than per daemon: two bindings can carry different ids, which
     // `BindingUplinks` warns about in so many words. See `crate::search::SearchService`.
     machine_id: &str,
+    // This binding's base64 ed25519 machine secret key -- the one its forwarder authenticates with.
+    // A relay `session.fork`'s key grants are sealed to it (issue #1530).
+    machine_secret_key: &str,
     manager: &SessionManager,
     registry: Arc<cadre_daemon::AdapterRegistry>,
     shells: Arc<ShellManager>,
@@ -1724,10 +1767,15 @@ pub(crate) fn binding_host(
     let advertising_store = Arc::clone(&models);
     let advertising_registry = Arc::clone(&registry);
     let host = SharedMachineHost::new(
-        cadre_forwarder::ManagerHost::new(manager.clone(), binding_id.to_owned())
-            .with_advertisement(move || {
-                advertisement_with_custom(&advertising_registry, &advertising_models)
-            }),
+        Arc::new(
+            cadre_forwarder::ManagerHost::new(manager.clone(), binding_id.to_owned())
+                .with_advertisement(move || {
+                    advertisement_with_custom(&advertising_registry, &advertising_models)
+                })
+                // The pair this binding authenticates with, so a relay `session.fork` can open the
+                // key grants sealed to this machine (issue #1530).
+                .with_machine_identity(machine_id, machine_secret_key),
+        ),
         shells,
     );
     // `RelayProjectHost` wraps rather than replaces, and answers the nine `project.*` and
@@ -2025,6 +2073,7 @@ mod tests {
         let host = binding_host(
             "b1",
             "m1",
+            "machine-secret",
             &manager,
             Arc::new(create_adapter_registry()),
             test_shells(),
@@ -2095,6 +2144,7 @@ mod tests {
         let host = binding_host(
             "b1",
             "m1",
+            "machine-secret",
             &manager,
             Arc::new(create_adapter_registry()),
             test_shells(),
@@ -2190,6 +2240,7 @@ mod tests {
         let host = binding_host(
             "b1",
             "m1",
+            "machine-secret",
             &manager,
             Arc::new(create_adapter_registry()),
             test_shells(),
