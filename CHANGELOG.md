@@ -52,6 +52,59 @@ _Written by hand when 0.3.0 is cut._
 
 _Written by hand when 0.3.0 is cut._
 
+## [0.2.24] — 2026-10-27
+
+Computer use for every agent, steering a running turn, the Approve for me mode, and relay-held keys
+for trusted workspaces. No new minimum version.
+
+### Added
+
+- **Computer use.** Agents can see this machine's screen and use its mouse and keyboard through
+  the open-source cua-driver, in Claude, Codex and Gemini chats alike. Download the driver from
+  **Machine settings › Computer use**; on macOS, grant it Accessibility and Screen Recording there.
+  Looking never asks; clicking, typing and launching apps ask unless the chat is in no-approval
+  mode (#1497).
+- **Steer a running turn.** A message sent while the agent is working reaches it at the next step
+  instead of waiting for the turn to end (#1451).
+- **Approve for me.** A permission mode where the agent's own reviewer approves what it judges
+  safe (#1454).
+- **Update progress.** An update shows its download progress and can be cancelled or retried, with
+  a manual download link if it fails (#1498).
+- A subagent's tab can ask the parent agent to message it (#1475).
+- Accounts can export their own data from the relay (#1480).
+- The `cadre` relay commands take `--account`, and a revoked device is named (#1483).
+- Accounts that chose secure mode show a read-only note where keys would be managed (#1508).
+- Plugins can loop a read, and prompt enhancement can be rebound to another model (#1466).
+
+### Changed
+
+- **Trusted workspaces can let the relay hold keys**, so members can read without managing keys
+  themselves; the key-custody screens are retired for those workspaces (#1479, #1482, #1487).
+- Codex's **Ask me** mode runs under a workspace-write sandbox, never full access (#1460).
+- The Git plugin is on by default (#1470).
+- Mirrored sessions and local spawns are attributed to the owner of their folder (#1496).
+- Split and maximize buttons point up and down when panes are stacked, and More Actions sits at
+  the right end of the title bar (#1456, #1458).
+
+### Fixed
+
+- **A prompt the engine never received is reported**, with a **Send again** button (#1505).
+- **Sessions re-attach after a reconnect** the engine did not see (#1493).
+- Every Claude chat is linked to its transcript, and lost links are repaired (#1509).
+- A turn keeps its attribution when it is rebuilt from the vendor's transcript (#1469).
+- A stopped subagent keeps its summary (#1465).
+- Mirrored sessions report liveness correctly (#1478).
+- On Windows, the worktree exemption is trusted (#1494).
+
+### Security
+
+- A relay session list, search and history read return only the caller's own binding (#1486,
+  #1491).
+- Machine denials win over grants for machine events and cover that machine's archives, and
+  owner-only grants are pinned (#1474, #1490).
+- The engine proves its identity with a challenge, and key-binding proofs are domain-separated
+  (#1499).
+
 ## [0.2.23] — 2026-10-23
 
 Release notes in the app, videos in the chat, plugins that give the agent tools, and the Unreal
