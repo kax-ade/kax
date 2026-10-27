@@ -9,7 +9,7 @@ mod common;
 
 use cadre_daemon::NormalizedEvent;
 use cadre_protocol::generated::{
-    ClientCommand, EventKind, MentionRef, SessionAttach, SessionInput,
+    ClientCommand, DaemonEvent, EventKind, MentionRef, SessionAttach, SessionInput,
 };
 use cadre_protocol::lifecycle::{STEER_DELIVERED_PHASE, STEER_ID_KEY, STEER_STARTED_TURN_KEY};
 use common::{ctx, quiet_ctx, Harness, HarnessOptions};
@@ -126,6 +126,28 @@ async fn a_queue_drained_ahead_of_the_next_send_keeps_its_ids() {
         user_messages(&h),
         vec![pair("first", "m-1"), pair("second", "m-2")]
     );
+    h.manager.stop_all().await;
+}
+
+/// The queue entry names its send too, so the sender can confirm *that* send was queued rather than
+/// an identical one.
+#[tokio::test]
+async fn a_queue_entry_names_the_send_that_queued_it() {
+    let (h, _queue) = busy(false).await;
+    send(&h, input("same", "m-1", true, false)).await;
+    send(&h, input("same", "m-2", true, false)).await;
+    let entries = h
+        .out
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            DaemonEvent::QueueState(q) => Some(q.entries),
+            _ => None,
+        })
+        .next_back()
+        .unwrap_or_default();
+    let ids: Vec<_> = entries.iter().map(|e| e.client_msg_id.clone()).collect();
+    assert_eq!(ids, vec![Some("m-1".to_string()), Some("m-2".to_string())]);
     h.manager.stop_all().await;
 }
 

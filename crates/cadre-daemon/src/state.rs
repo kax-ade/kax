@@ -2800,6 +2800,7 @@ impl State {
                     at: message.at.clone(),
                     plugin_origin: message.plugin_origin.clone(),
                     steering: message.steering.then_some(true),
+                    client_msg_id: message.client_msg_id.clone(),
                 })
                 .collect(),
         })

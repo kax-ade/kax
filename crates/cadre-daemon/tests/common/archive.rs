@@ -1037,6 +1037,20 @@ impl PtyAdapter {
         self.ptys.lock().unwrap().clone()
     }
 
+    /// Report `event` from the most recently started session, as its transcript tail would.
+    ///
+    /// # Panics
+    ///
+    /// If nothing has been started yet.
+    pub fn push(&self, event: cadre_daemon::NormalizedEvent) {
+        self.queues
+            .lock()
+            .unwrap()
+            .last()
+            .expect("a started session")
+            .push(event);
+    }
+
     /// End the most recently started session's event stream, as a CLI exiting on its own does.
     ///
     /// # Panics

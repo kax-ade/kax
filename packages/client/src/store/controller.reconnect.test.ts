@@ -1211,9 +1211,13 @@ describe("controller: messages lost in a drop", () => {
     });
 
     it("confirms the send it names, even after its notice went up", async () => {
+      // Told apart by their mentions, which the notice keeps per part: by text and order the first
+      // part would be taken, by id the second is.
+      const ada = { userId: "u-ada", name: "Ada" } as never;
+      const bob = { userId: "u-bob", name: "Bob" } as never;
       const { store, engine, controller } = await ready();
-      controller.sendInput("s-1", "first");
-      controller.sendInput("s-1", "first");
+      controller.sendInput("s-1", "first", [ada]);
+      controller.sendInput("s-1", "first", [bob]);
       const [, second] = ids(engine);
       engine.comeBack();
       await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("first\n\nfirst"));
@@ -1221,6 +1225,25 @@ describe("controller: messages lost in a drop", () => {
       engine.fire(echo(3, "first", second!));
 
       expect(store.getState().sendFailures.get("s-1")?.draft).toBe("first");
+      expect(store.getState().sendFailures.get("s-1")?.draftMentions).toEqual([ada]);
+    });
+
+    it("does not let a queued identical send confirm one that was lost before it", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "yes"); // lost
+      controller.sendInput("s-1", "yes"); // arrives, and waits behind a busy turn
+      const [, second] = ids(engine);
+      engine.fire({
+        type: "queue.state",
+        sessionId: "s-1",
+        entries: [{ id: "q-1", userId: "u-me", name: "Me", text: "yes", at: "2026-10-26T10:00:00Z", clientMsgId: second }],
+      } as DaemonEventMsg);
+
+      engine.comeBack();
+      engine.fire({ type: "queue.state", sessionId: "s-1", entries: [] } as DaemonEventMsg);
+      engine.fire(echo(3, "yes", second!)); // it drains
+
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
     });
 
     it("confirms by id an echo whose text the daemon reports differently", async () => {

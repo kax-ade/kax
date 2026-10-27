@@ -1522,6 +1522,48 @@ async fn a_refused_send_puts_nothing_in_the_log_of_a_terminal_session() {
     h.manager.stop_all().await;
 }
 
+/// A refused terminal send un-parks the author it parked (#1503 review). Left parked, the next
+/// identical turn the tail reports — here, the same words typed straight into the terminal — would
+/// be stamped with the refused send's name and `clientMsgId`, telling its client it arrived.
+#[tokio::test]
+async fn a_refused_terminal_send_does_not_lend_its_id_to_a_later_identical_turn() {
+    let h = harness_refusing_sends(true, Some("16 messages are already waiting to be typed")).await;
+    h.manager
+        .handle(
+            ClientCommand::SessionInput(SessionInput {
+                r#type: SessionInput::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                user_id: "alice".to_string(),
+                text: "hello".to_string(),
+                client_msg_id: "m-1".to_string(),
+                mentions: vec![],
+                queue_when_busy: false,
+                steer: false,
+                plugin_origin: None,
+                effort: None,
+                reply_language: None,
+            }),
+            &h.ctx_for("a", "alice"),
+        )
+        .await;
+    assert!(!h.errors("a").is_empty(), "fixture: the send was refused");
+
+    h.adapter.push(cadre_daemon::NormalizedEvent::new(
+        EventKind::UserMessage,
+        serde_json::json!({ "text": "hello" }),
+    ));
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+
+    let logged = h.out.session_events(EventKind::UserMessage);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let data = logged[0].event.data.clone().unwrap_or_default();
+    assert_eq!(data.get("clientMsgId"), None, "{data}");
+    assert_eq!(data.get("userId"), None, "{data}");
+    h.manager.stop_all().await;
+}
+
 // ────────────────────────────────────────────────────────────────── helpers
 
 async fn grant_observer(h: &H) {
