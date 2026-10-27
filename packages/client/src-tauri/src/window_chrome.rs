@@ -109,6 +109,7 @@ pub struct ChromeInfo {
 }
 
 impl ChromeInfo {
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // macOS draws nothing; tested everywhere
     fn drawn(layout: Layout) -> Self {
         Self {
             left: layout.left,
