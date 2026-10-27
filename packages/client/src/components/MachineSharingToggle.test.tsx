@@ -7,6 +7,7 @@ import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { MachineAccessMark, MachineSharingToggle } from "./MachineSharingToggle.js";
 import { resetWorkbenchProblems, workbenchProblems } from "../workbench/problems.js";
+import { tooltipLabel } from "../test-support/tooltipLabel.js";
 
 /**
  * The sharing toggle on your own machine's row, and the rule that decides when it appears at all.
@@ -137,7 +138,7 @@ describe("MachineAccessMark", () => {
   ])("names the action for shared=%s and carries the state in aria-pressed", (shared, label, title) => {
     mount([{ machineId: "m-1", permission: "write", shared }]);
     const button = screen.getByRole("button", { name: label });
-    expect(button.getAttribute("title")).toBe(title);
+    expect(tooltipLabel(button)).toBe(title);
     expect(button.getAttribute("aria-pressed")).toBe(String(shared));
   });
 
@@ -162,7 +163,7 @@ describe("MachineAccessMark", () => {
     [false, "Private"],
   ])("says the status and the action in the tooltip for shared=%s", (shared, status) => {
     mount([{ machineId: "m-1", permission: "write", shared: shared as boolean }]);
-    const title = screen.getByRole("button").getAttribute("title") ?? "";
+    const title = tooltipLabel(screen.getByRole("button")) ?? "";
     expect(title, "the tooltip must say which state the machine is in").toContain(status as string);
     expect(title, "the tooltip must say what a click would do").toContain("Click to");
   });

@@ -269,11 +269,38 @@ Double-click the edge to put it back at its default width. Once you have clicked
 tabbed to it, the arrow keys move it, by a larger step with Shift held, and Home and End take it
 to either limit.
 
-To hide the list, use the panel button at the bottom of the left rail, just above Settings, or press
-**Cmd+B** on macOS / **Ctrl+B** elsewhere. Press either one again to bring the list back. The chord
-works while you are typing in the composer. Inside a terminal it is left to the shell, since Ctrl+B
-is a common shell and tmux key there. You can rebind it under **Settings › Keybindings**. The app
-remembers the width and whether the list is hidden.
+To hide the list, use the panel button just left of the machine selector at the top of the list, or
+press **Cmd+B** on macOS / **Ctrl+B** elsewhere. While the list is hidden, the same button sits at the
+start of the editor's top row (left of the chat title in buddy mode, left of the first tab
+otherwise), and pressing it brings the list back. The chord works while you are typing in the
+composer. Inside a terminal it is left to the shell, since Ctrl+B is a common shell and tmux key
+there. You can rebind it under **Settings › Keybindings**. The app remembers the width and whether
+the list is hidden.
+
+### Auto-hiding the workspace rail
+
+The narrow rail on the far left (Local, your workspaces, Settings) can get out of the way. Press the
+pin at its foot (**Auto-hide workspace rail**), or **Cmd+Alt+B** on macOS / **Ctrl+Alt+B** elsewhere.
+The rail then takes no room. Move the pointer to the window's left edge and it slides in over the
+chat list; move away and it slides out again. While a menu or dialog you opened from it is up, it
+stays. Press the pin again (**Keep workspace rail open**) to put it back in its column. The chord can
+be rebound under **Settings › Keybindings**, and the app remembers the choice.
+
+### The window's top edge
+
+The desktop app has no title bar. Its own top rows do that job instead:
+
+- **The window buttons** sit where your system puts them. On Windows they are at the top right,
+  after the editor's own buttons. On macOS the traffic lights are at the top left of the chat list,
+  or at the start of the editor's top row when the list is hidden. On Linux they follow your
+  desktop's button layout (`gtk-decoration-layout`), on the left, the right or both, and only the
+  buttons it asks for: GNOME's default is just Close.
+- **To move the window**, drag the empty stretch of any top row: after the tabs, after the chat's
+  title in buddy mode, or beside the traffic lights. There is always at least a little of it, even
+  with many tabs open or a very long title. Double-click it to maximize or restore the window (on
+  macOS, to do what **System Settings › Desktop & Dock › Double-click a window's title bar** says).
+- The chat's title is only as wide as its name, so a short title leaves plenty to drag. A long one
+  is cut off with an ellipsis while you are not editing it.
 
 ## 2. Sessions
 

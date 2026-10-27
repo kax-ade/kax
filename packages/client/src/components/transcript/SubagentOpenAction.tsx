@@ -18,6 +18,7 @@ import { FOCUS_RING } from "../ui/focus.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 import type { ToolCallView, ToolRowExtension } from "./toolRowSlots.js";
 import { useTranscriptSessionId } from "./transcriptSession.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 export function SubagentOpenAction({ call }: { call: ToolCallView }) {
   const sessionId = useTranscriptSessionId();
@@ -42,16 +43,15 @@ function Resolved({ parentSessionId, toolCallId }: { parentSessionId: string; to
   if (run === undefined || childId === undefined) return null;
   const label = truncateForTooltip(t("session.subagents.openInPanelAria", { title: run.description }));
   return (
-    <button
+    <Tooltip label={label}><button
       type="button"
       data-testid="tool-subagent-open"
       data-session-id={childId}
       aria-label={label}
-      title={label}
       onClick={() => open(childId)}
       className={`flex shrink-0 items-center rounded-sm text-muted-foreground hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
     >
       <PanelRight aria-hidden className="size-3.5" />
-    </button>
+    </button></Tooltip>
   );
 }

@@ -39,6 +39,7 @@ import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import { pinned, useImage, type GalleryImage, type ImageFailure, type ImageState, type LoadedImage } from "./source.js";
 import { openImageInPanel } from "./openImageInPanel.js";
 import { GifPlayer, useAnimatedGif } from "./ChatGif.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 export type TileSize = "inline" | "thumb" | "row";
 
@@ -175,21 +176,20 @@ export function ChatImageTile({
           )}
           <TileFileActions source={image.source} />
           {onOpenInPanel ? (
-            <Button
+            <Tooltip label={t("session.images.openInPanel")} anchorClassName="absolute right-1 top-1"><Button
               type="button"
               variant="secondary"
               size="xs"
               onClick={() => onOpenInPanel(pinned(image, ready))}
               aria-label={t("session.images.openInPanel")}
-              title={t("session.images.openInPanel")}
               data-chat-image-panel=""
               className={cn(
                 // Opaque and bordered: it sits on the picture, whose colours are anyone's.
-                "absolute right-1 top-1 w-7 border border-border bg-background px-0 text-foreground opacity-0 shadow-md transition-opacity hover:bg-background group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100",
+                "w-7 border border-border bg-background px-0 text-foreground opacity-0 shadow-md transition-opacity hover:bg-background group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100",
               )}
             >
               <PanelRight aria-hidden />
-            </Button>
+            </Button></Tooltip>
           ) : null}
         </>
       ) : (

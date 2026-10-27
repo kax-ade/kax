@@ -25,6 +25,7 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { formatElapsed } from "./transcript/elapsed.js";
 import { subagentDurationMs } from "./transcript/subagents.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 export function SubagentHeader({
   sessionId,
@@ -169,16 +170,15 @@ export function SubagentHeader({
       {askBlocked !== undefined ? (
         <span id={askReasonId} className="sr-only">{t(askBlocked)}</span>
       ) : null}
-      <button
+      <Tooltip label={t("session.subagents.refreshAria")}><button
         type="button"
         data-testid="subagent-refresh"
         aria-label={t("session.subagents.refreshAria")}
-        title={t("session.subagents.refreshAria")}
         onClick={onRefresh}
         className={`shrink-0 rounded-sm hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
       >
         <RefreshCw aria-hidden className="size-3.5" />
-      </button>
+      </button></Tooltip>
       </div>
     </div>
   );

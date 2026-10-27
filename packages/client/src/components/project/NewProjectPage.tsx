@@ -22,6 +22,7 @@ import { closeWorkspacePageIf, type NewProjectRoute } from "../workspacePages/ro
 import { FolderAdder } from "./FolderAdder.js";
 import { canWrite } from "./addProjectTarget.js";
 import type { OrgProjectNode } from "@cadre/protocol";
+import { Tooltip } from "../ui/tooltip.js";
 
 /** One folder the panel will add, and what became of it. */
 interface PlannedFolder {
@@ -377,7 +378,7 @@ export function NewProjectPage({ route }: { route: NewProjectRoute }) {
                         <span className="shrink-0 text-xs text-muted-foreground">{t("project.panel.rootFolder")}</span>
                       ) : null}
                       {folder.state !== "done" ? (
-                        <button
+                        <Tooltip label={t("project.panel.unstageAria", { path: folder.path })}><button
                           type="button"
                           aria-label={t("project.panel.unstageAria", { path: folder.path })}
                           disabled={busy}
@@ -385,7 +386,7 @@ export function NewProjectPage({ route }: { route: NewProjectRoute }) {
                           onClick={() => unstage(folder.id)}
                         >
                           <X className="h-3.5 w-3.5" aria-hidden />
-                        </button>
+                        </button></Tooltip>
                       ) : null}
                     </div>
                     {folder.state === "failed" && folder.message ? (

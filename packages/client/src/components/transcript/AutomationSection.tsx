@@ -26,6 +26,7 @@ import { CircleCheckBig, Pause, Play, Repeat, Square } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import { cadenceKey, isControllable, isTerminal, type LoopRow } from "./automation.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /** The three ways a reader may change a loop. `cadre` owns it or these do nothing. */
 export interface LoopHandlers {
@@ -128,26 +129,24 @@ export function LoopControls({ row, onPause, onResume, onStop }: { row: LoopRow 
     `flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`;
   return (
     <span className="ml-auto flex shrink-0 items-center gap-0.5 [&_svg]:size-3">
-      <button
+      <Tooltip label={paused ? t("session.automation.resume") : t("session.automation.pause")}><button
         type="button"
         data-testid="loop-pause"
         onClick={paused ? onResume : onPause}
         aria-label={paused ? t("session.automation.resume") : t("session.automation.pause")}
-        title={paused ? t("session.automation.resume") : t("session.automation.pause")}
         className={button}
       >
         {paused ? <Play aria-hidden /> : <Pause aria-hidden />}
-      </button>
-      <button
+      </button></Tooltip>
+      <Tooltip label={t("session.automation.stop")}><button
         type="button"
         data-testid="loop-stop"
         onClick={onStop}
         aria-label={t("session.automation.stop")}
-        title={t("session.automation.stop")}
         className={button}
       >
         <Square aria-hidden />
-      </button>
+      </button></Tooltip>
     </span>
   );
 }

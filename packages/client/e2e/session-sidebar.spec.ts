@@ -63,7 +63,7 @@ test("Cmd/Ctrl+B from the composer hides the column and brings it back, laid out
   await page.keyboard.press("ControlOrMeta+b");
   await expect(page.locator(FRAME)).toBeHidden();
   await expect.poll(() => width(page, EDITOR_PART)).toBeGreaterThan(editorBefore + 300);
-  await expect(page.getByRole("button", { name: "show sidebar" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "show chat list" })).toBeVisible();
 
   await page.keyboard.press("ControlOrMeta+b");
   await expect(page.locator(FRAME)).toBeVisible();
@@ -72,13 +72,13 @@ test("Cmd/Ctrl+B from the composer hides the column and brings it back, laid out
   await expect.poll(() => width(page, EDITOR_PART)).toBe(editorBefore);
 });
 
-test("the rail's button hides and shows the column", async ({ page }) => {
+test("the chat-list toggle hides the column from beside the selector and shows it from the strip", async ({ page }) => {
   await gotoScenario(page, "workbench-shell");
   const sidebarBefore = await width(page, SIDEBAR_PART);
 
-  await page.getByRole("button", { name: "hide sidebar" }).click();
+  await page.locator("[data-session-sidebar-toggle=sidebar]").click();
   await expect(page.locator(FRAME)).toBeHidden();
-  await page.getByRole("button", { name: "show sidebar" }).click();
+  await page.locator("[data-session-sidebar-toggle=strip]").click();
   await expect(page.locator(FRAME)).toBeVisible();
   await expect.poll(() => width(page, SIDEBAR_PART)).toBe(sidebarBefore);
 });

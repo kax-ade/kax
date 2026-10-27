@@ -7,6 +7,7 @@ import type { Controller } from "../store/controller.js";
 import type { PromptEnhancementSnapshot } from "../store/context.js";
 import { createSessionStore } from "../store/store.js";
 import { DraftPanel } from "./draft/DraftPanel.js";
+import { tooltipLabel } from "../test-support/tooltipLabel.js";
 
 /**
  * The composer's **Enhance prompt** action (#1001), driven through the new-chat composer -- the one
@@ -198,7 +199,7 @@ describe("what an enhancement does to the draft", () => {
     await user.type(message(), "shortcut draft");
     const button = await screen.findByRole("button", { name: "enhance prompt" });
     // The tooltip and the accessible shortcut follow the binding.
-    expect(button.getAttribute("title")).toContain("Alt+Shift+R");
+    expect(tooltipLabel(button)).toContain("Alt+Shift+R");
     expect(button.getAttribute("aria-keyshortcuts")).toBe("Alt+Shift+R");
 
     fireEvent.keyDown(message(), { key: "E", ctrlKey: true, shiftKey: true });

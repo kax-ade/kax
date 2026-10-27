@@ -4135,6 +4135,8 @@ function workbenchScenario(
     orgTree?: OrgTree;
     /** The session column as a person left it: dragged to this width, or hidden from the rail. */
     sessionSidebar?: { width?: number; hidden?: boolean };
+    /** The workspace rail auto-hides (frameless design, 2026-10-27, §6). */
+    railAutoHide?: boolean;
   },
 ): ReactElement {
   // Refused at the fixture rather than ignored: with no project there are no workspace roots, so a
@@ -4151,6 +4153,7 @@ function workbenchScenario(
   const { store, controller, mock } = createScenarioContext(options);
   if (options.sessionSidebar?.width !== undefined) store.getState().setSessionSidebarWidth(options.sessionSidebar.width);
   if (options.sessionSidebar?.hidden) store.getState().setSessionSidebarHidden(true);
+  if (options.railAutoHide) store.getState().setWorkspaceRailAutoHide(true);
   if (options.providerHandover) {
     const send = mock.send.bind(mock);
     mock.send = (command) => {
@@ -16567,6 +16570,43 @@ export const SCENARIOS: Scenario[] = [
     description: "The session column hidden from the rail (or Cmd/Ctrl+B): the rail stays, its toggle now offers to show the list, and the editor takes the whole width.",
     render() {
       return workbenchScenario({ themeMode: "light", sessionSidebar: { hidden: true } });
+    },
+  },
+  {
+    id: "workbench-rail-auto-hide",
+    title: "Workbench - rail auto-hidden",
+    description: "The workspace rail set to auto-hide: it takes no width, and the pointer at the window's left edge slides it in over the chat list.",
+    render() {
+      return workbenchScenario({ themeMode: "light", railAutoHide: true });
+    },
+  },
+  {
+    id: "workbench-rail-and-list-hidden",
+    title: "Workbench - rail and chat list both collapsed",
+    description: "Focus mode: the rail auto-hidden and the chat list hidden, so the chat-list toggle leads the editor strip.",
+    render() {
+      return workbenchScenario({ themeMode: "light", railAutoHide: true, sessionSidebar: { hidden: true } });
+    },
+  },
+  {
+    id: "buddy-rail-auto-hide",
+    title: "Buddy - rail auto-hidden",
+    description: "Buddy mode with the rail auto-hidden: the chat list is the leftmost column.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", railAutoHide: true });
+    },
+  },
+  {
+    /**
+     * A conversation named with a whole pasted prompt, in buddy mode, where its name is the title in
+     * the strip: the title truncates and the drag gap after it keeps its 56px (frameless design,
+     * 2026-10-27, §5).
+     */
+    id: "buddy-long-title",
+    title: "Buddy - a title longer than the strip",
+    description: "Buddy mode with a 1,920-character session name: the title truncates, and the stretch after it that drags the window keeps its width.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pastedPromptTitle: true });
     },
   },
   {

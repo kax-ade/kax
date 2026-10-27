@@ -157,10 +157,17 @@ export const project = {
     addWorkspaceTitle: "Add a workspace",
     settingsAria: "open settings",
     settingsTitle: "Settings",
-    hideSidebarAria: "hide sidebar",
-    hideSidebarTitle: "Hide sidebar",
-    showSidebarAria: "show sidebar",
-    showSidebarTitle: "Show sidebar",
+    // The chat-list toggle (frameless design, 2026-10-27, §6.1). "Chat list" rather than "sidebar",
+    // because with the rail collapsible too, "sidebar" no longer says which column.
+    hideSidebarAria: "hide chat list",
+    hideSidebarTitle: "Hide chat list",
+    showSidebarAria: "show chat list",
+    showSidebarTitle: "Show chat list",
+    // The rail's pin: auto-hide it, or keep it open once it has slid in.
+    autoHideRailAria: "auto-hide workspace rail",
+    autoHideRailTitle: "Auto-hide workspace rail",
+    keepRailOpenAria: "keep workspace rail open",
+    keepRailOpenTitle: "Keep workspace rail open",
   },
 
   sessionSidebar: {

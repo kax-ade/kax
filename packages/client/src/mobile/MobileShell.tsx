@@ -24,6 +24,7 @@ import {
 import type { SessionSummary } from "@cadre/protocol";
 import { SessionProviderIcon } from "../components/ProviderIcon.js";
 import { InstallHint } from "./InstallHint.js";
+import { Tooltip } from "../components/ui/tooltip.js";
 
 /**
  * **The phone shell**, modelled on ChatGPT's mobile app: the conversation fills the screen, and
@@ -110,7 +111,7 @@ export function MobileShell() {
         inert={drawerOpen || undefined}
         className="mobile-header mobile-safe-top flex shrink-0 items-center gap-1 border-b border-border px-1"
       >
-        <button
+        <Tooltip label={t("mobile.shell.openDrawer")}><button
           type="button"
           ref={openerRef}
           aria-label={t("mobile.shell.openDrawer")}
@@ -120,18 +121,17 @@ export function MobileShell() {
           onClick={() => setDrawerOpen(true)}
         >
           <Menu className="h-5 w-5" aria-hidden />
-        </button>
+        </button></Tooltip>
         <div data-testid="mobile-title" className="min-w-0 flex-1 truncate text-center text-sm font-medium">{title}</div>
-        <button
+        <Tooltip label={canStart ? (machine ? t("mobile.shell.newChatOn", { machine: machine.name }) : t("mobile.shell.newChat")) : t("mobile.shell.newChatUnavailable")}><button
           type="button"
           aria-label={machine ? t("mobile.shell.newChatOn", { machine: machine.name }) : t("mobile.shell.newChat")}
           aria-disabled={!canStart || undefined}
-          title={canStart ? undefined : t("mobile.shell.newChatUnavailable")}
           className={cn("mobile-tap flex items-center justify-center rounded-md", canStart ? "hover:bg-accent" : "opacity-40")}
           onClick={() => { if (canStart) openNewChat(machine.machineId); }}
         >
           <SquarePen className="h-5 w-5" aria-hidden />
-        </button>
+        </button></Tooltip>
       </header>
       <main inert={drawerOpen || undefined} className="relative flex min-h-0 flex-1 flex-col overflow-hidden">{body}</main>
       <div inert={drawerOpen || undefined} className="contents"><InstallHint /></div>
@@ -213,7 +213,7 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
       >
         <div className="flex items-center gap-1 px-2 pt-2">
           <WorkspacePicker onPicked={onClose} />
-          <button
+          <Tooltip label={t("mobile.shell.closeDrawer")}><button
             type="button"
             ref={closeRef}
             aria-label={t("mobile.shell.closeDrawer")}
@@ -221,7 +221,7 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
             onClick={onClose}
           >
             <X className="h-5 w-5" aria-hidden />
-          </button>
+          </button></Tooltip>
         </div>
         <div className="px-2 pt-2">
           <MachinePicker

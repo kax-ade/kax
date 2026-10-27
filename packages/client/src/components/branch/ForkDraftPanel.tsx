@@ -11,6 +11,7 @@ import { TranscriptRuntimeProvider, TranscriptThread } from "../transcript/Trans
 import { Button } from "../ui/button.js";
 import { Textarea } from "../ui/textarea.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 export function ForkDraftPanel({ id }: { id: string }) {
   const t = useT();
@@ -81,12 +82,12 @@ export function ForkDraftPanel({ id }: { id: string }) {
     <div className="flex shrink-0 items-center gap-2 border-b px-4 py-2 text-sm">
       <GitBranch className="size-4 shrink-0" aria-hidden />
       <span className="min-w-0 flex-1 truncate">{t("session.providerFork.draftTitle", { vendor: draft.vendor })}</span>
-      <Button variant="ghost" size="icon" title={t("session.providerFork.cancel")} aria-label={t("session.providerFork.cancel")} disabled={locked}
+      <Tooltip label={t("session.providerFork.cancel")}><Button variant="ghost" size="icon" aria-label={t("session.providerFork.cancel")} disabled={locked}
         onClick={() => {
           if (draft.requestId === undefined || draft.sessionId !== undefined) store.getState().setForkDraft(id, undefined);
           void closeDraftPane(id);
           controller.openSession(draft.source.sessionId);
-        }}><X className="size-4" /></Button>
+        }}><X className="size-4" /></Button></Tooltip>
     </div>
     {/* Local: the reader is the only human, so the preview's turns are theirs ("You"), as in the chat. */}
     <TranscriptRuntimeProvider sessionId={draft.source.sessionId} events={draft.events} onlyHumanIsReader={localContext}>
@@ -111,7 +112,7 @@ export function ForkDraftPanel({ id }: { id: string }) {
             <SelectTrigger className={COMPOSER_PILL} aria-label={t("session.transcript.modelAria")}><Cpu className={COMPOSER_PILL_ICON} /><SelectValue /></SelectTrigger>
             <SelectContent>{models.map((model) => <SelectItem key={model.id} value={model.id}>{model.label}</SelectItem>)}</SelectContent>
           </Select>
-          <Button className="ml-auto" size="icon" disabled={blocked} title={t("session.providerFork.send")} aria-label={t("session.providerFork.send")} onClick={() => void send()}><ArrowUp className="size-4" /></Button>
+          <Tooltip label={t("session.providerFork.send")} anchorClassName="ml-auto"><Button size="icon" disabled={blocked} aria-label={t("session.providerFork.send")} onClick={() => void send()}><ArrowUp className="size-4" /></Button></Tooltip>
         </div>
       </div>
     </div>

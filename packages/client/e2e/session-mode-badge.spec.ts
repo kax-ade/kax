@@ -55,7 +55,8 @@ test("the opened panel stays inside a pane narrower than it is", async ({ page }
   await gotoScenario(page, "session-mode-badge-narrow");
 
   // The panel's containing block is the header row, which is the width of the pane.
-  const row = page.getByLabel("session name").locator("xpath=..");
+  // The nearest enclosing div: the name now sits in a content-sized cell (`[data-session-title]`).
+  const row = page.getByLabel("session name").locator("xpath=ancestor::div[1]");
   const pane = await row.boundingBox();
   const opened = await panel(page).boundingBox();
   expect(pane, "the session header never rendered").not.toBeNull();

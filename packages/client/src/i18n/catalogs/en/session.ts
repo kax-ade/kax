@@ -737,6 +737,8 @@ export const session = {
      */
     close: "Close",
     closeHint: "Close ({{combo}}). The chat keeps running and stays in the sidebar.",
+    /** The same verb as a "…" menu item, where buddy mode puts it beside the window's own close. */
+    closeInMenu: "Close chat",
     merge: "Merge",
     discard: "Discard",
     /** What a refused Discard says, above the notice that carries the daemon's own reason. */

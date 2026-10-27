@@ -375,6 +375,7 @@ dependencies = [
  "cadre-protocol",
  "cadre-transport",
  "cc",
+ "gtk",
  "muda 0.19.3",
  "notify-rust",
  "objc2",

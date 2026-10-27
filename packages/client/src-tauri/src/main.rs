@@ -22,6 +22,7 @@ mod recovery;
 mod reveal;
 mod studio_export;
 mod update;
+mod window_chrome;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -409,6 +410,8 @@ fn main() {
             // On the main thread, before anything can post: macOS routes a click through the
             // notification center's delegate, and that has to be installed here. See `notify.rs`.
             notify::init(app.handle());
+            // Also on the main thread, which Linux needs: GTK settings are bound to it. See `window_chrome.rs`.
+            window_chrome::init(app.handle());
             Ok(())
         })
         // `tauri_plugin_opener` is deliberately **not** registered: `open_external_url` calls its
@@ -417,6 +420,18 @@ fn main() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 godot_play_bridge::window_closed(window.label());
+            }
+            // AppKit lays the traffic lights out again on some of these; put them back where the page wants
+            // them. The main window only: the inset is that window's, and no other window asks for one.
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::ScaleFactorChanged { .. }
+                        | tauri::WindowEvent::Focused(true)
+                )
+            {
+                window_chrome::reapply(window);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -446,7 +461,9 @@ fn main() {
             godot_play_bridge::godot_play_viewport,
             godot_play_bridge::godot_play_detach,
             loopback_token::cadre_loopback_token,
-            notify::cadre_notify
+            notify::cadre_notify,
+            window_chrome::window_chrome,
+            window_chrome::set_traffic_light_inset
         ])
         .run(tauri::generate_context!())
         .expect("error while running CADRE");

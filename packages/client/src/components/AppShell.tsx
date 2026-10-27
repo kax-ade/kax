@@ -6,7 +6,7 @@ import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { SessionSidebarFrame } from "./SessionSidebarFrame.js";
-import { toggleSessionSidebar as toggleSessionSidebarIn } from "./sessionSidebarToggle.js";
+import { toggleRailAutoHide as toggleRailAutoHideIn, toggleSessionSidebar as toggleSessionSidebarIn } from "./sessionSidebarToggle.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
 import { pageUnderneathOf, WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
@@ -65,6 +65,13 @@ import { useT } from "../i18n/index.js";
 import { useRemoteFeatures } from "./use-remote-features.js";
 import { MachineSettingsDialog } from "./machine/MachineSettingsDialog.js";
 import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
+import { RailHost } from "./chrome/RailHost.js";
+import { cn } from "../lib/utils.js";
+import { DragSpacer } from "./chrome/DragSpacer.js";
+import { EditorChromeLayers } from "./chrome/EditorChromeLayers.js";
+import { LeftControlsHost } from "./chrome/LeftControlsHost.js";
+import { TAB_HEIGHT } from "../workbench/chrome.js";
+import { startWindowChrome, useWindowChrome } from "../platform/windowChrome.js";
 
 function isScenarioPage(): boolean {
   return typeof window !== "undefined" && window.location.pathname.endsWith("/scenarios.html");
@@ -153,6 +160,12 @@ export function AppShell() {
   useEffect(() => { closeMachineSettingsDialog(); }, [dialogContextId]);
   const activeId = useSessionState((s) => s.activeSessionId);
   const keybindings = useSessionState((s) => s.keybindings);
+  // The frameless window's layout (`platform/windowChrome.ts`); inactive in a browser.
+  const windowChrome = useWindowChrome();
+  const sessionSidebarHidden = useSessionState((s) => s.sessionSidebarHidden);
+  const editorColumn = useRef<HTMLDivElement>(null);
+  const flushTopRight = windowChrome.active && !windowChrome.native && windowChrome.right.length > 0 && windowChrome.maximized;
+  useEffect(() => startWindowChrome(), []);
   // `server` stays for the (correctly relay-scoped) registry effect below.
   const server = useSessionState(selectActiveServer);
   const setMachines = useSessionState((s) => s.setMachines);
@@ -274,9 +287,10 @@ export function AppShell() {
     const s = store.getState();
     return s.sessionEditorActive === true && s.activeDraftMachineId === undefined && s.activeSessionId !== undefined;
   }, [store]);
-  // The same path as the rail's button, so the chord and the click keep focus alike.
+  // The same path as the chat-list toggle, so the chord and the click keep focus alike.
   const toggleSessionSidebar = useCallback(() => toggleSessionSidebarIn(store), [store]);
-  useKeybindings(keybindings, chatEditorActive, toggleSessionSidebar);
+  const toggleRailAutoHide = useCallback(() => toggleRailAutoHideIn(store), [store]);
+  useKeybindings(keybindings, chatEditorActive, toggleSessionSidebar, toggleRailAutoHide);
   /*
     Puts the reader back in the chat the newly-entered workspace's project was last left on, once
     that workspace's roster has landed. Mounted here rather than beside the chat list because it is
@@ -850,14 +864,36 @@ export function AppShell() {
         `e2e/workbench.spec.ts`'s "every mounted part has a non-zero box" measures on
         first paint.
       */}
-      <div className="flex min-h-0 flex-1 gap-1.5 bg-background p-1.5">
-        {/* The rail as a card - fill and radius, like the two panels beside it. */}
-        <div className="flex shrink-0 overflow-hidden rounded-lg">
+      {/*
+        Maximized with drawn controls on the right, the top and right gutters go: the window's
+        top-right pixel is then the close button, as it is on every other maximized window, instead
+        of 6px of background a flung pointer lands on (frameless design, 2026-10-27).
+      */}
+      <div className={cn("relative flex min-h-0 flex-1 gap-1.5 bg-background p-1.5", flushTopRight && "pr-0 pt-0")}>
+        {/*
+          The rail as a card - fill and radius, like the two panels beside it - or, auto-hidden,
+          an overlay that slides in from the window's left edge (`RailHost`). Its hot zone and
+          overlay start below the row holding the window controls, when there is one, so the rail
+          never covers them.
+        */}
+        <RailHost top={(flushTopRight ? 0 : 6) + (windowChrome.left.length > 0 || sessionSidebarHidden ? TAB_HEIGHT : 0)}>
           <WorkspaceRail onOpenSettings={() => openSettings()} />
-        </div>
+        </RailHost>
         {/* A definite width - the stored one, or the drag's - so the sidebar part has a box to lay
             out into. Dragged by its right edge and hidden from the rail; see `SessionSidebarFrame`. */}
         <SessionSidebarFrame>
+          {/*
+            The left window controls' row while the chat list is shown (frameless design,
+            2026-10-27, §4): macOS's traffic lights, or a left-handed Linux layout's drawn buttons,
+            then somewhere to drag the window by. Only where there are left controls - on Windows
+            and in a browser the column starts with the machine switcher, as it always did.
+          */}
+          {windowChrome.active && windowChrome.left.length > 0 ? (
+            <div data-sidebar-head className="flex shrink-0 items-stretch" style={{ height: TAB_HEIGHT }}>
+              <LeftControlsHost />
+              <DragSpacer />
+            </div>
+          ) : null}
           <MachineSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.
@@ -904,7 +940,7 @@ export function AppShell() {
           </div>
         </SessionSidebarFrame>
         {/* Same, and for the same reason - see the sidebar above. */}
-        <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg">
+        <div ref={editorColumn} data-editor-column className={cn("relative min-w-0 flex-1 overflow-hidden rounded-lg", flushTopRight && "rounded-tr-none")}>
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {/* Before the two notices below, deliberately: a settings page you cannot use because
               the relay is unreachable must not cover the notice that says so. */}
@@ -943,6 +979,9 @@ export function AppShell() {
               />
             </div>
           ) : null}
+          {/* Last, so the window controls and the chat-list toggle sit above every page and notice
+              in this column. See `EditorChromeLayers`. */}
+          {setup ? null : <EditorChromeLayers column={editorColumn} />}
         </div>
       </div>
       <SettingsModal open={settingsOpen && !setup && machineDialog === undefined} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
