@@ -15,7 +15,6 @@ import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
-import { Tooltip } from "./ui/tooltip.js";
 
 export interface ForkTargetMachine {
   machineId: string;
@@ -120,9 +119,9 @@ export function ForkSessionDialog({
       <DialogContent showCloseButton={false} className="max-w-md">
         <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
           <DialogTitle>{t("session.forkSessionDialog.title")}</DialogTitle>
-          <Tooltip label={t("session.forkSessionDialog.closeAria")}><Button variant="ghost" size="icon" aria-label={t("session.forkSessionDialog.closeAria")} onClick={onClose}>
+          <Button variant="ghost" size="icon" aria-label={t("session.forkSessionDialog.closeAria")} onClick={onClose}>
             <X aria-hidden className="h-4 w-4" />
-          </Button></Tooltip>
+          </Button>
         </DialogHeader>
 
         <div className="flex flex-col gap-3 text-sm">

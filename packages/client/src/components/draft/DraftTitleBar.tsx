@@ -4,7 +4,6 @@ import { cn } from "../../lib/utils.js";
 import { useSessionState } from "../../react/context.js";
 import { draftLabel } from "../sessionLabels.js";
 import { buttonVariants } from "../ui/button.js";
-import { Tooltip } from "../ui/tooltip.js";
 import { DragSpacer } from "../chrome/DragSpacer.js";
 
 /**
@@ -30,7 +29,7 @@ export function DraftTitleBar({ machineId, onClose, hoisted = false }: { machine
     <div data-draft-title-bar className="flex items-center gap-2 px-3 py-1">
       <span className="min-w-0 flex-[0_1_auto] truncate text-base font-semibold tracking-tight">{title}</span>
       <DragSpacer drag={hoisted} />
-      <Tooltip label={t("spawn.draft.discard")} anchorClassName="shrink-0"><button
+      <button
         type="button"
         data-testid="draft-close"
         aria-label={t("spawn.draft.discard")}
@@ -41,7 +40,7 @@ export function DraftTitleBar({ machineId, onClose, hoisted = false }: { machine
         onClick={onClose}
       >
         <X aria-hidden />
-      </button></Tooltip>
+      </button>
     </div>
   );
 }

@@ -1384,7 +1384,7 @@ test("the workspace nav is inert while no engine is running", async ({ page }) =
   await expect(search).toHaveAttribute("aria-disabled", "true");
   await expect(search).toHaveAccessibleDescription("Not available until the engine is running");
   await search.click({ force: true });
-  await expect(page.locator("[data-cadre-workspace-page='search']")).toHaveCount(0);
+  await expect(page.locator("[data-cadre-workspace-dialog='search']")).toHaveCount(0);
 
   // The way to change the daemon URL stays open: that is the one thing a failed start needs.
   await expect(page.getByLabel("open settings")).toBeVisible();

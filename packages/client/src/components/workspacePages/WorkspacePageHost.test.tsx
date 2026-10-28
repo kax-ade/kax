@@ -16,14 +16,12 @@ import {
 } from "./route.js";
 import { pageUnderneathOf, WorkspacePageHost } from "./WorkspacePageHost.js";
 
-vi.mock("./SearchPage.js", () => ({ SearchPage: () => <div>search body</div> }));
 vi.mock("./WorkspaceSettingsPage.js", () => ({
   // The section it was handed, on an attribute, so a case can tell Members from the rest of it.
   WorkspaceSettingsPage: ({ section }: { section?: string }) => (
     <div data-section={section ?? ""}>settings body</div>
   ),
 }));
-vi.mock("./PluginStorePage.js", () => ({ PluginStorePage: () => <div>plugin store body</div> }));
 
 beforeEach(() => {
   resetWorkspacePage();
@@ -109,16 +107,20 @@ describe("WorkspacePageHost", () => {
     expect(screen.queryByRole("region")).toBeNull();
   });
 
-  it.each([
-    ["search", "Search all chats", "search body"],
-    ["plugins", "Plugin Store", "plugin store body"],
-    ["settings", "Workspace settings", "settings body"],
-  ] as const)("frames the %s page with its own title", (id, title, body) => {
+  it("frames the settings page with its own title", () => {
+    mount();
+    act(() => openWorkspacePage("settings"));
+
+    expect(screen.getByRole("region", { name: "Workspace settings" })).toBeDefined();
+    expect(screen.getByText("settings body")).toBeDefined();
+  });
+
+  // Search, the Plugin Store and Archived are dialogs (owner, 2026-10-28): `WorkspaceDialogHost`.
+  it.each(["search", "plugins", "archived"] as const)("frames nothing for %s, which is a dialog", (id) => {
     mount();
     act(() => openWorkspacePage(id));
-
-    expect(screen.getByRole("region", { name: title })).toBeDefined();
-    expect(screen.getByText(body)).toBeDefined();
+    expect(getWorkspaceRoute()).toBeUndefined();
+    expect(screen.queryByRole("region")).toBeNull();
   });
 
   /*
@@ -178,11 +180,11 @@ describe("WorkspacePageHost", () => {
   /*
     With no conversation and no draft open, closing a page shows home again, so the `x` names home
     -- "This machine" in a local workspace, "Start" in a shared one -- rather than a conversation that
-    is not there. Opening Search from the Start page is the ordinary way to arrive here.
+    is not there.
   */
   it("names this machine's page when nothing is open in a local workspace", async () => {
     mount();
-    act(() => openWorkspacePage("search"));
+    act(() => openWorkspacePage("settings"));
 
     await userEvent.setup().click(screen.getByLabelText("close, back to this machine's page"));
     expect(page()).toBe("none");
@@ -190,7 +192,7 @@ describe("WorkspacePageHost", () => {
 
   it("names Start when nothing is open in a shared workspace", () => {
     mount({ shared: true });
-    act(() => openWorkspacePage("search"));
+    act(() => openWorkspacePage("settings"));
 
     expect(screen.getByLabelText("close, back to Start")).toBeDefined();
   });
@@ -200,7 +202,7 @@ describe("WorkspacePageHost", () => {
     const store = mount();
     act(() => store.getState().setActiveDraft("m-1"));
     expect(store.getState().activeDraftMachineId).toBe("m-1");
-    act(() => openWorkspacePage("search"));
+    act(() => openWorkspacePage("settings"));
 
     expect(screen.getByLabelText("close, back to the conversation")).toBeDefined();
   });
@@ -208,7 +210,7 @@ describe("WorkspacePageHost", () => {
   // A file or plugin tab keeps home away too, which only `AppShell` can see; it says so.
   it("names the editor when AppShell reports one underneath", () => {
     mount({ underneath: "editor" });
-    act(() => openWorkspacePage("search"));
+    act(() => openWorkspacePage("settings"));
 
     expect(screen.getByLabelText("close, back to the editor")).toBeDefined();
   });
@@ -297,20 +299,13 @@ describe("WorkspacePageHost", () => {
    * from wherever the caret was left - usually the sidebar row that was just pressed - and Escape
    * works only because the listener is on the window. Focusing the region moves the user *into* the
    * page, which is what a keyboard user needs and what a screen reader announces.
-   *
-   * Search is excluded on purpose: its own box asks for the caret, and a child's focus effect runs
-   * before the parent's, so focusing the region here would take it straight back off the box.
    */
-  it.each([
-    ["settings", true],
-    ["plugins", true],
-    ["search", false],
-  ] as const)("moves focus into the %s page: %s", (id, focused) => {
+  it("moves focus into the settings page", () => {
     mount();
-    act(() => openWorkspacePage(id));
+    act(() => openWorkspacePage("settings"));
 
     const region = screen.getByRole("region");
-    expect(document.activeElement === region).toBe(focused);
+    expect(document.activeElement === region).toBe(true);
   });
 
   it("stays open when a page is opened while a session is already active", () => {
@@ -332,12 +327,12 @@ describe("WorkspacePageHost", () => {
    * because the session did not change. Development-only, and therefore easy to ship.
    */
   it("keeps an already-open page through StrictMode's replayed effects", () => {
-    openWorkspacePage("search");
+    openWorkspacePage("settings");
 
     mount({ strict: true });
 
-    expect(page()).toBe("search");
-    expect(screen.getByText("search body")).toBeDefined();
+    expect(page()).toBe("settings");
+    expect(screen.getByText("settings body")).toBeDefined();
   });
 });
 

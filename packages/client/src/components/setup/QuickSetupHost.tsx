@@ -23,7 +23,6 @@ import { VENDOR_LABELS } from "../machine/sections.js";
 import { MachineProviderIcon, ProviderLabel } from "../ProviderIcon.js";
 import { PAGE_TITLE } from "../ui/typography.js";
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
-import { Tooltip } from "../ui/tooltip.js";
 
 const TITLES: Record<QuickSetupPage, MessageKey> = {
   appearance: "settings.quickSetup.appearance",
@@ -218,7 +217,7 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
           <span>{t(TITLES[p])}</span>
         </StepperTrigger></StepperItem>)}
         </StepperNav></Stepper>
-        <Tooltip label={t("settings.quickSetup.later")}><Button variant="ghost" size="icon" className="shrink-0" aria-label={t("settings.quickSetup.later")} disabled={closing} onClick={() => void exit()}><X aria-hidden /></Button></Tooltip>
+        <Button variant="ghost" size="icon" className="shrink-0" aria-label={t("settings.quickSetup.later")} disabled={closing} onClick={() => void exit()}><X aria-hidden /></Button>
       </div>
       <main className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto">
         <div className="setup-page-content mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 py-8 sm:px-10 sm:py-10">

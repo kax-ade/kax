@@ -4,7 +4,7 @@ import { eventToCombo, isBindableCombo, isTypingTarget, useKeybindings } from ".
 import { navigateBack, navigateForward } from "../workbench/history.js";
 import { closeActiveSessionView } from "../components/closeSession.js";
 import { onSearchIntent, resetSearchIntent, type SearchIntent } from "../search/intent.js";
-import { resetWorkspacePage, useWorkspacePage } from "../components/workspacePages/route.js";
+import { resetWorkspacePage, useWorkspaceDialog } from "../components/workspacePages/route.js";
 
 vi.mock("../workbench/history.js", () => ({
   navigateBack: vi.fn(async () => {}),
@@ -101,8 +101,8 @@ describe("useKeybindings", () => {
     resetWorkspacePage();
   });
 
-  /** The route read back the way the host reads it, so a passing case implies a page would render. */
-  const openPage = () => renderHook(() => useWorkspacePage()).result.current;
+  /** The dialog slot read back the way the host reads it, so a passing case implies Search would render. */
+  const openPage = () => renderHook(() => useWorkspaceDialog()?.page).result.current;
 
   function press(target: EventTarget, init: KeyboardEventInit): void {
     target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));

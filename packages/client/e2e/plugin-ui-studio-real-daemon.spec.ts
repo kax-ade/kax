@@ -111,7 +111,7 @@ for (const projectOnly of [false, true]) test(`${projectOnly ? "project without 
   const cwd = await boot(page, projectOnly);
 
   await page.getByRole("button", { name: "Plugin Store" }).click();
-  const pluginStore = page.getByRole("region", { name: "Plugin Store" });
+  const pluginStore = page.getByRole("dialog", { name: "Plugin Store" });
   await expect(pluginStore).toBeVisible();
   await pluginStore.getByRole("button", { name: "Install UI Studio" }).click();
   await expect(pluginStore.getByRole("button", { name: "Open UI Studio" })).toBeVisible();

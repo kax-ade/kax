@@ -69,6 +69,8 @@ import { DetectedFoldersDialog } from "../components/machine/DetectedFoldersDial
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectEditPanel } from "../components/project/ProjectSettingsPage.js";
 import { WorkspacePageHost } from "../components/workspacePages/WorkspacePageHost.js";
+import { WorkspaceDialogHost } from "../components/workspacePages/WorkspaceDialogHost.js";
+import { SidebarHead } from "../components/chrome/SidebarHead.js";
 import { openImportProjects, openNewProject, openProjectSettings, type ProjectSettingsSection } from "../components/workspacePages/route.js";
 import { WorktreeCreateDialog } from "../components/project/WorktreeCreateDialog.js";
 import { WorktreeRemoveDialog } from "../components/project/WorktreeRemoveDialog.js";
@@ -3385,9 +3387,9 @@ function WorkbenchBoot({
       }
       if (openSearch) {
         /*
-          Search is a page in the editor area now, opened from the sidebar's workspace nav. Driven
-          through the module route rather than by clicking the row, because the row is what
-          `WorkspaceNav.test.tsx` covers and a screenshot that failed on the row's label would be
+          Search is a dialog now, opened from the icon beside the machine switcher. Driven through
+          the module route rather than by clicking the icon, because the icon is what
+          `WorkspaceNav.test.tsx` covers and a screenshot that failed on its label would be
           reporting the wrong thing.
         */
         const { openWorkspacePage } = await import("../components/workspacePages/route.js");
@@ -6297,6 +6299,8 @@ function sidebarFrame(): ReactNode {
       <div className="relative min-w-0 flex-1">
         <WorkspacePageHost />
       </div>
+      {/* Search, the Plugin Store and Archived open as dialogs over all of it, as in `AppShell`. */}
+      <WorkspaceDialogHost />
     </div>
   );
 }
@@ -6305,6 +6309,8 @@ function SidebarPanes() {
   return (
     // The column's default width, fixed: the drag edge is `SessionSidebarFrame`'s, shot in the workbench.
     <div data-session-sidebar className="flex shrink-0 flex-col bg-card text-sm" style={{ width: SESSION_SIDEBAR_DEFAULT_WIDTH }}>
+      {/* The head row, as in `AppShell`: the chat-list toggle and the Gear Cadre lockup. */}
+      <SidebarHead />
       <MachineSwitcher />
       {/* Under the switcher, as in `AppShell`. It carries New chat, which starts a chat on the machine
           the switcher names, so a sidebar frame without it would have no way to start one. */}

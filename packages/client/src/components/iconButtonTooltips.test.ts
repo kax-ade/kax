@@ -98,32 +98,72 @@ function insideTooltip(node: ts.Node): boolean {
   return false;
 }
 
-function findUntooltipped(): string[] {
-  const misses: string[] = [];
+/**
+ * A close button: icon-only, drawn as lucide's `X`, and closing something - a dialog, a panel, a tab,
+ * a hint. These are the one exception, the other way round (owner, 2026-10-28): an `x` needs no
+ * explaining, and a tooltip that says "Close" over it is noise. They keep their `aria-label`.
+ *
+ * An `X` that *removes an item from a list* - an attachment, a search token, a staged folder - is not
+ * one, and keeps its tooltip: its label says which item goes, which the glyph cannot.
+ */
+function closeButton(node: ts.JsxElement): boolean {
+  const label = attribute(node.openingElement, "aria-label")?.initializer?.getText() ?? "";
+  if (/remove|unstage/i.test(label)) return false;
+  let found = false;
+  const visit = (at: ts.Node) => {
+    if (found) return;
+    const opening = ts.isJsxElement(at) ? at.openingElement : ts.isJsxSelfClosingElement(at) ? at : undefined;
+    if (opening && (tagName(opening) === "X" || tagName(opening) === "XIcon")) found = true;
+    ts.forEachChild(at, visit);
+  };
+  node.children.forEach(visit);
+  return found;
+}
+
+function controls(visitControl: (node: ts.JsxElement, label: ts.JsxAttribute, file: ts.SourceFile, path: string) => void): void {
   for (const path of sourceFiles(ROOT)) {
     const text = readFileSync(path, "utf8");
     const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const visit = (node: ts.Node) => {
       if (ts.isJsxElement(node) && CONTROLS.has(tagName(node.openingElement))) {
         const label = attribute(node.openingElement, "aria-label");
-        if (label && iconOnly(node) && !insideTooltip(node)) {
-          const where = `${relative(ROOT, path).replaceAll("\\", "/")}:${label.initializer?.getText() ?? ""}`;
-          if (!(where in ALLOWLIST)) {
-            const line = file.getLineAndCharacterOfPosition(node.getStart()).line + 1;
-            misses.push(`${relative(ROOT, path).replaceAll("\\", "/")}:${line} ${label.initializer?.getText() ?? ""}`);
-          }
-        }
+        if (label && iconOnly(node)) visitControl(node, label, file, path);
       }
       ts.forEachChild(node, visit);
     };
     visit(file);
   }
+}
+
+function findTooltippedCloses(): string[] {
+  const misses: string[] = [];
+  controls((node, label, file, path) => {
+    if (!closeButton(node) || !insideTooltip(node)) return;
+    const line = file.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+    misses.push(`${relative(ROOT, path).replaceAll("\\", "/")}:${line} ${label.initializer?.getText() ?? ""}`);
+  });
+  return misses;
+}
+
+function findUntooltipped(): string[] {
+  const misses: string[] = [];
+  controls((node, label, file, path) => {
+    if (insideTooltip(node) || closeButton(node)) return;
+    const where = `${relative(ROOT, path).replaceAll("\\", "/")}:${label.initializer?.getText() ?? ""}`;
+    if (where in ALLOWLIST) return;
+    const line = file.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+    misses.push(`${relative(ROOT, path).replaceAll("\\", "/")}:${line} ${label.initializer?.getText() ?? ""}`);
+  });
   return misses;
 }
 
 describe("icon-only buttons", () => {
   it("each sit inside a <Tooltip>", () => {
     expect(findUntooltipped()).toEqual([]);
+  });
+
+  it("except close buttons, which never do", () => {
+    expect(findTooltippedCloses()).toEqual([]);
   });
 
   it("the allowlist names nothing that has since gained a tooltip or gone", () => {

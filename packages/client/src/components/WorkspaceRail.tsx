@@ -14,6 +14,8 @@ import { Tooltip } from "./ui/tooltip.js";
 import { describeCombo } from "./SessionHeader.js";
 import { useRailHold } from "./chrome/RailHost.js";
 import { toggleRailAutoHide } from "./sessionSidebarToggle.js";
+import { onRailMouseDown } from "./chrome/DragSpacer.js";
+import { useWindowChrome } from "../platform/windowChrome.js";
 
 /**
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
@@ -28,6 +30,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   const active = useSessionState((s) => s.active);
   const railAutoHide = useSessionState((s) => s.workspaceRailAutoHide);
   const railChord = useSessionState((s) => s.keybindings.toggleRailAutoHide);
+  const chrome = useWindowChrome();
   const store = useStoreApi();
   const [addOpen, setAddOpen] = useState(false);
   // An auto-hidden rail stays out while the workspace dialog it opened is up (`RailHost`).
@@ -77,7 +80,13 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
     you have (`org.workspaces`). Pins survive as the offline fallback only - see `workspacesOn`.
   */
   return (
-    <nav aria-label={t("project.workspaceRail.navAria")} className="flex w-[60px] shrink-0 flex-col items-center bg-card py-2 text-xs">
+    <nav
+      aria-label={t("project.workspaceRail.navAria")}
+      className="flex w-[60px] shrink-0 flex-col items-center bg-card py-2 text-xs"
+      // Its empty space moves the window (owner, 2026-10-28); a press on any control is left alone.
+      data-rail-drag={chrome.active ? "" : undefined}
+      onMouseDown={chrome.active ? (event) => onRailMouseDown(event, chrome.doubleClick) : undefined}
+    >
       {/* D6: desktop only - there is no direct-daemon mode to switch to in the web build. */}
       {platform.hasLocalDaemon ? (
         <>
