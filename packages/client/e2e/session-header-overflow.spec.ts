@@ -1,9 +1,11 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
+import { chooseGroupMenuItem, groupMenuItem, openGroupMenu } from "./_groupMenu.js";
 
 /**
- * The session header's worktree actions fold into its "…" menu on a narrow row (#998).
+ * The session header's worktree actions fold into the "…" menu on a narrow row (#998) -- in buddy
+ * mode the editor group's own, which carries the header's items (`sessionTitleMenu.ts`).
  *
  * In buddy mode the header is portaled into a 40px title strip that cannot wrap, so at a narrow
  * window Merge / Discard / Open review used to crush the title to nothing. In a real browser because
@@ -25,17 +27,16 @@ test("a narrow strip folds them into the menu, and they still act", async ({ pag
   await page.setViewportSize({ width: 900, height: 800 });
   await gotoScenario(page, "buddy-worktree-session");
   const row = strip(page);
-  await expect(row.getByTestId("session-header-more")).toBeVisible();
   await expect(row.getByRole("button", { name: "Merge", exact: true })).toHaveCount(0);
   // The title keeps its room: the whole point of folding.
   expect((await row.getByLabel("session name").boundingBox())!.width).toBeGreaterThan(100);
   // The strip is exactly as tall as before; nothing wrapped onto a second line.
   expect((await row.boundingBox())!.height).toBeLessThanOrEqual(40);
 
-  await row.getByTestId("session-header-more").click();
-  await expect(page.getByTestId("session-header-merge")).toBeVisible();
-  await expect(page.getByTestId("session-header-discard")).toBeVisible();
-  await page.getByTestId("session-header-open-review").click();
+  await openGroupMenu(page);
+  await expect(groupMenuItem(page, "Merge")).toBeVisible();
+  await expect(groupMenuItem(page, "Discard")).toBeVisible();
+  await chooseGroupMenuItem(page, "Open Review");
   // The item runs the same command the inline button does.
   await expect.poll(() => page.evaluate(() =>
     (window.__cadreScenario?.sent ?? []).some(
@@ -49,6 +50,27 @@ test("a narrow strip folds them into the menu, and they still act", async ({ pag
  * a live resize (not only the first measurement), and settles rather than flickering, because
  * folding does not change the strip's own width.
  */
+/*
+  The owner's ask (2026-10-28): one "…" in the strip, at its right end, with Split Editor just left of
+  it -- not the header's own "…" left of Split Editor and the group's right of it.
+*/
+test("the strip has one More Actions, rightmost, with Split Editor before it", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 800 });
+  await gotoScenario(page, "buddy-worktree-session");
+  const title = page.locator(".tabs-and-actions-container").filter({ has: strip(page) });
+  const more = title.getByRole("button", { name: /^More actions/i });
+  await expect(more).toHaveCount(1);
+  const split = title.getByRole("button", { name: /^Split Editor/ });
+  const [splitBox, moreBox, rowBox] = [await split.boundingBox(), await more.boundingBox(), await title.boundingBox()];
+  expect(splitBox!.x + splitBox!.width).toBeLessThanOrEqual(moreBox!.x);
+  // Nothing after it but the strip's own padding.
+  expect(rowBox!.x + rowBox!.width - (moreBox!.x + moreBox!.width)).toBeLessThan(16);
+  // And with the strip wide, the menu holds the chat's verbs that are not already inline.
+  await openGroupMenu(page);
+  await expect(groupMenuItem(page, "Branch from here")).toBeVisible();
+  await expect(groupMenuItem(page, "Merge")).toHaveCount(0);
+});
+
 test("follows a live resize across the fold, both ways, without flickering", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 800 });
   await gotoScenario(page, "buddy-worktree-session");

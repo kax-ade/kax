@@ -857,7 +857,8 @@ is enabled). Response-header icons also animate while their session is working.
 
 To try another direction without losing the one you are on, branch the chat. Under the agent's
 answer, press the **Branch in new chat** icon (next to **Copy**). To branch from the latest
-message, use **Branch from here** in the chat header's **⋯** menu. Under one of your own prompts,
+message, use **Branch from here** in the chat's **⋯** menu (at the right end of its title bar, after
+**Split Editor**). Under one of your own prompts,
 the same icon branches from just before that prompt and puts the prompt in the new chat's message
 box, so you can edit it and send it again. The chat you branched from is not changed.
 
@@ -1241,8 +1242,9 @@ first conversation comes after the update is not added until you import it or ad
 In a shared workspace, the editor area shows a **Start** page when nothing is open, with **Create
 project** and **Search all chats**.
 
-To get back to that page from an open chat, press the **×** at the right of the chat's header (in
-the workbench layout, the × on its tab), or **Cmd+W** on macOS / **Ctrl+W** elsewhere while you are
+To get back to that page from an open chat, choose **Close chat** in the **⋯** menu at the right end
+of the chat's title bar (in the workbench layout, press the × on its tab), or **Cmd+W** on macOS /
+**Ctrl+W** elsewhere while you are
 not typing in a text field. You can rebind the key under **Settings › Keybindings**. Closing only
 closes the view: the agent keeps running, the chat stays in the sidebar, and clicking it opens it
 again. If another chat is open in a tab, that one is shown instead of the start page. Cmd+W never
@@ -1294,7 +1296,7 @@ folder of its own. Adding a worktree folder adds its repository.
 
 The header of a chat in a worktree has **Merge**, **Discard** (not on the repository's main
 checkout) and **Open Review**. When the chat is too narrow to fit them beside its title, they move
-into the header's **⋯** menu.
+into the chat's **⋯** menu.
 
 ### Managing a repository's worktrees
 
