@@ -20,7 +20,6 @@ import { NAV_ROW, navRowState } from "./ui/nav.js";
 import { X } from "lucide-react";
 import { QuickSetupButton } from "./settings/QuickSetupButton.js";
 import { SettingsSectionPicker } from "./settings/SettingsSectionPicker.js";
-import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * Which page of app settings a caller asks for.
@@ -231,9 +230,9 @@ export function SettingsModal({
                 ...SECTIONS.map((s) => ({ value: s.id, label: t(s.labelKey), onSelect: () => setPage(s.id) })),
               ]}
             />
-            <Tooltip label={t("settings.modal.closeAria")}><Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={onClose}>
+            <Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={onClose}>
               <X aria-hidden />
-            </Button></Tooltip>
+            </Button>
           </div>
           <div className="settings-content scrollbar-monaco min-h-0 flex-1 overflow-y-auto p-4">
             {page === "engine" ? <EngineSettings /> : null}

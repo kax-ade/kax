@@ -37,12 +37,23 @@ import type { MachineSettingsSection } from "../machine/sections.js";
 import type { AddProjectTarget } from "../project/addProjectTarget.js";
 import { openMachineSettingsDialog, type MachineSettingsRequest } from "../machine/machineSettingsDialogStore.js";
 
-export type WorkspacePageId =
-  | "search" | "plugins" | "settings" | "home" | "archived" | "newProject" | "project" | "importProjects";
+export type WorkspacePageId = "settings" | "home" | "newProject" | "project" | "importProjects";
 
 /**
- * The pages that are opened by name alone. The workspace nav lists all of them but `settings`,
- * which is reached from the machine switcher's menu; the nav's Machine settings row opens a dialog.
+ * **Search, the Plugin Store and Archived are dialogs**, not pages (owner, 2026-10-28). They open over
+ * whatever the editor area is showing - a conversation, home, a project panel - and closing one puts
+ * the reader back exactly there, which a page in the one-page slot below could not do: opening Search
+ * over a half-filled project panel used to throw the panel away.
+ *
+ * They keep a slot of their own beside the route, opened by the same {@link openWorkspacePage} and
+ * {@link openPluginStore} their callers already used, so the chord, the nav rows and every "open the
+ * store" button are unchanged. One at a time: opening one replaces another.
+ */
+export type WorkspaceDialogId = "search" | "plugins" | "archived";
+
+/**
+ * The page that is opened by name alone: workspace settings, reached from the machine switcher's
+ * menu. The dialogs above are opened by name too, through the same function.
  *
  * `home` is excluded because it is not a destination
  * anybody navigates *to*. It is what a local workspace shows when nothing is open, opened by
@@ -154,14 +165,6 @@ export type WorkspaceRoute =
   | NewProjectRoute
   | ProjectSettingsRoute
   | (RouteCommon & { readonly page: "home" })
-  | (RouteCommon & { readonly page: "search" })
-  | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string })
-  /*
-    The archive, scoped to nothing. It lists what the *selected machine* has filed, which the page
-    reads from the store like the chat list does -- a machine in the route would let the page outlive
-    the switcher's answer and show one box's archive under another's name.
-  */
-  | (RouteCommon & { readonly page: "archived" })
   /*
     **Import projects**: the local folders sessions ran in, offered as projects -- the quick setup's
     import step, given a page of its own so it can be reached after setup. Opened from the local home
@@ -182,7 +185,19 @@ export type WorkspaceRoute =
       readonly section?: WorkspaceSettingsSection;
     });
 
+/** The dialog open over the editor area, if any. See {@link WorkspaceDialogId}. */
+export type WorkspaceDialog =
+  | (RouteCommon & { readonly page: "search" })
+  | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string })
+  /*
+    The archive, scoped to nothing. It lists what the *selected machine* has filed, which the dialog
+    reads from the store like the chat list does -- a machine here would let it outlive the
+    switcher's answer and show one box's archive under another's name.
+  */
+  | (RouteCommon & { readonly page: "archived" });
+
 let route: WorkspaceRoute | undefined;
+let dialog: WorkspaceDialog | undefined;
 let nonce = 0;
 const listeners = new Set<() => void>();
 
@@ -209,13 +224,12 @@ function emit(): void {
  * call and still rejects a section on the others, which is the whole of what this is for.
  */
 export function openWorkspacePage(id: "settings", section?: WorkspaceSettingsSection): void;
-export function openWorkspacePage(id: PlainWorkspacePageId): void;
-export function openWorkspacePage(id: PlainWorkspacePageId, section?: WorkspaceSettingsSection): void {
+export function openWorkspacePage(id: PlainWorkspacePageId | WorkspaceDialogId): void;
+export function openWorkspacePage(id: PlainWorkspacePageId | WorkspaceDialogId, section?: WorkspaceSettingsSection): void {
   nonce += 1;
-  route =
-    id === "settings"
-      ? { page: id, ...(section === undefined ? {} : { section }), nonce }
-      : { page: id, nonce };
+  // A dialog leaves the page under it where it was; see `WorkspaceDialogId`.
+  if (id !== "settings") dialog = { page: id, nonce };
+  else route = { page: id, ...(section === undefined ? {} : { section }), nonce };
   emit();
 }
 
@@ -243,7 +257,7 @@ export function selectWorkspaceSettingsSection(section: WorkspaceSettingsSection
 /** Open the workspace Plugin Store, optionally preferring the machine of the session that led here. */
 export function openPluginStore(machineId?: string): void {
   nonce += 1;
-  route = { page: "plugins", ...(machineId === undefined ? {} : { machineId }), nonce };
+  dialog = { page: "plugins", ...(machineId === undefined ? {} : { machineId }), nonce };
   emit();
 }
 
@@ -352,10 +366,22 @@ export function closeWorkspacePageIf(expected: number): void {
   emit();
 }
 
-/** Put the editor area back. A no-op when nothing is open, so callers need no guard. */
+/**
+ * Put the editor area back: no page, and no dialog over it. A no-op when nothing is open, so callers
+ * need no guard. The dialog goes too because the callers mean "the reader is going to a
+ * conversation" - a search hit, an archived chat, a notification - and a dialog left up would cover it.
+ */
 export function closeWorkspacePage(): void {
-  if (route === undefined) return;
+  if (route === undefined && dialog === undefined) return;
   route = undefined;
+  dialog = undefined;
+  emit();
+}
+
+/** Close the dialog alone, leaving the page under it. A no-op when none is open. */
+export function closeWorkspaceDialog(): void {
+  if (dialog === undefined) return;
+  dialog = undefined;
   emit();
 }
 
@@ -407,6 +433,18 @@ export function useWorkspaceRoute(): WorkspaceRoute | undefined {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
+const dialogSnapshot = (): WorkspaceDialog | undefined => dialog;
+
+/** The open dialog, or `undefined`. See {@link WorkspaceDialogId}. */
+export function useWorkspaceDialog(): WorkspaceDialog | undefined {
+  return useSyncExternalStore(subscribe, dialogSnapshot, dialogSnapshot);
+}
+
+/** The open dialog, read outside React. */
+export function getWorkspaceDialog(): WorkspaceDialog | undefined {
+  return dialog;
+}
+
 /** Just which page, for the nav rows that only need to know which one to mark. */
 export function useWorkspacePage(): WorkspacePageId | undefined {
   return useWorkspaceRoute()?.page;
@@ -427,6 +465,7 @@ export function getWorkspaceRoute(): WorkspaceRoute | undefined {
 /** Test hook: drop the open page so one case cannot leak into the next. */
 export function resetWorkspacePage(): void {
   route = undefined;
+  dialog = undefined;
   opener = undefined;
   openerInPage = undefined;
   nonce = 0;

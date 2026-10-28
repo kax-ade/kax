@@ -3,6 +3,9 @@
  * §7): every visible button that shows no text and names itself through `aria-label` sits inside
  * the app's `<Tooltip>`. This catches what the source guard cannot see - a button built by a helper
  * in another file - on the surfaces a person meets first.
+ *
+ * Close buttons are the exception the other way round (owner, 2026-10-28): drawn as lucide's `x`,
+ * they never sit in one. An `x` that removes an item from a list is not a close button.
  */
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
@@ -12,9 +15,9 @@ for (const [scenario, query] of [
   ["buddy-split", {}],
   ["workbench-session-sidebar-hidden", { windowChrome: "right" }],
 ] as const) {
-  test(`icon-only buttons have tooltips: ${scenario}`, async ({ page }) => {
+  test(`icon-only buttons have tooltips, close buttons none: ${scenario}`, async ({ page }) => {
     await gotoScenario(page, scenario, { query });
-    const missing = await page.evaluate(() =>
+    const wrong = await page.evaluate(() =>
       [...document.querySelectorAll<HTMLElement>("button, [role=button]")]
         .filter((el) => {
           const r = el.getBoundingClientRect();
@@ -22,10 +25,13 @@ for (const [scenario, query] of [
           // Only *our* controls: VS Code's own action bars carry its hover service.
           if (el.closest(".monaco-workbench .monaco-action-bar, .monaco-workbench .tabs-container, .monaco-list, .monaco-editor")) return false;
           const label = el.getAttribute("aria-label");
-          return label !== null && (el.textContent ?? "").trim() === "" && el.closest("[data-tooltip-anchor]") === null;
+          if (label === null || (el.textContent ?? "").trim() !== "") return false;
+          const tooltipped = el.closest("[data-tooltip-anchor]") !== null;
+          const close = el.querySelector("svg.lucide-x") !== null && !/remove|unstage/i.test(label);
+          return close ? tooltipped : !tooltipped;
         })
         .map((el) => el.getAttribute("aria-label")));
-    expect(missing).toEqual([]);
+    expect(wrong).toEqual([]);
   });
 }
 

@@ -472,19 +472,19 @@ function SummaryBody({
 
   return (
     <div className="relative py-1.5 text-xs">
-      <Tooltip label={t("summary.card.close")} anchorClassName="absolute right-1.5 top-1.5 z-10"><button
+      <button
         type="button"
         data-testid="summary-close"
         aria-label={t("summary.card.close")}
         onClick={onClose}
         className={cn(
           buttonVariants({ variant: "ghost", size: "icon" }),
-          "h-6 w-6 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
+          "absolute right-1.5 top-1.5 z-10 h-6 w-6 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
           FOCUS_RING,
         )}
       >
         <X aria-hidden />
-      </button></Tooltip>
+      </button>
       {sections.map((section) => (
         <Fragment key={section.id}>
           {section.kind === "builtin" ? (

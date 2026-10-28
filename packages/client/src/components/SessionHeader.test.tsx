@@ -699,7 +699,8 @@ describe("SessionHeader close", () => {
       <AppProvider value={{ store, controller }}><SessionHeader session={session} onClose={onClose} /></AppProvider>,
     );
     const close = screen.getByRole("button", { name: "Close" });
-    expect(tooltipLabel(close)).toBe("Close (Ctrl+W). The chat keeps running and stays in the sidebar.");
+    // No tooltip, like every close button (owner, 2026-10-28); the chord is in the overflow menu.
+    expect(tooltipLabel(close)).toBeNull();
     // The 24px target the design system asks of an icon-only control.
     expect(close.className.split(/\s+/)).toEqual(expect.arrayContaining(["h-6", "w-6"]));
     await userEvent.click(close);

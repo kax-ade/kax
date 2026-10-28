@@ -24,7 +24,8 @@ import { DaemonActions } from "./DaemonControls.js";
 import { EngineStarting } from "./EngineStarting.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { canOfferStart } from "../daemon/status.js";
-import { closeWorkspacePage, openLocalHome, useWorkspaceRoute } from "./workspacePages/route.js";
+import { closeWorkspacePageIf, openLocalHome, useWorkspaceRoute } from "./workspacePages/route.js";
+import { WorkspaceDialogHost } from "./workspacePages/WorkspaceDialogHost.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useRememberedSession } from "../hooks/useRememberedSession.js";
 import { usePlatform } from "../platform/context.js";
@@ -67,9 +68,8 @@ import { MachineSettingsDialog } from "./machine/MachineSettingsDialog.js";
 import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
 import { RailHost } from "./chrome/RailHost.js";
 import { cn } from "../lib/utils.js";
-import { DragSpacer } from "./chrome/DragSpacer.js";
 import { EditorChromeLayers } from "./chrome/EditorChromeLayers.js";
-import { LeftControlsHost } from "./chrome/LeftControlsHost.js";
+import { SidebarHead } from "./chrome/SidebarHead.js";
 import { TAB_HEIGHT } from "../workbench/chrome.js";
 import { startWindowChrome, useWindowChrome } from "../platform/windowChrome.js";
 
@@ -162,7 +162,6 @@ export function AppShell() {
   const keybindings = useSessionState((s) => s.keybindings);
   // The frameless window's layout (`platform/windowChrome.ts`); inactive in a browser.
   const windowChrome = useWindowChrome();
-  const sessionSidebarHidden = useSessionState((s) => s.sessionSidebarHidden);
   const editorColumn = useRef<HTMLDivElement>(null);
   const flushTopRight = windowChrome.active && !windowChrome.native && windowChrome.right.length > 0 && windowChrome.maximized;
   useEffect(() => startWindowChrome(), []);
@@ -399,7 +398,8 @@ export function AppShell() {
     if (activeContextKind === undefined || activeId !== undefined || activeDraftMachineId !== undefined || pluginEditors?.open) {
       // A draft that has just been opened has to take the page away, not merely fail to open it:
       // the reader pressed `+` while home was on screen, which is the ordinary route in.
-      if (workspaceRoute?.page === "home") closeWorkspacePage();
+      // The page alone: a dialog over home (Search, the Plugin Store) is not home, and stays.
+      if (workspaceRoute?.page === "home") closeWorkspacePageIf(workspaceRoute.nonce);
       return;
     }
     if (workspaceRoute !== undefined && workspaceRoute.page !== "home") return;
@@ -873,27 +873,21 @@ export function AppShell() {
         {/*
           The rail as a card - fill and radius, like the two panels beside it - or, auto-hidden,
           an overlay that slides in from the window's left edge (`RailHost`). Its hot zone and
-          overlay start below the row holding the window controls, when there is one, so the rail
-          never covers them.
+          overlay start below the top row - the sidebar's head row, or the editor strip while the
+          list is hidden - so the rail never covers the window controls or the chat-list toggle.
         */}
-        <RailHost top={(flushTopRight ? 0 : 6) + (windowChrome.left.length > 0 || sessionSidebarHidden ? TAB_HEIGHT : 0)}>
+        <RailHost top={(flushTopRight ? 0 : 6) + TAB_HEIGHT}>
           <WorkspaceRail onOpenSettings={() => openSettings()} />
         </RailHost>
         {/* A definite width - the stored one, or the drag's - so the sidebar part has a box to lay
             out into. Dragged by its right edge and hidden from the rail; see `SessionSidebarFrame`. */}
         <SessionSidebarFrame>
           {/*
-            The left window controls' row while the chat list is shown (frameless design,
-            2026-10-27, §4): macOS's traffic lights, or a left-handed Linux layout's drawn buttons,
-            then somewhere to drag the window by. Only where there are left controls - on Windows
-            and in a browser the column starts with the machine switcher, as it always did.
+            The column's head row, on every platform (owner, 2026-10-28): the left window controls
+            where there are any, the chat-list toggle and the Gear Cadre lockup, and somewhere to drag
+            the window by. The machine switcher is the second row.
           */}
-          {windowChrome.active && windowChrome.left.length > 0 ? (
-            <div data-sidebar-head className="flex shrink-0 items-stretch" style={{ height: TAB_HEIGHT }}>
-              <LeftControlsHost />
-              <DragSpacer />
-            </div>
-          ) : null}
+          <SidebarHead />
           <MachineSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.
@@ -986,6 +980,7 @@ export function AppShell() {
       </div>
       <SettingsModal open={settingsOpen && !setup && machineDialog === undefined} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
       {setup ? null : <MachineSettingsDialog />}
+      {setup ? null : <WorkspaceDialogHost />}
       {setup ? <AppProvider value={{ store, controller }}><QuickSetupHost target={setup.target} ready={setupReady} onExit={exitSetup} /></AppProvider> : null}
       {/*
         Workbench failures, over the parts rather than inside them - the failure this exists for is

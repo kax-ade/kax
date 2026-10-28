@@ -72,7 +72,9 @@ test("maximized, close is the window's top-right pixel", async ({ page }) => {
 
 test("a workspace page keeps the controls and makes room for them", async ({ page }) => {
   await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right" } });
-  await page.getByRole("button", { name: "Search", exact: true }).first().click();
+  // Workspace settings, the page the machine switcher's menu opens (Search is a dialog now).
+  await page.getByLabel("Switch machine").click();
+  await page.getByRole("menuitem", { name: /workspace settings/i }).click();
   const header = page.locator("[data-page-header]");
   await expect(header).toBeVisible();
   const controls = await box(page, "[data-window-controls=right]");
@@ -92,7 +94,53 @@ test("in a browser nothing is drawn and nothing is reserved", async ({ page }) =
   await expect(page.locator("[data-window-controls]")).toHaveCount(0);
   await expect(page.locator("[data-drag-spacer]")).toHaveCount(0);
   await expect(page.locator(".cadre-strip-spacer, .cadre-strip-controls")).toHaveCount(0);
-  await expect(page.locator("[data-sidebar-head]")).toHaveCount(0);
+  // The head row is there on every platform (owner, 2026-10-28) - the toggle and the brand - but
+  // holds no window controls and drags nothing.
+  await expect(page.locator("[data-sidebar-head] [data-window-controls], [data-sidebar-head] [data-traffic-lights]")).toHaveCount(0);
+  await expect(page.locator("[data-rail-drag]")).toHaveCount(0);
+});
+
+/**
+ * The chat list's first row (owner, 2026-10-28): the chat-list toggle, then the Gear Cadre lockup,
+ * which is part of the drag area; the machine selector is the row under it.
+ */
+test("the head row holds the toggle and the brand, above the machine selector", async ({ page }) => {
+  await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right" } });
+  const head = await box(page, "[data-sidebar-head]");
+  const toggle = await box(page, "[data-session-sidebar-toggle=sidebar]");
+  const logo = await box(page, "[data-sidebar-head] svg.gear-cadre-logo");
+  const selector = await box(page, "[aria-label='Switch machine']");
+  expect(toggle.y).toBeGreaterThanOrEqual(head.y - 1);
+  expect(toggle.y + toggle.height).toBeLessThanOrEqual(head.y + head.height + 1);
+  expect(logo.x).toBeGreaterThanOrEqual(toggle.x + toggle.width);
+  expect(selector.y).toBeGreaterThanOrEqual(head.y + head.height - 1);
+  // The lockup is inside the drag spacer and takes no pointer: a press on it lands on the spacer.
+  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.hasAttribute("data-drag-spacer"), {
+    x: logo.x + logo.width / 2,
+    y: logo.y + logo.height / 2,
+  });
+  expect(hit).toBe(true);
+  // Search is the icon beside the selector, on its row.
+  const search = await box(page, "[data-sidebar-search]");
+  expect(search.x).toBeGreaterThanOrEqual(selector.x + selector.width - 1);
+  expect(Math.abs(search.y + search.height / 2 - (selector.y + selector.height / 2))).toBeLessThanOrEqual(2);
+});
+
+test("the rail's empty space is a drag area and its controls are not", async ({ page }) => {
+  await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right" } });
+  await expect(page.locator("[data-rail-drag]")).toHaveCount(1);
+  // A press on the rail's empty stretch calls for a window move; one on its Settings button does not.
+  const moved = await page.evaluate(() => {
+    const rail = document.querySelector<HTMLElement>("[data-rail-drag]")!;
+    const settings = rail.querySelector<HTMLElement>("[aria-label='open settings']")!;
+    const pressed = (target: HTMLElement) => {
+      const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    return { empty: pressed(rail), button: pressed(settings) };
+  });
+  expect(moved).toEqual({ empty: true, button: false });
 });
 
 test.describe("left controls follow the chat list", () => {
@@ -101,8 +149,10 @@ test.describe("left controls follow the chat list", () => {
     const head = await box(page, "[data-sidebar-head]");
     const controls = await box(page, "[data-sidebar-head] [data-window-controls=left]");
     expect(controls.x).toBeGreaterThanOrEqual(head.x);
+    // The toggle shares the row now, to the right of the controls (owner, 2026-10-28).
     const toggle = await box(page, "[data-session-sidebar-toggle=sidebar]");
-    expect(toggle.y).toBeGreaterThanOrEqual(head.y + head.height - 1);
+    expect(toggle.x).toBeGreaterThanOrEqual(controls.x + controls.width - 1);
+    expect(toggle.y).toBeLessThan(head.y + head.height);
     await expect(page.locator("[data-chrome-layer=left]")).toHaveCount(0);
   });
 

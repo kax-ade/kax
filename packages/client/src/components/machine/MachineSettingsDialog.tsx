@@ -4,7 +4,6 @@ import { Modal } from "../Modal.js";
 import { Button } from "../ui/button.js";
 import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
 import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machineSettingsDialogStore.js";
-import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * Machine settings as a dialog of its own, beside App settings rather than inside it (owner,
@@ -26,9 +25,9 @@ export function MachineSettingsDialog({ fetchImpl }: { fetchImpl?: typeof fetch 
         <div className="flex h-[560px] max-h-[80vh] w-[820px] max-w-[90vw] flex-col" data-cadre-machine-settings={request.machineId}>
           <div className="flex items-center justify-between border-b border-divider px-4 py-2">
             <span className="truncate text-sm font-semibold">{title}</span>
-            <Tooltip label={t("settings.modal.closeAria")}><Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={closeMachineSettingsDialog}>
+            <Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={closeMachineSettingsDialog}>
               <X aria-hidden />
-            </Button></Tooltip>
+            </Button>
           </div>
           <div className="min-h-0 flex-1">
             <MachineSettingsPage key={request.machineId} route={request} {...(fetchImpl ? { fetchImpl } : {})} />
