@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
-import { CARD_DELAY_MS, SessionGroup } from "./SessionGroup.js";
+import { SessionGroup } from "./SessionGroup.js";
+import { CARD_CLICK_PAUSE_MS } from "./hoverCard.js";
 import type { HostGroup } from "./session-list.js";
 import type { SidebarGroup } from "./sidebar-tree.js";
 import type { SessionSummary } from "@cadre/protocol";
@@ -12,16 +13,15 @@ import { projectPinKey } from "../store/pins.js";
 /**
  * **The project card opens on hover, like the session card, and stays usable.**
  *
- * It used to open on click only, below the heading. It now follows `SessionRow`: open after 700ms
- * resting on the heading or after keyboard focus arrives, close on leave/blur/Escape, to the right of
+ * It used to open on click only, below the heading. It now follows `SessionRow`: open as soon as the
+ * pointer reaches the heading or keyboard focus arrives, close on leave/blur/Escape, to the right of
  * the heading. Unlike the session card it has buttons, so moving the pointer into it keeps it open.
  *
  * A click on the heading **folds the project** rather than opening the card (see "folding" below), so
  * every case here opens the card the way a reader now does - by resting on the heading - and moves
  * the keyboard into it by hand where a case is about focus inside it.
  *
- * Fake timers, because the delay *is* the behaviour: a card that opened on the first pixel of hover
- * would chase the pointer down the list.
+ * Fake timers, because the close grace and the click pause *are* the behaviour.
  */
 
 const group: SidebarGroup = {
@@ -36,17 +36,14 @@ const group: SidebarGroup = {
   entry: { key: "p-1", name: "cadre", path: "/work/cadre", kind: "registered", sessionCount: 5, checkouts: [], health: "ok" },
 };
 
-function mount() {
+function mount(other?: SidebarGroup) {
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "m1", name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]);
+  const machine = { machineId: "m1", name: "Mac", online: true, paths: [], sessions: [], known: true, seeded: false } satisfies HostGroup;
   render(
     <AppProvider value={{ store, controller: {} as Controller }}>
-      <SessionGroup
-        group={group}
-        machine={{ machineId: "m1", name: "Mac", online: true, paths: [], sessions: [], known: true, seeded: false } satisfies HostGroup}
-        pageSize={10}
-        renderRow={() => null}
-      />
+      <SessionGroup group={group} machine={machine} pageSize={10} renderRow={() => null} />
+      {other ? <SessionGroup group={other} machine={machine} pageSize={10} renderRow={() => null} /> : null}
       <button type="button">elsewhere</button>
     </AppProvider>,
   );
@@ -61,10 +58,9 @@ const heading = () => screen.getByRole("button", { name: /^cadre/ });
 const card = () => screen.queryByRole("dialog", { name: "cadre project details" });
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 
-/** Open the card the way a reader does now: rest the pointer on the heading past the delay. */
+/** Open the card the way a reader does now: put the pointer on the heading. */
 const openByHover = () => {
   fireEvent.pointerEnter(heading().closest("h3")!);
-  advance(750);
   expect(card()).not.toBeNull();
 };
 /** And put the keyboard on its first control, which a hover opening deliberately does not do. */
@@ -78,13 +74,22 @@ beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe("the project card", () => {
-  it("opens after the pointer rests on the heading, not before", () => {
+  it("opens as soon as the pointer reaches the heading", () => {
     mount();
     fireEvent.pointerEnter(heading().closest("h3")!);
-    advance(500);
-    expect(card()).toBeNull();
-    advance(250);
     expect(card()).not.toBeNull();
+  });
+
+  it("closes the card of the heading the pointer came from when the next one opens", () => {
+    mount({ ...group, key: "web", entryKey: "p-2", name: "web", entry: { ...group.entry!, key: "p-2", name: "web" } });
+    const h3 = heading().closest("h3")!;
+    fireEvent.pointerOver(h3);
+    expect(card()).not.toBeNull();
+    fireEvent.pointerLeave(h3);
+    fireEvent.pointerOver(screen.getByRole("button", { name: /^web/ }));
+    expect(card()).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "web project details" })).not.toBeNull();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
   });
 
   /*
@@ -107,43 +112,15 @@ describe("the project card", () => {
     expect(card()).not.toBeNull();
   });
 
-  it("closes, and cancels a pending open, when the pointer moves onto a button", () => {
+  it("closes when the pointer moves onto a button, and reopens back on the name", () => {
     mount();
     fireEvent.pointerOver(heading());
-    advance(750);
     expect(card()).not.toBeNull();
     fireEvent.pointerOver(screen.getByRole("button", { name: "New chat in cadre" }));
     expect(card()).toBeNull();
-
-    // A countdown already running is cancelled too, not left to fire under the button.
     fireEvent.pointerOver(heading());
-    advance(400);
-    fireEvent.pointerOver(screen.getByRole("button", { name: "actions for cadre" }));
-    advance(1000);
-    expect(card()).toBeNull();
-  });
-
-  /*
-    Moving about the name -- glyph, text, pin mark -- fires `pointerover` at each child. The countdown
-    starts once and is not restarted by those, or a pointer resting on the heading but drifting a few
-    pixels would never see the card.
-  */
-  it("does not restart its countdown as the pointer moves within the name", () => {
-    mount();
-    const name = heading();
-    fireEvent.pointerOver(name);
-    advance(500);
-    fireEvent.pointerOver(name.querySelector("span")!);
-    advance(250);
     expect(card()).not.toBeNull();
-  });
-
-  it("does not open for a pointer that only passes over", () => {
-    mount();
-    const h3 = heading().closest("h3")!;
-    fireEvent.pointerEnter(h3);
-    advance(300);
-    fireEvent.pointerLeave(h3);
+    fireEvent.pointerOver(screen.getByRole("button", { name: "actions for cadre" }));
     advance(1000);
     expect(card()).toBeNull();
   });
@@ -381,7 +358,7 @@ describe("folding", () => {
     mountRows();
     act(() => heading().focus());
     fireEvent.click(heading());
-    advance(CARD_DELAY_MS + 300);
+    advance(CARD_CLICK_PAUSE_MS + 300);
     expect(card()).toBeNull();
     expect(heading().getAttribute("aria-expanded")).toBe("false");
   });
@@ -389,11 +366,54 @@ describe("folding", () => {
   it("closes a card that was already open when the name is clicked", () => {
     mountRows();
     fireEvent.pointerEnter(heading().closest("h3")!);
-    advance(CARD_DELAY_MS + 50);
     expect(card()).not.toBeNull();
     fireEvent.click(heading());
     advance(0);
     expect(card()).toBeNull();
+  });
+
+  /*
+    A pointer click: the press is what pauses the card, and the press also focuses the name, which
+    would otherwise open it straight back.
+  */
+  it("brings the card back a second after a click if the pointer is still on the name", () => {
+    mountRows();
+    fireEvent.pointerOver(heading());
+    expect(card()).not.toBeNull();
+    fireEvent.pointerDown(heading(), { button: 0 });
+    act(() => heading().focus());
+    fireEvent.click(heading());
+    expect(card()).toBeNull();
+    // Moving about the name during the pause does not bring it back early.
+    fireEvent.pointerOver(heading().querySelector("span")!);
+    expect(card()).toBeNull();
+    advance(CARD_CLICK_PAUSE_MS - 1);
+    expect(card()).toBeNull();
+    advance(1);
+    expect(card()).not.toBeNull();
+  });
+
+  it("does not bring it back if the pointer left during the pause", () => {
+    mountRows();
+    const h3 = heading().closest("h3")!;
+    fireEvent.pointerOver(heading());
+    fireEvent.pointerDown(heading(), { button: 0 });
+    fireEvent.click(heading());
+    fireEvent.pointerLeave(h3);
+    advance(CARD_CLICK_PAUSE_MS + 500);
+    expect(card()).toBeNull();
+  });
+
+  it("opens at once when the pointer leaves and comes back during the pause", () => {
+    mountRows();
+    const h3 = heading().closest("h3")!;
+    fireEvent.pointerOver(heading());
+    fireEvent.pointerDown(heading(), { button: 0 });
+    fireEvent.click(heading());
+    advance(200);
+    fireEvent.pointerLeave(h3);
+    fireEvent.pointerOver(heading());
+    expect(card()).not.toBeNull();
   });
 
   it("names the list it controls while open, and none while folded", () => {
