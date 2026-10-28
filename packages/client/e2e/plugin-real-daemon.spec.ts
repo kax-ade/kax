@@ -147,7 +147,7 @@ async function expectSavedThroughWriteConfirmation(page: Page, footer: Locator, 
 for (const mode of ["session", "project without chats", "ended chat"]) test(`${mode}: edits and generates 2D resources through the real supervised service`, async ({ page }) => {
   await boot(page, mode === "project without chats", mode === "ended chat");
   await page.getByRole("button", { name: "Plugin Store" }).click();
-  const store = page.getByRole("region", { name: "Plugin Store" });
+  const store = page.getByRole("dialog", { name: "Plugin Store" });
   await store.getByRole("button", { name: "Install 2D Asset Studio" }).click();
   await expect(store.getByRole("button", { name: "Install Pixel Studio" })).toHaveCount(0);
   await store.getByRole("button", { name: "Open 2D Asset Studio" }).click();

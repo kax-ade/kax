@@ -529,7 +529,7 @@ describe("resolveRaisedSurface", () => {
         if (theme.id === "alaya-lab" && mode === "light") {
           const raised = resolveRaisedSurface(palette);
           expect(fillOn(expected, palette.bg)).toBeLessThan(MIN_RAISED_SURFACE_CONTRAST);
-          expect(raised).toBe("#e5e6e6");
+          expect(raised).toBe("#e2e4e4");
           expect(fillOn(raised, palette.bg)).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
           expect(fillOn(raised, palette.surface)).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
         } else expect(resolveRaisedSurface(palette), `${theme.id} ${mode}`).toBe(expected);

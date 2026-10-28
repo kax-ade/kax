@@ -550,14 +550,14 @@ export function SessionGroup({
       {pluginError ? (
         <p role="alert" className="flex items-start gap-1 px-2 text-xs text-destructive">
           <span className="min-w-0 flex-1">{pluginError}</span>
-          <Tooltip label={t("misc.dialog.close")}><button
+          <button
             type="button"
             onClick={() => setPluginError(undefined)}
             aria-label={t("misc.dialog.close")}
             className={`-my-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground ${FOCUS_RING}`}
           >
             <X className="h-3 w-3" aria-hidden />
-          </button></Tooltip>
+          </button>
         </p>
       ) : null}
       {/* Unmounted rather than hidden while folded, as `MachineSection` does with its rows: each one

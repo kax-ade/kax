@@ -233,8 +233,8 @@ describe("resolveTheme", () => {
       loudly with the new set in the message is the behaviour wanted, not a maintenance cost to
       engineer away.
     */
+    // `alaya-lab light` left the set on 2026-10-28, when it took Gear Zero's darker muted ink.
     expect(failing).toEqual([
-      "alaya-lab light",
       "quiet-editorial light",
       "quiet-editorial dark",
       "technical-precision light",
@@ -375,7 +375,8 @@ describe("the optional palette roles", () => {
     expect(plain["--row-hover"]).toBe("color-mix(in oklab, var(--foreground) 8%, transparent)");
     expect(plain["--row-selected"]).toBe("color-mix(in oklab, var(--foreground) 16%, transparent)");
     // With one: the measured hover, and the current row at twice its strength.
-    const tinted = resolveTheme(BUILTIN_THEMES.find((theme) => theme.id === "alaya-lab")!, "light");
+    // Alaya Lab's wash until it took Gear Zero's neutral rows (2026-10-28), on its old page colours.
+    const tinted = resolveTheme({ ...THEME, light: { ...THEME.light, bg: "#f5f9fa", surface: "#ffffff", wash: "#27a6c0" } }, "light");
     expect(tinted["--row-hover"]).toBe("#27a6c01f");
     expect(tinted["--row-selected"]).toBe("#27a6c03e");
   });

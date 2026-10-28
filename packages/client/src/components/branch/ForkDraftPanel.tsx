@@ -82,12 +82,12 @@ export function ForkDraftPanel({ id }: { id: string }) {
     <div className="flex shrink-0 items-center gap-2 border-b px-4 py-2 text-sm">
       <GitBranch className="size-4 shrink-0" aria-hidden />
       <span className="min-w-0 flex-1 truncate">{t("session.providerFork.draftTitle", { vendor: draft.vendor })}</span>
-      <Tooltip label={t("session.providerFork.cancel")}><Button variant="ghost" size="icon" aria-label={t("session.providerFork.cancel")} disabled={locked}
+      <Button variant="ghost" size="icon" aria-label={t("session.providerFork.cancel")} disabled={locked}
         onClick={() => {
           if (draft.requestId === undefined || draft.sessionId !== undefined) store.getState().setForkDraft(id, undefined);
           void closeDraftPane(id);
           controller.openSession(draft.source.sessionId);
-        }}><X className="size-4" /></Button></Tooltip>
+        }}><X className="size-4" /></Button>
     </div>
     {/* Local: the reader is the only human, so the preview's turns are theirs ("You"), as in the chat. */}
     <TranscriptRuntimeProvider sessionId={draft.source.sessionId} events={draft.events} onlyHumanIsReader={localContext}>

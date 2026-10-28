@@ -374,7 +374,7 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
         could read as "stop".
       */}
       {onClose === undefined || closeInMenu ? null : (
-        <Tooltip label={t("session.sessionHeader.closeHint", { combo: describeCombo(closeCombo) })}><button
+        <button
           type="button"
           data-testid="session-close"
           aria-label={t("session.sessionHeader.close")}
@@ -382,7 +382,7 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
           onClick={onClose}
         >
           <X aria-hidden />
-        </button></Tooltip>
+        </button>
       )}
     </div>
   );

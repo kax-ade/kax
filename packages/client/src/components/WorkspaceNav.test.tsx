@@ -7,11 +7,13 @@ import { takeSearchIntent, resetSearchIntent } from "../search/intent.js";
 import { createSessionStore } from "../store/store.js";
 import type { ConnectionState } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
-import { navBlocked, WorkspaceNav } from "./WorkspaceNav.js";
+import { navBlocked, SearchButton, WorkspaceNav } from "./WorkspaceNav.js";
 import {
+  getWorkspaceDialog,
   getWorkspaceRoute,
   openMachineSettings,
   resetWorkspacePage,
+  useWorkspaceDialog,
   useWorkspaceRoute,
 } from "./workspacePages/route.js";
 
@@ -26,13 +28,15 @@ beforeEach(() => {
  * Reads the route back the way the host does, so a passing case implies a page would render. The
  * settings page's section rides along after a `#`, because Members is one of them now. Machine
  * settings is a dialog over the page (owner, 2026-10-20), so while it is open the probe says
- * `machine`, whatever page sits underneath.
+ * `machine`, whatever page sits underneath; Search, the Plugin Store and Archived are dialogs too
+ * (owner, 2026-10-28), and say their own names the same way.
  */
 function Probe() {
   const route = useWorkspaceRoute();
   const dialog = useMachineSettingsDialog();
+  const open = useWorkspaceDialog();
   const section = route?.page === "settings" && route.section ? `#${route.section}` : "";
-  const shown = dialog !== undefined ? "machine" : route ? `${route.page}${section}` : "none";
+  const shown = dialog !== undefined ? "machine" : open ? open.page : route ? `${route.page}${section}` : "none";
   return <span data-testid="page">{shown}</span>;
 }
 
@@ -56,6 +60,8 @@ function mountWith(withMachine: boolean, connection: ConnectionState = "connecte
   }
   const view = render(
     <AppProvider value={{ store, controller: {} as Controller }}>
+      {/* The icon beside the machine switcher, which is where Search went. */}
+      <SearchButton />
       <WorkspaceNav />
       <Probe />
     </AppProvider>,
@@ -66,7 +72,7 @@ function mountWith(withMachine: boolean, connection: ConnectionState = "connecte
 const page = () => screen.getByTestId("page").textContent;
 
 describe("WorkspaceNav", () => {
-  it("offers New chat, then exactly the four pages, in reading order", () => {
+  it("offers New chat, then exactly the three places, in reading order", () => {
     mount();
     const nav = screen.getByLabelText("workspace");
     // New chat first: it is the one row that *starts* something rather than going somewhere, and it
@@ -74,10 +80,10 @@ describe("WorkspaceNav", () => {
     // deliberately: it is where conversations *went*, so it reads after the places a reader goes to
     // do something. Workspace settings is not here: the machine switcher's menu opens it, and Members is
     // a rail entry inside it. The accessible name is read for New chat because it carries the
-    // machine; the pages are named by their text.
+    // machine; the pages are named by their text. Search is not a row: it is the icon beside the
+    // machine switcher (owner, 2026-10-28).
     expect([...nav.querySelectorAll("button")].map((row) => row.getAttribute("aria-label") ?? row.textContent)).toEqual([
       "new chat on Studio",
-      "Search",
       "Plugin Store",
       "Machine settings",
       "Archived",
@@ -102,10 +108,10 @@ describe("WorkspaceNav", () => {
   });
 
   it.each([
-    ["Search", "search"],
     ["Plugin Store", "plugins"],
+    ["Archived", "archived"],
     ["Machine settings", "machine"],
-  ])("opens the %s page and marks its row as current", async (label, id) => {
+  ])("opens the %s dialog and marks its row as current", async (label, id) => {
     mount();
     await userEvent.setup().click(screen.getByRole("button", { name: label }));
 
@@ -128,7 +134,14 @@ describe("WorkspaceNav", () => {
     expect(screen.queryByRole("button", { current: "page" })).toBeNull();
   });
 
-  it("moves between pages rather than stacking them", async () => {
+  it("opens Search from the icon, as a dialog", async () => {
+    mount();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Search" }));
+    expect(page()).toBe("search");
+    expect(getWorkspaceRoute()).toBeUndefined();
+  });
+
+  it("moves between dialogs rather than stacking them", async () => {
     mount();
     const user = userEvent.setup();
 
@@ -139,8 +152,8 @@ describe("WorkspaceNav", () => {
     expect(screen.getAllByRole("button", { current: "page" })).toHaveLength(1);
   });
 
-  /** Machine settings is a dialog: it opens over the page, which is still there when it closes. */
-  it("opens Machine settings over the page rather than in place of it", async () => {
+  /** Machine settings is a dialog of its own: it opens over Search, which is still there when it closes. */
+  it("opens Machine settings over the Search dialog rather than in place of it", async () => {
     mount();
     const user = userEvent.setup();
 
@@ -148,7 +161,7 @@ describe("WorkspaceNav", () => {
     await user.click(screen.getByRole("button", { name: "Machine settings" }));
 
     expect(getMachineSettingsDialog()).toMatchObject({ machineId: "m-1" });
-    expect(getWorkspaceRoute()?.page).toBe("search");
+    expect(getWorkspaceDialog()?.page).toBe("search");
   });
 
   /*
@@ -233,15 +246,12 @@ describe("WorkspaceNav", () => {
     expect(takeSearchIntent()).toEqual({ query: "", run: false });
   });
 
-  /** Closing Search is not a request to focus anything: there is no box left to focus. */
-  it("publishes no intent when Search is pressed shut, or when another page opens", async () => {
+  /** Another dialog is not a request to focus the query box: there is no box to focus. */
+  it("publishes no intent when another dialog opens", async () => {
     mount();
     const user = userEvent.setup();
-    const search = screen.getByRole("button", { name: "Search" });
 
-    await user.click(search);
-    takeSearchIntent();
-    await user.click(search);
+    await user.click(screen.getByRole("button", { name: "Plugin Store" }));
     expect(takeSearchIntent()).toBeUndefined();
 
     await user.click(screen.getByRole("button", { name: "Machine settings" }));

@@ -145,8 +145,9 @@
        theme/resolve.ts. */
     --surface-border-width: 1px;
     --shadow-pop: 0 0 #0000;
-    /* Alaya Lab's weights; `resolveWeights` resets them to Tailwind's for a theme that sets none. */
-    --font-weight-normal: 250; --font-weight-medium: 400; --font-weight-semibold: 400; --font-weight-bold: 450;
+    /* Alaya Lab's weights, Gear Zero's since 2026-10-28; `resolveWeights` resets them to Tailwind's
+       for a theme that sets none. */
+    --font-weight-normal: 400; --font-weight-medium: 450; --font-weight-semibold: 600; --font-weight-bold: 700;
 
     /* What the user agent paints with, for the window before `theme/apply.ts` runs. See the note
        in that file: custom properties colour only what our own rules paint, and form-control
@@ -155,20 +156,21 @@
        here is a flash of light native chrome on every cold start. */
     color-scheme: light;
 
-    --background: #f5f9fa; --foreground: #2b3134;
-    --card: #ffffff; --card-foreground: #2b3134;
-    --popover: #e5e6e6; --popover-foreground: #2b3134;
-    --primary: #4fd8f5; --primary-foreground: #06323d; --primary-ink: #1a7690;
-    --secondary: #e5e6e6; --secondary-foreground: #2b3134;
-    --muted: #e5e6e6; --muted-foreground: #646b6e;
-    --accent: #2b313414; --accent-foreground: #2b3134;
-    --destructive: #c0392b; --destructive-foreground: #ffffff;
-    --border: #d3d9dc; --input: #7f8b8f; --ring: #1a7690;
+    --background: #f3f7f7; --foreground: #131d20;
+    --card: #ffffff; --card-foreground: #131d20;
+    --popover: #e2e4e4; --popover-foreground: #131d20;
+    --primary: #80eaff; --primary-foreground: #131d20; --primary-ink: #066b80;
+    --secondary: #e2e4e4; --secondary-foreground: #131d20;
+    --muted: #e2e4e4; --muted-foreground: #4b6064;
+    --accent: #131d2014; --accent-foreground: #131d20;
+    --destructive: #bd3428; --destructive-foreground: #ffffff;
+    --border: #d3d9dc; --input: #7f8b8f; --ring: #066b80;
     /* The hairline between a piece of chrome and the content under it. See the note above the
        `.dark` twin. */
     --divider: #131d200f;
-    --color-ok: #11784f; --color-warn: #8a5c00;
-    --row-hover: #27a6c01f; --row-selected: #27a6c03e;
+    --color-ok: #186f45; --color-warn: #855700;
+    --row-hover: color-mix(in oklab, var(--foreground) 8%, transparent);
+    --row-selected: color-mix(in oklab, var(--foreground) 16%, transparent);
 
     /* Scrollbar slider colors mirror Monaco's `vs` (light) theme tokens. */
     --scrollbar-size: 14px;
@@ -187,7 +189,7 @@
     --secondary: #2e3c3f; --secondary-foreground: #d4e2e5;
     --muted: #2e3c3f; --muted-foreground: #a5babe;
     --accent: #d4e2e514; --accent-foreground: #d4e2e5;
-    --destructive: #ef6a5e; --destructive-foreground: #131d20;
+    --destructive: #f28276; --destructive-foreground: #131d20;
     --border: #364447; --input: #667f85; --ring: #80eaff;
     /* Discord's convention, and the reason this is not `--border`: a divider is a *wash of the
        foreground at low alpha*, not a colour of its own. `--border` is opaque and has to stay
@@ -301,7 +303,15 @@
     /* The theme's text weight (`theme.weights.normal`); Tailwind's `font-*` utilities read the
        other three. 400 unless a theme says otherwise, as before. */
     font-weight: var(--font-weight-normal, 400);
+    /* Gear Zero's body type (`gear-zero-desktop`, theme.css `body`), the default since 2026-10-28:
+       14px on a 1.5 line, tracked -0.03em. Text that names its own size (`text-sm`, `text-xs`)
+       keeps it; this is what everything else inherits. */
+    font-size: 14px;
+    line-height: 1.5;
+    letter-spacing: -0.03em;
   }
+  /* Monospace keeps its own tracking: a negative one squeezes code columns and the terminal grid. */
+  code, kbd, pre, samp, .font-mono, .monaco-editor, .xterm { letter-spacing: normal; }
 }
 
 /* Monaco-style scrollbars for the app's own scroll regions: a flush,
@@ -1152,3 +1162,14 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
 .monaco-workbench-part [data-session-title] > span {
   font-size: 100%;
 }
+
+/* The Gear Cadre lockup (`components/chrome/GearCadreLogo.tsx`), in Gear Zero's brand colours for the
+   ground (`gear-zero-desktop`, `appearance/themes.ts`): the mark and GEAR in ink, CADRE where ZERO is
+   cyan. Brand constants rather than theme tokens, as they are in Gear Zero - the lockup reads the
+   same under every theme on a light ground, and the same under every theme on a dark one. */
+.gear-cadre-logo-mark,
+.gear-cadre-logo-gear { fill: #131d20; }
+.gear-cadre-logo-cadre { fill: #0a7390; }
+.dark .gear-cadre-logo-mark { fill: #ffffff; }
+.dark .gear-cadre-logo-gear { fill: #eef5f5; }
+.dark .gear-cadre-logo-cadre { fill: #80eaff; }

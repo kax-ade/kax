@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { cn } from "../../lib/utils.js";
 import { useWindowChrome, windowActions, type DoubleClickAction } from "../../platform/windowChrome.js";
 
@@ -12,17 +13,23 @@ import { useWindowChrome, windowActions, type DoubleClickAction } from "../../pl
  * Outside a frameless window (`active` false, i.e. every browser) it is still a spacer, so the row
  * keeps the same shape, but it drags nothing. `drag={false}` asks for that shape on purpose, for a
  * row that is not at the top of the window.
+ *
+ * `children` are drawn inside it and drag with it - the brand in the sidebar's head row. They take no
+ * pointer events, so a press on them lands on the spacer itself, and they are not hidden from a
+ * screen reader the way the empty spacer is.
  */
-export function DragSpacer({ className, drag = true }: { className?: string; drag?: boolean }) {
+export function DragSpacer({ className, drag = true, children }: { className?: string; drag?: boolean; children?: ReactNode }) {
   const chrome = useWindowChrome();
   const live = drag && chrome.active;
   return (
     <div
-      aria-hidden
+      aria-hidden={children === undefined ? true : undefined}
       data-drag-spacer={live ? "" : undefined}
-      className={cn("min-w-14 flex-[1_0_56px] self-stretch", className)}
+      className={cn("min-w-14 flex-[1_0_56px] self-stretch", children !== undefined && "flex select-none items-center [&>*]:pointer-events-none", className)}
       onMouseDown={live ? (event) => onSpacerMouseDown(event, chrome.doubleClick) : undefined}
-    />
+    >
+      {children}
+    </div>
   );
 }
 
@@ -65,9 +72,27 @@ export interface SpacerPress {
 }
 
 export function onSpacerMouseDown(event: SpacerPress, doubleClick: DoubleClickAction): void {
-  if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target !== event.currentTarget) return;
   if (!atWindowTop(event.currentTarget)) return;
+  moveWindow(event, doubleClick);
+}
+
+/** A control, or anything inside one: never a place to drag the window from. */
+const INTERACTIVE = "button, a[href], input, select, textarea, [role='button'], [role='menuitem'], [role='separator'], [tabindex]:not([tabindex='-1'])";
+
+/**
+ * The workspace rail's empty space moves the window too (owner, 2026-10-28): its background, the
+ * gutter beside each icon and the stretch above Settings - everything in the column that is not a
+ * control. One handler on the rail rather than a spacer per gap, because the gaps are the rail's own
+ * padding and flex space, and a press on any control in it is simply not taken.
+ */
+export function onRailMouseDown(event: SpacerPress, doubleClick: DoubleClickAction): void {
+  if (!(event.target instanceof Element) || event.target.closest(INTERACTIVE)) return;
+  moveWindow(event, doubleClick);
+}
+
+function moveWindow(event: SpacerPress, doubleClick: DoubleClickAction): void {
+  if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   event.stopPropagation();
   event.preventDefault();
   const window = windowActions();
