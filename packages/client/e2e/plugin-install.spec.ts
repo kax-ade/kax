@@ -284,7 +284,8 @@ test("a packed archive installs from a URL, offers its editor, and deletes again
 
   // The confirmation, which every add goes through. Its permission sentence has a scenario spec of
   // its own; what matters here is that the source it names is the one that was typed.
-  const confirm = page.getByRole("dialog");
+  // Filtered: the Store is a dialog too (owner, 2026-10-28), so the confirmation is one of two.
+  const confirm = page.getByRole("dialog").filter({ hasText: "Add this plugin package?" });
   await expect(confirm.getByText("Add this plugin package?")).toBeVisible();
   await expect(confirm.getByText(archive.url, { exact: true })).toBeVisible();
   await confirm.getByRole("button", { name: "Add", exact: true }).click();
@@ -320,7 +321,7 @@ test("a packed archive installs from a URL, offers its editor, and deletes again
   // Delete package: the files go, and with them the only thing that could offer the editor.
   await openStore(page);
   await store.getByRole("button", { name: `Delete ${PLUGIN_TITLE}'s package from this machine` }).click();
-  const removal = page.getByRole("dialog");
+  const removal = page.getByRole("dialog").filter({ hasText: "Delete from this machine" });
   await expect(removal.getByText("Delete from this machine")).toBeVisible();
   await removal.getByRole("button", { name: "Delete", exact: true }).click();
   // Radix aria-hides the page behind an open dialog, so the closure is asserted before anything
@@ -369,7 +370,7 @@ test("a package the daemon cannot read is listed by its root-relative directory,
 
   // And it is removable by that same directory, which is the point of reporting it in this shape.
   await row.getByRole("button", { name: `Delete the package directory ${BROKEN_DIR} from this machine` }).click();
-  const removal = page.getByRole("dialog");
+  const removal = page.getByRole("dialog").filter({ has: page.getByRole("button", { name: "Delete", exact: true }) });
   await removal.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(removal).toHaveCount(0);
   await expect(store.getByRole("listitem").filter({ hasText: BROKEN_DIR })).toHaveCount(0);

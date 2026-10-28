@@ -1,6 +1,7 @@
 /**
- * One chat-list toggle, where the column's edge is (frameless design, 2026-10-27, §6.1): beside the
- * machine selector while the list is shown, before the title or the first tab while it is hidden.
+ * One chat-list toggle, where the column's edge is (frameless design, 2026-10-27, §6.1): in the
+ * list's head row, above the machine selector (owner, 2026-10-28), while the list is shown; before
+ * the title or the first tab while it is hidden.
  */
 import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
@@ -13,13 +14,15 @@ async function visibleToggles(page: Page): Promise<string[]> {
       .map((el) => el.getAttribute("data-session-sidebar-toggle")!));
 }
 
-test("list shown: one toggle, left of the machine selector", async ({ page }) => {
+test("list shown: one toggle, in the head row above the machine selector", async ({ page }) => {
   await gotoScenario(page, "workbench-shell");
   expect(await visibleToggles(page)).toEqual(["sidebar"]);
   const toggle = await page.locator("[data-session-sidebar-toggle=sidebar]").boundingBox();
+  const head = await page.locator("[data-sidebar-head]").boundingBox();
   const selector = await page.getByRole("button", { name: "Switch machine" }).boundingBox();
-  expect(toggle!.x + toggle!.width).toBeLessThanOrEqual(selector!.x + 1);
-  expect(Math.abs((toggle!.y + toggle!.height / 2) - (selector!.y + selector!.height / 2))).toBeLessThanOrEqual(2);
+  expect(toggle!.y).toBeGreaterThanOrEqual(head!.y - 1);
+  expect(toggle!.y + toggle!.height).toBeLessThanOrEqual(head!.y + head!.height + 1);
+  expect(toggle!.y + toggle!.height).toBeLessThanOrEqual(selector!.y + 1);
 });
 
 test("list hidden in workbench mode: one toggle, left of the first tab", async ({ page }) => {
