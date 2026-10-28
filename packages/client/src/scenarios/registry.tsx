@@ -1,4 +1,3 @@
-import { CARD_DELAY_MS as PROJECT_CARD_DELAY_MS } from "../components/SessionGroup.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
@@ -4853,8 +4852,8 @@ function AutoOpenPopover({ label, selector, gesture = "click", children }: {
       }
       if (gesture === "focus") {
         trigger()!.focus();
-        // The card's own open delay, then the animation.
-        await sleep(PROJECT_CARD_DELAY_MS + 400);
+        // The card opens at once; wait out the animation.
+        await sleep(400);
       } else {
         trigger()!.click();
         // The open animation, waited out for the reason `AutoOpenMenu` gives.

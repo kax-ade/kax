@@ -31,7 +31,7 @@ import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
 import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
 import { Tooltip } from "./ui/tooltip.js";
-import { CARD_EXEMPT, onCardExemptControl } from "./hoverCard.js";
+import { CARD_EXEMPT, onCardExemptControl, useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
 import { truncateForTooltip } from "../lib/tooltip.js";
 import { useAutomatedFilter } from "./use-automated-filter.js";
 import { SessionProvenance } from "./SessionProvenance.js";
@@ -832,9 +832,10 @@ export const SessionRow = memo(function SessionRow({
     session. So the open state is driven from the pointer entering the row and from focus reaching
     it -- which is also what makes the card reachable without a pointer at all.
 
-    The delay is what stops a card chasing the pointer down a list of twenty rows: it opens only if
-    you stayed. Cancelled on the way out, and on unmount, or a row scrolled out from under a pending
-    timer would open a card belonging to nothing.
+    It opens the moment the pointer arrives. What stops a run down a list of twenty rows leaving a
+    trail of cards is that only one card is ever up (`useSoleHoverCard`): each row's card takes the
+    place of the last. A press on the row puts its card aside for `CARD_CLICK_PAUSE_MS`, so it is not
+    sitting over the chat the click just opened, and brings it back if the pointer is still there.
   */
   const cardId = useId();
   const [cardOpen, setCardOpen] = useState(false);
@@ -843,33 +844,22 @@ export const SessionRow = memo(function SessionRow({
   const cardRef = useRef<HTMLDivElement>(null);
   const cardHadFocus = useRef(false);
   const restoringCardFocus = useRef(false);
-  /** Whether the open countdown is running, so moving between the row's children does not restart it. */
-  const openPending = useRef(false);
-  const openCardSoon = () => {
-    if (cardOpen) {
-      clearTimeout(cardTimer.current);
-      return;
-    }
-    if (restoringCardFocus.current || openPending.current) return;
+  const cardPause = useCardClickPause(() => setCardOpen(true));
+  const openCard = () => {
+    // Back on a row whose card is up: what is pending, if anything, is a close -- cancel it.
     clearTimeout(cardTimer.current);
-    openPending.current = true;
-    cardTimer.current = setTimeout(() => {
-      openPending.current = false;
-      setCardOpen(true);
-    }, CARD_DELAY_MS);
+    if (cardOpen || restoringCardFocus.current || cardPause.paused()) return;
+    setCardOpen(true);
   };
   const closeCard = () => {
     clearTimeout(cardTimer.current);
-    openPending.current = false;
     setCardOpen(false);
   };
+  const soleCard = useSoleHoverCard(cardOpen, closeCard, cardRef, () => openCard());
   const focusLeftCardArea = (next: EventTarget | null): boolean =>
     !(next instanceof Node)
     || (rowRef.current?.contains(next) !== true && cardRef.current?.contains(next) !== true);
-  const keepCard = () => {
-    clearTimeout(cardTimer.current);
-    openPending.current = false;
-  };
+  const keepCard = () => clearTimeout(cardTimer.current);
   const closeCardSoon = () => {
     keepCard();
     if (!focusLeftCardArea(document.activeElement)) return;
@@ -880,9 +870,14 @@ export const SessionRow = memo(function SessionRow({
   // Crossing to the portalled card can pass over a row action before crossing the 8px gap.
   const onRowPointerOver = (event: React.PointerEvent) => {
     if (onCardExemptControl(event.target)) {
+      cardPause.pointer(false);
+      soleCard.offTitle();
       if (cardOpen) closeCardSoon();
       else closeCard();
-    } else openCardSoon();
+    } else {
+      cardPause.pointer(true);
+      if (soleCard.mayOpen(event)) openCard();
+    }
   };
   useEffect(() => () => clearTimeout(cardTimer.current), []);
 
@@ -935,11 +930,15 @@ export const SessionRow = memo(function SessionRow({
       ref={rowRef}
       className={shell}
       onPointerOver={onRowPointerOver}
-      onPointerLeave={closeCardSoon}
+      onPointerLeave={(event) => {
+        cardPause.pointer(false);
+        soleCard.pointerLeft(event);
+        closeCardSoon();
+      }}
       onFocusCapture={(event) => {
         // Only the arrival that came from outside the row: a move between its own controls is not a
-        // new visit, and restarting the timer on one is what made the card flash.
-        if (focusLeftCardArea(event.relatedTarget)) openCardSoon();
+        // new visit, and reopening on one is what made the card flash.
+        if (focusLeftCardArea(event.relatedTarget)) openCard();
       }}
       onBlurCapture={(event) => {
         if (focusLeftCardArea(event.relatedTarget)) closeCard();
@@ -991,6 +990,12 @@ export const SessionRow = memo(function SessionRow({
             ? t("session.chatList.openDoneSessionAria", { title, status: rowStatus(session), when })
             : t("session.chatList.openSessionAria", { title, status: rowStatus(session), when })}
         className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left ${FOCUS_RING_ROW}`}
+        onPointerDown={(event) => {
+          // On the press, not the click: the press focuses the row, and focus arriving opens the card.
+          if (event.button !== 0) return;
+          cardPause.pause();
+          closeCard();
+        }}
         onClick={() => onOpenSession(session.sessionId)}
         onKeyDown={(event) => {
           if (event.key === "ArrowRight" && cardOpen) {
@@ -1143,7 +1148,10 @@ export const SessionRow = memo(function SessionRow({
             queueMicrotask(() => { restoringCardFocus.current = false; });
           }
         }}
-        onPointerEnter={keepCard}
+        onPointerEnter={() => {
+          soleCard.pointerInCard();
+          keepCard();
+        }}
         onPointerLeave={closeCardSoon}
         onBlurCapture={(event) => {
           if (focusLeftCardArea(event.relatedTarget)) closeCard();
@@ -1155,14 +1163,6 @@ export const SessionRow = memo(function SessionRow({
   );
 });
 
-/**
- * How long a pointer must rest on a row before its card opens.
- *
- * Long enough that running down a list of twenty rows opens nothing, short enough that stopping on
- * one feels like an answer rather than a wait. Matched to the delay Radix's own `HoverCard` defaults
- * to, so this behaves like the primitive it stands in for.
- */
-const CARD_DELAY_MS = 700;
 const CARD_CLOSE_GRACE_MS = 200;
 
 /**
