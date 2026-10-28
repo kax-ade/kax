@@ -36,6 +36,8 @@ import { MCP_PANE_TYPE_ID } from "./mcpColumn.js";
 import { PREVIEW_PLACEHOLDER_TYPE_ID, planPreviewToggle } from "./previewColumn.js";
 import { registerPreviewPane } from "./previewPane.js";
 import { installPreviewSplit } from "./splitGuard.js";
+import { installSessionTitleMenu } from "./sessionTitleMenu.js";
+import { t } from "../i18n/index.js";
 import { shellRefFromResource } from "./shellPane.js";
 import { subagentRefFromResource } from "./subagentPane.js";
 
@@ -409,6 +411,7 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   let unguard: (() => void) | undefined;
   let maximizeEntry: Disposable | undefined;
   let maximizeStackedEntry: Disposable | undefined;
+  let sessionMenu: Disposable | undefined;
   const handle = createBuddyLayout({
     workbench,
     memory: deps.memory,
@@ -430,6 +433,9 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
       maximizeEntry = undefined;
       maximizeStackedEntry?.dispose();
       maximizeStackedEntry = undefined;
+      // A hoisted header that outlives this (a degraded layout keeps buddy mode) draws its own "…" again.
+      sessionMenu?.dispose();
+      sessionMenu = undefined;
       // The layout is the user's again, so a feature that needs a column of its own may offer
       // itself again. Here rather than in `AppShell`'s cleanup because **degrading** stops
       // enforcement too (§5), and a Side by side left hidden by an enforcer that gave up would be
@@ -447,6 +453,23 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   // Same edge, and for the same reason - but a command rather than a context key, because VS Code's
   // own Split Editor button carries a `when` we do not own. See `splitGuard.ts`.
   unguard = installPreviewSplit(CommandsRegistry, { togglePreview });
+  // The hoisted session header's "…" items, moved into the group's own "More Actions…" so the strip
+  // has one menu, right of Split Editor. See `sessionTitleMenu.ts`.
+  sessionMenu = installSessionTitleMenu({
+    MenuRegistry,
+    EditorTitle: MenuId.EditorTitle,
+    CommandsRegistry,
+    ContextKeyExpr,
+    contextKeys,
+    sessionEditorTypeId: SESSION_EDITOR_TYPE_ID,
+    titles: {
+      merge: t("session.sessionHeader.merge"),
+      discard: t("session.sessionHeader.discard"),
+      "open-review": t("session.sessionHeader.openReview"),
+      branch: t("session.branch.headerFromHere"),
+      close: t("session.sessionHeader.closeInMenu"),
+    },
+  });
   // VS Code already contributes the restore button while a group is maximized. Add only
   // the entry button in the layout toolbar, which stays visible when the chat has focus.
   // activeEditor is scoped to each group's title. The native command hides the chat without

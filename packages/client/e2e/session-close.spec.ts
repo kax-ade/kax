@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario, reloadWorkbenchForRestore } from "./_ready";
+import { chooseGroupMenuItem, groupMenuItem, openGroupMenu } from "./_groupMenu.js";
 
 /**
  * #975 in a real browser: an open chat can be closed, and closing it only closes the view.
@@ -19,11 +20,12 @@ const pane = (page: Page, sessionId: string) =>
 const chats = (page: Page) => page.getByRole("region", { name: "chats" });
 /**
  * Close the chat from its header. These scenarios are buddy mode, where the header is the window's
- * top strip and Close is a "…" menu item rather than an `x` beside the window's own close.
+ * top strip and Close is an item in the group's "…" menu rather than an `x` beside the window's own
+ * close.
  */
 async function closeChat(page: Page): Promise<void> {
-  await page.getByTestId("session-header-more").click();
-  await page.getByTestId("session-close").click();
+  await openGroupMenu(page);
+  await chooseGroupMenuItem(page, "Close chat");
 }
 
 /**
@@ -50,10 +52,12 @@ test("closing a local chat returns to the machine's home page, and the chat keep
 
   // No second `x` in the strip: the window's close is the only one up there.
   await expect(page.locator(".cadre-session-titlebar").getByRole("button", { name: "Close" })).toHaveCount(0);
-  await page.getByTestId("session-header-more").click();
-  const close = page.getByRole("menuitem", { name: /Close chat/ });
+  // One "…" in the strip, the group's own, right of Split Editor; the chat's items are in it.
+  await expect(page.getByTestId("session-header-more")).toHaveCount(0);
+  await openGroupMenu(page);
+  const close = groupMenuItem(page, "Close chat");
   await expect(close).toBeVisible();
-  await close.click();
+  await chooseGroupMenuItem(page, "Close chat");
 
   // The machine's home page, not the shared workspaces' Start page.
   await expect(home(page)).toBeVisible();
