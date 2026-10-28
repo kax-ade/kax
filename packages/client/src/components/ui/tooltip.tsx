@@ -99,11 +99,20 @@ export function Tooltip({
   const hideTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const anchor = React.useRef<HTMLSpanElement | null>(null);
 
-  const { refs, floatingStyles } = useFloating({
+  const { refs, floatingStyles, placement, isPositioned } = useFloating({
     open,
     placement: side,
     // `fixed`, so the label is placed against the viewport and no scrolled ancestor can offset it.
     strategy: "fixed",
+    /*
+      **`top`/`left`, not a `transform`, and this is the bug it fixes.** The entrance animation
+      (`tailwindcss-animate`'s `enter`) animates `transform` from `translate3d(0, 0, 0)`; with Floating
+      UI's default inline `transform: translate(x, y)` as the end state, every label slid in from the
+      window's top-left corner -- measured: the first frame of every label was at (0, 0), so the left
+      rail's labels fell the height of the window. With the position in `top`/`left`, the animation's
+      transform is only the few pixels of entrance motion below.
+    */
+    transform: false,
     middleware: [
       offset(GAP_PX),
       flip({ padding: EDGE_PX }),
@@ -232,7 +241,21 @@ export function Tooltip({
                 tooltip is for the eye; the name is for the ear, and they come from one catalog key.
               */
               role="tooltip"
-              style={floatingStyles}
+              /*
+                Where the label actually went, after `flip`: the entrance moves *away from the
+                trigger* along that side, so a label beside a rail button eases out to the right,
+                one above a button rises, one below drops. A fixed direction would be wrong for every
+                label that flipped.
+              */
+              data-side={placement.split("-")[0]}
+              /*
+                Unmeasured, Floating UI places the box at (0, 0), so it is transparent until it has
+                been measured and the entrance starts then: no frame ever shows it in the corner.
+                `opacity`, not `visibility`, which would also take the label out of the
+                accessibility tree for that moment.
+              */
+              data-state={isPositioned ? "open" : "measuring"}
+              style={isPositioned ? floatingStyles : { ...floatingStyles, opacity: 0 }}
               className={cn(
                 /*
                   `pointer-events-none`, which is a deliberate trade rather than an oversight.
@@ -249,7 +272,22 @@ export function Tooltip({
                 */
                 "surface-pop pointer-events-none z-50 w-max min-w-0 text-2xs",
                 "rounded-md bg-popover px-2 py-1 text-popover-foreground shadow-md",
-                "animate-in fade-in-0",
+                /*
+                  The entrance: a 4px ease-out from the trigger, a slight zoom and a fade, quick
+                  enough to read as the label arriving rather than travelling. Reduced motion keeps
+                  the fade and drops the movement.
+
+                  The timing is set on the **animation** alone. Tailwind's `duration-150` also sets
+                  `transition-duration`, and with the default `transition-property: all` that made
+                  `top`/`left` transition from Floating UI's unmeasured (0, 0) - the corner slide
+                  again, by a second route.
+                */
+                isPositioned && [
+                  "animate-in fade-in-0 [animation-duration:150ms] [animation-timing-function:cubic-bezier(0.16,1,0.3,1)]",
+                  "motion-safe:zoom-in-95",
+                  "motion-safe:data-[side=top]:slide-in-from-bottom-1 motion-safe:data-[side=bottom]:slide-in-from-top-1",
+                  "motion-safe:data-[side=right]:slide-in-from-left-1 motion-safe:data-[side=left]:slide-in-from-right-1",
+                ],
                 className,
               )}
             >
