@@ -22,6 +22,7 @@ import { hasCodexControlName } from "./codex-title.js";
 import { sessionTitle } from "./session-list.js";
 import { DragSpacer } from "./chrome/DragSpacer.js";
 import { Tooltip } from "./ui/tooltip.js";
+import { useTitleBarMenu } from "../workbench/sessionTitleMenu.js";
 
 /**
  * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
@@ -227,6 +228,17 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
     });
   }
   const menuActions = folded ? worktreeActions : [];
+  /*
+    Hoisted, the "…" is the editor group's own, right of Split Editor, and this header's items are in
+    it (`sessionTitleMenu.ts`): two menus a button apart, both called "More actions", read as one
+    control drawn twice. Until that menu is there to take them -- no workbench, or a buddy layout that
+    gave up -- the header keeps its own.
+  */
+  const inGroupMenu = useTitleBarMenu(session.sessionId, hoisted ? {
+    ...Object.fromEntries(menuActions.map((action) => [action.id, action.run])),
+    ...(branch === undefined ? {} : { branch: () => branch({}) }),
+    ...(closeInMenu ? { close: () => onClose?.() } : {}),
+  } : undefined);
 
   return (
     /*
@@ -331,7 +343,7 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
         On a narrow row (#998) it also takes the worktree actions, which is the other reason it is
         a menu: it is the one control here that costs the same 24px however many verbs it holds.
       */}
-      {branch === undefined && menuActions.length === 0 && !closeInMenu ? null : (
+      {inGroupMenu || (branch === undefined && menuActions.length === 0 && !closeInMenu) ? null : (
         <DropdownMenu>
           <Tooltip label={t("session.branch.headerMenuAria")}><DropdownMenuTrigger
             aria-label={t("session.branch.headerMenuAria")}
