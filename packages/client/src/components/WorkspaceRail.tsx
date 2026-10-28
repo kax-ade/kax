@@ -131,7 +131,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
         create one there. Joining a *server* is the corner's job, below.
       */}
       {remote ? <div className="flex w-full shrink-0 flex-col items-center pt-3">
-        <Tooltip label={t("project.workspaceRail.addWorkspaceTitle")}><button
+        <Tooltip label={t("project.workspaceRail.addWorkspaceTitle")} side="right"><button
           type="button"
           aria-label={t("project.workspaceRail.addWorkspaceAria")}
           // The dashed circle became a filled one, so the hover has to go *past* the resting fill:
