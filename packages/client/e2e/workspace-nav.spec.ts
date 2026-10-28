@@ -56,6 +56,13 @@ test("a dialog over a page closes back to that page", async ({ page }) => {
   await page.getByTestId("workspace-dialog-close").click();
   await expect(anyDialog(page)).toHaveCount(0);
   await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "settings");
+
+  // Escape too: one press closes the dialog, not the page under it as well (the page host listens
+  // for Escape on the window).
+  await openDialog(page, "Archived", "archived");
+  await page.keyboard.press("Escape");
+  await expect(anyDialog(page)).toHaveCount(0);
+  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "settings");
 });
 
 /**

@@ -16,7 +16,7 @@ import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
-import { Dialog, DialogContent } from "../ui/dialog.js";
+import { Dialog, DialogContent, DialogTitle } from "../ui/dialog.js";
 import { Button } from "../ui/button.js";
 import { closeWorkspaceDialog, useWorkspaceDialog, type WorkspaceDialogId } from "./route.js";
 import { ArchivedPage } from "./ArchivedPage.js";
@@ -50,13 +50,22 @@ export function WorkspaceDialogHost() {
 
   const open = dialog !== undefined && !setupActive;
   const title = dialog === undefined ? "" : t(TITLES[dialog.page]);
+  /*
+    The conversation in front of the reader when the dialog opened. Closing hands focus back to the
+    control that opened it - unless the reader went to another conversation from inside (a search hit,
+    an archived chat), when the keyboard belongs with that conversation, not back on the Search icon.
+  */
+  const sessionAtOpen = useRef(activeSessionId);
+  useEffect(() => {
+    if (open) sessionAtOpen.current = lastSession.current;
+  }, [open]);
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) closeWorkspaceDialog(); }}>
       <DialogContent
         showCloseButton={false}
         className="flex h-[680px] max-h-[85vh] w-[960px] max-w-[92vw] flex-col gap-0 overflow-hidden p-0"
-        aria-label={title}
         data-cadre-workspace-dialog={dialog?.page}
+        finalFocus={() => lastSession.current === sessionAtOpen.current}
         /*
           Search puts the caret in its own box from its own effect (`SearchPanel`), which runs before
           the dialog's initial focus; letting the dialog focus its first control afterwards would take
@@ -67,10 +76,10 @@ export function WorkspaceDialogHost() {
         {dialog !== undefined ? (
           <>
             {/*
-              Named by `aria-label` rather than a title element: the Store and Archived draw their
-              own page heading, and a second one would say the name twice to the eye and to a
-              screen reader's heading list.
+              The dialog's name, for the ear only: the Store and Archived draw their own page heading,
+              and a visible second one would say the name twice.
             */}
+            <DialogTitle className="sr-only">{title}</DialogTitle>
             {/* Search draws no heading of its own, and its query row runs the full width: a header
                 row gives it a name to the eye and keeps the box clear of the `x`. */}
             {dialog.page === "search" ? (

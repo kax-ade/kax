@@ -125,7 +125,8 @@ test.describe("a dialog opened from a menu item that unmounts", () => {
     const trigger = page.getByRole("button", { name: "actions for cadre" });
     await trigger.click();
     await page.getByRole("menuitem", { name: "Add folder…" }).click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    // By name: the project heading's hover card is a dialog too, and the pointer may rest on it.
+    await expect(page.getByRole("dialog", { name: "Add a folder to cadre" })).toBeVisible();
 
     await page.keyboard.press("Escape");
     const focused = await focusAfterClose(page);

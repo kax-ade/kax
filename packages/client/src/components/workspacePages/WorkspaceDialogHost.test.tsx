@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
@@ -89,6 +89,36 @@ describe("WorkspaceDialogHost", () => {
     act(() => openWorkspacePage("search"));
     act(() => store.getState().setActiveSession("s-1"));
     expect(getWorkspaceDialog()).toBeUndefined();
+  });
+
+  /*
+    Closing by the `x` gives the keyboard back to the opener; going to a conversation from inside does
+    not, or a search hit would leave the caret on the Search icon instead of with the chat it opened.
+  */
+  it("hands focus back to its opener, but not after a conversation was opened from inside", async () => {
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller: {} as Controller }}>
+        <button type="button">opener</button>
+        <WorkspaceDialogHost />
+      </AppProvider>,
+    );
+    const opener = screen.getByRole("button", { name: "opener" });
+    const user = userEvent.setup();
+
+    act(() => opener.focus());
+    act(() => openWorkspacePage("archived"));
+    await user.click(screen.getByTestId("workspace-dialog-close"));
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+
+    act(() => opener.focus());
+    act(() => openWorkspacePage("archived"));
+    await waitFor(() => expect(document.activeElement).not.toBe(opener));
+    act(() => store.getState().setActiveSession("s-1"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Give a pending restore every chance to land before saying it did not.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(document.activeElement).not.toBe(opener);
   });
 
   it("goes with the page when the editor area is put back", () => {
