@@ -147,7 +147,7 @@ async function expectSavedThroughWriteConfirmation(page: Page, footer: Locator, 
 for (const mode of ["session", "project without chats", "ended chat"]) test(`${mode}: edits and generates 2D resources through the real supervised service`, async ({ page }) => {
   await boot(page, mode === "project without chats", mode === "ended chat");
   await page.getByRole("button", { name: "Plugin Store" }).click();
-  const store = page.getByRole("region", { name: "Plugin Store" });
+  const store = page.getByRole("dialog", { name: "Plugin Store" });
   await store.getByRole("button", { name: "Install 2D Asset Studio" }).click();
   await expect(store.getByRole("button", { name: "Install Pixel Studio" })).toHaveCount(0);
   await store.getByRole("button", { name: "Open 2D Asset Studio" }).click();
@@ -200,7 +200,7 @@ test('SVG editing copies and multi-frame GIF edits round-trip through the real d
   const raw = Buffer.alloc(8 * 8 * 4 * 2); for (let i = 0; i < 128; i++) { raw[i * 4 + (i < 64 ? 0 : 1)] = 255; raw[i * 4 + 3] = 255; }
   writeFileSync(join(scratch[0]!, 'walk.gif'), await sharp(raw, { raw: { width: 8, height: 16, channels: 4, pageHeight: 8 } }).gif({ delay: [10, 240], loop: 2 }).toBuffer());
   await page.getByRole('button', {name:'Plugin Store',exact:true}).click();
-  const store = page.getByRole('region', {name:'Plugin Store'});
+  const store = page.getByRole('dialog', {name:'Plugin Store'});
   await store.getByRole('button', {name:'Install 2D Asset Studio',exact:true}).click();
   await store.getByRole('button', {name:'Open 2D Asset Studio',exact:true}).click();
   const view = page.locator('[data-cadre-plugin-pane] iframe').contentFrame();

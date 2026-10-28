@@ -1,10 +1,11 @@
 /**
- * The four places the sidebar can send you, between the workspace title and the chat list.
+ * The places the sidebar can send you, between the workspace title and the chat list.
  *
  * # Why it sits there
  *
- * Search, the Plugin Store, Machine settings and Archived are all *about the scope named directly
- * above them* - the machine switcher - even search, which spans every machine in the workspace. Below the title and above the chat list is the one spot that reads as
+ * The Plugin Store, Machine settings and Archived are all *about the scope named directly above
+ * them* - the machine switcher. Search, which spans every machine in the workspace, is the icon
+ * beside the switcher instead (owner, 2026-10-28). Below the title and above the chat list is the one spot that reads as
  * "this scope, these things"; below the chat list it would read as a footer, and in the dropdown
  * (where two of the three used to live) it reads as nowhere at all.
  *
@@ -29,18 +30,19 @@ import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { useSessionState } from "../react/context.js";
 import type { ConnectionState } from "../store/context.js";
-import { requestSearch } from "../search/intent.js";
 import { useOpenNewChat } from "./newChat.js";
+import { requestSearch } from "../search/intent.js";
+import { describeCombo } from "./SessionHeader.js";
+import { FOCUS_RING } from "./ui/focus.js";
 import { Tooltip } from "./ui/tooltip.js";
 import { useMachineRoster } from "./use-sidebar-tree.js";
 import { closeMachineSettingsDialog, useMachineSettingsDialog, type MachineSettingsRequest } from "./machine/machineSettingsDialogStore.js";
 import {
-  closeWorkspacePage,
+  closeWorkspaceDialog,
   openMachineSettings,
   openWorkspacePage,
-  useWorkspaceRoute,
-  type PlainWorkspacePageId,
-  type WorkspaceRoute,
+  useWorkspaceDialog,
+  type WorkspaceDialog,
 } from "./workspacePages/route.js";
 
 /**
@@ -48,7 +50,7 @@ import {
  * switcher names** (owner, 2026-10-19). Workspace settings is not a row: the switcher's menu is its
  * one entrance, so the sidebar does not offer a second door to it.
  */
-type NavTarget = Exclude<PlainWorkspacePageId, "settings"> | "machineSettings";
+type NavTarget = "plugins" | "archived" | "machineSettings";
 
 /** The machine a row acts on: the switcher's, as `useMachineRoster` resolves it. */
 type RowMachine = { machineId: string; name: string; known: boolean } | undefined;
@@ -61,16 +63,16 @@ type RowMachine = { machineId: string; name: string; known: boolean } | undefine
  * row's: marking it would make the next press close that dialog instead of opening the one the row is
  * named for.
  */
-function isOpen(route: WorkspaceRoute | undefined, dialog: MachineSettingsRequest | undefined, target: NavTarget, machine: RowMachine): boolean {
+function isOpen(open: WorkspaceDialog | undefined, dialog: MachineSettingsRequest | undefined, target: NavTarget, machine: RowMachine): boolean {
   if (target === "machineSettings") return dialog !== undefined && dialog.machineId === machine?.machineId;
-  return route?.page === target;
+  return open?.page === target;
 }
 
 /** A second press closes, as before. */
-function toggle(route: WorkspaceRoute | undefined, dialog: MachineSettingsRequest | undefined, target: NavTarget, machine: RowMachine): void {
-  if (isOpen(route, dialog, target, machine)) {
+function toggle(open: WorkspaceDialog | undefined, dialog: MachineSettingsRequest | undefined, target: NavTarget, machine: RowMachine): void {
+  if (isOpen(open, dialog, target, machine)) {
     if (target === "machineSettings") closeMachineSettingsDialog();
-    else closeWorkspacePage();
+    else closeWorkspaceDialog();
   } else if (target === "machineSettings") {
     // Refused with a reason before it gets here when there is no machine (`machineSettingsReason`).
     if (machine !== undefined) openMachineSettings({ machineId: machine.machineId, machineName: machine.name, section: "general" });
@@ -88,14 +90,13 @@ function machineSettingsReason(machine: RowMachine, t: ReturnType<typeof useT>):
 }
 
 const ROWS: { id: NavTarget; icon: LucideIcon; label: MessageKey }[] = [
-  { id: "search", icon: Search, label: "workspace.nav.search" },
   { id: "plugins", icon: Puzzle, label: "workspace.nav.plugins" },
   { id: "machineSettings", icon: Settings, label: "workspace.nav.machineSettings" },
   { id: "archived", icon: Archive, label: "workspace.nav.archived" },
 ];
 
 /**
- * Are these four rows dead ends right now? (design 2026-09-06 §D6)
+ * Are these rows dead ends right now? (design 2026-09-06 §D6)
  *
  * True in a **local** context that is not connected. Every one of the four needs a connection to
  * answer — Search asks each reachable daemon, the Plugin Store reads a machine's roster, Machine
@@ -128,7 +129,7 @@ export function navBlocked(contextKind: string | undefined, connection: Connecti
 
 export function WorkspaceNav() {
   const t = useT();
-  const route = useWorkspaceRoute();
+  const open = useWorkspaceDialog();
   const dialog = useMachineSettingsDialog();
   const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
   const connection = useSessionState((s) => s.connection);
@@ -149,7 +150,7 @@ export function WorkspaceNav() {
     <nav aria-label={t("workspace.nav.regionAria")} className="grid gap-0.5 px-2 pb-2">
       <NewChatRow />
       {ROWS.map(({ id, icon: Icon, label }) => {
-        const current = isOpen(route, dialog, id, machine);
+        const current = isOpen(open, dialog, id, machine);
         // The engine gate first; Machine settings also needs a machine to open.
         const refusal = blocked ? t("workspace.nav.needsEngine") : id === "machineSettings" ? machineSettingsReason(machine, t) : undefined;
         const inert = refusal !== undefined;
@@ -174,11 +175,7 @@ export function WorkspaceNav() {
             onClick={() => {
               // `aria-disabled` stops nothing on its own.
               if (inert) return;
-              toggle(route, dialog, id, machine);
-              // Opening Search from here should leave the caret in the box, the same as the chord
-              // does. `run: false` because an empty query is not a search - the page comes up ready
-              // to type in, not reporting nothing found.
-              if (id === "search" && !current) requestSearch({ query: "", run: false });
+              toggle(open, dialog, id, machine);
             }}
           >
             <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -209,6 +206,49 @@ export function WorkspaceNav() {
         ) : <Fragment key={id}>{row}</Fragment>;
       })}
     </nav>
+  );
+}
+
+/**
+ * **Search**, as an icon on the machine switcher's row (owner, 2026-10-28) rather than a nav row.
+ *
+ * It opens the search dialog with the caret in its box, as the chord does (`useKeybindings`), and
+ * names the chord in its tooltip. `run: false` because an empty query is not a search - the dialog
+ * comes up ready to type in, not reporting nothing found.
+ *
+ * Refused under the same engine gate the nav rows take ({@link navBlocked}), reachably and with the
+ * reason, for the reason `MachineNewChatButton` gives.
+ */
+export function SearchButton() {
+  const t = useT();
+  const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
+  const connection = useSessionState((s) => s.connection);
+  const chord = useSessionState((s) => s.keybindings.openSearch);
+  const reasonId = useId();
+  const reason = navBlocked(contextKind, connection) ? t("workspace.nav.needsEngine") : undefined;
+  return (
+    <Tooltip label={reason ?? `${t("workspace.page.searchTitle")} (${describeCombo(chord)})`} side="bottom">
+      <button
+        type="button"
+        aria-label={t("workspace.nav.search")}
+        data-sidebar-search
+        {...(reason !== undefined ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
+        className={cn(
+          "flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground",
+          reason !== undefined ? "cursor-default opacity-50" : "hover:bg-accent hover:text-foreground",
+          FOCUS_RING,
+        )}
+        onClick={() => {
+          // `aria-disabled` stops nothing on its own.
+          if (reason !== undefined) return;
+          openWorkspacePage("search");
+          requestSearch({ query: "", run: false });
+        }}
+      >
+        <Search className="h-4 w-4" aria-hidden />
+        {reason !== undefined ? <span id={reasonId} className="sr-only">{reason}</span> : null}
+      </button>
+    </Tooltip>
   );
 }
 

@@ -213,7 +213,7 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
       >
         <div className="flex items-center gap-1 px-2 pt-2">
           <WorkspacePicker onPicked={onClose} />
-          <Tooltip label={t("mobile.shell.closeDrawer")}><button
+          <button
             type="button"
             ref={closeRef}
             aria-label={t("mobile.shell.closeDrawer")}
@@ -221,7 +221,7 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
             onClick={onClose}
           >
             <X className="h-5 w-5" aria-hidden />
-          </button></Tooltip>
+          </button>
         </div>
         <div className="px-2 pt-2">
           <MachinePicker

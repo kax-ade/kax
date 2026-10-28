@@ -56,23 +56,16 @@ import {
 } from "./route.js";
 import { LocalHomePage } from "./LocalHomePage.js";
 import { WorkspaceHomePage } from "./WorkspaceHomePage.js";
-import { ArchivedPage } from "./ArchivedPage.js";
 import { ImportProjectsPage } from "./ImportProjectsPage.js";
-import { PluginStorePage } from "./PluginStorePage.js";
-import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
 import { NewProjectPage } from "../project/NewProjectPage.js";
 import { ProjectSettingsPage } from "../project/ProjectSettingsPage.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
-import { Tooltip } from "../ui/tooltip.js";
 
 const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
   home: "workspace.page.homeTitle",
-  search: "workspace.page.searchTitle",
-  plugins: "workspace.page.pluginsTitle",
   settings: "workspace.page.settingsTitle",
-  archived: "workspace.page.archivedTitle",
 };
 
 export function WorkspacePageHost({
@@ -128,10 +121,6 @@ export function WorkspacePageHost({
    * Move the caret into the page when one opens, so the keyboard follows the eye. Without it the
    * focus stays on the sidebar row that was pressed: the first Tab starts back in the sidebar, and
    * Escape works only by the accident of the listener being on the window.
-   *
-   * Search is excluded, and the exclusion is load-bearing: `SearchPage`'s box asks for the caret in
-   * its own effect, and a child's effects run before its parent's, so focusing the region here would
-   * take the caret straight back off the box that was just given it.
    */
   const region = useRef<HTMLDivElement>(null);
   const page = route?.page;
@@ -141,7 +130,7 @@ export function WorkspacePageHost({
   /** An opener that was on a page the panel replaced, to be found again once that page is back. */
   const returnInPage = useRef<{ page: string; label: string } | undefined>(undefined);
   useEffect(() => {
-    if (page === undefined || page === "search") return;
+    if (page === undefined) return;
     const wanted = returnInPage.current;
     returnInPage.current = undefined;
     const find = (label: string) =>
@@ -186,7 +175,7 @@ export function WorkspacePageHost({
     /*
       A page whose own control already took the caret on mount (an `autoFocus` field) keeps it: a
       child's commit runs before this effect, so focusing the region here would take the caret back
-      off the field that was just given it -- the reason Search is excluded above.
+      off the field that was just given it.
     */
     if (region.current?.contains(document.activeElement) && document.activeElement !== region.current) return;
     region.current?.focus?.();
@@ -289,9 +278,12 @@ export function WorkspacePageHost({
           no session open has home *as* its empty editor, so dismissing it would land on a blank pane
           and the effect that opens it would put it straight back. An `x` that visibly does nothing is
           worse than no `x`. See {@link closeOf}.
+
+          No tooltip, like every close button (owner, 2026-10-28): an `x` needs no explaining, and
+          the label is still there for a screen reader.
         */}
         {close === null ? null : (
-          <Tooltip label={t(close.labelKey)}><button
+          <button
             type="button"
             data-testid="workspace-page-close"
             aria-label={t(close.labelKey)}
@@ -299,7 +291,7 @@ export function WorkspacePageHost({
             onClick={close.go}
           >
             <X className="h-4 w-4" aria-hidden />
-          </button></Tooltip>
+          </button>
         )}
       </div>
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
@@ -307,12 +299,9 @@ export function WorkspacePageHost({
       <div className="min-h-0 flex-1 overflow-hidden">
         {route.page === "home" && local && !setupActive ? <LocalHomePage /> : null}
         {route.page === "home" && !local ? <WorkspaceHomePage /> : null}
-        {route.page === "search" ? <SearchPage /> : null}
-        {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}
         {route.page === "settings" ? (
           <WorkspaceSettingsPage section={route.section} nonce={route.nonce} fetchImpl={fetchImpl} />
         ) : null}
-        {route.page === "archived" ? <ArchivedPage /> : null}
         {route.page === "importProjects" ? <ImportProjectsPage /> : null}
         {/* Keyed on the opening: a second press of `+` is a fresh form, and a create still in flight
             from an abandoned one has nothing left to close. */}

@@ -12,9 +12,9 @@ import type { Controller, MachinePluginsSnapshot } from "../../store/controller.
 import { createSessionStore } from "../../store/store.js";
 import { pickOption } from "../../test-support/select.js";
 import { resetPluginAssetsForTest, setPluginAssetSource } from "../../workbench/pluginAssets.js";
-import { getWorkspaceRoute, openPluginStore, openWorkspacePage, resetWorkspacePage } from "./route.js";
+import { getWorkspaceDialog, openPluginStore, openWorkspacePage, resetWorkspacePage } from "./route.js";
 import { PluginStorePage } from "./PluginStorePage.js";
-import { WorkspacePageHost } from "./WorkspacePageHost.js";
+import { WorkspaceDialogHost } from "./WorkspaceDialogHost.js";
 import { createRegistryClient, type RegistryClient } from "../../plugins/registryClient.js";
 import gearZeroHelpManifest from "../../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" with { type: "json" };
@@ -741,20 +741,23 @@ describe("PluginStorePage", () => {
     expect(within(dialog).queryByRole("button", { name: "Apply the Gear Zero theme" })).toBeNull();
   });
 
-  it("closes only the details drawer on Escape when hosted as a workspace page", async () => {
+  it("closes only the details drawer on Escape when hosted as the Plugin Store dialog", async () => {
     const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
     openPluginStore();
     render(
       <AppProvider value={{ store, controller: controller() }}>
-        <WorkspacePageHost />
+        <WorkspaceDialogHost />
       </AppProvider>,
     );
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "View details for Asset Studio" }));
+    expect(screen.getByRole("dialog", { name: "Asset Studio" })).toBeDefined();
     await user.keyboard("{Escape}");
 
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(getWorkspaceRoute()?.page).toBe("plugins");
+    // The drawer goes; the Store, itself a dialog now, stays.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Asset Studio" })).toBeNull());
+    expect(getWorkspaceDialog()?.page).toBe("plugins");
+    expect(screen.getByRole("dialog", { name: "Plugin Store" })).toBeDefined();
   });
 
   it("opens the unique editor for a matching current session and closes the store", async () => {
@@ -770,7 +773,7 @@ describe("PluginStorePage", () => {
       "m-1",
       "Asset Studio",
     );
-    expect(getWorkspaceRoute()).toBeUndefined();
+    expect(getWorkspaceDialog()).toBeUndefined();
   });
 
   it("offers a machine lobby alongside the project editor without an active session", async () => {
@@ -821,7 +824,7 @@ describe("PluginStorePage", () => {
     await act(async () => { await Promise.resolve(); });
 
     expect(pluginEditor.open).not.toHaveBeenCalled();
-    expect(getWorkspaceRoute()?.page).toBe("archived");
+    expect(getWorkspaceDialog()?.page).toBe("archived");
   });
 
   it("uses the project when the chat ends while the plugin pane is registering", async () => {
@@ -882,7 +885,7 @@ describe("PluginStorePage", () => {
     act(() => finish());
     await act(async () => { await Promise.resolve(); });
 
-    expect(getWorkspaceRoute()?.page).toBe("archived");
+    expect(getWorkspaceDialog()?.page).toBe("archived");
   });
 
   it("does not offer Open without a matching current session", async () => {

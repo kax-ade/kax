@@ -269,13 +269,26 @@ Double-click the edge to put it back at its default width. Once you have clicked
 tabbed to it, the arrow keys move it, by a larger step with Shift held, and Home and End take it
 to either limit.
 
-To hide the list, use the panel button just left of the machine selector at the top of the list, or
+To hide the list, use the panel button in the list's top row, left of the Gear Cadre logo, or
 press **Cmd+B** on macOS / **Ctrl+B** elsewhere. While the list is hidden, the same button sits at the
 start of the editor's top row (left of the chat title in buddy mode, left of the first tab
 otherwise), and pressing it brings the list back. The chord works while you are typing in the
 composer. Inside a terminal it is left to the shell, since Ctrl+B is a common shell and tmux key
 there. You can rebind it under **Settings › Keybindings**. The app remembers the width and whether
 the list is hidden.
+
+### The top of the list
+
+The list's first row holds the button that hides it and the Gear Cadre logo (on macOS, after the
+window's own close, minimize and zoom buttons). The machine selector is the second row, with a
+search button on its right that opens **Search all chats** (also **Cmd+Shift+F** on macOS /
+**Ctrl+Shift+F** elsewhere).
+
+Search, the **Plugin Store** and **Archived** open as dialogs over whatever you were looking at.
+Press **Esc** or the **×** to close one, and you are back where you were.
+
+You can move the window by dragging the empty part of the list's top row (the logo included) or
+any empty part of the workspace rail on the far left.
 
 ### Auto-hiding the workspace rail
 
@@ -1179,7 +1192,7 @@ the sidebar without deleting anything. You can archive a chat only when nothing 
 only if you can write to it. Archiving is shared: everyone who can see the machine sees the chat
 leave the list.
 
-The sidebar then shows **N archived** under the list. Click it to open the **Archived** page for the
+The sidebar then shows **N archived** under the list. Click it to open the **Archived** dialog for the
 machine you have selected. It lists the archived chats as ordinary one-line rows, newest first:
 
 - **Click a row** to open the chat and read it. Opening it does not unarchive it.

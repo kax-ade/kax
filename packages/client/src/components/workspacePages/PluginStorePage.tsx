@@ -58,7 +58,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog.js";
-import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
+import { closeWorkspacePage, getWorkspaceDialog, openMachineSettings } from "./route.js";
 import { prefillDetected } from "./pluginSettingDetected.js";
 import { PAGE_TITLE, SECTION_LABEL, EYEBROW } from "../ui/typography.js";
 import { PERMISSION_KEYS, PluginInstallDialog, type PluginInstallDetails } from "./PluginInstallDialog.js";
@@ -1382,7 +1382,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
    */
   async function openEditor(plugin: PluginState, editor: TabContribution) {
     if (!machineId) return;
-    const requestedFrom = getWorkspaceRoute();
+    const requestedFrom = getWorkspaceDialog();
     const mine = generation.current;
     setBusyIds((current) => new Set(current).add(plugin.manifest.id));
     setError(undefined);
@@ -1404,15 +1404,15 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
         contextId,
         projects: projectTargets.filter((target) => target.machineId === machineId),
         // The reader left this page, or the chat this open was for is no longer the one in front of them.
-        stillWanted: (state) => getWorkspaceRoute() === requestedFrom
+        stillWanted: (state) => getWorkspaceDialog() === requestedFrom
           && (!hasProject || state.activeProjectKey === projectKey)
           && (known.sessionId === undefined || state.activeSessionId === known.sessionId),
       });
-      if (getWorkspaceRoute() !== requestedFrom) return;
+      if (getWorkspaceDialog() !== requestedFrom) return;
       if (outcome === "opened") closeWorkspacePage();
       else if (typeof outcome === "object") setError(t(REFUSAL_KEYS[outcome.refused], { plugin: plugin.manifest.name }));
     } catch (reason) {
-      if (getWorkspaceRoute() === requestedFrom) {
+      if (getWorkspaceDialog() === requestedFrom) {
         setError(reason instanceof Error ? reason.message : String(reason));
       }
     } finally {
