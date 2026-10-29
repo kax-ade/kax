@@ -41,9 +41,8 @@
 //! Terminals do not go through here. `portable-pty` spawns them with its own `pre_exec`, which
 //! already closes every descriptor above 2.
 //!
-//! One spawn is out of reach: the Gemini ACP agent, which the `agent-client-protocol` SDK starts
-//! with its own `std::process::Command` inside `AcpAgent`. Covering it would mean `cadre-acp`
-//! spawning the agent itself and taking over the SDK's process-group teardown (#1532).
+//! The Gemini ACP agent does go through here, although the `agent-client-protocol` SDK would spawn
+//! it with its own `Command`: `cadre-acp` spawns it itself and hands the SDK only the stdio (#1532).
 
 #![deny(unsafe_code)]
 

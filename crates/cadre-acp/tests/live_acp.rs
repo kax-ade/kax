@@ -309,7 +309,7 @@ async fn live_unauthenticated_prompt_is_actionable() {
     );
 
     // **The session must have survived it.** A `?` on the spawned prompt returns `Err` from the
-    // connection future, which drops the `ChildGuard` and kills the agent — so before this fix the
+    // connection future, which drops the agent's `ProcessGroup` and kills the agent — so before this fix the
     // first failed turn ended the session, and on an unauthenticated machine that is the *only*
     // turn there is. Asserted by sending another one and getting another answer, which a dead
     // driver cannot give.
