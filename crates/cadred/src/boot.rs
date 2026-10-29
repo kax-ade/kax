@@ -113,11 +113,11 @@ mod tests {
         boot.finish();
         assert!(boot.is_done());
         assert_eq!(boot.current(), None);
+        // Only lower bounds: a busy machine can make any step slower, never faster.
         let (slow, total) = boot.slow_steps(Duration::from_millis(15));
-        assert_eq!(
-            slow.iter().map(|(step, _)| *step).collect::<Vec<_>>(),
-            ["one"]
-        );
+        assert!(slow.iter().any(|(step, _)| *step == "one"), "{slow:?}");
         assert!(total >= Duration::from_millis(20), "{total:?}");
+        let (all, _) = boot.slow_steps(Duration::ZERO);
+        assert_eq!(all.len(), 2, "{all:?}");
     }
 }

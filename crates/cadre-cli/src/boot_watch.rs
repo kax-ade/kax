@@ -59,9 +59,10 @@ impl Reporter {
     }
 }
 
-/// The line for a finished boot, or `None` when it was not slow.
+/// The line for a finished boot, or `None` when it was not slow. A boot that failed is said to have
+/// failed, so a slow failure is not logged as though the daemon had started.
 #[must_use]
-pub fn summary(progress: &BootProgress) -> Option<String> {
+pub fn summary(progress: &BootProgress, started: bool) -> Option<String> {
     let (slow, total) = progress.slow_steps(Duration::from_millis(500));
     if total < SLOW_BOOT {
         return None;
@@ -70,15 +71,17 @@ pub fn summary(progress: &BootProgress) -> Option<String> {
         .iter()
         .map(|(step, took)| format!("{step} {:.1}s", took.as_secs_f64()))
         .collect::<Vec<_>>();
-    Some(format!(
-        "the daemon took {:.1}s to start{}",
-        total.as_secs_f64(),
-        if steps.is_empty() {
-            String::new()
-        } else {
-            format!("; slowest steps: {}", steps.join(", "))
-        }
-    ))
+    let total = total.as_secs_f64();
+    let head = if started {
+        format!("the daemon took {total:.1}s to start")
+    } else {
+        format!("the daemon failed to start after {total:.1}s")
+    };
+    Some(if steps.is_empty() {
+        head
+    } else {
+        format!("{head}; slowest steps: {}", steps.join(", "))
+    })
 }
 
 /// The running watch. Tells its thread to stop on drop, without waiting for it: the drop happens
@@ -152,6 +155,6 @@ mod tests {
         let quick = BootProgress::new();
         quick.enter("one");
         quick.finish();
-        assert_eq!(summary(&quick), None);
+        assert_eq!(summary(&quick, true), None);
     }
 }
