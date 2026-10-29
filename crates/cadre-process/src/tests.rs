@@ -111,9 +111,9 @@ fn descriptor_room() -> (u64, String) {
 /// More descriptors than the child can list in one call, so it walks the table instead, and the
 /// socket sits above 65,536: past where a walk bounded by a guessed ceiling would stop.
 ///
-/// The socket's number is picked from what this machine allows. Where no process can hold a
-/// descriptor above 65,536, the socket goes as high as it can and the test says so: the walk is
-/// still checked, only the case that cannot occur on that machine is not. Where there is not even
+/// The socket's number is picked from what this test process may hold. Where that stops at or
+/// below 65,536, the socket goes as high as it can and the test says so: the walk is still checked,
+/// only a descriptor this process cannot allocate is not. Where there is not even
 /// room to overflow the listing, it skips, and says so.
 #[cfg(target_os = "macos")]
 #[test]
@@ -141,9 +141,9 @@ fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
     if high_number <= GUESSED_CEILING {
         eprintln!(
             "NOTE a_socket_past_the_listing_and_a_high_number_still_stays_out: the socket sits at \
-             {high_number}, not above {GUESSED_CEILING}, because no process on this machine may \
-             hold a descriptor that high ({why}). The walk past the listing is checked; a \
-             descriptor above {GUESSED_CEILING}, which cannot exist here, is not."
+             {high_number}, not above {GUESSED_CEILING}, because this test process cannot \
+             allocate a descriptor that high under its limits ({why}). The walk past the listing \
+             is checked; a descriptor above {GUESSED_CEILING} is not."
         );
     }
     let high_number = libc::c_int::try_from(high_number).expect("below WANTED");
@@ -160,10 +160,17 @@ fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
         })
         .collect();
 
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    // `dup2` onto the listener's own number would keep its close-on-exec mark, and the test would
+    // pass with no hook at all.
+    assert_ne!(
+        listener.as_raw_fd(),
+        high_number,
+        "the listener took the high number"
+    );
     // SAFETY: `F_GETFD` takes a number and touches no memory; `EBADF` means it is free.
     let in_use = unsafe { libc::fcntl(high_number, libc::F_GETFD) } != -1;
     assert!(!in_use, "descriptor {high_number} is already open");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     // SAFETY: `dup2` onto a number nothing in this process uses (checked above); the copy is not
     // close-on-exec, which is the state the race leaves a socket in.
     let high = unsafe { libc::dup2(listener.as_raw_fd(), high_number) };
@@ -175,6 +182,13 @@ fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
     );
     // SAFETY: `high_number` is now open and owned by nothing else.
     let high = unsafe { OwnedFd::from_raw_fd(high) };
+    // SAFETY: `F_GETFD` on a descriptor this test owns touches no memory.
+    let flags = unsafe { libc::fcntl(high_number, libc::F_GETFD) };
+    assert_eq!(
+        flags & libc::FD_CLOEXEC,
+        0,
+        "the high socket is close-on-exec"
+    );
 
     let out = command("/bin/sh")
         .args(["-c", &probe_script(high_number)])
