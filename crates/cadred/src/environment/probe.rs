@@ -140,10 +140,8 @@ mod tests {
     async fn a_listening_port_answers_and_a_closed_one_does_not() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let open = listener.local_addr().unwrap().port();
-        let closed = {
-            let spare = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            spare.local_addr().unwrap().port()
-        };
+        // Not a released `127.0.0.1:0`: that is an ephemeral port anything may take meanwhile.
+        let closed = cadre_test_ports::free_port();
         let timeout = Duration::from_secs(2);
         assert_eq!(
             probe(
