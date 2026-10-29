@@ -358,7 +358,7 @@ SOFTWARE.
 
 ## The Claude Agent SDK
 
-- **Package**: `@anthropic-ai/claude-agent-sdk` 0.3.296
+- **Package**: `@anthropic-ai/claude-agent-sdk` 0.3.304
 - **Ships**: inlined by esbuild into `claude-host/host.mjs`, a `bundle.resources` entry of the desktop installer
 - **Declared licence**: its own `LICENSE.md`, reproduced below
 
@@ -935,7 +935,7 @@ that crate's copyright notice in place of the template's.
 - **cargo_toml 1.0.1** — `Apache-2.0 OR MIT`; build-time only for the desktop app — © Kornel Lesiński
 - **cbc 0.1.2** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2018-2022 RustCrypto Developers; Copyright (c) 2018 Artyom Pavlov
 - **cc 1.4.3** — `MIT OR Apache-2.0`; build-time only for `cadre` — Copyright (c) 2014 Alex Crichton
-- **cc 1.8.0** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2014 Alex Crichton
+- **cc 1.9.0** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2014 Alex Crichton
 - **ccm 0.5.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020 The RustCrypto Project Developers
 - **cesu8 1.1.0** — `Apache-2.0/MIT`; in the desktop app — Copyright (C) 2000-2010 Julian Seward. All rights; Copyright (c) 2003-2013 University of Illinois at; Copyright (c) 2009-2014 by the contributors listed in; Copyright (C) 2008-2010 Tachyon Technologies.; Copyright (c) 2008, Natacha Porté; Copyright (c) 2011, Vicent Martí; Copyright (c) 2013, Devin Torres and the Hoedown authors; Copyright (C) 2012-2014 Free Software Foundation, Inc.; Copyright (C) 2002-2014 Jason Evans; Copyright (C) 2007-2012 Mozilla Foundation.; Copyright (C) 2009-2014 Facebook, Inc.; copyright itself, held by the contributor.
 - **cfb 0.14.0** — `MIT`; in the desktop app — Copyright (c) 2017 Matthew D. Steele
@@ -1035,7 +1035,7 @@ that crate's copyright notice in place of the template's.
 - **filedescriptor 0.8.3** — `MIT`; in `cadre` — Copyright (c) 2018 Wez Furlong
 - **filetime 0.2.29** — `MIT/Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2014 Alex Crichton
 - **find-msvc-tools 0.1.11** — `MIT OR Apache-2.0`; build-time only for `cadre` — Copyright (c) 2014 Alex Crichton
-- **find-msvc-tools 0.1.14** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2014 Alex Crichton
+- **find-msvc-tools 0.1.15** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2014 Alex Crichton
 - **fixedbitset 0.5.7** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2015-2017
 - **flate2 1.1.10** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2014-2026 Alex Crichton
 - **flate2 1.1.9** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2014-2026 Alex Crichton
@@ -1102,7 +1102,7 @@ that crate's copyright notice in place of the template's.
 - **hyper-util 0.1.20** — `MIT`; in the desktop app — Copyright (c) 2023-2025 Sean McArthur
 - **iana-time-zone 0.1.65** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright 2020 Andrew Straw; Copyright (c) 2020 Andrew D. Straw
 - **iana-time-zone-haiku 0.1.2** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright 2020 Andrew Straw; Copyright (c) 2020 Andrew D. Straw
-- **ico 0.5.0** — `MIT`; build-time only for the desktop app — Copyright (c) 2018 Matthew D. Steele
+- **ico 0.6.0** — `MIT`; build-time only for the desktop app — Copyright (c) 2018 Matthew D. Steele
 - **id-arena 2.3.0** — `MIT/Apache-2.0`; build-time only for the desktop app — Copyright (c) 2014 Alex Crichton
 - **ident_case 1.0.1** — `MIT/Apache-2.0`; build-time only for `cadre`; build-time only for the desktop app — (no copyright line in its licence files; authors: Ted Driggs <ted.driggs@outlook.com>)
 - **idna 1.1.0** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2013-2025 The rust-url developers
@@ -1142,7 +1142,7 @@ that crate's copyright notice in place of the template's.
 - **libappindicator 0.9.0** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017-2021 qDot; Copyright (c) 2021 Tauri Apps Contributors
 - **libappindicator-sys 0.9.0** — `Apache-2.0 OR MIT`; in the desktop app — (no licence file in the crate; authors: none listed)
 - **libc 0.2.186** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) The Rust Project Developers
-- **libc 0.2.190** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) The Rust Project Developers
+- **libc 0.2.191** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) The Rust Project Developers
 - **libdbus-sys 0.2.7** — `Apache-2.0/MIT`; in the desktop app — Copyright 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors; Copyright (c) 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors; copyright or that it is distributing the software under a license. None of; Copyright (C) 1989, 1991 Free Software Foundation, Inc. Also carries `vendor/dbus/COPYING`, `vendor/dbus/cmake/modules/COPYING-CMAKE-SCRIPTS`, reproduced below.
 - **libredox 0.1.17** — `MIT`; in the desktop app — Copyright (c) 2023 4lDO2
 - **libsqlite3-sys 0.35.0** — `MIT`; in `cadre` — Copyright (c) 2014 The rusqlite developers; Copyright (c) 2008-2020 Zetetic LLC Also carries `sqlcipher/LICENSE`, reproduced below.
@@ -1234,7 +1234,6 @@ that crate's copyright notice in place of the template's.
 - **pkg-config 0.3.33** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2014 Alex Crichton
 - **pkg-config 0.3.34** — `MIT OR Apache-2.0`; build-time only for `cadre` — Copyright (c) 2014 Alex Crichton
 - **plist 1.10.1** — `MIT`; in the desktop app — Copyright (c) 2015 Edward Barnard
-- **png 0.17.16** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2015 nwin
 - **png 0.18.1** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2015 nwin
 - **polling 3.11.0** — `Apache-2.0 OR MIT`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: Stjepan Glavina <stjepang@gmail.com>, John Nunley <dev@notgull.net>)
 - **poly1305 0.8.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2015-2019 RustCrypto Developers
@@ -1340,7 +1339,7 @@ that crate's copyright notice in place of the template's.
 - **sha1 0.10.7** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2006-2009 Graydon Hoare; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2016 Artyom Pavlov
 - **sha1 0.11.0** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare
 - **sha2 0.10.9** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2006-2009 Graydon Hoare; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2016 Artyom Pavlov
-- **sha2 0.11.0** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare
+- **sha2 0.11.1** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare
 - **shared_library 0.1.9** — `Apache-2.0/MIT`; in `cadre` — Copyright (c) 2017 Pierre Krieger
 - **shell-words 1.1.1** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2016 Tomasz Miąsko
 - **shlex 2.0.1** — `MIT OR Apache-2.0`; build-time only for `cadre`; build-time only for the desktop app — Copyright 2015 Nicholas Allegra (comex).; Copyright (c) 2015 Nicholas Allegra (comex).
@@ -1364,6 +1363,7 @@ that crate's copyright notice in place of the template's.
 - **soup3-sys 0.5.0** — `MIT`; in the desktop app — Copyright (c) 2013-2017, The Gtk-rs Project Developers.
 - **spki 0.7.3** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021-2023 The RustCrypto Project Developers
 - **stable_deref_trait 1.2.1** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2017 Robert Grosse
+- **static_vcruntime 3.0.0** — `MIT OR Apache-2.0 OR Zlib`; build-time only for the desktop app — Copyright (c) 2021 Chris Denton.
 - **string_cache 0.9.0** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2012-2013 Mozilla Foundation
 - **string_cache_codegen 0.6.1** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2012-2013 Mozilla Foundation
 - **strsim 0.11.1** — `MIT`; build-time only for `cadre`; build-time only for the desktop app — Copyright (c) 2015 Danny Guo; Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>; Copyright (c) 2018 Akash Kurdekar
@@ -1382,18 +1382,18 @@ that crate's copyright notice in place of the template's.
 - **system-deps 6.2.2** — `MIT OR Apache-2.0`; build-time only for the desktop app — (no copyright line in its licence files; authors: Guillaume Desmottes <guillaume.desmottes@collabora.com>, Josh Triplett <josh@joshtriplett.org>)
 - **tao-macros 0.1.4** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2022 - Present Tauri Apps Contributors
 - **tar 0.4.46** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) The tar-rs Project Contributors
-- **tauri 2.12.3** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
-- **tauri-build 2.7.2** — `Apache-2.0 OR MIT`; build-time only for the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
-- **tauri-codegen 2.7.2** — `Apache-2.0 OR MIT`; build-time only for the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
-- **tauri-macros 2.7.2** — `Apache-2.0 OR MIT`; build-time only for the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri 2.12.4** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri-build 2.7.4** — `Apache-2.0 OR MIT`; build-time only for the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri-codegen 2.7.4** — `Apache-2.0 OR MIT`; build-time only for the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri-macros 2.7.4** — `Apache-2.0 OR MIT`; build-time only for the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
 - **tauri-plugin 2.7.1** — `Apache-2.0 OR MIT`; build-time only for the desktop app — (no licence file in the crate; authors: Tauri Programme within The Commons Conservancy)
-- **tauri-plugin-dialog 2.8.2** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
-- **tauri-plugin-fs 2.7.0** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
-- **tauri-plugin-opener 2.7.1** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
-- **tauri-plugin-updater 2.13.3** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
-- **tauri-runtime 2.12.1** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
-- **tauri-runtime-wry 2.12.1** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
-- **tauri-utils 2.10.1** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri-plugin-dialog 2.8.3** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri-plugin-fs 2.7.1** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri-plugin-opener 2.7.2** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri-plugin-updater 2.14.0** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri-runtime 2.12.2** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri-runtime-wry 2.12.3** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
+- **tauri-utils 2.10.2** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
 - **tauri-winres 0.3.6** — `MIT`; build-time only for the desktop app — Copyright (c) 2023 - Present Tauri Apps Contributors; Copyright (c) 2016 Max Resch
 - **tauri-winrt-notification 0.8.1** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2017 - Present Tauri Apps Contributors
 - **tempfile 3.27.0** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2015 Steven Allen
@@ -1514,7 +1514,7 @@ that crate's copyright notice in place of the template's.
 - **windows-strings 0.5.1** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) Microsoft Corporation.
 - **windows-sys 0.45.0** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) Microsoft Corporation.
 - **windows-sys 0.52.0** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) Microsoft Corporation.
-- **windows-sys 0.59.0** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) Microsoft Corporation.
+- **windows-sys 0.59.0** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) Microsoft Corporation.
 - **windows-sys 0.60.2** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) Microsoft Corporation.
 - **windows-sys 0.61.2** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) Microsoft Corporation.
 - **windows-targets 0.42.2** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) Microsoft Corporation.
@@ -1572,7 +1572,7 @@ that crate's copyright notice in place of the template's.
 - **zeroize 1.9.1** — `Apache-2.0 OR MIT`; in `cadre`; in the desktop app — Copyright (c) 2018-2026 The RustCrypto Project Developers
 - **zeroize_derive 1.5.0** — `Apache-2.0 OR MIT`; build-time only for `cadre` — Copyright (c) 2019-2026 The RustCrypto Project Developers
 - **zip 4.6.1** — `MIT`; in the desktop app — Copyright (c) 2014 Mathijs van de Nes
-- **zip 9.0.4** — `MIT`; in `cadre` — Copyright (c) 2014 Mathijs van de Nes
+- **zip 9.0.5** — `MIT`; in `cadre` — Copyright (c) 2014 Mathijs van de Nes
 - **zmij 1.0.21** — `MIT`; in the desktop app — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)
 - **zmij 1.0.23** — `MIT`; in `cadre` — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)
 - **zvariant 5.14.0** — `MIT`; in the desktop app — Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
