@@ -67,6 +67,9 @@ pub struct DaemonOptions {
     /// Where a refused upgrade is reported. See [`DaemonLogHook`].
     pub log: Option<DaemonLogHook>,
     pub started_by: DaemonInfoResultStartedBy,
+    /// Where [`start_daemon`] records which step it is in, for `cadre up` to report a slow boot
+    /// from outside the runtime (#1546). See [`crate::boot`].
+    pub boot: Option<crate::boot::BootProgress>,
 }
 
 /// [`cadre_transport::OriginPolicy::from_env`], re-exported so `cadre up` can read the allowlist
@@ -105,6 +108,7 @@ impl Default for DaemonOptions {
             origin_policy: cadre_transport::OriginPolicy::default(),
             log: None,
             started_by: DaemonInfoResultStartedBy::Foreground,
+            boot: None,
         }
     }
 }
@@ -251,6 +255,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .state_dir
         .clone()
         .unwrap_or_else(|| config_dir.clone());
+    let boot = options.boot.as_ref();
+    crate::boot::enter(boot, "creating the state directory");
     crate::paths::ensure_state_dir(&state_dir).map_err(|source| StartError::StateDir {
         path: state_dir.clone(),
         source,
@@ -265,6 +271,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // pointed at `/srv/cadre` leaves every key where it was, in `~/.cadre`, and hardening only the
     // former would tighten the directory holding nothing secret. Deduped for the ordinary case,
     // where both are `~/.cadre` and a second walk would double the log lines.
+    crate::boot::enter(boot, "hardening the state directory");
     let mut hardening_log = Vec::new();
     if config_dir != state_dir {
         hardening_log.extend(crate::harden::harden_state_dir(&config_dir).log_lines(&config_dir));
@@ -275,6 +282,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // `cadre accounts export-recovery-key` exists is there a formal replacement for the copies #649
     // calls the best informal recovery route -- see the module for why the newest survives and why
     // an empty one is not a survivor. Never fatal, like the hardening above.
+    crate::boot::enter(boot, "pruning old account backups");
     hardening_log.extend(crate::account_backups::log_lines(
         &crate::account_backups::prune_old_account_backups(&config_dir),
     ));
@@ -332,6 +340,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .map_or_else(|| "local".to_string(), |b| b.machine_id.clone());
 
     // (1) Before the bind, so the operator gets the lock's error rather than EADDRINUSE.
+    crate::boot::enter(boot, "taking the daemon lock");
     let lock = if options.lock {
         Some(
             crate::lock::acquire(&crate::lock::AcquireOptions {
@@ -352,6 +361,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // `create_adapter_registry` call in this workspace is a test with no state directory, so the
     // store is a parameter of the *daemon's* registry rather than of the constructor everything
     // shares. See `adapters::create_adapter_registry_with` and `providers::ProvidersStore::session_env`.
+    crate::boot::enter(boot, "building the adapter registry");
     let providers = Arc::new(crate::providers::ProvidersStore::new(state_dir.clone()));
     // **Before any adapter resolves anything**: the owner's choice of executable is what every
     // resolver consults, and an availability probe that ran first would memoise a program the owner
@@ -435,6 +445,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // predates this call, and a daemon that refuses to start because it could not read `state.json`
     // would be a worse answer than one that starts with no projects and picks them up on the first
     // command.
+    crate::boot::enter(boot, "reading the project registry");
     if let Err(err) = projects.hydrate().await {
         eprintln!("[cadred] the project registry could not be read at boot ({err})");
     }
@@ -549,6 +560,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // silent loss is still a silent loss and the read is cheap. The file itself is left on disk; a
     // marker row in `daemon_meta` is what stops this running twice. A failure here costs the carried
     // flags and not the boot, for the same reason a malformed store does.
+    crate::boot::enter(boot, "reading cadre.db");
     if let Err(err) = cadre_daemon_support::session_meta::fold_legacy_done_file(
         &state_dir.join("done.json"),
         &conversations,
@@ -585,6 +597,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // The two subsystems `lib.rs` used to name as absent. Both are constructed unconditionally: an
     // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is
     // *unanswered*, and a client waits forever for a reply nothing will send.
+    crate::boot::enter(boot, "loading plugins and wiring the services");
     let fs = crate::fs::create_fs_manager(&projects, &manager, &state_dir);
     // The Asset Studio's session -> workspace -> role chain is the filesystem's, shared rather than
     // rebuilt: `create_fs_authorizer` is the one policy object and the studio only puts the session
@@ -1209,6 +1222,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // reaped inside — or one somehow still running, which this daemon cannot adopt (a PTY master is
     // not inheritable). Non-fatal by construction: `reconcile_live_sessions` never returns an error,
     // because a metadata read must not stop a daemon from serving.
+    crate::boot::enter(
+        boot,
+        "reconciling the sessions and terminals an earlier daemon left",
+    );
     for row in manager.reconcile_live_sessions().await {
         eprintln!(
             "[cadre] {} is still running as pid {} in {}, from a terminal an earlier daemon owned. \
@@ -1270,6 +1287,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
       replaces it, and a failed one leaves it standing. The reads are detached and run one vendor at
       a time, as the button does, so starting the daemon never waits on a vendor.
     */
+    crate::boot::enter(boot, "restoring the providers' model lists");
     crate::models::restore_endpoint_models(&providers, &cadre_adapter::models::model_catalog());
     {
         let providers = Arc::clone(&providers);
@@ -1321,7 +1339,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             ..Default::default()
         },
     ));
+    crate::boot::enter(boot, "binding the loopback port");
     server.start().await?;
+    crate::boot::enter(boot, "starting mirror discovery and relay uplinks");
     bound_port.store(server.port(), Ordering::SeqCst);
     // (2) Only now: a client must never dial a bound-but-not-serving port (§7.4).
     if let Some(lock) = &lock {

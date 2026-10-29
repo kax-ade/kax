@@ -460,7 +460,7 @@ pub async fn resolve_port_owner(port: u16) -> Option<PortConflict> {
 
 async fn run_diagnostic(program: &str, args: &[String]) -> Option<String> {
     let mut command = cadre_process::tokio_command(program);
-    command.args(args);
+    command.args(args).stdin(std::process::Stdio::null());
     // CREATE_NO_WINDOW: Node's `execFile` defaults `windowsHide: true`, and without it every
     // conflict diagnosis flashes a console window at the user. `tokio::process::Command` carries
     // its own `creation_flags`, so no extension trait is imported here.
