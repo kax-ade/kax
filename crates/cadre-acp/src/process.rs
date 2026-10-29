@@ -27,7 +27,8 @@
 //! - **Stdout closed.** Once the agent closes stdout, a pending write to its stdin gets the grace
 //!   period and then fails, so an agent that stops reading cannot hold a write open forever.
 //!
-//! The SDK's debug callback (`with_debug`) is not restated; nothing here uses it.
+//! Not restated: the SDK's debug callback (`with_debug`), which nothing here used, and its
+//! `tracing` events, which nothing in the workspace installs a subscriber for.
 //!
 //! Nothing in this file is copied from the SDK: it is the same behaviour written against tokio's
 //! process and I/O types, which is what `cadre_process::tokio_command` returns.
