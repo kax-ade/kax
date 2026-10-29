@@ -52,6 +52,9 @@ pub const USAGE: &str = r#"usage:
   cadre daemon logs [--lines <n>] [--follow] [--json]
     a daemon started this way outlives this command, and nothing supervises it: if it dies,
     it stays dead until someone starts another one — unless login auto-start is enabled.
+    --wait (default 15000) bounds how long start and restart wait for it to answer. One that
+    has not answered by then is still starting: the command exits 0 and reports `starting`,
+    and `cadre daemon status` tells you when it is up.
   cadre daemon mirror [on|off] [--json]
     read or set whether the daemon adopts Claude and Codex conversations you started in your
     own terminal, read-only. On by default. Written to config.json and read when a daemon
