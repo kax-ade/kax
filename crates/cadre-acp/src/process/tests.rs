@@ -31,6 +31,26 @@ async fn until_the_agent_exits(agent: impl ConnectTo<Client>) -> agent_client_pr
     outcome.expect_err("the agent exits non-zero, which is an error")
 }
 
+/// A fresh directory for one test's files.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("cadre-acp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+/// Whether `pid` is a live process. A zombie counts as dead: a killed orphan is reaped by whoever
+/// adopts it, which in a container may be a PID 1 that never gets round to it.
+fn running(pid: u32) -> bool {
+    let out = cadre_process::command("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("run ps");
+    let stat = String::from_utf8_lossy(&out.stdout);
+    let stat = stat.trim();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
 /// What a person ends up reading, which is where an exit report goes.
 fn message(error: &agent_client_protocol::Error) -> String {
     serde_json::to_string(error).expect("an error serializes")
@@ -106,43 +126,81 @@ async fn a_missing_agent_fails_as_the_sdk_failed() {
     assert_eq!(message(&ours), message(&sdk));
 }
 
-/// The stdio is the protocol: a request goes out on stdin and its answer comes back on stdout,
-/// and when the client is done the agent sees EOF and the connection ends cleanly.
-#[tokio::test]
-async fn the_protocol_runs_over_the_agents_stdio_and_ends_cleanly() {
-    // A one-request ACP agent: answer `initialize` with the id it was sent (the SDK's ids are
-    // strings), then wait for EOF.
-    let agent = r#"read -r request
+/// A one-request ACP agent: it writes its pid to `pid_file`, answers `initialize` with the id it
+/// was sent (the SDK's ids are strings), then reads until EOF.
+fn one_request_agent(pid_file: &std::path::Path) -> AcpAgentConfig {
+    script(&format!(
+        r#"echo $$ > '{}'
+read -r request
 id=$(printf '%s' "$request" | sed 's/.*"id":\("[^"]*"\).*/\1/')
-printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
-while read -r _; do :; done"#;
+printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1}}}}\n' "$id"
+while read -r _; do :; done"#,
+        pid_file.display()
+    ))
+}
+
+/// Runs the handshake and lets the client finish, then answers whether the agent outlived it.
+async fn handshake(agent: impl ConnectTo<Client>, pid_file: &std::path::Path) -> bool {
     let version = tokio::time::timeout(
         Duration::from_secs(10),
-        Client.builder().name("test").connect_with(
-            AgentProcess::new(script(agent)),
-            async |cx: ConnectionTo<Agent>| {
+        Client
+            .builder()
+            .name("test")
+            .connect_with(agent, async |cx: ConnectionTo<Agent>| {
                 let initialized = cx
                     .send_request(InitializeRequest::new(ProtocolVersion::V1))
                     .block_task()
                     .await?;
                 Ok(initialized.protocol_version)
-            },
-        ),
+            }),
     )
     .await
     .expect("the session did not end")
-    .expect("the handshake succeeds and the agent exits cleanly");
+    .expect("the handshake succeeds");
     assert_eq!(version, ProtocolVersion::V1);
+    let pid: u32 = std::fs::read_to_string(pid_file)
+        .expect("the agent wrote its pid")
+        .trim()
+        .parse()
+        .expect("a pid");
+    let gone = async {
+        while running(pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), gone)
+        .await
+        .is_err()
+}
+
+/// The stdio is the protocol: a request goes out on stdin and its answer comes back on stdout.
+/// And when the client is done the agent is gone, as with the SDK: `connect_with` drops the
+/// transport as soon as the client returns, which closes the agent's stdin and kills its group.
+/// (This agent would exit on the EOF alone; the kill is what the next case pins down.)
+#[tokio::test]
+async fn the_protocol_runs_over_the_agents_stdio_and_the_agent_ends_with_it() {
+    let dir = scratch("handshake");
+    let sdk = handshake(
+        AcpAgent::new(one_request_agent(&dir.join("sdk.pid"))),
+        &dir.join("sdk.pid"),
+    )
+    .await;
+    let ours = handshake(
+        AgentProcess::new(one_request_agent(&dir.join("ours.pid"))),
+        &dir.join("ours.pid"),
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!sdk, "the SDK's agent outlived the connection");
+    assert!(!ours, "the agent outlived the connection");
 }
 
 /// Dropping the connection — `stop` — kills the agent's whole process group, so the program a
 /// launcher started dies with the launcher.
 #[tokio::test]
 async fn dropping_the_connection_kills_the_agents_process_group() {
-    let dir = std::env::temp_dir().join(format!("cadre-acp-group-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = scratch("group");
     let pid_file = dir.join("grandchild.pid");
-    let _ = std::fs::remove_file(&pid_file);
     let launcher = format!(
         "sleep 60 & echo $! > '{}'; exec sleep 60",
         pid_file.display()
@@ -152,8 +210,8 @@ async fn dropping_the_connection_kills_the_agents_process_group() {
     let grandchild = async {
         loop {
             if let Ok(text) = std::fs::read_to_string(&pid_file) {
-                if let Ok(pid) = text.trim().parse::<i32>() {
-                    return rustix::process::Pid::from_raw(pid).expect("a real pid");
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    return pid;
                 }
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -162,15 +220,13 @@ async fn dropping_the_connection_kills_the_agents_process_group() {
     let grandchild = tokio::time::timeout(Duration::from_secs(10), grandchild)
         .await
         .expect("the launcher never started its program");
-    assert!(rustix::process::test_kill_process(grandchild).is_ok());
+    assert!(running(grandchild), "the launcher's program is not running");
 
     connection.abort();
     let _ = connection.await;
 
-    // SIGKILL is immediate, but the grandchild is reaped by whoever adopts it; until then it is
-    // a zombie, which still answers a signal test.
     let gone = async {
-        while rustix::process::test_kill_process(grandchild).is_ok() {
+        while running(grandchild) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
