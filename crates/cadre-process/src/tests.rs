@@ -62,9 +62,10 @@ async fn a_tokio_child_keeps_the_hook() {
 
 /// How many descriptors this process may hold, after raising the soft `RLIMIT_NOFILE` as far as it
 /// will go. On macOS that is the **smaller** of the soft limit and `kern.maxfilesperproc`. The
-/// sysctl scales with the machine's memory (92,160 on one Mac, 61,440 on a 16 GB Mac mini), and
-/// `getrlimit` does not report it: a soft limit that reads as unlimited still refuses a `dup2` past
-/// the sysctl. That gap is what failed the nightly on the self-hosted runner (#1537).
+/// sysctl scales with the machine's memory (92,160 on the Mac this was written on, less on one with
+/// less), and `getrlimit` does not report it: a soft limit that reads as unlimited still refuses a
+/// `dup2` past the sysctl. That gap is what failed the nightly on the self-hosted runner (#1537),
+/// where the soft limit passed a check for 80,000 and `dup2` onto 70,000 still failed.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 fn descriptor_room() -> (u64, String) {
