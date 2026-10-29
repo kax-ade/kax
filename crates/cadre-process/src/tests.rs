@@ -60,14 +60,28 @@ async fn a_tokio_child_keeps_the_hook() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "closed");
 }
 
-/// More descriptors than the child can list in one call, so it walks the table instead, and the
-/// socket sits above 65,536: past where a walk bounded by a guessed ceiling would stop.
+/// How many descriptors this process may hold, after raising the soft `RLIMIT_NOFILE` as far as it
+/// will go. On macOS that is the **smaller** of the soft limit and `kern.maxfilesperproc`. The
+/// sysctl scales with the machine's memory (92,160 on one Mac, 61,440 on a 16 GB Mac mini), and
+/// `getrlimit` does not report it: a soft limit that reads as unlimited still refuses a `dup2` past
+/// the sysctl. That gap is what failed the nightly on the self-hosted runner (#1537).
 #[cfg(target_os = "macos")]
-#[test]
 #[allow(unsafe_code)]
-fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
-    const HIGH: libc::c_int = 70_000;
+fn descriptor_room() -> (u64, String) {
+    let mut per_process: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated, and `per_process` is `size` writable bytes.
+    let read = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            std::ptr::from_mut(&mut per_process).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    assert_eq!(read, 0, "sysctl kern.maxfilesperproc failed");
+    let per_process = u64::try_from(per_process).expect("a positive kern.maxfilesperproc");
 
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -77,39 +91,92 @@ fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
     // only lets this test process open more.
     unsafe {
         assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
-        if limit.rlim_cur < 80_000 && limit.rlim_max >= 80_000 {
-            limit.rlim_cur = 80_000;
+        let target = limit.rlim_max.min(per_process);
+        if limit.rlim_cur < target {
+            limit.rlim_cur = target;
+            // A refusal is not fatal: the limit is read back below, and the room follows it.
             libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
         }
-        libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
     }
-    if limit.rlim_cur < 80_000 {
-        eprintln!("SKIPPED: RLIMIT_NOFILE {} is below 80,000", limit.rlim_cur);
+    let room = limit.rlim_cur.min(per_process);
+    let why = format!(
+        "RLIMIT_NOFILE soft {} / hard {}, kern.maxfilesperproc {per_process}",
+        limit.rlim_cur, limit.rlim_max
+    );
+    (room, why)
+}
+
+/// More descriptors than the child can list in one call, so it walks the table instead, and the
+/// socket sits above 65,536: past where a walk bounded by a guessed ceiling would stop.
+///
+/// The socket's number is picked from what this machine allows. Where no process can hold a
+/// descriptor above 65,536, the socket goes as high as it can and the test says so: the walk is
+/// still checked, only the case that cannot occur on that machine is not. Where there is not even
+/// room to overflow the listing, it skips, and says so.
+#[cfg(target_os = "macos")]
+#[test]
+#[allow(unsafe_code)]
+fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    /// Past 65,536, which is where a walk bounded by a guessed ceiling would stop.
+    const WANTED: u64 = 70_000;
+    /// The guessed ceiling the high number exists to get past.
+    const GUESSED_CEILING: u64 = 65_536;
+    let fillers = super::LISTED + 64;
+
+    let (room, why) = descriptor_room();
+    // The fillers, plus stdio, the harness's own descriptors and the test's, with a margin.
+    let needed = u64::try_from(fillers).expect("small") + 256;
+    if room < needed {
+        eprintln!(
+            "SKIPPED a_socket_past_the_listing_and_a_high_number_still_stays_out: this process may \
+             hold only {room} descriptors ({why}), fewer than the {needed} it takes to overflow the \
+             child's listing. Nothing was checked."
+        );
         return;
     }
+    let high_number = WANTED.min(room - 1);
+    if high_number <= GUESSED_CEILING {
+        eprintln!(
+            "NOTE a_socket_past_the_listing_and_a_high_number_still_stays_out: the socket sits at \
+             {high_number}, not above {GUESSED_CEILING}, because no process on this machine may \
+             hold a descriptor that high ({why}). The walk past the listing is checked; a \
+             descriptor above {GUESSED_CEILING}, which cannot exist here, is not."
+        );
+    }
+    let high_number = libc::c_int::try_from(high_number).expect("below WANTED");
 
     // Enough close-on-exec descriptors to overflow the child's listing buffer.
     let null = std::fs::File::open("/dev/null").expect("open /dev/null");
-    let filler: Vec<OwnedFd> = (0..super::LISTED + 64)
+    let filler: Vec<OwnedFd> = (0..fillers)
         .map(|_| {
             // SAFETY: duplicating a descriptor this test owns; the result is owned below.
             let fd = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
-            assert!(fd >= 0, "F_DUPFD_CLOEXEC failed");
+            assert!(fd >= 0, "F_DUPFD_CLOEXEC failed ({why})");
             // SAFETY: `fd` was just returned by `fcntl` and nothing else owns it.
             unsafe { OwnedFd::from_raw_fd(fd) }
         })
         .collect();
 
+    // SAFETY: `F_GETFD` takes a number and touches no memory; `EBADF` means it is free.
+    let in_use = unsafe { libc::fcntl(high_number, libc::F_GETFD) } != -1;
+    assert!(!in_use, "descriptor {high_number} is already open");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    // SAFETY: `dup2` onto a number nothing in this process uses; the copy is not close-on-exec,
-    // which is the state the race leaves a socket in.
-    let high = unsafe { libc::dup2(listener.as_raw_fd(), HIGH) };
-    assert_eq!(high, HIGH, "dup2 failed");
-    // SAFETY: `HIGH` is now open and owned by nothing else.
+    // SAFETY: `dup2` onto a number nothing in this process uses (checked above); the copy is not
+    // close-on-exec, which is the state the race leaves a socket in.
+    let high = unsafe { libc::dup2(listener.as_raw_fd(), high_number) };
+    assert_eq!(
+        high,
+        high_number,
+        "dup2 failed: {} ({why})",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: `high_number` is now open and owned by nothing else.
     let high = unsafe { OwnedFd::from_raw_fd(high) };
 
     let out = command("/bin/sh")
-        .args(["-c", &probe_script(HIGH)])
+        .args(["-c", &probe_script(high_number)])
         .output()
         .expect("spawn sh");
     drop((high, filler));
