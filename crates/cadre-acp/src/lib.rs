@@ -37,6 +37,7 @@
 //! - [`executable`] — where `gemini` is found, delegating to the shared resolver.
 //! - [`normalize`] — v1 `SessionUpdate` → CADRE's normalized event log.
 //! - [`adapter`] — the [`cadre_adapter::AgentAdapter`] itself.
+//! - `process` — the agent's spawn through `cadre_process`, and its process-group teardown (#1532).
 //!
 //! # What is verified, and what still is not
 //!
@@ -66,6 +67,7 @@ pub mod failure;
 pub mod interop;
 pub mod normalize;
 pub mod permission;
+mod process;
 
 pub use adapter::{GeminiAcpAdapter, GEMINI_ACP_ADAPTER_ID};
 pub use failure::{authentication_help, explain, is_cancellation, needs_authentication, readable};

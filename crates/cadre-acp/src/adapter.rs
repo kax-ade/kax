@@ -37,7 +37,7 @@ use agent_client_protocol::schema::v1::{
     RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, TextContent,
 };
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, ConnectionTo, Responder};
+use agent_client_protocol::{AcpAgentConfig, Agent, ConnectionTo, Responder};
 use async_trait::async_trait;
 use cadre_adapter::contract::SessionCapability;
 use cadre_adapter::path_search::PathSearchDeps;
@@ -226,15 +226,17 @@ impl AgentAdapter for GeminiAcpAdapter {
         // review.)
         //
         // Selecting on this cancels the connection future from *any* state, and dropping that
-        // future is what kills the child: the SDK's `ChildGuard` kills the whole process group in
-        // its `Drop`. So the abrupt path is also the thorough one.
+        // future is what kills the child: the `ProcessGroup` in `crate::process` kills the whole
+        // process group in its `Drop`. So the abrupt path is also the thorough one.
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
 
         let mut config = AcpAgentConfig::new(&resolved.command).arg(ACP_FLAG);
         for (key, value) in &opts.env {
             config = config.env(key, value);
         }
-        let agent = AcpAgent::new(config);
+        // Not the SDK's `AcpAgent`, which spawns with a `Command` of its own: on macOS that hands
+        // the agent any socket another thread is halfway through creating (#1532).
+        let agent = crate::process::AgentProcess::new(config);
 
         // This agent's own slash commands, filled by `available_commands_update` — which an ACP
         // agent may send at any time and more than once, unlike claude's one-shot handshake.
@@ -254,7 +256,7 @@ impl AgentAdapter for GeminiAcpAdapter {
 
         // The connection runs for the life of the session. No `JoinHandle` is kept: `stop` ends it
         // through the oneshot above, which drops the connection future in place — and *that* is
-        // what runs the SDK's `ChildGuard::drop` and kills the agent's process group. An `abort`
+        // what runs `ProcessGroup::drop` and kills the agent's process group. An `abort`
         // would do the same thing less legibly.
         tokio::spawn(async move {
             let connection = agent_client_protocol::Client
@@ -402,7 +404,7 @@ impl AgentAdapter for GeminiAcpAdapter {
                                     // whole session. `ConnectionTo::spawn` runs this inside the
                                     // connection's task actor, so a `?` here returns `Err` from
                                     // the *connection future* — which ends it, drops the
-                                    // `ChildGuard`, and kills the agent. One failed turn would
+                                    // `ProcessGroup`, and kills the agent. One failed turn would
                                     // therefore destroy the session, and on an unauthenticated
                                     // machine the very first turn fails. A turn that failed is a
                                     // turn that failed; the person must be able to fix the cause
@@ -452,7 +454,7 @@ impl AgentAdapter for GeminiAcpAdapter {
                 });
             let outcome = tokio::select! {
                 outcome = connection => outcome,
-                // Dropping the connection future is the stop: it runs the SDK's `ChildGuard`,
+                // Dropping the connection future is the stop: it drops the `ProcessGroup`,
                 // which kills the agent's process group.
                 _ = stopped => Ok(()),
             };
@@ -640,7 +642,7 @@ impl AgentSession for AcpSession {
     /// is only read once `initialize` and `session/new` have both returned, so an agent that
     /// started and then went quiet — the case `stop` most exists for — could not be stopped at
     /// all, while `stop` answered `Ok`. The oneshot cancels the connection future wherever it is,
-    /// and dropping that future runs the SDK's `ChildGuard`, which kills the process group.
+    /// and dropping that future drops its `ProcessGroup`, which kills the process group.
     ///
     /// Idempotent: a second `stop` finds the sender already taken and answers `Ok`, because "the
     /// session is not running" is the outcome the caller asked for.
