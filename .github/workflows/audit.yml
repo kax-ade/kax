@@ -24,6 +24,11 @@
 # `pnpm audit` fails on **high** and **critical** only, which is the bar #740 set. Lower
 # severities are still printed in the log.
 #
+# Accepted below the bar, and printed on every run until it is fixed (2026-10-29, #1542): katex
+# 0.16.47, GHSA-238p-pmpm-9mq7 (low). The fix is 0.18.2, outside the `^0.16.0` that rehype-katex
+# and micromark-extension-math ask for, and 0.18 renames KaTeX's CSS classes; the client passes
+# `trust: false` as an own property, which the inherited value in that advisory cannot override.
+#
 # Licences gate too, in both Cargo workspaces. The one non-permissive licence accepted is MPL-2.0,
 # for five named Tauri-stack crates only (the `exceptions` in `crates/deny.toml`, decided on #740).
 #
@@ -133,13 +138,33 @@ jobs:
           cache: false
 
       # Pinned, and through `go run`, so no binary is installed into the machine's `GOPATH/bin`.
+      #
+      # Retried, but only on a failure to run. govulncheck exits 3 when it finds a reachable
+      # vulnerability and 1 when it could not finish; the scheduled run of 2026-10-27 (#1524) was
+      # red on `fetching vulnerabilities: Get "https://vuln.go.dev/index/modules.json.gz": EOF`
+      # through this fleet's proxy, not on a finding. Exit 3 fails at once; anything else gets two
+      # more attempts before it fails too.
       - name: govulncheck (services/api)
         working-directory: services/api
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+        run: |
+          for attempt in 1 2 3; do
+            status=0
+            go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./... || status=$?
+            if [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || [ "$attempt" -eq 3 ]; then exit "$status"; fi
+            echo "govulncheck exited $status (not a finding); retrying in 30s"
+            sleep 30
+          done
 
       - name: govulncheck (packages/protocol/go)
         working-directory: packages/protocol/go
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+        run: |
+          for attempt in 1 2 3; do
+            status=0
+            go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./... || status=$?
+            if [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || [ "$attempt" -eq 3 ]; then exit "$status"; fi
+            echo "govulncheck exited $status (not a finding); retrying in 30s"
+            sleep 30
+          done
 
   pnpm-audit:
     name: pnpm audit (production dependencies)
