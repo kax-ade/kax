@@ -535,6 +535,7 @@ dependencies = [
  "cadre-forwarder",
  "cadre-process",
  "cadre-protocol",
+ "cadre-test-ports",
  "cadre-transport",
  "cadred",
  "chrono",
@@ -751,6 +752,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadre-test-ports"
+version = "0.2.24"
+
+[[package]]
 name = "cadre-transport"
 version = "0.2.24"
 dependencies = [
@@ -758,6 +763,7 @@ dependencies = [
  "bytes",
  "cadre-process",
  "cadre-protocol",
+ "cadre-test-ports",
  "futures",
  "rcgen",
  "ring",
@@ -826,6 +832,7 @@ dependencies = [
  "cadre-protocol",
  "cadre-provider-host",
  "cadre-shell",
+ "cadre-test-ports",
  "cadre-transport",
  "cadre-vcs",
  "chrono",
