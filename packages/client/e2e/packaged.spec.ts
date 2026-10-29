@@ -79,13 +79,26 @@ function installedApp(): string {
   return join(localAppData, PRODUCT_NAME, "cadre-desktop.exe");
 }
 
-/** An ephemeral port the OS has just told us is free. Raced in principle, never in practice. */
+/**
+ * A port nothing listens on, from below every ephemeral range - the same allocator as the Rust
+ * tests' `cadre-test-ports` crate. Not a released `listen(0)`: that is an ephemeral port, which any
+ * outgoing connection may be given before WebView2 binds it (#1546). Probed by binding, which is
+ * safe here: this suite runs only on Windows, where sockets are created non-inheritable.
+ */
 async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  const { port } = server.address() as { port: number };
-  await new Promise<void>((done) => server.close(() => done()));
-  return port;
+  const start = 20_000;
+  const span = 12_000;
+  const offset = Math.floor(Math.random() * span);
+  for (let tried = 0; tried < span; tried += 1) {
+    const port = start + ((offset + tried) % span);
+    const free = await new Promise<boolean>((done) => {
+      const probe = createServer();
+      probe.once("error", () => done(false));
+      probe.listen(port, "127.0.0.1", () => probe.close(() => done(true)));
+    });
+    if (free) return port;
+  }
+  throw new Error(`every port in ${start}..${start + span} is taken`);
 }
 
 /**

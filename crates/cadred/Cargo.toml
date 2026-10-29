@@ -157,6 +157,8 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+# A port nothing listens on, below the ephemeral range, for tests that cannot use port 0 (#1546).
+cadre-test-ports = { path = "../cadre-test-ports" }
 # `src/relay_forwarding.rs` reuses `cadre-daemon`'s archive test doubles, whose fake relay names a
 # genuine ed25519 owner root (a placeholder would make every wrap assertion pass vacuously).
 cadre-crypto = { path = "../cadre-crypto" }

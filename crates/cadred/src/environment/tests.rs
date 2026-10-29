@@ -36,10 +36,8 @@ impl Home {
         let dir = tempfile::tempdir().unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let live = listener.local_addr().unwrap().port();
-        let dead = {
-            let spare = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            spare.local_addr().unwrap().port()
-        };
+        // Not a released `127.0.0.1:0`: that is an ephemeral port anything may take meanwhile.
+        let dead = cadre_test_ports::free_port();
         std::fs::create_dir_all(dir.path().join(".codex")).unwrap();
         std::fs::write(
             dir.path().join(".codex").join("config.toml"),
