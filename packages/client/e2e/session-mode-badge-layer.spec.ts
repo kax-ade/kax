@@ -244,6 +244,10 @@ test("the opened panel is what the reader's cursor lands on, over a full transcr
  * header it is describing.
  */
 test("the panel follows its anchor when a second column takes half the pane", async ({ page }) => {
+  // Wide enough that the previewer goes *beside* the chat: below a 1448px editor area buddy mode
+  // stacks it above (`BUDDY_STACK_BELOW_PX`), the chat keeps its full width, and the anchor this
+  // case is about never moves - at the config's 1280 this passed vacuously from 2ace9fddd on.
+  await page.setViewportSize({ width: 1920, height: 800 });
   await openTheSession(page);
 
   await badge(page).click();
@@ -254,7 +258,9 @@ test("the panel follows its anchor when a second column takes half the pane", as
   // The previewer's group, which is what narrows the session's.
   await expect(page.locator(".editor-group-container")).toHaveCount(2, { timeout: 15_000 });
 
-  const row = page.getByLabel("session name").locator("xpath=..");
+  // The header row, not the name's parent: the name sits in its own name-wide cell now (#1535), and
+  // that cell's right edge is nowhere near the pane's. `session-mode-badge.spec.ts` reads it this way.
+  const row = page.getByLabel("session name").locator("xpath=ancestor::div[1]");
   await expect
     .poll(async () => (await panel(page).boundingBox())?.x ?? -1, {
       message: "the panel never re-measured after the pane narrowed",

@@ -251,7 +251,11 @@ async function boot(page: Page): Promise<void> {
  */
 async function openStore(page: Page): Promise<Locator> {
   await openPluginStore(page);
-  await expect(page.getByRole("heading", { name: "Plugin Store", level: 2 })).toBeVisible({ timeout: 15_000 });
+  // The page's own heading, in its banner: the Store's dialog also carries a screen-reader-only
+  // title of the same name (`WorkspaceDialogHost`), so an unscoped query matches two.
+  await expect(
+    page.getByRole("banner").getByRole("heading", { name: "Plugin Store", level: 2 }),
+  ).toBeVisible({ timeout: 15_000 });
   return page.locator("body");
 }
 
