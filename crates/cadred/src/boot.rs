@@ -16,7 +16,6 @@ pub struct BootProgress(Arc<Mutex<BootState>>);
 
 #[derive(Debug, Default)]
 struct BootState {
-    started: Option<Instant>,
     current: Option<(&'static str, Instant)>,
     finished: Vec<(&'static str, Duration)>,
     done: bool,
@@ -32,7 +31,6 @@ impl BootProgress {
     pub fn enter(&self, step: &'static str) {
         let now = Instant::now();
         let mut state = self.lock();
-        state.started.get_or_insert(now);
         if let Some((previous, since)) = state.current.take() {
             state.finished.push((previous, now.duration_since(since)));
         }
@@ -81,7 +79,7 @@ impl BootProgress {
             .copied()
             .filter(|(_, took)| *took >= at_least)
             .collect();
-        slow.sort_by(|a, b| b.1.cmp(&a.1));
+        slow.sort_by_key(|(_, took)| std::cmp::Reverse(*took));
         (slow, total)
     }
 
