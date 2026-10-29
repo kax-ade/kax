@@ -137,8 +137,16 @@ jobs:
           # machine-wide directories, and the restore fails on what is already there.
           cache: false
 
-      # Pinned, and through `go run`, so no binary is installed into the machine's `GOPATH/bin`.
-      #
+      # Pinned, and installed into this job's `$RUNNER_TEMP` rather than the machine's shared
+      # `GOPATH/bin`. Not `go run`: it collapses every non-zero exit of the program to 1, which
+      # would hide the distinction the retry below depends on.
+      - name: Install govulncheck
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/govulncheck-v1.8.0"
+          GOBIN="$dir" go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+          echo "$dir" >> "$GITHUB_PATH"
+
       # Retried, but only on a failure to run. govulncheck exits 3 when it finds a reachable
       # vulnerability and 1 when it could not finish; the scheduled run of 2026-10-27 (#1524) was
       # red on `fetching vulnerabilities: Get "https://vuln.go.dev/index/modules.json.gz": EOF`
@@ -149,7 +157,7 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             status=0
-            go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./... || status=$?
+            govulncheck ./... || status=$?
             if [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || [ "$attempt" -eq 3 ]; then exit "$status"; fi
             echo "govulncheck exited $status (not a finding); retrying in 30s"
             sleep 30
@@ -160,7 +168,7 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             status=0
-            go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./... || status=$?
+            govulncheck ./... || status=$?
             if [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || [ "$attempt" -eq 3 ]; then exit "$status"; fi
             echo "govulncheck exited $status (not a finding); retrying in 30s"
             sleep 30
