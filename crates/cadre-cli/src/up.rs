@@ -141,7 +141,7 @@ pub async fn run_up(args: &UpArgs) -> u8 {
     let started = cadred::start_daemon(options).await;
     boot.finish();
     drop(boot_watch);
-    if let Some(line) = crate::boot_watch::summary(&boot) {
+    if let Some(line) = crate::boot_watch::summary(&boot, started.is_ok()) {
         sink.lock()
             .expect("log sink")
             .write(LogLevel::Warn, "cadred", &line);
