@@ -368,6 +368,13 @@ $ cadre daemon logs --lines 50      # add --follow to stream new lines
 $ cadre daemon stop
 ```
 
+`daemon start` and `daemon restart` wait up to `--wait` milliseconds (15000 by default) for the
+engine to answer. An engine that has not answered by then is still starting, not failed: the
+command exits 0 and prints `starting` (`"state": "starting"` with `--json`). Run `cadre daemon
+status` to see when it is up, and `cadre daemon logs` if it stays that way: a step of the start
+that runs long writes a `still starting: …` line there. An engine that failed to start makes the
+command exit nonzero instead.
+
 `vendors` lists what this machine can actually launch: a vendor CADRE supports *and* an
 executable it found for it. A supported vendor whose CLI it cannot find is reported on a separate
 line, with the reason.
