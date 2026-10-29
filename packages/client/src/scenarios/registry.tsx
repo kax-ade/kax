@@ -19480,7 +19480,7 @@ export const SCENARIOS: Scenario[] = [
         providers: [
           {
             ...claude,
-            executable: { path: "C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd", version: "2.1.296", state: "ok", method: "auto", configVersion: "scenario" },
+            executable: { path: "C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd", version: "2.1.304", state: "ok", method: "auto", configVersion: "scenario" },
             settingsFile: { paths: ["C:\\Users\\dev\\.claude\\settings.json"], baseUrl: "http://127.0.0.1:8080", hasToken: true },
             probe: { state: "fail", route: "settings-file", checkedAt: "2026-10-21T09:00:00Z", error: "API Error: Connection error. (connect ECONNREFUSED 127.0.0.1:8080)" },
           } as MachineProvider,

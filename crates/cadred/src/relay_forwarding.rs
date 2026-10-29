@@ -69,10 +69,15 @@ fn trait_methods() -> BTreeSet<String> {
     let start = HOST_SOURCE
         .find("pub trait ForwarderHost")
         .expect("the trait is declared in host.rs");
-    let body = &HOST_SOURCE[start..];
-    let end = body.find("\n}\n").expect("the trait's closing brace");
-    body[..end]
-        .lines()
+    // Line by line, never by matching `"\n}\n"`: a Windows checkout with `core.autocrlf` hands
+    // `include_str!` CRLF endings, and `lines()` strips the `\r` that such a match would trip on.
+    let lines: Vec<&str> = HOST_SOURCE[start..].lines().collect();
+    let end = lines
+        .iter()
+        .position(|line| *line == "}")
+        .expect("the trait's closing brace");
+    lines[..end]
+        .iter()
         .filter_map(|line| line.strip_prefix("    fn "))
         .map(|rest| {
             rest.split(['(', '<'])
