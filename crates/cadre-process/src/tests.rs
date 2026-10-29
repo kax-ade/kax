@@ -250,7 +250,7 @@ fn no_child_inherits_a_listener_bound_while_it_spawns() {
                     Ok(listener) => {
                         drop(listener);
                         let made = bound.fetch_add(1, Ordering::Relaxed) + 1;
-                        if made % BINDS_PER_PAUSE == 0 {
+                        if made.is_multiple_of(BINDS_PER_PAUSE) {
                             std::thread::sleep(Duration::from_millis(1));
                         }
                     }
