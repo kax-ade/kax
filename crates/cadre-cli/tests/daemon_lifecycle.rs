@@ -87,6 +87,25 @@ fn cadre(state_dir: &Path, args: &[&str]) -> Run {
     }
 }
 
+/// `daemon start --wait 30000` came back with a daemon that answers.
+///
+/// A start whose wait runs out reports `starting` and still exits 0 (§7.4), so the exit code alone
+/// would let a test go on against a daemon that is not there. And when it is not, `daemon.log` is
+/// the only record of how far its boot got (#1546), so the failure carries it.
+fn assert_running(start: &Run, dir: &StateDir) {
+    let state = serde_json::from_str::<serde_json::Value>(&start.stdout)
+        .ok()
+        .and_then(|json| json["state"].as_str().map(str::to_string));
+    assert!(
+        start.code == 0 && state.as_deref() == Some("running"),
+        "the daemon did not come up (exit {}, state {state:?})\nstdout: {}\nstderr: {}\ndaemon.log:\n{}",
+        start.code,
+        start.stdout,
+        start.stderr,
+        daemon_log(dir)
+    );
+}
+
 /// Leaves nothing running, whatever the test did or how it failed.
 struct Daemon<'a> {
     state_dir: &'a StateDir,
@@ -183,11 +202,7 @@ fn start_brings_up_a_detached_daemon_that_status_sees_and_stop_shuts_down_gracef
             "--json",
         ],
     );
-    assert_eq!(
-        start.code, 0,
-        "stdout: {} stderr: {}",
-        start.stdout, start.stderr
-    );
+    assert_running(&start, &dir);
     let status = start.json();
     assert_eq!(status["state"], "running");
     assert_eq!(status["info"]["port"], i64::from(port));
@@ -307,11 +322,7 @@ fn a_daemon_start_tightens_the_state_dir_and_says_so_in_the_log() {
             "--json",
         ],
     );
-    assert_eq!(
-        start.code, 0,
-        "stdout: {} stderr: {}",
-        start.stdout, start.stderr
-    );
+    assert_running(&start, &dir);
 
     let mode = std::fs::metadata(&db).expect("stat").permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "mode {mode:o} after a daemon start");
@@ -378,11 +389,7 @@ fn a_daemon_start_prunes_older_account_backups_and_says_so_in_the_log() {
             "--json",
         ],
     );
-    assert_eq!(
-        start.code, 0,
-        "stdout: {} stderr: {}",
-        start.stdout, start.stderr
-    );
+    assert_running(&start, &dir);
 
     assert!(newest.exists(), "the newest backup must survive a start");
     assert!(!oldest.exists(), "an older backup survived a start");
@@ -438,11 +445,7 @@ fn the_top_level_stop_alias_drives_the_same_path_as_the_nested_one() {
             "--json",
         ],
     );
-    assert_eq!(
-        start.code, 0,
-        "stdout: {} stderr: {}",
-        start.stdout, start.stderr
-    );
+    assert_running(&start, &dir);
 
     let stop = cadre(dir.path(), &["stop", "--port", &port_s, "--json"]);
     assert_eq!(
@@ -451,6 +454,49 @@ fn the_top_level_stop_alias_drives_the_same_path_as_the_nested_one() {
         stop.stdout, stop.stderr
     );
     assert_eq!(stop.json()["method"], "shutdown");
+}
+
+/// #1546: the forced path ends the daemon with `taskkill` on Windows, which prints `SUCCESS: …` to
+/// whatever stdout it inherits. With `--json` that line landed ahead of the result and nothing could
+/// parse it. `--force` takes that path every time rather than only when a graceful stop times out.
+#[test]
+fn a_forced_stop_with_json_prints_only_the_json() {
+    let dir = StateDir::new("force-json");
+    let port = free_port();
+    let port_s = port.to_string();
+    let _guard = Daemon {
+        state_dir: &dir,
+        port,
+    };
+    let start = cadre(
+        dir.path(),
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port_s,
+            "--wait",
+            "30000",
+            "--no-mirror",
+            "--json",
+        ],
+    );
+    assert_running(&start, &dir);
+    let pid = start.json()["info"]["pid"].as_i64().expect("pid");
+
+    let stop = cadre(
+        dir.path(),
+        &["daemon", "stop", "--port", &port_s, "--force", "--json"],
+    );
+    assert_eq!(
+        stop.code, 0,
+        "stdout: {} stderr: {}",
+        stop.stdout, stop.stderr
+    );
+    let result = stop.json();
+    assert_eq!(result["stopped"], true, "{result}");
+    assert_eq!(result["method"], "force", "{result}");
+    assert_eq!(result["pid"], pid, "{result}");
 }
 
 #[test]
@@ -476,11 +522,7 @@ fn restart_replaces_a_running_daemon_with_a_fresh_boot() {
             "--json",
         ],
     );
-    assert_eq!(
-        first.code, 0,
-        "stdout: {} stderr: {}",
-        first.stdout, first.stderr
-    );
+    assert_running(&first, &dir);
     let before = first.json()["info"]["nonce"]
         .as_str()
         .expect("nonce")
@@ -492,11 +534,7 @@ fn restart_replaces_a_running_daemon_with_a_fresh_boot() {
             "daemon", "restart", "--port", &port_s, "--wait", "30000", "--json",
         ],
     );
-    assert_eq!(
-        restarted.code, 0,
-        "stdout: {} stderr: {}",
-        restarted.stdout, restarted.stderr
-    );
+    assert_running(&restarted, &dir);
     assert_eq!(restarted.json()["state"], "running");
     // The nonce is minted per boot, so a changed one is proof this is a different daemon rather
     // than the same one that survived. A pid could be recycled; a nonce cannot.
@@ -520,8 +558,7 @@ fn restart_starts_a_daemon_when_none_is_running_rather_than_failing_on_the_stop_
         dir.path(),
         &["restart", "--port", &port_s, "--wait", "30000", "--json"],
     );
-    assert_eq!(run.code, 0, "stdout: {} stderr: {}", run.stdout, run.stderr);
-    assert_eq!(run.json()["state"], "running");
+    assert_running(&run, &dir);
 }
 
 #[test]
@@ -601,11 +638,7 @@ fn start_on(dir: &StateDir, port: u16) -> (i64, String) {
             "--json",
         ],
     );
-    assert_eq!(
-        start.code, 0,
-        "stdout: {} stderr: {}",
-        start.stdout, start.stderr
-    );
+    assert_running(&start, dir);
     let info = &start.json()["info"];
     (
         info["pid"].as_i64().expect("pid"),
@@ -761,8 +794,13 @@ async fn stop_with_only_a_state_dir_refuses_a_daemon_its_lock_does_not_record() 
         .stdin(Stdio::null())
         .output()
         .expect("spawn cadre");
-    assert_eq!(start.status.code(), Some(0), "{start:?}");
-    let started: serde_json::Value = serde_json::from_slice(&start.stdout).expect("json");
+    let start = Run {
+        code: start.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&start.stdout).trim().to_string(),
+        stderr: String::from_utf8_lossy(&start.stderr).trim().to_string(),
+    };
+    assert_running(&start, &theirs);
+    let started = start.json();
     let nonce = started["info"]["nonce"]
         .as_str()
         .expect("nonce")
@@ -854,7 +892,7 @@ fn a_graceful_stop_logs_that_the_daemon_stopped_and_leaves_nothing_for_the_next_
         "--json",
     ];
     let start = cadre(dir.path(), &args);
-    assert_eq!(start.code, 0, "{}", start.stderr);
+    assert_running(&start, &dir);
     let stop = cadre(dir.path(), &["daemon", "stop", "--port", &port_s, "--json"]);
     assert_eq!(stop.code, 0, "{}", stop.stderr);
     assert_eq!(stop.json()["method"], "shutdown");
@@ -884,7 +922,7 @@ fn a_graceful_stop_logs_that_the_daemon_stopped_and_leaves_nothing_for_the_next_
     );
 
     let again = cadre(dir.path(), &args);
-    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert_running(&again, &dir);
     assert!(
         !daemon_log(&dir).contains("the previous daemon"),
         "{}",

@@ -929,7 +929,7 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
             "it holds its port but did not answer daemon.info",
         );
         let killed_lock = mark_deliberate_stop(&state_dir, owner.pid);
-        force_kill(owner.pid).await;
+        force_kill(&state_dir, owner.pid).await;
         release_killed_lock(&state_dir, owner.pid, killed_lock.as_deref()).await;
         return Ok(StopResult {
             stopped: true,
@@ -1000,7 +1000,7 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
             },
         );
         let killed_lock = mark_deliberate_stop(&state_dir, info.pid);
-        force_kill(info.pid).await;
+        force_kill(&state_dir, info.pid).await;
         release_killed_lock(&state_dir, info.pid, killed_lock.as_deref()).await;
         return Ok(StopResult {
             stopped: true,
@@ -1028,7 +1028,7 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
                 "its socket is unreachable but its process is alive",
             );
             let killed_lock = mark_deliberate_stop(&state_dir, pid);
-            force_kill(pid).await;
+            force_kill(&state_dir, pid).await;
             release_killed_lock(&state_dir, pid, killed_lock.as_deref()).await;
             return Ok(StopResult {
                 stopped: true,
@@ -1071,6 +1071,15 @@ fn foreign_daemon_on_lock_port(state_dir: &Path, port: u16, pid: i64) -> Failure
 /// fallback stops mid-sentence, and the next reader cannot tell that from a crash. Best-effort, like
 /// every write to that file: a log that cannot be opened must not stop the stop.
 fn log_forced_stop(state_dir: &Path, pid: i64, why: &str) {
+    write_control_log(
+        state_dir,
+        crate::log_sink::LogLevel::Warn,
+        &format!("force-stopping the daemon (pid {pid}) from `cadre daemon stop`: {why}"),
+    );
+}
+
+/// One line in the daemon's log, written from the CLI. Best-effort, like every write to that file.
+fn write_control_log(state_dir: &Path, level: crate::log_sink::LogLevel, message: &str) {
     // Not mirrored to the console: `daemon stop --json` owns stdout, and the result says it forced.
     if let Ok(mut sink) = crate::log_sink::FileLogSink::open_at(
         cadred::paths::log_path(state_dir),
@@ -1078,11 +1087,7 @@ fn log_forced_stop(state_dir: &Path, pid: i64, why: &str) {
         crate::log_sink::DEFAULT_GENERATIONS,
         false,
     ) {
-        sink.write(
-            crate::log_sink::LogLevel::Warn,
-            "cadre-control",
-            &format!("force-stopping the daemon (pid {pid}) from `cadre daemon stop`: {why}"),
-        );
+        sink.write(level, "cadre-control", message);
     }
 }
 
@@ -1217,19 +1222,20 @@ async fn wait_for_port_free(host: &str, port: u16, timeout_ms: u64) -> bool {
 /// graceful stop there and killing an *agent CLI* mid-write truncates a transcript. That reasoning
 /// does not transfer: the target here is a daemon that has already been asked to leave and did not,
 /// and `taskkill` is the documented §7.5 fallback for exactly it.
-async fn force_kill(pid: i64) {
+async fn force_kill(state_dir: &Path, pid: i64) {
     if pid <= 0 {
         return;
     }
     if cfg!(windows) {
         let _ = run_quiet(
+            state_dir,
             "taskkill",
             &["/PID".into(), pid.to_string(), "/T".into(), "/F".into()],
         )
         .await;
         return;
     }
-    if run_quiet("kill", &["-TERM".into(), pid.to_string()])
+    if run_quiet(state_dir, "kill", &["-TERM".into(), pid.to_string()])
         .await
         .is_none()
     {
@@ -1243,21 +1249,46 @@ async fn force_kill(pid: i64) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // Exited between the check and the signal is fine; `kill` simply reports no such process.
-    let _ = run_quiet("kill", &["-KILL".into(), pid.to_string()]).await;
+    let _ = run_quiet(state_dir, "kill", &["-KILL".into(), pid.to_string()]).await;
 }
 
 /// `Some(())` when the command ran and succeeded.
-async fn run_quiet(program: &str, args: &[String]) -> Option<()> {
+///
+/// **Nothing the child prints reaches this process's stdout** (#1546). `daemon stop --json` owns
+/// stdout, and an inherited one let `taskkill`'s `SUCCESS: The process with PID … has been
+/// terminated.` land ahead of the JSON, so the desktop app and every script reading the result
+/// failed to parse it on exactly the forced path. Both streams are captured instead, and whatever
+/// the child said goes into `daemon.log` beside the forced-stop line that explains it.
+async fn run_quiet(state_dir: &Path, program: &str, args: &[String]) -> Option<()> {
     let mut command = cadre_process::tokio_command(program);
-    command.args(args);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     // CREATE_NO_WINDOW, so a force-kill never flashes a console at the user.
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
-    let status = tokio::time::timeout(Duration::from_secs(10), command.kill_on_drop(true).status())
+    let output = tokio::time::timeout(Duration::from_secs(10), command.kill_on_drop(true).output())
         .await
         .ok()?
         .ok()?;
-    status.success().then_some(())
+    let said = child_output_line(program, &output.stdout, &output.stderr);
+    if let Some(line) = said {
+        write_control_log(state_dir, crate::log_sink::LogLevel::Info, &line);
+    }
+    output.status.success().then_some(())
+}
+
+/// What a helper printed, as one log line naming it, or `None` when it printed nothing.
+fn child_output_line(program: &str, stdout: &[u8], stderr: &[u8]) -> Option<String> {
+    let text = [stdout, stderr]
+        .iter()
+        .map(|bytes| String::from_utf8_lossy(bytes).trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.is_empty()).then(|| format!("`{program}` said: {text}"))
 }
 
 fn pid_alive(pid: i64) -> bool {
@@ -1626,6 +1657,34 @@ mod tests {
         assert_eq!(json["method"], "none");
         assert_eq!(json["reason"], "not-running");
         assert!(json.get("pid").is_none());
+    }
+
+    /// #1546: `taskkill` prints `SUCCESS: …` on success, and `daemon stop --json` owns stdout. What
+    /// a force-kill helper says has to be captured, not inherited, and it goes to `daemon.log`.
+    #[tokio::test]
+    async fn a_kill_helpers_output_goes_to_the_daemon_log_and_not_to_stdout() {
+        let dir = temp_dir("helper-output");
+        let marker = "helper-said-this-1546";
+        let (program, args): (&str, Vec<String>) = if cfg!(windows) {
+            ("cmd", vec!["/C".into(), "echo".into(), marker.into()])
+        } else {
+            ("echo", vec![marker.into()])
+        };
+        assert_eq!(run_quiet(&dir, program, &args).await, Some(()));
+        let log = std::fs::read_to_string(cadred::paths::log_path(&dir)).unwrap_or_default();
+        assert!(
+            log.contains(&format!("`{program}` said: {marker}")),
+            "the helper's output is not in daemon.log: {log:?}"
+        );
+    }
+
+    #[test]
+    fn a_helper_that_printed_nothing_logs_nothing() {
+        assert_eq!(child_output_line("kill", b"", b" \n"), None);
+        assert_eq!(
+            child_output_line("taskkill", b"SUCCESS: done\r\n", b"warn\n").as_deref(),
+            Some("`taskkill` said: SUCCESS: done\nwarn")
+        );
     }
 
     #[tokio::test]
