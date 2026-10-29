@@ -198,40 +198,97 @@ fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "closed");
 }
 
-/// The real race, not a simulation of it: one thread binds listeners as fast as it can while this
-/// one spawns children, and no child may hold a socket. Unprotected, about 2% of children on macOS
-/// inherit one (45 of 2,000 measured), so 400 spawns would see several. On Linux sockets are
-/// created close-on-exec atomically, so there this passes with or without the hook.
+/// The real race, not a simulation of it: one thread binds listeners while this one spawns
+/// children, and no child may hold a socket. On Linux sockets are created close-on-exec atomically,
+/// so there this passes with or without the hook.
+///
+/// **Paced, and sized so the race is still won without the hook.** Bound flat out, the binder made
+/// about 170,000 listeners a second, and after a few tens of thousands macOS refused the next with
+/// `ENOBUFS` (#1537: nightly runs 40820814349 and 40822248705, and 8 of 30 local runs): a closed
+/// socket's protocol control block is freed by a periodic collector, not at `close`, so churn that
+/// fast outruns it. A one-millisecond pause every [`BINDS_PER_PAUSE`] binds keeps the binder near
+/// 37,000 a second, which the collector keeps up with, and a refusal that still comes (the runner is
+/// shared) is waited out and retried rather than failing the test - or passing it, since a binder
+/// that is waiting is not racing. So the test also counts the spawns during which the binder made
+/// at least one listener, and requires nearly all of them to have overlapped one.
+///
+/// Measured on macOS with the hook removed, at this pace and [`SPAWNS`] spawns: 4 to 10 children of
+/// the 1,000 inherited a socket in each of 15 runs, never none.
 #[cfg(unix)]
 #[test]
 fn no_child_inherits_a_listener_bound_while_it_spawns() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
+    use std::time::Duration;
+    /// Children spawned while the binder runs.
+    const SPAWNS: usize = 1_000;
+    /// How many listeners the binder makes between pauses.
+    const BINDS_PER_PAUSE: u64 = 100;
+    /// How many of the [`SPAWNS`] must have had a listener made while they ran. A spawn takes a few
+    /// milliseconds and the binder makes dozens of listeners in one, so in a normal run every spawn
+    /// overlaps; fewer means the binder spent the run waiting out refusals, and a run with no leak
+    /// would then prove nothing.
+    const MIN_OVERLAPPED: usize = SPAWNS * 9 / 10;
+
+    /// A refusal that says the host is short of sockets for a moment, not that binding is broken.
+    fn exhausted(err: &std::io::Error) -> bool {
+        matches!(
+            err.raw_os_error(),
+            Some(libc::ENOBUFS | libc::EMFILE | libc::ENFILE | libc::EADDRNOTAVAIL)
+        )
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
+    let bound = Arc::new(AtomicU64::new(0));
     let binder = {
         let stop = Arc::clone(&stop);
+        let bound = Arc::clone(&bound);
         std::thread::spawn(move || {
+            let mut refused = 0_u64;
             while !stop.load(Ordering::Relaxed) {
-                drop(std::net::TcpListener::bind("127.0.0.1:0").expect("bind"));
+                match std::net::TcpListener::bind("127.0.0.1:0") {
+                    Ok(listener) => {
+                        drop(listener);
+                        let made = bound.fetch_add(1, Ordering::Relaxed) + 1;
+                        if made.is_multiple_of(BINDS_PER_PAUSE) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                    Err(err) if exhausted(&err) => {
+                        refused += 1;
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(err) => panic!("bind: {err}"),
+                }
             }
+            refused
         })
     };
     let script = "for f in /dev/fd/*; do if [ -S \"$f\" ]; then echo \"$f\"; fi; done";
     let mut leaked = Vec::new();
-    for _ in 0..400 {
+    let mut overlapped = 0;
+    for _ in 0..SPAWNS {
+        let before = bound.load(Ordering::Relaxed);
         let out = command("/bin/sh")
             .args(["-c", script])
             .output()
             .expect("spawn sh");
+        if bound.load(Ordering::Relaxed) > before {
+            overlapped += 1;
+        }
         let sockets = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         if !sockets.is_empty() {
             leaked.push(sockets);
         }
     }
     stop.store(true, Ordering::Relaxed);
-    binder.join().expect("binder thread");
+    let refused = binder.join().expect("binder thread");
     assert!(leaked.is_empty(), "children inherited sockets: {leaked:?}");
+    assert!(
+        overlapped >= MIN_OVERLAPPED,
+        "only {overlapped} of {SPAWNS} spawns had a listener made while they ran ({refused} binds \
+         refused for want of sockets): too few for the race to have been run"
+    );
 }
 
 /// The hook leaves `std`'s close-on-exec error pipe alone, so a missing program is still an error

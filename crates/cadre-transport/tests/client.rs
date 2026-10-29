@@ -31,14 +31,10 @@ fn client(url: &str) -> TransportClient {
     TransportClient::new(url, TransportClientOptions::default())
 }
 
-/// A port nothing is listening on: bound to reserve it, then released.
-async fn dead_port() -> u16 {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
+/// A port nothing is listening on, from the shared allocator. Not a released `127.0.0.1:0`: that
+/// is an ephemeral port any outgoing connection may be given before the test uses it (#1546).
+fn dead_port() -> u16 {
+    cadre_test_ports::free_port()
 }
 
 #[tokio::test]
@@ -65,7 +61,7 @@ async fn connects_and_encodes_sent_commands() {
 
 #[tokio::test]
 async fn rejects_connect_when_the_socket_errors_before_opening() {
-    let port = dead_port().await;
+    let port = dead_port();
     let client = client(&format!("ws://127.0.0.1:{port}"));
     let error = client.connect().await.expect_err("nothing is listening");
     assert!(matches!(error, ClientError::Connect(_)), "{error}");
@@ -255,7 +251,7 @@ async fn delivers_the_held_commands_in_order_once_the_socket_opens() {
 async fn drops_held_commands_when_the_connection_fails() {
     let host = FakeSessionHost::text_only();
     // A port nothing is listening on *yet*.
-    let port = dead_port().await;
+    let port = dead_port();
     let client = TransportClient::new(
         format!("ws://127.0.0.1:{port}"),
         TransportClientOptions::default(),
@@ -327,7 +323,7 @@ async fn close_resolves_immediately_when_there_was_never_a_socket() {
 
 #[tokio::test]
 async fn close_resolves_immediately_after_connect_failed() {
-    let port = dead_port().await;
+    let port = dead_port();
     let client = client(&format!("ws://127.0.0.1:{port}"));
     client.connect().await.expect_err("nothing is listening");
 

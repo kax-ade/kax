@@ -22,3 +22,7 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true }
+
+# The race test names the errno values that mean "out of sockets for a moment" on every Unix.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

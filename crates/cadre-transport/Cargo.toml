@@ -94,6 +94,8 @@ webpki-roots = "1"
 bytes = "1"
 
 [dev-dependencies]
+# A port nothing listens on, below the ephemeral range, for tests that cannot use port 0 (#1546).
+cadre-test-ports = { path = "../cadre-test-ports" }
 cadre-process = { path = "../cadre-process" }
 # `test-util` is not in tokio's `full`: it is what lets the auth-deadline test advance the clock
 # two seconds without waiting two seconds.

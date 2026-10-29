@@ -1770,11 +1770,10 @@ mod tests {
     #[tokio::test]
     async fn a_dead_lock_is_an_unclean_exit_unless_a_forced_stop_marked_it() {
         let dir = temp_dir("unclean-exit");
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .expect("bind")
-            .local_addr()
-            .expect("addr")
-            .port();
+        // A port nothing listens on, from the shared allocator: a port bound to `127.0.0.1:0` and
+        // released was in the ephemeral range, and in nightly run 40822461864 something was
+        // accepting on it by the time the status probe dialled it (#1546).
+        let port = cadre_test_ports::free_port();
         let mut record = lock_on(port);
         // pid 0 is never a live user process.
         record.pid = 0;
