@@ -209,23 +209,26 @@ fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
 /// fast outruns it. A one-millisecond pause every [`BINDS_PER_PAUSE`] binds keeps the binder near
 /// 37,000 a second, which the collector keeps up with, and a refusal that still comes (the runner is
 /// shared) is waited out and retried rather than failing the test - or passing it, since a binder
-/// that is waiting is not racing, which is what the floor on [`MIN_BINDS`] is for.
+/// that is waiting is not racing. So the test also counts the spawns during which the binder made
+/// at least one listener, and requires nearly all of them to have overlapped one.
 ///
 /// Measured on macOS with the hook removed, at this pace and [`SPAWNS`] spawns: 4 to 10 children of
 /// the 1,000 inherited a socket in each of 15 runs, never none.
 #[cfg(unix)]
 #[test]
 fn no_child_inherits_a_listener_bound_while_it_spawns() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
     /// Children spawned while the binder runs.
     const SPAWNS: usize = 1_000;
     /// How many listeners the binder makes between pauses.
     const BINDS_PER_PAUSE: u64 = 100;
-    /// Fewer listeners than this over the whole run means the binder spent it waiting rather than
-    /// racing, and a run with no leak proves nothing. About 90,000 are made in a normal run.
-    const MIN_BINDS: u64 = 20_000;
+    /// How many of the [`SPAWNS`] must have had a listener made while they ran. A spawn takes a few
+    /// milliseconds and the binder makes dozens of listeners in one, so in a normal run every spawn
+    /// overlaps; fewer means the binder spent the run waiting out refusals, and a run with no leak
+    /// would then prove nothing.
+    const MIN_OVERLAPPED: usize = SPAWNS * 9 / 10;
 
     /// A refusal that says the host is short of sockets for a moment, not that binding is broken.
     fn exhausted(err: &std::io::Error) -> bool {
@@ -236,16 +239,18 @@ fn no_child_inherits_a_listener_bound_while_it_spawns() {
     }
 
     let stop = Arc::new(AtomicBool::new(false));
+    let bound = Arc::new(AtomicU64::new(0));
     let binder = {
         let stop = Arc::clone(&stop);
+        let bound = Arc::clone(&bound);
         std::thread::spawn(move || {
-            let (mut bound, mut refused) = (0_u64, 0_u64);
+            let mut refused = 0_u64;
             while !stop.load(Ordering::Relaxed) {
                 match std::net::TcpListener::bind("127.0.0.1:0") {
                     Ok(listener) => {
                         drop(listener);
-                        bound += 1;
-                        if bound % BINDS_PER_PAUSE == 0 {
+                        let made = bound.fetch_add(1, Ordering::Relaxed) + 1;
+                        if made % BINDS_PER_PAUSE == 0 {
                             std::thread::sleep(Duration::from_millis(1));
                         }
                     }
@@ -256,28 +261,33 @@ fn no_child_inherits_a_listener_bound_while_it_spawns() {
                     Err(err) => panic!("bind: {err}"),
                 }
             }
-            (bound, refused)
+            refused
         })
     };
     let script = "for f in /dev/fd/*; do if [ -S \"$f\" ]; then echo \"$f\"; fi; done";
     let mut leaked = Vec::new();
+    let mut overlapped = 0;
     for _ in 0..SPAWNS {
+        let before = bound.load(Ordering::Relaxed);
         let out = command("/bin/sh")
             .args(["-c", script])
             .output()
             .expect("spawn sh");
+        if bound.load(Ordering::Relaxed) > before {
+            overlapped += 1;
+        }
         let sockets = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         if !sockets.is_empty() {
             leaked.push(sockets);
         }
     }
     stop.store(true, Ordering::Relaxed);
-    let (bound, refused) = binder.join().expect("binder thread");
+    let refused = binder.join().expect("binder thread");
     assert!(leaked.is_empty(), "children inherited sockets: {leaked:?}");
     assert!(
-        bound >= MIN_BINDS,
-        "the binder made only {bound} listeners ({refused} binds refused for want of sockets), \
-         too few for the race to have been run"
+        overlapped >= MIN_OVERLAPPED,
+        "only {overlapped} of {SPAWNS} spawns had a listener made while they ran ({refused} binds \
+         refused for want of sockets): too few for the race to have been run"
     );
 }
 
