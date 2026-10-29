@@ -109,6 +109,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 libc = "0.2"
 
 [dev-dependencies]
+# A port nothing listens on, below the ephemeral range, for tests that cannot use port 0 (#1546).
+cadre-test-ports = { path = "../cadre-test-ports" }
 tokio = { workspace = true, features = ["test-util"] }
 # `tests/loopback_auth.rs` (#746) dials the real daemon with a hand-set `Origin` header, which the
 # crate's own `TransportClient` deliberately cannot send — a native client never does.
