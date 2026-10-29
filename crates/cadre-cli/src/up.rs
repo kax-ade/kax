@@ -105,6 +105,7 @@ pub async fn run_up(args: &UpArgs) -> u8 {
         );
     }
 
+    let boot = cadred::boot::BootProgress::new();
     let options = cadred::DaemonOptions {
         port: args.port,
         // --no-mirror > config.json mirror.enabled > default on. See DESIGN.md §6.2.
@@ -123,9 +124,30 @@ pub async fn run_up(args: &UpArgs) -> u8 {
                 .write(LogLevel::Warn, "cadred", line);
         }))),
         started_by: resolve_started_by(),
+        boot: Some(boot.clone()),
     };
 
-    let handle = match cadred::start_daemon(options).await {
+    // A boot that stalls before the port opens says which step it is in (#1546). From an OS thread,
+    // like the stall watch below, because a step that blocks the runtime would silence anything
+    // the runtime itself was to write.
+    let boot_sink = Arc::clone(&sink);
+    let boot_watch = crate::boot_watch::spawn(boot.clone(), move |line| {
+        boot_sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write(LogLevel::Warn, "cadred", line);
+    })
+    .ok();
+    let started = cadred::start_daemon(options).await;
+    boot.finish();
+    drop(boot_watch);
+    if let Some(line) = crate::boot_watch::summary(&boot) {
+        sink.lock()
+            .expect("log sink")
+            .write(LogLevel::Warn, "cadred", &line);
+    }
+
+    let handle = match started {
         Ok(handle) => handle,
         Err(err) => {
             let failure = classify_start_failure(&err);

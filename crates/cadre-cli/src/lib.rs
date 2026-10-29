@@ -61,6 +61,7 @@
 
 pub mod approve;
 pub mod autostart;
+pub mod boot_watch;
 pub mod cli;
 pub mod control;
 pub mod error_file;
