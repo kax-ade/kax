@@ -99,7 +99,77 @@ struct RoundIndexCache {
     modified: Option<std::time::SystemTime>,
     /// Which remembered attribution rows the index was built with. See `rounds`.
     attributions: (usize, Option<(String, String, String)>),
+    /// A recency stamp set on every hit and on every insert, so eviction can drop the entry nobody
+    /// has asked for rather than the whole cache. See [`next_stamp`] and [`evict_round_index`].
+    used: u64,
     rounds: Arc<Vec<crate::round_history::IndexedRound>>,
+}
+
+/// Bytes of built round indexes this daemon keeps before it starts dropping entries.
+const ROUND_INDEX_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+/// How many conversations' round indexes are remembered at once.
+const ROUND_INDEX_CACHE_MAX_ENTRIES: usize = 8;
+
+/// The next recency stamp: one past the highest in the cache.
+///
+/// **Derived from the entries rather than held in a counter on the service, and that is safe only
+/// because a stamp is only ever compared against other stamps in the same map.** Restarting at 1
+/// when the cache empties is harmless for the same reason — an empty map has nothing to compare
+/// against. Saturating rather than wrapping, so a stamp can never go *backwards* and turn the most
+/// recently used entry into the coldest one.
+fn next_stamp(cache: &std::collections::HashMap<PathBuf, RoundIndexCache>) -> u64 {
+    cache
+        .values()
+        .map(|entry| entry.used)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+/// Make room for an entry of `incoming` bytes by dropping the **least recently used** ones.
+///
+/// This used to be `cache.clear()` the moment the map held [`ROUND_INDEX_CACHE_MAX_ENTRIES`] entries
+/// or [`ROUND_INDEX_CACHE_MAX_BYTES`], which threw away seven good indexes to insert the eighth — and
+/// because a live session's file grows, so its entry misses on every append anyway, a reader cycling
+/// between a handful of long conversations paid a whole-transcript rebuild on nearly every open.
+///
+/// `used` orders the entries. A *hit* stamps the entry it was answered from, so an entry somebody
+/// keeps reopening stays; a stamp only on insert would make this insertion-order eviction wearing an
+/// LRU's name. A miss does not stamp: the entry it found is about to be replaced.
+fn evict_round_index(
+    cache: &mut std::collections::HashMap<PathBuf, RoundIndexCache>,
+    incoming: usize,
+) {
+    while cache.len() >= ROUND_INDEX_CACHE_MAX_ENTRIES
+        || cache.values().map(|entry| entry.bytes).sum::<usize>() + incoming
+            > ROUND_INDEX_CACHE_MAX_BYTES
+    {
+        let Some(coldest) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        cache.remove(&coldest);
+    }
+}
+
+/// Put a freshly built index for `path` into the cache, making room for it first.
+///
+/// **The entry this replaces goes before eviction runs, or eviction counts it twice.** `insert`
+/// overwrites a key rather than growing the map, so with the stale entry still present a rebuild of
+/// an already-cached conversation evicted an unrelated one — and, with the stale bytes still summed
+/// into the total, could evict more than one.
+fn admit_round_index(
+    cache: &mut std::collections::HashMap<PathBuf, RoundIndexCache>,
+    path: PathBuf,
+    mut entry: RoundIndexCache,
+) {
+    cache.remove(&path);
+    evict_round_index(cache, entry.bytes);
+    entry.used = next_stamp(cache);
+    cache.insert(path, entry);
 }
 
 impl std::fmt::Debug for HistoryService {
@@ -374,9 +444,13 @@ impl HistoryService {
                 Ok(metadata) => metadata,
                 Err(error) => return crate::round_history::failure(&request, &error.to_string()),
             };
-            let cache = caches
+            let mut cache = caches
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Stamp **after** validation, not before: a lookup that misses on size or mtime is
+            // about to throw this entry away, and heating it up first would protect an entry that
+            // no longer describes any file while eviction reached for a live one instead. Only a
+            // hit — an entry this request can actually be answered from — counts as a use.
             let previous = cache
                 .get(&path)
                 .filter(|entry| entry.session == request.session_id && entry.vendor == vendor);
@@ -391,6 +465,12 @@ impl HistoryService {
             });
             let current = current.map(|entry| Arc::clone(&entry.rounds));
             let previous = previous.map(|entry| Arc::clone(&entry.rounds));
+            if current.is_some() {
+                let stamp = next_stamp(&cache);
+                if let Some(entry) = cache.get_mut(&path) {
+                    entry.used = stamp;
+                }
+            }
             drop(cache);
             let rounds = match current {
                 Some(rounds) => rounds,
@@ -419,7 +499,7 @@ impl HistoryService {
                                 + round.event_seqs.capacity() * 24
                         })
                         .sum();
-                    const CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+                    const CACHE_MAX_BYTES: usize = ROUND_INDEX_CACHE_MAX_BYTES;
                     if bytes > CACHE_MAX_BYTES {
                         return crate::round_history::failure(
                             &request,
@@ -429,13 +509,11 @@ impl HistoryService {
                     let mut cache = caches
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if cache.len() >= 8
-                        || cache.values().map(|entry| entry.bytes).sum::<usize>() + bytes
-                            > CACHE_MAX_BYTES
-                    {
-                        cache.clear();
-                    }
-                    cache.insert(
+                    // Evict one entry, not all of them, and never the one being replaced: see
+                    // [`admit_round_index`]. This used to `clear()` the whole map the moment it held
+                    // eight entries, so opening a ninth conversation threw away eight good indexes.
+                    admit_round_index(
+                        &mut cache,
                         path.clone(),
                         RoundIndexCache {
                             bytes,
@@ -444,6 +522,7 @@ impl HistoryService {
                             size: metadata.len(),
                             modified: metadata.modified().ok(),
                             attributions: attributions.revision(),
+                            used: 0,
                             rounds: Arc::clone(&rounds),
                         },
                     );
@@ -3078,6 +3157,111 @@ mod tests {
         assert_eq!(
             origin_of(&service.rounds(&rounds()).await),
             Some(serde_json::json!("plugin"))
+        );
+    }
+
+    /// Opening one conversation too many must not throw away the ones already built.
+    ///
+    /// This fails against the `cache.clear()` this replaced, and it fails in the way the defect
+    /// actually hurt a reader: cycling through a handful of long conversations, every ninth open
+    /// (and, before this fix, every open after the cache was full) re-read the whole transcript.
+    #[test]
+    fn filling_the_round_index_cache_evicts_the_least_recently_used_entry() {
+        let mut cache = std::collections::HashMap::new();
+        let key = |n: usize| PathBuf::from(format!("transcript-{n}.jsonl"));
+        let entry = |used: u64| RoundIndexCache {
+            bytes: 1024,
+            session: "s".into(),
+            vendor: Vendor::Claude,
+            size: 0,
+            modified: None,
+            attributions: (0, None),
+            used,
+            rounds: Arc::new(Vec::new()),
+        };
+        for n in 0..ROUND_INDEX_CACHE_MAX_ENTRIES {
+            cache.insert(key(n), entry(n as u64 + 1));
+        }
+        // The reader keeps coming back to the first conversation, so it is not the coldest even
+        // though it is the oldest.
+        cache.get_mut(&key(0)).unwrap().used = 100;
+
+        evict_round_index(&mut cache, 1024);
+
+        assert_eq!(cache.len(), ROUND_INDEX_CACHE_MAX_ENTRIES - 1);
+        assert!(
+            cache.contains_key(&key(0)),
+            "the entry that was just read stays"
+        );
+        assert!(!cache.contains_key(&key(1)), "the coldest entry goes");
+        assert!(
+            cache.contains_key(&key(2)),
+            "and the rest of the cache survives"
+        );
+    }
+
+    /// The byte ceiling evicts too, and it keeps evicting until the incoming entry fits.
+    #[test]
+    fn a_large_entry_evicts_until_it_fits_rather_than_emptying_the_cache() {
+        let mut cache = std::collections::HashMap::new();
+        let key = |n: usize| PathBuf::from(format!("transcript-{n}.jsonl"));
+        let entry = |used: u64, bytes: usize| RoundIndexCache {
+            bytes,
+            session: "s".into(),
+            vendor: Vendor::Claude,
+            size: 0,
+            modified: None,
+            attributions: (0, None),
+            used,
+            rounds: Arc::new(Vec::new()),
+        };
+        // Two entries of 40 MiB each against a 128 MiB ceiling, then a 60 MiB one: one eviction is
+        // enough, and it must be the colder of the two.
+        cache.insert(key(0), entry(1, 40 * 1024 * 1024));
+        cache.insert(key(1), entry(2, 40 * 1024 * 1024));
+
+        evict_round_index(&mut cache, 60 * 1024 * 1024);
+
+        assert_eq!(cache.len(), 1);
+        assert!(cache.contains_key(&key(1)), "the warmer entry survives");
+    }
+
+    /// Rebuilding a conversation that is already cached replaces its own entry and evicts nothing
+    /// else. Evicting before the stale entry was removed took an unrelated conversation's index
+    /// with it, leaving a full cache one entry short.
+    #[test]
+    fn rebuilding_a_cached_conversation_evicts_no_other_entry() {
+        let mut cache = std::collections::HashMap::new();
+        let key = |n: usize| PathBuf::from(format!("transcript-{n}.jsonl"));
+        let entry = |used: u64| RoundIndexCache {
+            bytes: 1024,
+            session: "s".into(),
+            vendor: Vendor::Claude,
+            size: 0,
+            modified: None,
+            attributions: (0, None),
+            used,
+            rounds: Arc::new(Vec::new()),
+        };
+        for n in 0..ROUND_INDEX_CACHE_MAX_ENTRIES {
+            cache.insert(key(n), entry(n as u64 + 1));
+        }
+        // The newest entry's file grew, so its index is rebuilt.
+        let rebuilt = key(ROUND_INDEX_CACHE_MAX_ENTRIES - 1);
+        admit_round_index(&mut cache, rebuilt.clone(), entry(0));
+
+        assert_eq!(
+            cache.len(),
+            ROUND_INDEX_CACHE_MAX_ENTRIES,
+            "nothing else was evicted"
+        );
+        assert!(
+            cache.contains_key(&key(0)),
+            "the coldest unrelated entry survives"
+        );
+        assert_eq!(
+            cache[&rebuilt].used, ROUND_INDEX_CACHE_MAX_ENTRIES as u64,
+            "and the rebuilt entry is the warmest"
         );
     }
 }
