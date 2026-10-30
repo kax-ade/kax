@@ -11,6 +11,26 @@ use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
+/// How many round summaries one `session.rounds` reply carries.
+///
+/// It was 32, which is a page size chosen for the *detail* read and never revisited for the index.
+/// The two are not the same cost: a detail page is up to 8 MiB of resolved transcript, while an
+/// index page is a summary per round — id, two 256-byte previews, a response capped at 32,000 bytes,
+/// and counters. At 32 the client walked the index with `ceil(rounds / 32)` **sequential** awaited
+/// round trips and nothing to overlap them, so a 1,894-round conversation (the largest on this
+/// developer's machine) opened with **60** of them: free on a loopback socket, and seconds over a
+/// relay at the ~53 ms round trip this project's runners measure.
+///
+/// **Total bytes do not change with this number — only the number of round trips does.** The same
+/// summaries are sent either way; asking for them in fewer, larger replies removes the wait between
+/// them without adding work. The bound that does move is the size of a *single* frame, and the
+/// honest worst case is larger than it looks: [`preview`] truncates in bytes, and one round may carry
+/// a 32,000-byte `response`, a `responses` list summing to another 32,000, and four notices of 8,000
+/// each — about 96 KB, so a pathological 256-round page approaches 25 MB. That is inside the
+/// transport's 64 MiB frame ceiling, and typical pages are far smaller (the median transcript line
+/// on the local corpus is 1.3 KB), but it is a spike rather than a non-event.
+pub const ROUND_INDEX_PAGE: usize = 256;
+
 #[derive(Clone, Debug)]
 pub struct IndexedRound {
     pub summary: SessionRoundSummary,
@@ -417,7 +437,7 @@ pub fn reply(
         if start > index.len() {
             return failure(cmd, "round index changed; reload the index");
         }
-        let end = (start + 32).min(index.len());
+        let end = (start + ROUND_INDEX_PAGE).min(index.len());
         result.rounds = index[start..end]
             .iter()
             .map(|round| round.summary.clone())
@@ -751,8 +771,13 @@ mod tests {
 
     #[test]
     fn index_pages_and_detail_cursors_are_session_scoped() {
+        // One page plus a remainder, so the cursor is still exercised now that a page is 256 rounds
+        // rather than 32. 70 rounds was two pages at the old size and would be a single page here,
+        // which would have left the cursor assertions passing without ever taking the `has_more`
+        // branch.
+        const ROUNDS: usize = ROUND_INDEX_PAGE + 8;
         let mut records = vec![codex("session_meta", json!({"id":"s"}))];
-        for turn in 0..70 {
+        for turn in 0..ROUNDS {
             records.push(codex(
                 "event_msg",
                 json!({"type":"user_message","message":format!("prompt {turn}")}),
@@ -761,10 +786,14 @@ mod tests {
         let (_dir, path) = fixture(records);
         let index = build_index(&path, Vendor::Codex, "s").unwrap();
         let first = reply(&cmd(None, None), &path, Vendor::Codex, &index);
-        assert_eq!(first.count, 70);
-        assert_eq!(first.rounds.len(), 32);
+        assert_eq!(first.count, ROUNDS as i64);
+        assert_eq!(first.rounds.len(), ROUND_INDEX_PAGE);
         let second = reply(&cmd(None, first.cursor), &path, Vendor::Codex, &index);
-        assert_eq!(text(second.rounds[0].prompt.as_ref().unwrap()), "prompt 32");
+        assert_eq!(
+            text(second.rounds[0].prompt.as_ref().unwrap()),
+            format!("prompt {ROUND_INDEX_PAGE}")
+        );
+        assert!(!second.has_more, "the remainder fits in one page");
         for command in [
             cmd(None, Some("32:other".into())),
             cmd(Some(index[0].summary.id.clone()), Some("1:other".into())),
