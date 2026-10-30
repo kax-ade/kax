@@ -181,7 +181,9 @@ mod session;
 mod state;
 
 pub use ops::{MirrorParent, MirrorSpawnOrigin};
-pub use state::{fs_write_root_refusal, MirrorFactory, FS_WRITES_DISABLED_PHASE};
+pub use state::{
+    fs_write_root_refusal, fs_write_root_refusal_with, MirrorFactory, FS_WRITES_DISABLED_PHASE,
+};
 
 pub use adapter::{
     AdapterAvailability, AdapterCapabilities, AgentAdapter, AgentError, AgentSession,
