@@ -17,18 +17,22 @@ use std::path::Path;
 /// The two are not the same cost: a detail page is up to 8 MiB of resolved transcript, while an
 /// index page is a summary per round — id, two 256-byte previews, a response capped at 32,000 bytes,
 /// and counters. At 32 the client walked the index with `ceil(rounds / 32)` **sequential** awaited
-/// round trips and nothing to overlap them, so a 1,894-round conversation (the largest on this
-/// developer's machine) opened with **60** of them: free on a loopback socket, and seconds over a
-/// relay at the ~53 ms round trip this project's runners measure.
+/// round trips and nothing to overlap them, so a conversation of 1,894 rounds opened with 60 of
+/// them — free on a loopback socket, and seconds over a relay. Both figures are the ones the
+/// windowed-loading design records for this corpus
+/// (`docs/superpowers/specs/2026-08-28-long-session-windowed-loading-design.md`), which is also
+/// where the 1.3 KB median line and the 1,894-round session are measured.
 ///
-/// **Total bytes do not change with this number — only the number of round trips does.** The same
-/// summaries are sent either way; asking for them in fewer, larger replies removes the wait between
-/// them without adding work. The bound that does move is the size of a *single* frame, and the
-/// honest worst case is larger than it looks: [`preview`] truncates in bytes, and one round may carry
-/// a 32,000-byte `response`, a `responses` list summing to another 32,000, and four notices of 8,000
-/// each — about 96 KB, so a pathological 256-round page approaches 25 MB. That is inside the
-/// transport's 64 MiB frame ceiling, and typical pages are far smaller (the median transcript line
-/// on the local corpus is 1.3 KB), but it is a spike rather than a non-event.
+/// **The summaries sent are the same either way — only the number of round trips through which they
+/// are sent changes.** Asking for them in fewer, larger replies removes the wait between them
+/// without adding work; what does differ is per-page overhead (a cursor and envelope per reply), so
+/// the total on the wire is not byte-identical, only dominated by the same payload.
+///
+/// The bound that does move is the size of a *single* frame, and the honest worst case is larger
+/// than it looks: [`preview`] truncates in bytes, and one round may carry a 32,000-byte `response`,
+/// a `responses` list summing to another 32,000, and four notices of 8,000 each — about 96 KB, so a
+/// pathological 256-round page approaches 25 MB. That is inside the transport's 64 MiB frame
+/// ceiling, and typical pages are far smaller, but it is a spike rather than a non-event.
 pub const ROUND_INDEX_PAGE: usize = 256;
 
 #[derive(Clone, Debug)]
@@ -788,6 +792,11 @@ mod tests {
         let first = reply(&cmd(None, None), &path, Vendor::Codex, &index);
         assert_eq!(first.count, ROUNDS as i64);
         assert_eq!(first.rounds.len(), ROUND_INDEX_PAGE);
+        // Asserted rather than implied by the second page answering: a page that returned a good
+        // cursor while claiming `has_more: false` would leave the client walking nothing, and the
+        // prompt assertion below would still pass.
+        assert!(first.has_more, "a full page with more behind it says so");
+        assert!(first.cursor.is_some(), "and carries the cursor to fetch it");
         let second = reply(&cmd(None, first.cursor), &path, Vendor::Codex, &index);
         assert_eq!(
             text(second.rounds[0].prompt.as_ref().unwrap()),
