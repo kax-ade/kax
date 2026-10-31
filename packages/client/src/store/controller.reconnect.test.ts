@@ -1280,3 +1280,37 @@ describe("controller: messages lost in a drop", () => {
     });
   });
 });
+
+/**
+ * The socket a restart kills takes the questions on it with it.
+ *
+ * A daemon restart - a rebuild, an update, the Start button - closes the connection with reads in
+ * flight that the daemon never saw. Nothing settled them, so each waited out its own ten-second
+ * deadline: opening a conversation after a restart showed nothing for ten seconds, every time. The
+ * reconnect redials, and the caller that still wants an answer asks again on the new connection.
+ * Only the reads: a write may already have landed, so it keeps its deadline and its ambiguity.
+ */
+describe("controller reconnect: reads in flight when the socket goes", () => {
+  /** Connected, with one known session, so a read has a machine to go to. */
+  const ready = async () => {
+    const ctx = setup();
+    await ctx.controller.connect();
+    ctx.engine.fire(listResult("s-1"));
+    return ctx;
+  };
+
+  it("fails a round history read instead of waiting out its deadline", async () => {
+    const { engine, controller } = await ready();
+    const pending = controller.readSessionRounds!("s-1");
+    // Nothing has answered it, and the socket goes.
+    engine.die("daemon restarted");
+    await expect(pending).rejects.toThrow(/connection went away/);
+  });
+
+  it("fails a session history read the same way", async () => {
+    const { engine, controller } = await ready();
+    const pending = controller.readSessionHistory!("s-1", undefined, 1_000_000);
+    engine.die("daemon restarted");
+    await expect(pending).rejects.toThrow(/connection went away/);
+  });
+});

@@ -321,6 +321,27 @@ describe("round history loading", () => {
     expect(hook.current?.errors.size).toBe(0);
   });
 
+  /**
+   * A daemon restart used to take the round index with it.
+   *
+   * A failed index read was treated as "this daemon cannot do that" and set `disabled` for the life
+   * of the pane: the reader kept the plain window, and a daemon that came back a second later was
+   * never asked again. A failure that is not a refusal is retried instead - after a backoff, so a
+   * daemon that stays down is not asked twice a second.
+   */
+  it("asks the round index again after a transient failure, and stops once it answers", async () => {
+    const { controller, read } = harness(1);
+    read.mockRejectedValueOnce(new Error("session.rounds s timeout"));
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    // The first retry is a second away; this time the daemon answers.
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(1), { timeout: 3_000 });
+    const asked = read.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    // Answered once, and not asked again for an unchanged revision.
+    expect(read.mock.calls.length).toBe(asked);
+  });
+
   it("ignores an old detail request after switching sessions", async () => {
     const { controller, read } = harness(1);
     let resolve!: (page: SessionRoundsResultMsg) => void;

@@ -2874,6 +2874,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       that moment.
     */
     forgetAllMachinePlugins();
+    failPendingForConnection("the connection went away before the daemon answered");
     store.getState().setConnection("disconnected", engine.lastCloseReason?.());
     store.getState().setTransportMode(undefined);
     scheduleReconnect();
@@ -4858,6 +4859,45 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     for (const [requestId, held] of [...pendingFirstIntents]) {
       if (held.machineId === machineId) pendingFirstIntents.delete(requestId);
+    }
+  }
+
+  /**
+   * Give up on every **read** still on the wire, because the wire is gone.
+   *
+   * A restart (a rebuild, an update, the Start button) closes the socket with requests in flight and
+   * the daemon never saw them. Nothing settled them, so each sat for its whole deadline — ten
+   * seconds for a page of round history or session history — and the pane that asked showed nothing
+   * until it expired. Opening a conversation was therefore ten seconds slow exactly once after any
+   * restart, which is the case a person meets every time they update.
+   *
+   * Only the reads. A write may already have landed before the socket went, and rejecting it would
+   * tell the caller it did not when the file on disk says otherwise; those keep their deadline and
+   * their ambiguity, which the reconnect path already handles.
+   *
+   * **Rejected rather than re-issued here.** The engine is about to redial, and what should be asked
+   * again is a question for the caller that knows whether anybody is still looking at the answer —
+   * a round index that was being drawn, a history page somebody scrolled to. The rejection says
+   * plainly that the connection went, so a caller can tell it from a refusal and ask again.
+   */
+  function failPendingForConnection(reason: string): void {
+    const reads: Map<string, Omit<Pending<never>, "resolve">>[] = [
+      pendingHistory,
+      pendingRounds,
+      pendingTaskOutput,
+      pendingBranchExport,
+      pendingVcsSummary,
+      pendingVcsDiff,
+      pendingVcsRemote,
+      pendingVcsStatus,
+    ];
+    for (const map of reads) {
+      // Snapshotted for the reason `failPendingForMachine` gives.
+      for (const [requestId, entry] of [...map]) {
+        map.delete(requestId);
+        clearTimeout(entry.timer);
+        entry.reject(new Error(reason));
+      }
     }
   }
 
