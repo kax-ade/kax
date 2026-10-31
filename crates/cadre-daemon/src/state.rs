@@ -3948,13 +3948,25 @@ pub const FS_WRITES_DISABLED_PHASE: &str = "fs_writes_disabled";
 /// a folder is too broad for both or for neither.
 #[must_use]
 pub fn fs_write_root_refusal(cwd: &str, home: &std::path::Path) -> Option<&'static str> {
+    fs_write_root_refusal_with(
+        cwd,
+        &cadre_daemon_support::projects::root_guard::RootGuard::new(home),
+    )
+}
+
+/// [`fs_write_root_refusal`] against a guard the caller built once, for judging many cwds in a row.
+#[must_use]
+pub fn fs_write_root_refusal_with(
+    cwd: &str,
+    guard: &cadre_daemon_support::projects::root_guard::RootGuard,
+) -> Option<&'static str> {
     let cwd = std::path::Path::new(cwd);
     // A relative cwd names no folder here, and the authorizer grants nothing for one either. Judged
     // as spelled it would collapse to the empty path, which `over_broad_root` reads as a root.
     if !cwd.is_absolute() {
         return None;
     }
-    cadre_daemon_support::projects::root_guard::over_broad_root(cwd, home)
+    guard.refusal(cwd)
 }
 
 /// How a self-asserted decider is written into the record: the claimed name with this after it.

@@ -104,9 +104,11 @@
 //! `RelayFsHost(RelayProjectHost(SharedMachineHost(ManagerHost)))`. See [`crate::projects`] for the
 //! layer underneath, which exists against the same defect one subsystem along.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use cadre_daemon::SessionManager;
+use cadre_daemon_support::projects::root_guard::RootGuard;
 use cadre_daemon_support::projects::ProjectManager;
 use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_forwarder::Caller;
@@ -168,20 +170,18 @@ pub fn create_fs_authorizer(
                     .collect()
             })
             .sessions(move || {
-                // The home the check measures against, read per call like the list itself.
-                let home = cadre_daemon_support::home::home_dir();
-                for_sessions
-                    .list_session_summaries()
-                    .into_iter()
+                // The home the check measures against, read per call like the list itself - and
+                // resolved once per call, with the system directories, rather than once per session.
+                let guard = RootGuard::new(&cadre_daemon_support::home::home_dir());
+                session_write_roots(
+                    for_sessions
+                        .list_session_summaries()
+                        .into_iter()
+                        .map(|s| (s.session_id, s.cwd, s.name)),
                     // An over-broad cwd (`/`, home, a folder above it, a system directory) is not a
                     // write root: the session runs, and the daemon has told it why (#893).
-                    .filter(|s| cadre_daemon::fs_write_root_refusal(&s.cwd, &home).is_none())
-                    .map(|s| RootSource {
-                        id: s.session_id,
-                        path: s.cwd,
-                        name: Some(s.name),
-                    })
-                    .collect()
+                    |cwd| cadre_daemon::fs_write_root_refusal_with(cwd, &guard).is_none(),
+                )
             })
             .build()
     };
@@ -239,6 +239,38 @@ pub fn create_fs_authorizer(
             )
             .with_unscoped_owner_reads(true),
     )
+}
+
+/// The sessions `(id, cwd, name)` whose cwd `writable` accepts, as write roots - asking `writable`
+/// **once per distinct cwd**.
+///
+/// This runs on every `fs.*` request, on the async workers every other reply waits for, and each
+/// verdict costs a `canonicalize`. Asking per session made one `fs.stat` cost half a second on a
+/// machine with 1,551 sessions, and a conversation whose file links each send one waited ten
+/// seconds behind them. Those sessions have 442 distinct cwds, so judging each once is the same
+/// answer for a fraction of the calls. The key is the cwd as spelled: two spellings of one folder
+/// are judged twice, which costs a call and changes no verdict.
+fn session_write_roots(
+    sessions: impl IntoIterator<Item = (String, String, String)>,
+    mut writable: impl FnMut(&str) -> bool,
+) -> Vec<RootSource> {
+    let mut verdicts: HashMap<String, bool> = HashMap::new();
+    sessions
+        .into_iter()
+        .filter(|(_, cwd, _)| match verdicts.get(cwd) {
+            Some(verdict) => *verdict,
+            None => {
+                let verdict = writable(cwd);
+                verdicts.insert(cwd.clone(), verdict);
+                verdict
+            }
+        })
+        .map(|(id, path, name)| RootSource {
+            id,
+            path,
+            name: Some(name),
+        })
+        .collect()
 }
 
 /// A transport connection, as `cadre-fs` needs to see it.
@@ -573,6 +605,43 @@ mod tests {
     use super::*;
     use cadre_protocol::generated::Role;
     use std::sync::Mutex;
+
+    /// The judgement is a `canonicalize` run on every `fs.*` request, so sessions sharing a cwd
+    /// must share one verdict - and a refused cwd must still drop every session in it.
+    #[test]
+    fn session_write_roots_judges_each_folder_once() {
+        let session = |id: &str, cwd: &str| (id.to_owned(), cwd.to_owned(), format!("name {id}"));
+        let mut asked: Vec<String> = Vec::new();
+        let roots = session_write_roots(
+            [
+                session("s1", "/work/app"),
+                session("s2", "/"),
+                session("s3", "/work/app"),
+                session("s4", "/work/lib"),
+                session("s5", "/"),
+                session("s6", "/work/app"),
+            ],
+            |cwd| {
+                asked.push(cwd.to_owned());
+                cwd != "/"
+            },
+        );
+        assert_eq!(asked, ["/work/app", "/", "/work/lib"]);
+        let kept: Vec<(&str, &str)> = roots
+            .iter()
+            .map(|r| (r.id.as_str(), r.path.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("s1", "/work/app"),
+                ("s3", "/work/app"),
+                ("s4", "/work/lib"),
+                ("s6", "/work/app"),
+            ]
+        );
+        assert_eq!(roots[0].name.as_deref(), Some("name s1"));
+    }
 
     fn manager() -> SessionManager {
         SessionManager::new(cadre_daemon::Deps::new(Arc::new(

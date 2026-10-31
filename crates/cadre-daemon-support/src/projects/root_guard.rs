@@ -64,27 +64,70 @@ pub fn over_broad_root(root: &Path, home: &Path) -> Option<&'static str> {
 /// [`over_broad_root`], as the variant rather than the phrase.
 #[must_use]
 pub fn over_broad_kind(root: &Path, home: &Path) -> Option<OverBroad> {
-    let root = resolve(root);
-    if root.parent().is_none() {
-        return Some(OverBroad::FilesystemRoot);
-    }
-    // A mounted volume's own root is a drive root in all but name.
-    if cfg!(target_os = "macos") && root.parent() == Some(Path::new("/Volumes")) {
-        return Some(OverBroad::FilesystemRoot);
-    }
-    if !home.as_os_str().is_empty() {
-        let home = resolve(home);
-        if root == home {
-            return Some(OverBroad::Home);
+    RootGuard::new(home).kind(root)
+}
+
+/// [`over_broad_kind`] with the folders it compares against resolved **once**, for a caller that
+/// judges many roots in a row.
+///
+/// Every judgement resolves the home directory and each system directory, and resolving is a
+/// `canonicalize` — a file-system call, and on Windows not a cheap one. The daemon judges every
+/// session's working directory on each `fs.*` request, so with a thousand sessions the free
+/// function spent ten thousand of them per `fs.stat` re-resolving the same few folders, on the
+/// async workers every other reply waits for. The answer is the same as long as those folders stay
+/// put for the length of the batch; a home or system directory replaced by a link after the guard
+/// was built is not noticed until the next one. That is the same order of window the per-judgement
+/// resolution had (a verdict is used after it is reached), and why a guard is meant to live for
+/// one batch of judgements, not to be kept.
+#[derive(Clone, Debug)]
+pub struct RootGuard {
+    /// `None` when there is no home to compare against, which disables only the home checks.
+    home: Option<PathBuf>,
+    system: Vec<PathBuf>,
+}
+
+impl RootGuard {
+    #[must_use]
+    pub fn new(home: &Path) -> Self {
+        Self {
+            home: (!home.as_os_str().is_empty()).then(|| resolve(home)),
+            system: system_directories()
+                .iter()
+                .map(|dir| resolve(dir))
+                .collect(),
         }
-        if home.starts_with(&root) {
-            return Some(OverBroad::ContainsHome);
+    }
+
+    /// [`over_broad_kind`] against the folders this guard resolved.
+    #[must_use]
+    pub fn kind(&self, root: &Path) -> Option<OverBroad> {
+        let root = resolve(root);
+        if root.parent().is_none() {
+            return Some(OverBroad::FilesystemRoot);
         }
+        // A mounted volume's own root is a drive root in all but name.
+        if cfg!(target_os = "macos") && root.parent() == Some(Path::new("/Volumes")) {
+            return Some(OverBroad::FilesystemRoot);
+        }
+        if let Some(home) = &self.home {
+            if root == *home {
+                return Some(OverBroad::Home);
+            }
+            if home.starts_with(&root) {
+                return Some(OverBroad::ContainsHome);
+            }
+        }
+        if self.system.contains(&root) {
+            return Some(OverBroad::System);
+        }
+        None
     }
-    if system_directories().iter().any(|dir| resolve(dir) == root) {
-        return Some(OverBroad::System);
+
+    /// [`over_broad_root`] against the folders this guard resolved.
+    #[must_use]
+    pub fn refusal(&self, root: &Path) -> Option<&'static str> {
+        self.kind(root).map(OverBroad::describe)
     }
-    None
 }
 
 /// `.` and `..` collapsed lexically first, then canonical when the result exists — so `/etc` and
@@ -183,9 +226,9 @@ fn system_directories() -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::over_broad_root;
+    use super::{over_broad_root, resolve, system_directories, OverBroad, RootGuard};
     use crate::testing::TempDir;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn refuses_the_file_system_root() {
@@ -292,5 +335,76 @@ mod tests {
             over_broad_root(home.path(), Path::new("/nonexistent-home")),
             None
         );
+    }
+
+    /// `over_broad_kind` exactly as it was before [`RootGuard`] existed, resolving the home and
+    /// system directories per judgement. Kept verbatim as the reference the guard is held to:
+    /// comparing the guard with today's `over_broad_kind` would compare it with itself.
+    fn reference_kind(root: &Path, home: &Path) -> Option<OverBroad> {
+        let root = resolve(root);
+        if root.parent().is_none() {
+            return Some(OverBroad::FilesystemRoot);
+        }
+        if cfg!(target_os = "macos") && root.parent() == Some(Path::new("/Volumes")) {
+            return Some(OverBroad::FilesystemRoot);
+        }
+        if !home.as_os_str().is_empty() {
+            let home = resolve(home);
+            if root == home {
+                return Some(OverBroad::Home);
+            }
+            if home.starts_with(&root) {
+                return Some(OverBroad::ContainsHome);
+            }
+        }
+        if system_directories().iter().any(|dir| resolve(dir) == root) {
+            return Some(OverBroad::System);
+        }
+        None
+    }
+
+    /// One guard judging many roots in a row answers what the per-judgement original answered for
+    /// each - the daemon reuses one across every session's cwd on each `fs.*` request.
+    #[test]
+    fn a_reused_guard_answers_as_the_original_did() {
+        let base = TempDir::new("cadre-root-guard");
+        let home = base.path().join("users").join("me");
+        let project = home.join("code").join("app");
+        std::fs::create_dir_all(&project).unwrap();
+        let drive = PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
+        // A system directory as this machine has it, not as it usually is.
+        let system = system_directories()
+            .into_iter()
+            .next()
+            .expect("a system directory");
+        let roots = [
+            project.clone(),
+            home.clone(),
+            home.join("sub").join(".."),
+            home.join("missing").join(".."),
+            base.path().join("users"),
+            base.path().to_path_buf(),
+            drive.clone(),
+            system.clone(),
+            system.join("inside"),
+            project.clone(),
+        ];
+        for home in [home.as_path(), Path::new("")] {
+            let guard = RootGuard::new(home);
+            for root in &roots {
+                assert_eq!(
+                    guard.kind(root),
+                    reference_kind(root, home),
+                    "{} with home {:?}",
+                    root.display(),
+                    home
+                );
+            }
+        }
+        let guard = RootGuard::new(&home);
+        assert_eq!(guard.kind(&home), Some(OverBroad::Home));
+        assert_eq!(guard.kind(&system), Some(OverBroad::System));
+        assert_eq!(guard.kind(&project), None);
+        assert_eq!(RootGuard::new(Path::new("")).kind(&home), None);
     }
 }

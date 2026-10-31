@@ -403,26 +403,82 @@ export function resetVerifiedFiles(): void {
 }
 
 /**
+ * How many `fs.stat` questions this module may have in the air at once, **across every link on the
+ * page**.
+ *
+ * A reference resolves against the session cwd and then every project and worktree root, so one
+ * link is a **chain** of round trips, and it used to be walked strictly one after another: the
+ * common case, a file in the cwd, still paid for nothing, but a file two roots away waited for each
+ * miss in front of it. Links did overlap with each other, but every long chain is that much longer,
+ * and a transcript of them keeps a page's worth of half-answered links on screen at once.
+ *
+ * Asking a chain's candidates together removes the queueing inside it. The pool is what keeps that
+ * from becoming a stampede: a page of links mounts in one commit, and unbounded they become however
+ * many candidates there are all at once, which a daemon serving one request at a time absorbs no
+ * faster and a relay queues in front of everything else. Eight is enough to keep a local socket
+ * busy — the cost per request is the daemon's, not the wire's.
+ *
+ * **The queue is not cancellable, and does not need to be.** Its length is bounded by the
+ * candidates of the links currently rendered, each of which settles on its own (the daemon client's
+ * timers close a request at 10s idle, five minutes whole-life), so the worst a page can do is delay
+ * a later page's links by one burst. It is FIFO with no eviction, deliberately: a dropped entry
+ * would leave the probe waiting on an answer nobody was going to ask for.
+ */
+const PROBE_CONCURRENCY = 8;
+
+let probeSlots = PROBE_CONCURRENCY;
+const probeQueue: (() => void)[] = [];
+
+async function withProbeSlot<T>(run: () => Promise<T>): Promise<T> {
+  if (probeSlots > 0) probeSlots -= 1;
+  else await new Promise<void>((resolve) => probeQueue.push(resolve));
+  try {
+    return await run();
+  } finally {
+    const next = probeQueue.shift();
+    // Hand the slot straight over rather than releasing and re-taking it: a wake-up that has to wait
+    // for a microtask would let a later arrival jump the queue.
+    if (next === undefined) probeSlots += 1;
+    else next();
+  }
+}
+
+/**
  * Did any of the candidates exist?
  *
  * **A miss is only reported when every candidate reported a miss.** A missing filesystem seam, an
  * unreachable machine, a refusal — anything that leaves the answer *unknown* — makes the whole
  * result unknown rather than missing, because the candidate that came back unknown may have been
  * the file. That distinction is what keeps a relay sharee's confirmed files linked.
+ *
+ * The candidates are asked **concurrently**, but answered in their own order: the result is the
+ * first that exists, exactly as a sequential walk would have said, so "nearest root wins" is still
+ * the rule. Running them together is worth it because a reference resolves against the cwd *and*
+ * every root, and the roots that do not hold the file are the common case — those misses used to be
+ * paid for one round trip at a time before the hit could even be asked about.
  */
 async function probe(host: FileLinkHost, candidates: readonly string[]): Promise<ProbeResult> {
+  // Every candidate goes out together; the answers are then read **in candidate order**, and the
+  // walk stops at the first hit. So a link whose cwd holds the file settles as soon as that one
+  // answer lands - a slower later candidate is never waited for - while a reference that is nowhere
+  // still needs every answer before it can say so.
+  const answers = candidates.map((candidate) =>
+    withProbeSlot(async () => {
+      try {
+        return await host.stat(host.machineId, candidate);
+      } catch {
+        // A stat that *threw* says nothing about the file - only that the seam failed.
+        return undefined;
+      }
+    }),
+  );
   let unknown = false;
   const missing: string[] = [];
-  for (const candidate of candidates) {
-    try {
-      const exists = await host.stat(host.machineId, candidate);
-      if (exists === true) return { kind: "found", path: candidate };
-      if (exists === undefined) unknown = true;
-      else missing.push(candidate);
-    } catch {
-      // A stat that *threw* says nothing about the file - only that the seam failed.
-      unknown = true;
-    }
+  for (let i = 0; i < candidates.length; i += 1) {
+    const exists = await answers[i]!;
+    if (exists === true) return { kind: "found", path: candidates[i]! };
+    if (exists === undefined) unknown = true;
+    else missing.push(candidates[i]!);
   }
   return unknown ? { kind: "unknown", missing } : { kind: "missing" };
 }
