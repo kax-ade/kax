@@ -316,7 +316,7 @@ describe("grouping cost", () => {
     // Every session still lands in its project.
     expect(groups[0]!.projects.map((g) => g.sessions.length).reduce((a, b) => a + b, 0)).toBe(1_000);
     expect(groups[0]!.projects.every((g) => g.projectId !== null)).toBe(true);
-    // Before the fix this was at least sessions x projects (20,000); now it is a small multiple of 20.
-    expect(reads).toBeLessThan(200);
+    // Once per root for the whole grouping. Before the fix it was at least sessions x projects.
+    expect(reads).toBe(projects.length);
   });
 });

@@ -1618,6 +1618,14 @@ const NO_CONNECTION_DETAIL = "There is no connection to the daemon, so nothing w
  * user pressing anything, and one dial per 30 s is not a hot loop. Giving up entirely would trade
  * this defect for its mirror image - a client that is quietly disconnected forever.
  */
+/**
+ * How close together two attaches of one session on one connection count as one burst.
+ *
+ * One click attaches from three places within milliseconds (four in development); two seconds is
+ * far longer than that burst and far shorter than a reader coming back to a conversation.
+ */
+export const ATTACH_BURST_MS = 2_000;
+
 export const RECONNECT_BASE_MS = 1_000;
 /**
  * How long after a drop a message sent before it may stay unconfirmed. Long enough for a redial and
@@ -1901,7 +1909,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   const pendingResume = new Set<string>();
   /**
-   * The sessions **this connection** has already sent `session.attach` for, and not detached since.
+   * When this connection last sent `session.attach` for each session, so a **burst** sends one.
    *
    * One click on a conversation used to attach it three times over - the row's `openSession`, the
    * panel mounting (`attach`), and `AppShell` mirroring the newly active tab back into `openSession`
@@ -1910,16 +1918,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * page parsed them three times, all on the path to the first paint.
    *
    * An attach is a subscription of the *connection*, so a second one while the first stands adds
-   * nothing but its replay. Cleared whenever the connection is lost or redialled, because the daemon
-   * drops every attachment with its socket, and the resume paths re-attach from {@link pendingResume}.
+   * nothing but its replay. Only a **burst** is coalesced, though, not the life of the connection:
+   * `send` reporting `true` means a transport took the frame, not that the daemon subscribed - a
+   * fan-out can accept one before it knows where the session lives, and the daemon can refuse one -
+   * and every later open re-attaching is what used to recover from that. So a repeat inside
+   * {@link ATTACH_BURST_MS} is skipped and anything later is sent as it always was (from the highest
+   * seq held, so cheaply). Forgotten on a detach, and whenever the connection is lost, redialled or
+   * torn down, because the daemon drops every attachment with its socket.
    */
-  const attachedHere = new Set<string>();
+  const attachedHere = new Map<string, number>();
 
-  /** Attach `sessionId` unless this connection already carries it. Reports whether it is attached. */
+  /** Attach `sessionId` unless this connection just did. Reports whether an attach is on the wire. */
   function attachOnce(sessionId: string): boolean {
-    if (attachedHere.has(sessionId)) return true;
+    const at = attachedHere.get(sessionId);
+    if (at !== undefined && Date.now() - at < ATTACH_BURST_MS) return true;
     const sent = engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) });
-    if (sent) attachedHere.add(sessionId);
+    if (sent) attachedHere.set(sessionId, Date.now());
     return sent;
   }
 
@@ -2752,7 +2766,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (pendingResume.has(sessionId)
         && engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
         pendingResume.delete(sessionId);
-        attachedHere.add(sessionId);
+        attachedHere.set(sessionId, Date.now());
       }
       // No `fromSeq`: the terminal channel has none. The snapshot this answers with is the whole
       // recovery, and it is why a re-attached terminal shows a coherent screen rather than the
@@ -5131,14 +5145,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         : undefined;
       if (recovered !== undefined) {
         store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined, error: undefined });
-        if (engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 })) attachedHere.add(recovered.sessionId);
+        if (engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 })) attachedHere.set(recovered.sessionId, Date.now());
       } else if (event.type === "session.lifecycle" && event.change === "created"
         && event.requestId !== undefined && event.requestId === draft.requestId) {
         const waiting = pendingBranches.has(event.requestId);
         store.getState().setForkDraft(id, { ...draft, sessionId: event.sessionId,
           submittedText: waiting ? draft.submittedText : undefined, error: undefined });
         // Listen before the daemon follows through with the first input, even if the pane closed.
-        if (engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 })) attachedHere.add(event.sessionId);
+        if (engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 })) attachedHere.set(event.sessionId, Date.now());
       } else if (event.type === "session.event" && event.event.kind === "error"
         && event.requestId !== undefined && event.requestId === draft.requestId && draft.sessionId === undefined) {
         store.getState().setForkDraft(id, { ...draft, requestId: undefined,

@@ -1368,6 +1368,25 @@ describe("controller: one attach per session per connection", () => {
     expect(attaches(engine, "s-1")).toBe(1);
   });
 
+  /**
+   * Coalesced per burst, not per connection. `send` reporting true means a transport took the frame,
+   * not that the daemon subscribed - so a reader coming back later must still attach, which is what
+   * recovers an attach that was accepted and then went nowhere.
+   */
+  it("attaches again when the conversation is opened after the burst", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    controller.openSession("s-1");
+    controller.attach("s-1");
+    expect(attaches(engine, "s-1")).toBe(1);
+    now.mockReturnValue(1_000_000 + 5_000);
+    controller.openSession("s-1");
+    expect(attaches(engine, "s-1")).toBe(2);
+    now.mockRestore();
+  });
+
   it("attaches again once the last panel has detached", async () => {
     const { engine, controller } = setup();
     await controller.connect();

@@ -142,7 +142,7 @@ export function projectIdForCwd(
 export function projectRoots(
   projects: readonly ProjectInfo[],
   worktrees: ReadonlyMap<string, WorktreeInfo[]> = new Map(),
-): { match(cwd: string): string | undefined } {
+): ProjectRoots {
   const roots: { root: string; id: string }[] = [];
   for (const project of projects) {
     roots.push({ root: normalizePath(project.path), id: project.projectId });
@@ -155,18 +155,29 @@ export function projectRoots(
       roots.push({ root: normalizePath(worktree.path), id: project.projectId });
     }
   }
-  return {
-    match(cwd) {
-      const path = normalizePath(cwd);
-      let best: { id: string; length: number } | undefined;
-      for (const { root, id } of roots) {
-        // A prefix must end at a boundary: `/work/cadre-fix` is not inside `/work/cadre`.
-        if (!root || (path !== root && !path.startsWith(`${root}/`))) continue;
-        if (!best || root.length > best.length) best = { id, length: root.length };
-      }
-      return best?.id;
-    },
+  const best = (cwd: string, only?: string): string | undefined => {
+    const path = normalizePath(cwd);
+    let found: { id: string; length: number } | undefined;
+    for (const { root, id } of roots) {
+      if (only !== undefined && id !== only) continue;
+      // A prefix must end at a boundary: `/work/cadre-fix` is not inside `/work/cadre`.
+      if (!root || (path !== root && !path.startsWith(`${root}/`))) continue;
+      if (!found || root.length > found.length) found = { id, length: root.length };
+    }
+    return found?.id;
   };
+  return { match: (cwd) => best(cwd), matchWithin: (projectId, cwd) => best(cwd, projectId) };
+}
+
+/** What {@link projectRoots} answers: the project a path is in, overall or within one project. */
+export interface ProjectRoots {
+  /** {@link projectIdForCwd} against every root. */
+  match(cwd: string): string | undefined;
+  /**
+   * The same, considering only `projectId`'s own roots: what `projectIdForCwd(cwd, projects.filter(
+   * (p) => p.projectId === projectId), worktrees)` answers, without normalizing them again.
+   */
+  matchWithin(projectId: string, cwd: string): string | undefined;
 }
 
 /**
@@ -210,16 +221,6 @@ function byProject(
 
   // Every root normalized once for the whole call, not once per session. See `projectRoots`.
   const allRoots = projectRoots(projects, worktrees);
-  /** One project's own roots, built on first use and kept: `byCwd` names few distinct projects. */
-  const ownRoots = new Map<string, ReturnType<typeof projectRoots>>();
-  const rootsOf = (projectId: string) => {
-    let roots = ownRoots.get(projectId);
-    if (roots === undefined) {
-      roots = projectRoots(projects.filter((project) => project.projectId === projectId), worktrees);
-      ownRoots.set(projectId, roots);
-    }
-    return roots;
-  };
 
   for (const session of sessions) {
     // Session snapshots can arrive before project.list. Keep their declared ownership so
@@ -247,7 +248,7 @@ function byProject(
       sit in, not the project it belongs to: the repository's own (inferred) folder is the answer.
     */
     const cwdHoldsRepository = repository === undefined || byCwd === undefined
-      || rootsOf(byCwd).match(repository) !== undefined;
+      || allRoots.matchWithin(byCwd, repository) !== undefined;
     const existing = declared
       ?? (repository === undefined ? undefined : named.get(allRoots.match(repository) ?? ""))
       ?? (cwdHoldsRepository ? named.get(byCwd ?? "") : undefined);
