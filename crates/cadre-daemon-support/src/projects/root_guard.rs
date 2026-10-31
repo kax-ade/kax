@@ -23,6 +23,7 @@
 //! one this closes.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Which way a folder is too broad to be a project. [`Self::describe`] is the phrase
 /// [`over_broad_root`] has always returned; the variant is what a caller that has to say it in
@@ -74,27 +75,37 @@ pub fn over_broad_kind(root: &Path, home: &Path) -> Option<OverBroad> {
 /// `canonicalize` — a file-system call, and on Windows not a cheap one. The daemon judges every
 /// session's working directory on each `fs.*` request, so with a thousand sessions the free
 /// function spent ten thousand of them per `fs.stat` re-resolving the same few folders, on the
-/// async workers every other reply waits for. The answer is the same as long as those folders stay
-/// put for the length of the batch; a home or system directory replaced by a link after the guard
-/// was built is not noticed until the next one. That is the same order of window the per-judgement
-/// resolution had (a verdict is used after it is reached), and why a guard is meant to live for
-/// one batch of judgements, not to be kept.
+/// async workers every other reply waits for.
+///
+/// Building a guard costs nothing: each folder is resolved at the moment a judgement first needs it,
+/// and not before, so a judgement that answers earlier than the system-directory check — a relative
+/// path, a file-system root, home itself — performs exactly the resolutions it did one at a time.
+///
+/// The answers are therefore those of the filesystem **at the moment each folder was first needed**,
+/// not a snapshot taken when the guard was built: a home directory replaced by a link halfway
+/// through a batch is still compared against the old target for that batch, while the system
+/// directories, resolved later, would see the change. That is the same staleness one judgement had
+/// — a folder is resolved and then used — stretched over the batch that removed the repeated calls,
+/// and it is why a guard is meant to live for one batch of judgements rather than be kept. This is
+/// not a security boundary to begin with ([`OverBroad`]).
 #[derive(Clone, Debug)]
 pub struct RootGuard {
-    /// `None` when there is no home to compare against, which disables only the home checks.
+    /// The home to compare against as given, resolved on first use. `None` when there is no home,
+    /// which disables only the home checks.
     home: Option<PathBuf>,
-    system: Vec<PathBuf>,
+    resolved_home: OnceLock<Option<PathBuf>>,
+    system: OnceLock<Vec<PathBuf>>,
 }
 
 impl RootGuard {
+    /// Cheap: no file-system work until a judgement needs it. `Debug` is derived for a caller's
+    /// diagnostics, so it reports the guard as constructed rather than as it has since resolved.
     #[must_use]
     pub fn new(home: &Path) -> Self {
         Self {
-            home: (!home.as_os_str().is_empty()).then(|| resolve(home)),
-            system: system_directories()
-                .iter()
-                .map(|dir| resolve(dir))
-                .collect(),
+            home: (!home.as_os_str().is_empty()).then(|| home.to_path_buf()),
+            resolved_home: OnceLock::new(),
+            system: OnceLock::new(),
         }
     }
 
@@ -109,7 +120,10 @@ impl RootGuard {
         if cfg!(target_os = "macos") && root.parent() == Some(Path::new("/Volumes")) {
             return Some(OverBroad::FilesystemRoot);
         }
-        if let Some(home) = &self.home {
+        let home = self
+            .resolved_home
+            .get_or_init(|| self.home.as_deref().map(resolve));
+        if let Some(home) = home {
             if root == *home {
                 return Some(OverBroad::Home);
             }
@@ -117,7 +131,13 @@ impl RootGuard {
                 return Some(OverBroad::ContainsHome);
             }
         }
-        if self.system.contains(&root) {
+        let system = self.system.get_or_init(|| {
+            system_directories()
+                .iter()
+                .map(|dir| resolve(dir))
+                .collect()
+        });
+        if system.contains(&root) {
             return Some(OverBroad::System);
         }
         None
@@ -277,6 +297,57 @@ mod tests {
         assert_eq!(over_broad_root(project.path(), Path::new("")), None);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         assert!(over_broad_root(Path::new(root), Path::new("")).is_some());
+    }
+
+    /// Building a guard does no file-system work at all - which is what makes the compatibility
+    /// entry points cost what they did before, since each of them builds one for a single judgement
+    /// and the usual judgement answers before it needs either folder.
+    #[test]
+    fn building_a_guard_resolves_nothing() {
+        let base = TempDir::new("cadre-root-guard");
+        let guard = RootGuard::new(&base.path().join("home"));
+        assert!(guard.resolved_home.get().is_none());
+        assert!(guard.system.get().is_none());
+        // The home directory is where the first check lands, so it is resolved and kept; the system
+        // directories are not reached at all.
+        let _ = guard.kind(&base.path().join("home"));
+        assert!(guard.resolved_home.get().is_some());
+        assert!(guard.system.get().is_none());
+        // And the other way round: a system directory resolves only when the earlier checks pass.
+        let other = RootGuard::new(&base.path().join("home"));
+        let _ = other.kind(Path::new(if cfg!(windows) { "C:\\" } else { "/" }));
+        assert!(other.resolved_home.get().is_none() && other.system.get().is_none());
+    }
+
+    /// Each folder is resolved at the moment a judgement first needs it, not when the guard is
+    /// built - so a guard built before a folder changes judges what is there when it is *asked*, and
+    /// a judgement that never reaches the check resolves nothing at all.
+    #[cfg(unix)]
+    #[test]
+    fn a_guard_resolves_each_folder_when_it_is_first_needed() {
+        let base = TempDir::new("cadre-root-guard");
+        let real = base.path().join("real-home");
+        let link = base.path().join("home-link");
+        std::fs::create_dir_all(real.join("code")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // A file-system root answers before either check, and must not have warmed the guard.
+        let guard = RootGuard::new(&link);
+        assert_eq!(guard.kind(Path::new("/")), Some(OverBroad::FilesystemRoot));
+        assert!(guard.resolved_home.get().is_none() && guard.system.get().is_none());
+        // Built before the move, asked after it: the answer follows what is on disk at the ask.
+        std::fs::remove_file(&link).unwrap();
+        let moved = base.path().join("moved-home");
+        std::os::unix::fs::symlink(&moved, &link).unwrap();
+        std::fs::create_dir_all(moved.join("code")).unwrap();
+        assert_eq!(
+            guard.kind(&moved.join("code")),
+            Some(OverBroad::Home),
+            "the home it resolves through the link is the one it was pointed at when asked"
+        );
+        assert_eq!(
+            guard.kind(&real.join("code")).map(OverBroad::describe),
+            None
+        );
     }
 
     /// `canonicalize` fails on a path that does not exist, so `..` has to be collapsed lexically
