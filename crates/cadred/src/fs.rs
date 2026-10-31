@@ -609,7 +609,7 @@ mod tests {
     /// The judgement is a `canonicalize` run on every `fs.*` request, so sessions sharing a cwd
     /// must share one verdict - and a refused cwd must still drop every session in it.
     #[test]
-    fn session_write_roots_judges_each_folder_once() {
+    fn session_write_roots_judges_each_cwd_once() {
         let session = |id: &str, cwd: &str| (id.to_owned(), cwd.to_owned(), format!("name {id}"));
         let mut asked: Vec<String> = Vec::new();
         let roots = session_write_roots(
