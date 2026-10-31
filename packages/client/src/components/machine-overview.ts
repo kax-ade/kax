@@ -122,25 +122,51 @@ export function projectIdForCwd(
    */
   worktrees: ReadonlyMap<string, WorktreeInfo[]> = new Map(),
 ): string | undefined {
-  const path = normalizePath(cwd);
-  let best: { id: string; length: number } | undefined;
-  const consider = (root: string, id: string): void => {
-    // A prefix must end at a boundary: `/work/cadre-fix` is not inside `/work/cadre`.
-    if (!root || (path !== root && !path.startsWith(`${root}/`))) return;
-    if (!best || root.length > best.length) best = { id, length: root.length };
-  };
+  return projectRoots(projects, worktrees).match(cwd);
+}
+
+/**
+ * {@link projectIdForCwd} with every project and worktree root normalized **once**, for a caller
+ * that resolves many paths against the same list.
+ *
+ * `byProject` asks up to three times per session, and each ask used to normalize every project path
+ * and every worktree path again — two regexes and a `toLowerCase` per root, per session, per render.
+ * On a machine with 1,556 sessions a sidebar recompute spent ten seconds of main thread in it after
+ * every reconnect, and nothing else in the window could run meanwhile: opening a conversation in that
+ * stretch showed nothing for eighteen seconds. The roots do not change between the sessions of one
+ * call, so they are worked out once and the per-session cost is one normalize and a prefix walk.
+ *
+ * Same answer as before for every input: the roots are visited in the same order (each project, then
+ * its worktrees), and the same longest-match rule picks the winner.
+ */
+export function projectRoots(
+  projects: readonly ProjectInfo[],
+  worktrees: ReadonlyMap<string, WorktreeInfo[]> = new Map(),
+): { match(cwd: string): string | undefined } {
+  const roots: { root: string; id: string }[] = [];
   for (const project of projects) {
-    consider(normalizePath(project.path), project.projectId);
+    roots.push({ root: normalizePath(project.path), id: project.projectId });
     /*
       Only this machine's projects, which is what `projects` already is. A worktree listing is
       per project id, and ids are minted per machine, so walking the whole map would let another
       machine's project claim a path on this one.
     */
     for (const worktree of worktrees.get(project.projectId) ?? []) {
-      consider(normalizePath(worktree.path), project.projectId);
+      roots.push({ root: normalizePath(worktree.path), id: project.projectId });
     }
   }
-  return best?.id;
+  return {
+    match(cwd) {
+      const path = normalizePath(cwd);
+      let best: { id: string; length: number } | undefined;
+      for (const { root, id } of roots) {
+        // A prefix must end at a boundary: `/work/cadre-fix` is not inside `/work/cadre`.
+        if (!root || (path !== root && !path.startsWith(`${root}/`))) continue;
+        if (!best || root.length > best.length) best = { id, length: root.length };
+      }
+      return best?.id;
+    },
+  };
 }
 
 /**
@@ -182,6 +208,19 @@ function byProject(
    */
   const byDirectory = new Map<string, ProjectGroup>();
 
+  // Every root normalized once for the whole call, not once per session. See `projectRoots`.
+  const allRoots = projectRoots(projects, worktrees);
+  /** One project's own roots, built on first use and kept: `byCwd` names few distinct projects. */
+  const ownRoots = new Map<string, ReturnType<typeof projectRoots>>();
+  const rootsOf = (projectId: string) => {
+    let roots = ownRoots.get(projectId);
+    if (roots === undefined) {
+      roots = projectRoots(projects.filter((project) => project.projectId === projectId), worktrees);
+      ownRoots.set(projectId, roots);
+    }
+    return roots;
+  };
+
   for (const session of sessions) {
     // Session snapshots can arrive before project.list. Keep their declared ownership so
     // shared-workspace checkouts can still match them while the roster is loading.
@@ -202,15 +241,15 @@ function byProject(
       `repoRoot` is git's own answer to all three.
     */
     const repository = byRepository ? session.repoRoot : undefined;
-    const byCwd = projectIdForCwd(session.cwd, projects, worktrees);
+    const byCwd = allRoots.match(session.cwd);
     /*
       A cwd match whose project does not hold the repository is a directory the worktree happens to
       sit in, not the project it belongs to: the repository's own (inferred) folder is the answer.
     */
     const cwdHoldsRepository = repository === undefined || byCwd === undefined
-      || projectIdForCwd(repository, projects.filter((project) => project.projectId === byCwd), worktrees) !== undefined;
+      || rootsOf(byCwd).match(repository) !== undefined;
     const existing = declared
-      ?? (repository === undefined ? undefined : named.get(projectIdForCwd(repository, projects, worktrees) ?? ""))
+      ?? (repository === undefined ? undefined : named.get(allRoots.match(repository) ?? ""))
       ?? (cwdHoldsRepository ? named.get(byCwd ?? "") : undefined);
     if (existing) {
       // Pushed on first use so the order follows the sessions, and a project with nothing running
