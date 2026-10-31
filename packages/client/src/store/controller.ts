@@ -2652,6 +2652,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return delivered;
   }
 
+  /**
+   * Stop waiting out the backoff and dial now, because a person just asked for something.
+   *
+   * `scheduleReconnect` doubles from a second to thirty, which is right for a daemon that is staying
+   * down and wrong for a reader who is looking at the window: after a restart (a rebuild, an update,
+   * the Start button) the app can be seven seconds into a sixteen-second wait while the daemon has
+   * been up since the second one, and opening a conversation then sits on a dead connection until
+   * the timer fires. Measured: a click during a backoff window took 10.5 s and 17.7 s to show any
+   * text, against 0.7 s for the same click with a live socket.
+   *
+   * A redial the *reader* caused cannot crash-loop — the thing that made `scheduleReconnect` back
+   * off — so this cancels the pending timer and dials at once. The attempt counter is left alone:
+   * a failed dial here still grows the next automatic wait, so a flapping daemon is not hammered.
+   * Nothing happens while a dial is already in the air, and nothing at all once connected.
+   */
+  function redialSooner(): void {
+    if (disposed || !reconnectEnabled || !lastConnect || redialling) return;
+    if (store.getState().connection === "connected") return;
+    cancelReconnect();
+    void runReconnect();
+  }
+
   function openSession(sessionId: string) {
     /**
      * A draft tab is not a session, and must not be treated as one.
@@ -2665,6 +2687,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * spawn was in flight would have raised "No session was started" over a spawn that was fine.
      */
     if (draftPaneMachineId(sessionId) !== undefined) return;
+    // The click is the signal that somebody is waiting for an answer now.
+    redialSooner();
     store.getState().setActiveSession(sessionId);
     // Deliberately not counted in `attachCounts`: the panel this opens calls `attach` on mount and
     // `detach` on unmount, and one paired source of truth is what keeps the count from drifting up

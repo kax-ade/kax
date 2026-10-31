@@ -1290,6 +1290,38 @@ describe("controller: messages lost in a drop", () => {
  * reconnect redials, and the caller that still wants an answer asks again on the new connection.
  * Only the reads: a write may already have landed, so it keeps its deadline and its ambiguity.
  */
+/**
+ * The backoff is for a daemon nobody is waiting on.
+ *
+ * After a restart the app doubles its wait from a second to thirty, so it can be sixteen seconds
+ * into a wait while the daemon has been up since the second one. A reader opening a conversation
+ * then sat on a dead connection until the timer fired — measured at 10.5 s and 17.7 s to show any
+ * text, against 0.7 s for the same click on a live socket. The click is the signal.
+ */
+describe("controller reconnect: a reader cuts the backoff short", () => {
+  /** A wait long enough that no test can reach it by itself. */
+  const SLOW = { baseMs: 60_000, maxMs: 60_000 };
+
+  it("dialling again as soon as a conversation is opened during the wait", async () => {
+    const { engine, controller } = setup(SLOW);
+    await controller.connect();
+    expect(engine.connectCalls).toBe(1);
+    engine.die("daemon restarted");
+    // The 60 s timer is armed; nothing will reach it while this test runs.
+    controller.openSession("s-1");
+    await vi.waitFor(() => expect(engine.connectCalls).toBe(2));
+  });
+
+  it("leaves a live connection alone", async () => {
+    const { engine, controller } = setup(SLOW);
+    await controller.connect();
+    controller.openSession("s-1");
+    // Opening a conversation on a working socket attaches; it does not redial.
+    expect(engine.connectCalls).toBe(1);
+    expect(engine.sent.some((c) => c.type === "session.attach")).toBe(true);
+  });
+});
+
 describe("controller reconnect: reads in flight when the socket goes", () => {
   /** Connected, with one known session, so a read has a machine to go to. */
   const ready = async () => {
