@@ -1399,6 +1399,25 @@ impl SessionManager {
         })
     }
 
+    /// Whether [`Self::list_session_summaries_for`] would list `session_id`, without building it.
+    ///
+    /// The relay forwarder asks this of **every event it is handed**, inside the daemon's single
+    /// delivery loop. Answering it by building the binding's list cloned every summary on the
+    /// machine — on one with 1,556 sessions, ~8 ms a call, two calls per event per binding — and a
+    /// mirror's first attach replays hundreds of events, so opening a conversation spent seconds in
+    /// it while every other reply on every connection waited behind the loop.
+    ///
+    /// `publishable` returns a row exactly when a summary exists, so this is the same test. It does
+    /// not call `publishable`, deliberately: that records `last_broadcast_state` for the row, and a
+    /// membership question must not move the state a later lifecycle broadcast is compared against.
+    #[must_use]
+    pub fn session_is_listed_for(&self, binding_id: &str, session_id: &str) -> bool {
+        self.inner.with_state(|state| {
+            state.summaries.contains_key(session_id)
+                && state.session_bindings.get(session_id).map(String::as_str) == Some(binding_id)
+        })
+    }
+
     /// Every session this machine knows, paired with the id its **vendor** files the transcript
     /// under — the roster a search needs before it can look for anything on disk.
     ///

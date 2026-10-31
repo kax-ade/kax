@@ -3928,14 +3928,13 @@ impl RelayForwarder {
         {
             return true;
         }
-        // The re-entrant call. `cadre-daemon` supports it — see this crate's `lib.rs` — and the
-        // result is cached so a session is asked about once rather than per event.
-        let owns = self
-            .inner
-            .host
-            .list_sessions()
-            .iter()
-            .any(|summary| summary.session_id == session_id);
+        // The re-entrant call. `cadre-daemon` supports it — see this crate's `lib.rs`. Only a *yes*
+        // is cached, so a session another binding owns (or no binding: every mirrored local
+        // session) is asked about on every one of its events — twice, from `on_daemon_event`.
+        // That is why this must be the host's O(1) question and not `list_sessions()`, which built
+        // every summary on the machine per event and held the daemon's delivery loop for seconds
+        // on a mirror's first attach.
+        let owns = self.inner.host.owns_session(session_id);
         if owns {
             self.inner
                 .owned_sessions

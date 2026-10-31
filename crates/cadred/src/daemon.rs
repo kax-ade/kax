@@ -1549,6 +1549,10 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
         self.inner.list_sessions()
     }
 
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.inner.owns_session(session_id)
+    }
+
     fn handle<'a>(
         &'a self,
         command: cadre_protocol::generated::ClientCommand,

@@ -2449,3 +2449,33 @@ async fn a_forwarded_lifecycle_names_this_uplinks_machine_too() {
     assert_eq!(opened["type"], "session.lifecycle");
     assert_eq!(opened["summary"]["machineId"], "m-uplink");
 }
+
+/// A session this uplink does not own is asked about on **every** event it produces - twice, from
+/// `on_daemon_event` - because only a *yes* is cached. Answering through `list_sessions` built
+/// every summary on the machine each time: on a machine with 1,556 sessions that held the daemon's
+/// one delivery loop for seconds while a mirror's first attach replayed its events, and every reply
+/// to every client waited behind it. The forwarder must ask the host's O(1) `owns_session`.
+#[tokio::test]
+async fn events_for_a_session_this_uplink_does_not_own_do_not_build_the_roster() {
+    let h = harness("m-owns", vec![summary("s-1")], |_| {}).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let before = h.host.list_calls.load(std::sync::atomic::Ordering::SeqCst);
+    for seq in 0..50 {
+        let event: DaemonEvent = serde_json::from_value(serde_json::json!({
+            "type": "session.event",
+            "sessionId": "someone-elses",
+            "seq": seq,
+            "ts": "2026-11-01T00:00:00.000Z",
+            "event": { "kind": "assistant_text", "data": { "text": "x" } }
+        }))
+        .expect("a session event");
+        h.forwarder.on_daemon_event(&event);
+    }
+    assert_eq!(
+        h.host.list_calls.load(std::sync::atomic::Ordering::SeqCst) - before,
+        0,
+        "fifty events for a session this uplink does not own built the whole roster"
+    );
+}

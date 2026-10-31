@@ -119,6 +119,11 @@ impl ForwarderHost for Recorder {
         Vec::new()
     }
 
+    fn owns_session(&self, _session_id: &str) -> bool {
+        self.hit("owns_session");
+        false
+    }
+
     fn handle<'a>(&'a self, _command: ClientCommand, _caller: &'a Caller) -> BoxFuture<'a, ()> {
         self.hit("handle");
         Box::pin(async {})
@@ -251,6 +256,8 @@ async fn drive(host: &dyn ForwarderHost) -> BTreeSet<String> {
 
     host.list_sessions();
     did("list_sessions");
+    host.owns_session("s-1");
+    did("owns_session");
     host.handle(
         ClientCommand::SessionList(cadre_protocol::generated::SessionList {
             r#type: cadre_protocol::generated::SessionList::TYPE.to_owned(),

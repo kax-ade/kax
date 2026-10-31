@@ -50,6 +50,19 @@ pub trait ForwarderHost: Send + Sync {
     /// anything the emitting path holds. See the module docs.
     fn list_sessions(&self) -> Vec<SessionSummary>;
 
+    /// Whether [`Self::list_sessions`] would include `session_id`.
+    ///
+    /// The forwarder asks this for **every event** it is handed, inside the daemon's delivery loop,
+    /// so a host that can answer without building the whole list should: building it per event is
+    /// what made a mirror's first open on a busy machine take seconds. The default is the honest
+    /// slow answer, for a host that has nothing better; a wrapper must forward it, or it quietly
+    /// falls back to that.
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.list_sessions()
+            .iter()
+            .any(|summary| summary.session_id == session_id)
+    }
+
     /// Dispatch one decrypted, attributed command.
     ///
     /// The caller is **lent**, not given: the borrow lasts one dispatch. A host whose subsystem
@@ -320,6 +333,11 @@ impl ManagerHost {
 impl ForwarderHost for ManagerHost {
     fn list_sessions(&self) -> Vec<SessionSummary> {
         self.manager.list_session_summaries_for(&self.binding_id)
+    }
+
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.manager
+            .session_is_listed_for(&self.binding_id, session_id)
     }
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {

@@ -1948,6 +1948,10 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
         self.inner.list_sessions()
     }
 
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.inner.owns_session(session_id)
+    }
+
     fn subscribe_events(
         &self,
         handler: cadre_transport::host::EventHandler,

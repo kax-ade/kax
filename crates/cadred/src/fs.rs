@@ -437,6 +437,10 @@ impl ForwarderHost for RelayFsHost {
         self.inner.list_sessions()
     }
 
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.inner.owns_session(session_id)
+    }
+
     /// Passed through. `fs.*` has no broadcast of its own — every filesystem answer goes back down
     /// the requesting caller's channel — so the daemon's stream is the wrapped host's, whole.
     ///

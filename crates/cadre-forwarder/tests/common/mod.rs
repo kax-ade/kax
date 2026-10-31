@@ -900,6 +900,8 @@ pub struct TestHost {
     /// how issue #177 survived a green suite.
     pub subscribers: Arc<Mutex<Vec<(u64, cadre_transport::host::EventHandler)>>>,
     pub next_subscriber: Mutex<u64>,
+    /// How many times the whole roster was built. The forwarder must not build it per event.
+    pub list_calls: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for TestHost {
@@ -921,6 +923,7 @@ impl TestHost {
             retained: Mutex::new(Vec::new()),
             subscribers: Arc::new(Mutex::new(Vec::new())),
             next_subscriber: Mutex::new(0),
+            list_calls: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -980,7 +983,18 @@ impl TestHost {
 
 impl ForwarderHost for TestHost {
     fn list_sessions(&self) -> Vec<SessionSummary> {
+        self.list_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.sessions.lock().expect("sessions mutex").clone()
+    }
+
+    /// Answered without building the roster, as `ManagerHost` does.
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.sessions
+            .lock()
+            .expect("sessions mutex")
+            .iter()
+            .any(|summary| summary.session_id == session_id)
     }
 
     fn subscribe_events(
