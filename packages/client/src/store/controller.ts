@@ -1900,6 +1900,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * is the one signal that means "this connection can route this session", on all three transports.
    */
   const pendingResume = new Set<string>();
+  /**
+   * The sessions **this connection** has already sent `session.attach` for, and not detached since.
+   *
+   * One click on a conversation used to attach it three times over - the row's `openSession`, the
+   * panel mounting (`attach`), and `AppShell` mirroring the newly active tab back into `openSession`
+   * (four in development, where effects run twice) - and with nothing held yet each asked for the
+   * whole replay ring from seq 0. The daemon serialized up to a thousand events three times and the
+   * page parsed them three times, all on the path to the first paint.
+   *
+   * An attach is a subscription of the *connection*, so a second one while the first stands adds
+   * nothing but its replay. Cleared whenever the connection is lost or redialled, because the daemon
+   * drops every attachment with its socket, and the resume paths re-attach from {@link pendingResume}.
+   */
+  const attachedHere = new Set<string>();
+
+  /** Attach `sessionId` unless this connection already carries it. Reports whether it is attached. */
+  function attachOnce(sessionId: string): boolean {
+    if (attachedHere.has(sessionId)) return true;
+    const sent = engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) });
+    if (sent) attachedHere.add(sessionId);
+    return sent;
+  }
 
   /**
    * Messages typed here that the daemon has not answered for yet, by their `clientMsgId`.
@@ -2699,7 +2721,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // frame each) as duplicates - and a duplicate still cost a store publish and a label refresh
     // per open tab. A first open still sends 0, because that is what `resumeSeq` returns when
     // there is no transcript yet.
-    engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) });
+    attachOnce(sessionId);
   }
 
   /**
@@ -2730,6 +2752,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (pendingResume.has(sessionId)
         && engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
         pendingResume.delete(sessionId);
+        attachedHere.add(sessionId);
       }
       // No `fromSeq`: the terminal channel has none. The snapshot this answers with is the whole
       // recovery, and it is why a re-attached terminal shows a coherent screen rather than the
@@ -2828,6 +2851,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // The next attach asks from the highest seq *held*; a batch still buffered would be counted
     // as missing and asked for again, or worse, ignored as if it had arrived.
     flushSessionEvents();
+    // The redialled socket carries none of the old attachments.
+    attachedHere.clear();
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
     resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
@@ -2844,6 +2869,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // Disconnect button are drawn from, name the reason, and start redialling.
     connectionExpected = false;
     suspectUnconfirmed();
+    // The daemon dropped every attachment with the socket.
+    attachedHere.clear();
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     /*
       Drop the @-mention badges, because the reconnect will re-seed them and a *clear* that happened
@@ -5104,14 +5131,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         : undefined;
       if (recovered !== undefined) {
         store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined, error: undefined });
-        engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 });
+        if (engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 })) attachedHere.add(recovered.sessionId);
       } else if (event.type === "session.lifecycle" && event.change === "created"
         && event.requestId !== undefined && event.requestId === draft.requestId) {
         const waiting = pendingBranches.has(event.requestId);
         store.getState().setForkDraft(id, { ...draft, sessionId: event.sessionId,
           submittedText: waiting ? draft.submittedText : undefined, error: undefined });
         // Listen before the daemon follows through with the first input, even if the pane closed.
-        engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 });
+        if (engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 })) attachedHere.add(event.sessionId);
       } else if (event.type === "session.event" && event.event.kind === "error"
         && event.requestId !== undefined && event.requestId === draft.requestId && draft.sessionId === undefined) {
         store.getState().setForkDraft(id, { ...draft, requestId: undefined,
@@ -6365,6 +6392,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     lastConnect = undefined;
     pendingResume.clear();
     pendingPtyResume.clear();
+    // The next connection - to this daemon or another context's - carries no attachments yet.
+    attachedHere.clear();
     /**
      * A spawn whose answer went with the socket is not outstanding any more.
      *
@@ -6809,7 +6838,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       seedCachedTranscript(sessionId);
       // `resumeSeq`, not 0: a panel that mounts while the connection is down attaches for real
       // only on the next connect, and by then the store may already hold part of the transcript.
-      if (!engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
+      if (!attachOnce(sessionId)) {
         // Nothing carried it, so this session is one the next live connection has to catch up.
         pendingResume.add(sessionId);
       }
@@ -6826,6 +6855,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pendingResume.delete(sessionId);
       dropHistory(sessionId);
       store.getState().setHistoryOpen(sessionId, false);
+      attachedHere.delete(sessionId);
       engine.send({ type: "session.detach", sessionId });
       // A closed chat's history is now evictable, which may be the room a chat still open was
       // refused for (`historyRoomLeft`): offer the open ones their turn again. `queueHistory` skips

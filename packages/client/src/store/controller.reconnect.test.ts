@@ -1346,3 +1346,46 @@ describe("controller reconnect: reads in flight when the socket goes", () => {
     await expect(pending).rejects.toThrow(/connection went away/);
   });
 });
+
+/**
+ * One click attached a conversation three times (four in development): the row's `openSession`,
+ * the panel mounting, and the active-tab mirror calling `openSession` again. With nothing held yet
+ * each asked for the whole replay ring, so the daemon serialized it - and the page parsed it -
+ * three times on the way to the first paint. An attach is a subscription of the connection; the
+ * second one bought nothing but its replay.
+ */
+describe("controller: one attach per session per connection", () => {
+  const attaches = (engine: ReturnType<typeof setup>["engine"], sessionId: string) =>
+    engine.sent.filter((c) => c.type === "session.attach" && c.sessionId === sessionId).length;
+
+  it("sends one attach for the row, the panel and the tab mirror together", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    controller.openSession("s-1"); // the row
+    controller.attach("s-1"); // the panel mounting
+    controller.openSession("s-1"); // the active-tab mirror
+    expect(attaches(engine, "s-1")).toBe(1);
+  });
+
+  it("attaches again once the last panel has detached", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    controller.attach("s-1");
+    controller.detach("s-1");
+    controller.openSession("s-1");
+    expect(attaches(engine, "s-1")).toBe(2);
+  });
+
+  it("attaches again on the next connection after the socket goes", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    controller.attach("s-1");
+    engine.die("daemon restarted");
+    await vi.waitFor(() => expect(engine.connectCalls).toBe(2));
+    engine.fire(listResult("s-1"));
+    await vi.waitFor(() => expect(attaches(engine, "s-1")).toBe(2));
+  });
+});
