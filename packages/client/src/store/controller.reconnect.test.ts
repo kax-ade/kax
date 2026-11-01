@@ -1377,14 +1377,17 @@ describe("controller: one attach per session per connection", () => {
     const { engine, controller } = setup();
     await controller.connect();
     engine.fire(listResult("s-1"));
-    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-    controller.openSession("s-1");
-    controller.attach("s-1");
-    expect(attaches(engine, "s-1")).toBe(1);
-    now.mockReturnValue(1_000_000 + 5_000);
-    controller.openSession("s-1");
-    expect(attaches(engine, "s-1")).toBe(2);
-    now.mockRestore();
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000_000);
+    try {
+      controller.openSession("s-1");
+      controller.attach("s-1");
+      expect(attaches(engine, "s-1")).toBe(1);
+      now.mockReturnValue(1_000_000 + 5_000);
+      controller.openSession("s-1");
+      expect(attaches(engine, "s-1")).toBe(2);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("attaches again once the last panel has detached", async () => {

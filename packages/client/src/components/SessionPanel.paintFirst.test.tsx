@@ -75,7 +75,9 @@ describe("SessionPanel's first paint", () => {
     const ts = "2026-09-10T10:00:00.000Z";
     const prompt = { seq: 0, ts, event: { kind: "user_message" as const, data: { text: "the question asked" } } };
     const reply = { seq: 1, ts, event: { kind: "assistant_text" as const, data: { text: "the answer given" } } };
-    for (const held of [prompt, reply]) store.getState().applyEvent({ type: "session.event", sessionId: "s-1", ...held });
+    // Held, and not in the index: the start of a turn the index has not seen yet. It must survive the swap.
+    const newer = { seq: 2, ts: "2026-09-10T10:00:05.000Z", event: { kind: "user_message" as const, data: { text: "a follow-up only the replay has" } } };
+    for (const held of [prompt, reply, newer]) store.getState().applyEvent({ type: "session.event", sessionId: "s-1", ...held });
     const controller = controllerWithPendingIndex();
     const reading = new Proxy(controller as object, {
       get(target, key: string) {
@@ -97,6 +99,7 @@ describe("SessionPanel's first paint", () => {
     await waitFor(() => expect(document.querySelector("[data-round]")).not.toBeNull());
     expect(screen.getAllByText(/the question asked/)).toHaveLength(1);
     expect(screen.getAllByText(/the answer given/)).toHaveLength(1);
+    expect(screen.getAllByText(/a follow-up only the replay has/)).toHaveLength(1);
   });
 
   it("still says it is loading when nothing has arrived yet", () => {

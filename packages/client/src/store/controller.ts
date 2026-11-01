@@ -1928,12 +1928,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   const attachedHere = new Map<string, number>();
 
-  /** Attach `sessionId` unless this connection just did. Reports whether an attach is on the wire. */
+  /**
+   * Attach `sessionId` unless this connection just did. `true` when an attach was sent now or within
+   * the burst (so the caller has nothing to resume), `false` when nothing carried it.
+   */
   function attachOnce(sessionId: string): boolean {
     const at = attachedHere.get(sessionId);
-    if (at !== undefined && Date.now() - at < ATTACH_BURST_MS) return true;
+    // Monotonic: a wall clock stepped backwards would otherwise stretch the burst indefinitely.
+    if (at !== undefined && performance.now() - at < ATTACH_BURST_MS) return true;
     const sent = engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) });
-    if (sent) attachedHere.set(sessionId, Date.now());
+    if (sent) attachedHere.set(sessionId, performance.now());
     return sent;
   }
 
@@ -2766,7 +2770,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (pendingResume.has(sessionId)
         && engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
         pendingResume.delete(sessionId);
-        attachedHere.set(sessionId, Date.now());
+        attachedHere.set(sessionId, performance.now());
       }
       // No `fromSeq`: the terminal channel has none. The snapshot this answers with is the whole
       // recovery, and it is why a re-attached terminal shows a coherent screen rather than the
@@ -5145,14 +5149,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         : undefined;
       if (recovered !== undefined) {
         store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined, error: undefined });
-        if (engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 })) attachedHere.set(recovered.sessionId, Date.now());
+        if (engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 })) attachedHere.set(recovered.sessionId, performance.now());
       } else if (event.type === "session.lifecycle" && event.change === "created"
         && event.requestId !== undefined && event.requestId === draft.requestId) {
         const waiting = pendingBranches.has(event.requestId);
         store.getState().setForkDraft(id, { ...draft, sessionId: event.sessionId,
           submittedText: waiting ? draft.submittedText : undefined, error: undefined });
         // Listen before the daemon follows through with the first input, even if the pane closed.
-        if (engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 })) attachedHere.set(event.sessionId, Date.now());
+        if (engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 })) attachedHere.set(event.sessionId, performance.now());
       } else if (event.type === "session.event" && event.event.kind === "error"
         && event.requestId !== undefined && event.requestId === draft.requestId && draft.sessionId === undefined) {
         store.getState().setForkDraft(id, { ...draft, requestId: undefined,
