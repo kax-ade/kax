@@ -1425,8 +1425,14 @@ export function eventsToMessages(
       // A transcript delivered out of order can put a lower `ts` after a higher one; `at - previous`
       // is then negative and no gap divider is drawn, which is the right answer. A *day* divider
       // still is, because the day genuinely differs and saying so beats silence.
+      const dividerId = `cadre-time:${sessionId}:${event.seq}`;
+      // Two `seq` spaces can meet in one array (history pages, a cached copy, the live ring), and a
+      // second divider under an id already used would be a duplicate message key. Skipping it costs
+      // one separator; the id has to stay as it is, because `parseMessageId` reads the seq back out.
+      if (usedIds.has(dividerId)) return;
+      usedIds.add(dividerId);
       out.push(
-        dataMessage(`cadre-time:${sessionId}:${event.seq}`, DATA_PART.timeDivider, {
+        dataMessage(dividerId, DATA_PART.timeDivider, {
           at: event.ts,
           dayChanged,
         } satisfies CadreTimeDividerData),

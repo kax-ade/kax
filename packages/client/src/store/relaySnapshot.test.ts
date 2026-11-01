@@ -193,6 +193,29 @@ describe("relay snapshot store", () => {
     expect(await store.loadTranscript("srv2", "m1", "theirs")).toBeDefined();
   });
 
+  it("prunes a server down to its most recently written transcripts, and no other server's", async () => {
+    const store = createRelaySnapshotStore(fakeConfig());
+    // Written out of name order, so a prune that kept by name rather than by stamp would fail.
+    await store.saveTranscript("local", "m1", "newest", { takenAt: 30, events: [fatEvent(1, 4)] });
+    await store.saveTranscript("local", "m1", "oldest", { takenAt: 10, events: [fatEvent(2, 4)] });
+    await store.saveTranscript("local", "m1", "middle", { takenAt: 20, events: [fatEvent(3, 4)] });
+    await store.saveTranscript("srv2", "m1", "theirs", { takenAt: 1, events: [fatEvent(4, 4)] });
+    await store.pruneOldest("local", 2);
+    expect(await store.loadTranscript("local", "m1", "newest")).toBeDefined();
+    expect(await store.loadTranscript("local", "m1", "middle")).toBeDefined();
+    expect(await store.loadTranscript("local", "m1", "oldest")).toBeUndefined();
+    expect(await store.loadTranscript("srv2", "m1", "theirs")).toBeDefined();
+  });
+
+  it("prunes nothing while a server is within its bound", async () => {
+    const config = fakeConfig();
+    const store = createRelaySnapshotStore(config);
+    await store.saveTranscript("local", "m1", "a", { takenAt: 1, events: [fatEvent(1, 4)] });
+    await store.saveTranscript("local", "m1", "b", { takenAt: 2, events: [fatEvent(2, 4)] });
+    await store.pruneOldest("local", 2);
+    expect(config.docs.size).toBe(2);
+  });
+
   it("clears one server's snapshot and transcripts, and only that server's", async () => {
     const store = createRelaySnapshotStore(fakeConfig());
     await store.save("srv1", snapshot);

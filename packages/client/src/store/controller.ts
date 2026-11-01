@@ -101,6 +101,7 @@ import {
 import type { KeyAccessFailure, MachineKeyPinStore } from "@cadre/transport/client";
 import {
   SNAPSHOT_MAX_SESSIONS,
+  TRANSCRIPT_MAX_EVENTS,
   SNAPSHOT_VERSION,
   startedAtMs,
   type RelaySnapshotStore,
@@ -142,6 +143,7 @@ import {
   type ActiveScope,
   type ContextId,
   type PromptEnhancementSnapshot,
+  type RelayContext,
   type ComputerUseSnapshot,
 } from "./context.js";
 import {
@@ -164,6 +166,7 @@ import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { effortForMessage } from "../components/effort.js";
+import { joinHistory } from "../components/transcript/joinHistory.js";
 import { hostLanguageTags } from "../i18n/locale.js";
 import { replyLanguageForMessage } from "./replyLanguage.js";
 
@@ -1247,6 +1250,13 @@ export interface Controller {
    * so the deadline is the only thing that can say "this machine cannot page history".
    */
   loadOlderHistory(sessionId: string, options?: { background?: boolean }): Promise<{ fetched: number; hasMore: boolean }>;
+  /**
+   * The last copy this window kept of a conversation, for a pane with nothing else to paint while
+   * the daemon's own answer is on its way. Never merged into the live transcript - the daemon
+   * numbers its replay ring from 0 on every start, so a cached `seq` names nothing live. Optional
+   * because embedded replay-only controllers keep no cache.
+   */
+  readCachedTranscript?(sessionId: string, contextId?: ContextId): Promise<readonly SessionEventMsg[] | undefined>;
   /** Embedded replay-only controllers can omit indexed history. */
   readSessionRounds?(sessionId: string, roundId?: string, cursor?: string): Promise<SessionRoundsResultMsg>;
   /**
@@ -1571,6 +1581,8 @@ const EMPTY_TRANSPORT_ERROR = "websocket connection error";
  */
 const SNAPSHOT_WRITE_DEBOUNCE_MS = 2_000;
 const TRANSCRIPT_WRITE_DEBOUNCE_MS = 3_000;
+/** How many local sessions may be written between two bounds of their family. See `scheduleTranscriptWrite`. */
+const LOCAL_TRANSCRIPT_PRUNE_EVERY = 25;
 
 /**
  * The pseudo-session `cadred` reports project and worktree failures on.
@@ -1862,6 +1874,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
   /** One pending transcript write per session; see {@link scheduleTranscriptWrite}. */
   const transcriptTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Local sessions written since the local family was last bounded; `undefined` until the first
+   * write of a run, which bounds it once. See `scheduleTranscriptWrite`.
+   */
+  let localWrittenSincePrune: Set<string> | undefined;
 
   /**
    * The sessions a panel is currently subscribed to, so they can be re-subscribed after a drop.
@@ -4740,28 +4757,87 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /**
-   * Keep a copy of one conversation, so an outage can still show it.
+   * Keep a copy of one conversation, so an outage can still show it - and so the next first open of
+   * it, after a restart, has something to paint before the daemon answers (`readCachedTranscript`).
    *
    * Debounced per session and **not** re-armed, for `scheduleSnapshotWrite`'s reason: this is called
    * as events arrive, and re-arming on each would mean a busy agent's conversation was never written
    * at all. Skipped while the relay is unreachable, because the events held then may themselves have
-   * come out of this cache.
+   * come out of this cache. A local context never seeds from it, so it is written whenever connected.
+   *
+   * What is written is **what the pane shows**: the history pages joined to the replay ring, not the
+   * ring alone. For a mirrored conversation the ring holds only the last few dozen events, and the
+   * rest of the screen is history - so a ring-only copy painted as a first frame would be a sliver.
    */
   function scheduleTranscriptWrite(sessionId: string): void {
-    if (disposed || snapshots === undefined || transcriptTimers.has(sessionId)) return;
+    if (disposed || snapshots === undefined) return;
     const state = store.getState();
-    const context = state.contexts.get(state.active.contextId);
-    if (context?.kind !== "relay" || context.relayReachability !== "online") return;
-    transcriptTimers.set(sessionId, setTimeout(() => {
-      transcriptTimers.delete(sessionId);
-      const now = store.getState();
-      const ctx = now.contexts.get(now.active.contextId);
-      if (ctx?.kind !== "relay" || ctx.relayReachability !== "online") return;
-      const events = ctx.transcripts.get(sessionId);
+    // Bound to the context it was scheduled in, not whichever is active three seconds later: a
+    // switch inside the window would otherwise write - or skip - some other context's session.
+    const contextId = state.active.contextId;
+    const timerKey = `${contextId}\u0000${sessionId}`;
+    if (transcriptTimers.has(timerKey)) return;
+    if (!transcriptWorthSaving(state.contexts.get(contextId))) return;
+    transcriptTimers.set(timerKey, setTimeout(() => {
+      transcriptTimers.delete(timerKey);
+      const ctx = store.getState().contexts.get(contextId);
+      if (ctx === undefined || !transcriptWorthSaving(ctx)) return;
+      // Bounded before the join, so a session whose history was read deep costs the same as one
+      // that was not: only the newest stretch can survive the store's own cap anyway.
+      const pages = ctx.history.get(sessionId)?.events ?? [];
+      const events = joinHistory(
+        pages.length > TRANSCRIPT_MAX_EVENTS ? pages.slice(-TRANSCRIPT_MAX_EVENTS) : pages,
+        ctx.transcripts.get(sessionId) ?? [],
+      );
       const machineId = ctx.sessions.get(sessionId)?.machineId;
-      if (events === undefined || events.length === 0 || machineId === undefined) return;
-      void snapshots.saveTranscript(ctx.contextId, machineId, sessionId, { takenAt: Date.now(), events });
+      if (events.length === 0 || machineId === undefined) return;
+      void snapshots.saveTranscript(ctx.contextId, machineId, sessionId, {
+        takenAt: Date.now(),
+        // The newest stretch only, and sliced *before* the store serialises it: a session whose history
+        // was read deep holds far more than the document can carry, and stringifying all of it on the
+        // UI thread to throw most of it away would be the cost this cache exists to remove.
+        events: events.length > TRANSCRIPT_MAX_EVENTS ? events.slice(-TRANSCRIPT_MAX_EVENTS) : [...events],
+      }).then(() => {
+        /*
+          A local context has no roster to prune against (`scheduleSnapshotWrite` prunes a relay's), so
+          its family is bounded by recency instead. Rarely, because listing the family reads every
+          document in it: once on the first write of a run, then once per
+          `LOCAL_TRANSCRIPT_PRUNE_EVERY` sessions written since - so the family never holds more than
+          the bound plus that many, and a long chat in one conversation never lists anything.
+        */
+        if (ctx.kind !== "local" || disposed) return;
+        if (localWrittenSincePrune !== undefined) {
+          localWrittenSincePrune.add(sessionId);
+          if (localWrittenSincePrune.size < LOCAL_TRANSCRIPT_PRUNE_EVERY) return;
+        }
+        localWrittenSincePrune = new Set();
+        void snapshots.pruneOldest(ctx.contextId, SNAPSHOT_MAX_SESSIONS);
+      });
     }, TRANSCRIPT_WRITE_DEBOUNCE_MS));
+  }
+
+  /** Whether a conversation held in this context is the daemon's own account, and so worth keeping. */
+  function transcriptWorthSaving(context: RelayContext | undefined): boolean {
+    if (context === undefined) return false;
+    if (context.kind === "relay") return context.relayReachability === "online";
+    return context.connection === "connected";
+  }
+
+  /**
+   * The copy {@link scheduleTranscriptWrite} kept of this conversation, for a pane that has nothing
+   * else to paint yet. `undefined` on a miss, and on any failure: this is a head start, never a source.
+   */
+  async function readCachedTranscript(
+    sessionId: string,
+    contextId?: ContextId,
+  ): Promise<readonly SessionEventMsg[] | undefined> {
+    if (snapshots === undefined) return undefined;
+    const state = store.getState();
+    const context = state.contexts.get(contextId ?? state.active.contextId);
+    const machineId = context?.sessions.get(sessionId)?.machineId;
+    if (context === undefined || machineId === undefined) return undefined;
+    const held = await snapshots.loadTranscript(context.contextId, machineId, sessionId).catch(() => undefined);
+    return held === undefined || held.events.length === 0 ? undefined : held.events;
   }
 
   /**
@@ -7756,6 +7832,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
                 hasMore: result.hasMore,
                 ...(before === undefined ? {} : { before }),
               }, contextId);
+              // History is most of what a mirrored conversation's pane shows, so it is what the copy
+              // kept for the next first open has to hold. Debounced per session, like every other write.
+              scheduleTranscriptWrite(sessionId);
               resolve({ fetched: events.length, hasMore: result.hasMore });
             },
           });
@@ -7863,6 +7942,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingVcsRemote,
       );
     },
+    readCachedTranscript,
     readSessionRounds(sessionId, roundId, cursor) {
       return askVcs<SessionRoundsResultMsg>(sessionId, `session.rounds ${sessionId}`,
         (requestId, machineId) => ({ type: "session.rounds", requestId, machineId, sessionId,
