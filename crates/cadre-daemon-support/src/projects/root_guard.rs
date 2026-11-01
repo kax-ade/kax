@@ -339,15 +339,14 @@ mod tests {
         let moved = base.path().join("moved-home");
         std::os::unix::fs::symlink(&moved, &link).unwrap();
         std::fs::create_dir_all(moved.join("code")).unwrap();
+        // The home itself, not a folder inside it: only the home directory is `Home`. Built eagerly,
+        // the guard would still hold `real` here and answer `None`.
         assert_eq!(
-            guard.kind(&moved.join("code")),
+            guard.kind(&moved),
             Some(OverBroad::Home),
             "the home it resolves through the link is the one it was pointed at when asked"
         );
-        assert_eq!(
-            guard.kind(&real.join("code")).map(OverBroad::describe),
-            None
-        );
+        assert_eq!(guard.kind(&real), None);
     }
 
     /// `canonicalize` fails on a path that does not exist, so `..` has to be collapsed lexically
