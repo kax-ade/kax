@@ -144,6 +144,15 @@ export interface RelaySnapshotStore {
   saveTranscript(serverId: string, machineId: string, sessionId: string, transcript: CachedTranscript): Promise<void>;
   /** Drop every cached transcript for this relay outside `keep`. */
   prune(serverId: string, keep: readonly (readonly [string, string])[]): Promise<void>;
+  /**
+   * Keep only this server's `max` most recently written transcripts.
+   *
+   * For a context with no roster to prune against - the local daemon, whose sessions are every
+   * transcript on the disk - recency of *opening* is the thing worth keeping: a three-month-old
+   * conversation the user opened this morning is the one they will open again. Opening one writes
+   * it (the attach replay schedules a write), so the newest `takenAt` is the most recently opened.
+   */
+  pruneOldest(serverId: string, max: number): Promise<void>;
   clear(serverId: string): Promise<void>;
 }
 
@@ -342,6 +351,35 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
       const wanted = new Set(keep.map(([machineId, sessionId]) => transcriptKey(serverId, machineId, sessionId)));
       for (const name of await ownTranscripts(serverId)) {
         if (wanted.has(name)) continue;
+        try {
+          await config.remove(name);
+        } catch {
+          // An unpruned document costs disk, not correctness.
+        }
+      }
+    },
+
+    async pruneOldest(serverId, max) {
+      if (!config.external) return;
+      const mine = `${TRANSCRIPT_PREFIX}/${digest(serverId)}-`;
+      let listed: { name: string; contents: string }[];
+      try {
+        listed = (await config.list(TRANSCRIPT_PREFIX)).filter(({ name }) => name.startsWith(mine));
+      } catch {
+        return;
+      }
+      if (listed.length <= max) return;
+      /*
+        Only the stamp is wanted, and it is the second key `saveTranscript` writes - so it is read off
+        the front of the document rather than by parsing up to 384 KiB of events per document. One
+        whose stamp is not where it should be is the first to go.
+      */
+      const takenAt = ({ contents }: { contents: string }): number => {
+        const match = /^\{"version":\d+,"takenAt":(\d+)/.exec(contents.slice(0, 64));
+        return match === null ? 0 : Number(match[1]);
+      };
+      const oldestFirst = listed.map((doc) => ({ name: doc.name, at: takenAt(doc) })).sort((a, b) => a.at - b.at);
+      for (const { name } of oldestFirst.slice(0, oldestFirst.length - max)) {
         try {
           await config.remove(name);
         } catch {
