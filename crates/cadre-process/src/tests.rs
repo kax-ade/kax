@@ -203,10 +203,10 @@ fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
 ///
 /// **What it proves is macOS-specific.** Darwin has no `SOCK_CLOEXEC`, so a socket is created
 /// inheritable and marked close-on-exec by a second call, and a spawn in that gap hands the child a
-/// copy - unless the hook closes it. Linux creates sockets close-on-exec atomically and Windows
-/// creates them non-inheritable, so there nothing can leak and the hook does nothing: the test still
-/// checks that no child holds a socket, but a plain pass is all it can show, and it does not demand
-/// that the race was run. Demanding it there failed Linux CI (run 41154256638: 767 of 1,000 spawns
+/// copy - unless the hook closes it. Linux creates sockets close-on-exec atomically, so there
+/// nothing can leak and the hook does nothing: the test still checks that no child holds a socket,
+/// but a plain pass is all it can show, and it does not demand that the race was run. (Windows
+/// creates sockets non-inheritable and does not build this test at all.) Demanding it there failed Linux CI (run 41154256638: 767 of 1,000 spawns
 /// overlapped a bind, against a floor of 900) although nothing leaked - spawns are fast enough on
 /// Linux to fit between the binder's pauses.
 ///
@@ -218,9 +218,11 @@ fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
 /// a second, which the collector keeps up with, and a refusal that still comes (the runner is
 /// shared) is waited out and retried rather than failing the test - or passing it, since a binder
 /// that is waiting is not racing. So on macOS each spawn counts only if the binder made at least
-/// one listener while it ran, and the test keeps spawning until [`OVERLAPPED`] spawns have, failing
-/// only if that takes longer than [`TIME_BOUND`]. A fixed count with a floor would instead fail a
-/// loaded runner that merely raced more slowly.
+/// one listener while it ran, and the test keeps spawning until [`OVERLAPPED`] spawns have, and
+/// fails if it has to stop at [`TIME_BOUND`] short of that. A fixed count with a floor would instead
+/// fail a loaded runner that merely raced more slowly. Overlap is necessary, not sufficient: a
+/// listener made while the child was already running after `exec` counts too. What shows the window
+/// is really hit is the measurement below, which fails without the hook.
 ///
 /// Measured on macOS with the hook removed, at this pace and 1,000 overlapping spawns: 4 to 15
 /// children inherited a socket in each of 30 runs, and 10 to 26 in each of 10 runs with every core
@@ -283,8 +285,10 @@ fn no_child_inherits_a_listener_bound_while_it_spawns() {
     let mut leaked = Vec::new();
     let mut spawns = 0_usize;
     let mut overlapped = 0_usize;
+    // Elsewhere there is no deadline: the full count always runs, so a slow runner cannot pass a
+    // short run.
     while (if RACE_CAN_LEAK { overlapped } else { spawns }) < OVERLAPPED
-        && Instant::now() < deadline
+        && (!RACE_CAN_LEAK || Instant::now() < deadline)
     {
         let before = bound.load(Ordering::Relaxed);
         let out = command("/bin/sh")
