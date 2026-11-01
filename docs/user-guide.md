@@ -320,6 +320,12 @@ The desktop app has no title bar. Its own top rows do that job instead:
 A **session** is one agent conversation: a `claude` or `codex` process, in one folder, on one
 machine, with a transcript everyone allowed to see it can read.
 
+In the desktop app, opening a conversation you have opened before shows the copy this computer
+kept of it last time straight away, then brings it up to date as the machine answers, usually
+within a second. That copy is for reading only: permission prompts, questions from the agent, and
+**Branch in new chat** wait for the machine's own answer. The app keeps copies of about the 50 most
+recent conversations per connection, under `~/.cadre/gui`.
+
 Mirrored Codex sessions are titled from the user request or saved task objective. Internal
 continuation instructions do not become the title; a name you choose yourself takes precedence.
 
