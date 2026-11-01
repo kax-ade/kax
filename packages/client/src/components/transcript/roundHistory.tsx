@@ -175,8 +175,21 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     let disabled = false;
     let needsRefresh = false;
     let loadedRevision = revisionRef.current;
+    /**
+     * When a failed index read may be tried again, and the interval between tries after each
+     * failure in a row.
+     *
+     * A failure is retried (see the `catch` below), but not every half second: a daemon that is down
+     * for a minute would otherwise be asked a hundred and twenty times for a page of history nobody
+     * is waiting on. The first retry is quick — the ordinary case is a restart that is back in a
+     * second or two — and the wait doubles from there, capped so a pane left open through a long
+     * outage still notices when the daemon returns.
+     */
+    let retryAt = 0;
+    let retryDelay = 1_000;
     async function load() {
       if (busy || disabled || pending.current.size > 0) return;
+      if (Date.now() < retryAt) return;
       busy = true;
       needsRefresh = false;
       loadedRevision = revisionRef.current;
@@ -194,6 +207,8 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
           cursor = page.hasMore ? page.cursor : undefined;
         } while (cursor !== undefined);
         if (pending.current.size > 0) { needsRefresh = true; return; }
+        retryAt = 0;
+        retryDelay = 1_000;
         if (rounds.length > 0) {
           const previous = versions.current;
           versions.current = new Map(rounds.map((round) => [round.id, JSON.stringify(round)]));
@@ -213,7 +228,16 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
           versions.current.clear();
           setIndex(undefined);
           setFallback(scope);
-          disabled = /unsupported|unknown command|timeout/i.test(String(error));
+          // A failure the connection caused is retried, not remembered. The pane was open when the
+          // socket went - a daemon restart is the ordinary case - and latching `disabled` here left
+          // the round index off for the life of the pane, so the reader kept the plain window and a
+          // rebuilt daemon was never asked again. The interval above retries it: `loadedRevision` is
+          // already this revision, so the retry comes from `needsRefresh`, which a failure sets.
+          const sentence = String(error);
+          disabled = /unsupported|unknown command/i.test(sentence);
+          needsRefresh = !disabled;
+          retryAt = Date.now() + retryDelay;
+          retryDelay = Math.min(retryDelay * 2, 30_000);
         }
       } finally {
         busy = false;

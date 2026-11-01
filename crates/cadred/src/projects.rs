@@ -395,6 +395,10 @@ impl ForwarderHost for RelayProjectHost {
         self.inner.list_sessions()
     }
 
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.inner.owns_session(session_id)
+    }
+
     /// Both streams on one subscription: the wrapped host's, and `ProjectManager`'s.
     ///
     /// Dropping this releases the inner subscription and clears the slot the permanent bridge reads,

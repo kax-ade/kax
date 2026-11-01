@@ -1618,6 +1618,14 @@ const NO_CONNECTION_DETAIL = "There is no connection to the daemon, so nothing w
  * user pressing anything, and one dial per 30 s is not a hot loop. Giving up entirely would trade
  * this defect for its mirror image - a client that is quietly disconnected forever.
  */
+/**
+ * How close together two attaches of one session on one connection count as one burst.
+ *
+ * One click attaches from three places within milliseconds (four in development); two seconds is
+ * far longer than that burst and far shorter than a reader coming back to a conversation.
+ */
+export const ATTACH_BURST_MS = 2_000;
+
 export const RECONNECT_BASE_MS = 1_000;
 /**
  * How long after a drop a message sent before it may stay unconfirmed. Long enough for a redial and
@@ -1900,6 +1908,38 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * is the one signal that means "this connection can route this session", on all three transports.
    */
   const pendingResume = new Set<string>();
+  /**
+   * When this connection last sent `session.attach` for each session, so a **burst** sends one.
+   *
+   * One click on a conversation used to attach it three times over - the row's `openSession`, the
+   * panel mounting (`attach`), and `AppShell` mirroring the newly active tab back into `openSession`
+   * (four in development, where effects run twice) - and with nothing held yet each asked for the
+   * whole replay ring from seq 0. The daemon serialized up to a thousand events three times and the
+   * page parsed them three times, all on the path to the first paint.
+   *
+   * An attach is a subscription of the *connection*, so a second one while the first stands adds
+   * nothing but its replay. Only a **burst** is coalesced, though, not the life of the connection:
+   * `send` reporting `true` means a transport took the frame, not that the daemon subscribed - a
+   * fan-out can accept one before it knows where the session lives, and the daemon can refuse one -
+   * and every later open re-attaching is what used to recover from that. So a repeat inside
+   * {@link ATTACH_BURST_MS} is skipped and anything later is sent as it always was (from the highest
+   * seq held, so cheaply). Forgotten on a detach, and whenever the connection is lost, redialled or
+   * torn down, because the daemon drops every attachment with its socket.
+   */
+  const attachedHere = new Map<string, number>();
+
+  /**
+   * Attach `sessionId` unless this connection just did. `true` when an attach was sent now or within
+   * the burst (so the caller has nothing to resume), `false` when nothing carried it.
+   */
+  function attachOnce(sessionId: string): boolean {
+    const at = attachedHere.get(sessionId);
+    // Monotonic: a wall clock stepped backwards would otherwise stretch the burst indefinitely.
+    if (at !== undefined && performance.now() - at < ATTACH_BURST_MS) return true;
+    const sent = engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) });
+    if (sent) attachedHere.set(sessionId, performance.now());
+    return sent;
+  }
 
   /**
    * Messages typed here that the daemon has not answered for yet, by their `clientMsgId`.
@@ -2652,6 +2692,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return delivered;
   }
 
+  /**
+   * Stop waiting out the backoff and dial now, because a person just asked for something.
+   *
+   * `scheduleReconnect` doubles from a second to thirty, which is right for a daemon that is staying
+   * down and wrong for a reader who is looking at the window: after a restart (a rebuild, an update,
+   * the Start button) the app can be seven seconds into a sixteen-second wait while the daemon has
+   * been up since the second one, and opening a conversation then sits on a dead connection until
+   * the timer fires. Measured: a click during a backoff window took 10.5 s and 17.7 s to show any
+   * text, against 0.7 s for the same click with a live socket.
+   *
+   * A redial the *reader* caused cannot crash-loop — the thing that made `scheduleReconnect` back
+   * off — so this cancels the pending timer and dials at once. The attempt counter is left alone:
+   * a failed dial here still grows the next automatic wait, so a flapping daemon is not hammered.
+   * Nothing happens while a dial is already in the air, and nothing at all once connected.
+   */
+  function redialSooner(): void {
+    if (disposed || !reconnectEnabled || !lastConnect || redialling) return;
+    if (store.getState().connection === "connected") return;
+    cancelReconnect();
+    void runReconnect();
+  }
+
   function openSession(sessionId: string) {
     /**
      * A draft tab is not a session, and must not be treated as one.
@@ -2665,6 +2727,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * spawn was in flight would have raised "No session was started" over a spawn that was fine.
      */
     if (draftPaneMachineId(sessionId) !== undefined) return;
+    // The click is the signal that somebody is waiting for an answer now.
+    redialSooner();
     store.getState().setActiveSession(sessionId);
     // Deliberately not counted in `attachCounts`: the panel this opens calls `attach` on mount and
     // `detach` on unmount, and one paired source of truth is what keeps the count from drifting up
@@ -2675,7 +2739,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // frame each) as duplicates - and a duplicate still cost a store publish and a label refresh
     // per open tab. A first open still sends 0, because that is what `resumeSeq` returns when
     // there is no transcript yet.
-    engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) });
+    attachOnce(sessionId);
   }
 
   /**
@@ -2706,6 +2770,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (pendingResume.has(sessionId)
         && engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
         pendingResume.delete(sessionId);
+        attachedHere.set(sessionId, performance.now());
       }
       // No `fromSeq`: the terminal channel has none. The snapshot this answers with is the whole
       // recovery, and it is why a re-attached terminal shows a coherent screen rather than the
@@ -2804,6 +2869,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // The next attach asks from the highest seq *held*; a batch still buffered would be counted
     // as missing and asked for again, or worse, ignored as if it had arrived.
     flushSessionEvents();
+    // The redialled socket carries none of the old attachments.
+    attachedHere.clear();
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
     resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
@@ -2820,6 +2887,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // Disconnect button are drawn from, name the reason, and start redialling.
     connectionExpected = false;
     suspectUnconfirmed();
+    // The daemon dropped every attachment with the socket.
+    attachedHere.clear();
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     /*
       Drop the @-mention badges, because the reconnect will re-seed them and a *clear* that happened
@@ -2874,6 +2943,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       that moment.
     */
     forgetAllMachinePlugins();
+    failPendingForConnection("the connection went away before the daemon answered");
     store.getState().setConnection("disconnected", engine.lastCloseReason?.());
     store.getState().setTransportMode(undefined);
     scheduleReconnect();
@@ -4862,6 +4932,45 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /**
+   * Give up on every **read** still on the wire, because the wire is gone.
+   *
+   * A restart (a rebuild, an update, the Start button) closes the socket with requests in flight and
+   * the daemon never saw them. Nothing settled them, so each sat for its whole deadline — ten
+   * seconds for a page of round history or session history — and the pane that asked showed nothing
+   * until it expired. Opening a conversation was therefore ten seconds slow exactly once after any
+   * restart, which is the case a person meets every time they update.
+   *
+   * Only the reads. A write may already have landed before the socket went, and rejecting it would
+   * tell the caller it did not when the file on disk says otherwise; those keep their deadline and
+   * their ambiguity, which the reconnect path already handles.
+   *
+   * **Rejected rather than re-issued here.** The engine is about to redial, and what should be asked
+   * again is a question for the caller that knows whether anybody is still looking at the answer —
+   * a round index that was being drawn, a history page somebody scrolled to. The rejection says
+   * plainly that the connection went, so a caller can tell it from a refusal and ask again.
+   */
+  function failPendingForConnection(reason: string): void {
+    const reads: Map<string, Omit<Pending<never>, "resolve">>[] = [
+      pendingHistory,
+      pendingRounds,
+      pendingTaskOutput,
+      pendingBranchExport,
+      pendingVcsSummary,
+      pendingVcsDiff,
+      pendingVcsRemote,
+      pendingVcsStatus,
+    ];
+    for (const map of reads) {
+      // Snapshotted for the reason `failPendingForMachine` gives.
+      for (const [requestId, entry] of [...map]) {
+        map.delete(requestId);
+        clearTimeout(entry.timer);
+        entry.reject(new Error(reason));
+      }
+    }
+  }
+
+  /**
    * `session.event` frames are buffered and applied as one batch on the following microtask.
    *
    * A `session.attach` replays the daemon's ring one frame at a time - up to 1000 of them - and
@@ -5040,14 +5149,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         : undefined;
       if (recovered !== undefined) {
         store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined, error: undefined });
-        engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 });
+        if (engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 })) attachedHere.set(recovered.sessionId, performance.now());
       } else if (event.type === "session.lifecycle" && event.change === "created"
         && event.requestId !== undefined && event.requestId === draft.requestId) {
         const waiting = pendingBranches.has(event.requestId);
         store.getState().setForkDraft(id, { ...draft, sessionId: event.sessionId,
           submittedText: waiting ? draft.submittedText : undefined, error: undefined });
         // Listen before the daemon follows through with the first input, even if the pane closed.
-        engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 });
+        if (engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 })) attachedHere.set(event.sessionId, performance.now());
       } else if (event.type === "session.event" && event.event.kind === "error"
         && event.requestId !== undefined && event.requestId === draft.requestId && draft.sessionId === undefined) {
         store.getState().setForkDraft(id, { ...draft, requestId: undefined,
@@ -6301,6 +6410,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     lastConnect = undefined;
     pendingResume.clear();
     pendingPtyResume.clear();
+    // The next connection - to this daemon or another context's - carries no attachments yet.
+    attachedHere.clear();
     /**
      * A spawn whose answer went with the socket is not outstanding any more.
      *
@@ -6745,7 +6856,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       seedCachedTranscript(sessionId);
       // `resumeSeq`, not 0: a panel that mounts while the connection is down attaches for real
       // only on the next connect, and by then the store may already hold part of the transcript.
-      if (!engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
+      if (!attachOnce(sessionId)) {
         // Nothing carried it, so this session is one the next live connection has to catch up.
         pendingResume.add(sessionId);
       }
@@ -6762,6 +6873,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pendingResume.delete(sessionId);
       dropHistory(sessionId);
       store.getState().setHistoryOpen(sessionId, false);
+      attachedHere.delete(sessionId);
       engine.send({ type: "session.detach", sessionId });
       // A closed chat's history is now evictable, which may be the room a chat still open was
       // refused for (`historyRoomLeft`): offer the open ones their turn again. `queueHistory` skips

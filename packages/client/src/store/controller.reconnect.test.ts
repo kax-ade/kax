@@ -1280,3 +1280,134 @@ describe("controller: messages lost in a drop", () => {
     });
   });
 });
+
+/**
+ * The socket a restart kills takes the questions on it with it.
+ *
+ * A daemon restart - a rebuild, an update, the Start button - closes the connection with reads in
+ * flight that the daemon never saw. Nothing settled them, so each waited out its own ten-second
+ * deadline: opening a conversation after a restart showed nothing for ten seconds, every time. The
+ * reconnect redials, and the caller that still wants an answer asks again on the new connection.
+ * Only the reads: a write may already have landed, so it keeps its deadline and its ambiguity.
+ */
+/**
+ * The backoff is for a daemon nobody is waiting on.
+ *
+ * After a restart the app doubles its wait from a second to thirty, so it can be sixteen seconds
+ * into a wait while the daemon has been up since the second one. A reader opening a conversation
+ * then sat on a dead connection until the timer fired — measured at 10.5 s and 17.7 s to show any
+ * text, against 0.7 s for the same click on a live socket. The click is the signal.
+ */
+describe("controller reconnect: a reader cuts the backoff short", () => {
+  /** A wait long enough that no test can reach it by itself. */
+  const SLOW = { baseMs: 60_000, maxMs: 60_000 };
+
+  it("dialling again as soon as a conversation is opened during the wait", async () => {
+    const { engine, controller } = setup(SLOW);
+    await controller.connect();
+    expect(engine.connectCalls).toBe(1);
+    engine.die("daemon restarted");
+    // The 60 s timer is armed; nothing will reach it while this test runs.
+    controller.openSession("s-1");
+    await vi.waitFor(() => expect(engine.connectCalls).toBe(2));
+  });
+
+  it("leaves a live connection alone", async () => {
+    const { engine, controller } = setup(SLOW);
+    await controller.connect();
+    controller.openSession("s-1");
+    // Opening a conversation on a working socket attaches; it does not redial.
+    expect(engine.connectCalls).toBe(1);
+    expect(engine.sent.some((c) => c.type === "session.attach")).toBe(true);
+  });
+});
+
+describe("controller reconnect: reads in flight when the socket goes", () => {
+  /** Connected, with one known session, so a read has a machine to go to. */
+  const ready = async () => {
+    const ctx = setup();
+    await ctx.controller.connect();
+    ctx.engine.fire(listResult("s-1"));
+    return ctx;
+  };
+
+  it("fails a round history read instead of waiting out its deadline", async () => {
+    const { engine, controller } = await ready();
+    const pending = controller.readSessionRounds!("s-1");
+    // Nothing has answered it, and the socket goes.
+    engine.die("daemon restarted");
+    await expect(pending).rejects.toThrow(/connection went away/);
+  });
+
+  it("fails a session history read the same way", async () => {
+    const { engine, controller } = await ready();
+    const pending = controller.readSessionHistory!("s-1", undefined, 1_000_000);
+    engine.die("daemon restarted");
+    await expect(pending).rejects.toThrow(/connection went away/);
+  });
+});
+
+/**
+ * One click attached a conversation three times (four in development): the row's `openSession`,
+ * the panel mounting, and the active-tab mirror calling `openSession` again. With nothing held yet
+ * each asked for the whole replay ring, so the daemon serialized it - and the page parsed it -
+ * three times on the way to the first paint. An attach is a subscription of the connection; the
+ * second one bought nothing but its replay.
+ */
+describe("controller: one attach per session per connection", () => {
+  const attaches = (engine: ReturnType<typeof setup>["engine"], sessionId: string) =>
+    engine.sent.filter((c) => c.type === "session.attach" && c.sessionId === sessionId).length;
+
+  it("sends one attach for the row, the panel and the tab mirror together", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    controller.openSession("s-1"); // the row
+    controller.attach("s-1"); // the panel mounting
+    controller.openSession("s-1"); // the active-tab mirror
+    expect(attaches(engine, "s-1")).toBe(1);
+  });
+
+  /**
+   * Coalesced per burst, not per connection. `send` reporting true means a transport took the frame,
+   * not that the daemon subscribed - so a reader coming back later must still attach, which is what
+   * recovers an attach that was accepted and then went nowhere.
+   */
+  it("attaches again when the conversation is opened after the burst", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000_000);
+    try {
+      controller.openSession("s-1");
+      controller.attach("s-1");
+      expect(attaches(engine, "s-1")).toBe(1);
+      now.mockReturnValue(1_000_000 + 5_000);
+      controller.openSession("s-1");
+      expect(attaches(engine, "s-1")).toBe(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("attaches again once the last panel has detached", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    controller.attach("s-1");
+    controller.detach("s-1");
+    controller.openSession("s-1");
+    expect(attaches(engine, "s-1")).toBe(2);
+  });
+
+  it("attaches again on the next connection after the socket goes", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    controller.attach("s-1");
+    engine.die("daemon restarted");
+    await vi.waitFor(() => expect(engine.connectCalls).toBe(2));
+    engine.fire(listResult("s-1"));
+    await vi.waitFor(() => expect(attaches(engine, "s-1")).toBe(2));
+  });
+});
