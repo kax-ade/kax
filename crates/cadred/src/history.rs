@@ -1001,6 +1001,10 @@ impl ForwarderHost for RelayHistoryHost {
         self.inner.list_sessions()
     }
 
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.inner.owns_session(session_id)
+    }
+
     fn subscribe_events(&self, handler: EventHandler) -> Subscription {
         self.inner.subscribe_events(handler)
     }

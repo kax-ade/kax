@@ -2320,6 +2320,10 @@ async fn lists_a_managed_session_only_for_its_owning_binding() {
         vec!["s-1".to_string()]
     );
     assert_eq!(manager.list_session_summaries_for("b2"), Vec::new());
+    // The O(1) form the relay forwarder asks per event must agree with the list, row for row.
+    assert!(manager.session_is_listed_for("b1", "s-1"));
+    assert!(!manager.session_is_listed_for("b2", "s-1"));
+    assert!(!manager.session_is_listed_for("b1", "nobody"));
     manager.stop("s-1").await;
 }
 
@@ -2349,6 +2353,8 @@ async fn lists_an_adopted_mirror_only_for_its_owning_binding() {
             .collect::<Vec<_>>(),
         vec!["mirror-1".to_string()]
     );
+    assert!(!manager.session_is_listed_for("b1", "mirror-1"));
+    assert!(manager.session_is_listed_for("b2", "mirror-1"));
     manager.stop_all().await;
 }
 
