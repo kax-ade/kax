@@ -222,8 +222,10 @@ fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
 /// only if that takes longer than [`TIME_BOUND`]. A fixed count with a floor would instead fail a
 /// loaded runner that merely raced more slowly.
 ///
-/// Measured on macOS with the hook removed, at this pace and 1,000 overlapping spawns: 4 to 10
-/// children inherited a socket in each of 15 runs, never none.
+/// Measured on macOS with the hook removed, at this pace and 1,000 overlapping spawns: 4 to 15
+/// children inherited a socket in each of 30 runs, and 10 to 26 in each of 10 runs with every core
+/// busy - never none. With the hook, 30 runs idle and 10 loaded all passed. On the Linux runner the
+/// old fixed 1,000 spawns overlapped a bind only 700 to 872 times in 15 of 30 runs.
 #[cfg(unix)]
 #[test]
 fn no_child_inherits_a_listener_bound_while_it_spawns() {
