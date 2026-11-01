@@ -199,36 +199,52 @@ fn a_socket_past_the_listing_and_a_high_number_still_stays_out() {
 }
 
 /// The real race, not a simulation of it: one thread binds listeners while this one spawns
-/// children, and no child may hold a socket. On Linux sockets are created close-on-exec atomically,
-/// so there this passes with or without the hook.
+/// children, and no child may hold a socket.
 ///
-/// **Paced, and sized so the race is still won without the hook.** Bound flat out, the binder made
-/// about 170,000 listeners a second, and after a few tens of thousands macOS refused the next with
-/// `ENOBUFS` (#1537: nightly runs 40820814349 and 40822248705, and 8 of 30 local runs): a closed
-/// socket's protocol control block is freed by a periodic collector, not at `close`, so churn that
-/// fast outruns it. A one-millisecond pause every [`BINDS_PER_PAUSE`] binds keeps the binder near
-/// 37,000 a second, which the collector keeps up with, and a refusal that still comes (the runner is
+/// **What it proves is macOS-specific.** Darwin has no `SOCK_CLOEXEC`, so a socket is created
+/// inheritable and marked close-on-exec by a second call, and a spawn in that gap hands the child a
+/// copy - unless the hook closes it. Linux creates sockets close-on-exec atomically, so there
+/// nothing can leak and the hook does nothing: the test still checks that no child holds a socket,
+/// but a plain pass is all it can show, and it does not demand that the race was run. (Windows
+/// creates sockets non-inheritable and does not build this test at all.) Demanding it there failed Linux CI (run 41154256638: 767 of 1,000 spawns
+/// overlapped a bind, against a floor of 900) although nothing leaked - spawns are fast enough on
+/// Linux to fit between the binder's pauses.
+///
+/// **Paced, and run until the race has been run.** Bound flat out, the binder made about 170,000
+/// listeners a second, and after a few tens of thousands macOS refused the next with `ENOBUFS`
+/// (#1537: nightly runs 40820814349 and 40822248705, and 8 of 30 local runs): a closed socket's
+/// protocol control block is freed by a periodic collector, not at `close`, so churn that fast
+/// outruns it. A one-millisecond pause every [`BINDS_PER_PAUSE`] binds keeps the binder near 37,000
+/// a second, which the collector keeps up with, and a refusal that still comes (the runner is
 /// shared) is waited out and retried rather than failing the test - or passing it, since a binder
-/// that is waiting is not racing. So the test also counts the spawns during which the binder made
-/// at least one listener, and requires nearly all of them to have overlapped one.
+/// that is waiting is not racing. So on macOS each spawn counts only if the binder made at least
+/// one listener while it ran, and the test keeps spawning until [`OVERLAPPED`] spawns have, and
+/// fails if it has to stop at [`TIME_BOUND`] short of that. A fixed count with a floor would instead
+/// fail a loaded runner that merely raced more slowly. Overlap is necessary, not sufficient: a
+/// listener made while the child was already running after `exec` counts too. What shows the window
+/// is really hit is the measurement below, which fails without the hook.
 ///
-/// Measured on macOS with the hook removed, at this pace and [`SPAWNS`] spawns: 4 to 10 children of
-/// the 1,000 inherited a socket in each of 15 runs, never none.
+/// Measured on macOS with the hook removed, at this pace and 1,000 overlapping spawns: 4 to 15
+/// children inherited a socket in each of 30 runs, and 10 to 26 in each of 10 runs with every core
+/// busy - never none. With the hook, 30 runs idle and 10 loaded all passed. On the Linux runner the
+/// old fixed 1,000 spawns overlapped a bind only 700 to 872 times in 15 of 30 runs.
 #[cfg(unix)]
 #[test]
 fn no_child_inherits_a_listener_bound_while_it_spawns() {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
-    use std::time::Duration;
-    /// Children spawned while the binder runs.
-    const SPAWNS: usize = 1_000;
+    use std::time::{Duration, Instant};
+    /// Spawns that must have had a listener made while they ran (on macOS), or spawns in all
+    /// (elsewhere, where overlap proves nothing and is not counted).
+    const OVERLAPPED: usize = 1_000;
     /// How many listeners the binder makes between pauses.
     const BINDS_PER_PAUSE: u64 = 100;
-    /// How many of the [`SPAWNS`] must have had a listener made while they ran. A spawn takes a few
-    /// milliseconds and the binder makes dozens of listeners in one, so in a normal run every spawn
-    /// overlaps; fewer means the binder spent the run waiting out refusals, and a run with no leak
-    /// would then prove nothing.
-    const MIN_OVERLAPPED: usize = SPAWNS * 9 / 10;
+    /// How long macOS may take to reach [`OVERLAPPED`]. A normal run takes a few seconds; running
+    /// out means the binder spent the run waiting out refusals, and a run with no leak would then
+    /// prove nothing.
+    const TIME_BOUND: Duration = Duration::from_secs(120);
+    /// Whether the race can leak here, and so whether the test must show it was run.
+    const RACE_CAN_LEAK: bool = cfg!(target_os = "macos");
 
     /// A refusal that says the host is short of sockets for a moment, not that binding is broken.
     fn exhausted(err: &std::io::Error) -> bool {
@@ -265,14 +281,21 @@ fn no_child_inherits_a_listener_bound_while_it_spawns() {
         })
     };
     let script = "for f in /dev/fd/*; do if [ -S \"$f\" ]; then echo \"$f\"; fi; done";
+    let deadline = Instant::now() + TIME_BOUND;
     let mut leaked = Vec::new();
-    let mut overlapped = 0;
-    for _ in 0..SPAWNS {
+    let mut spawns = 0_usize;
+    let mut overlapped = 0_usize;
+    // Elsewhere there is no deadline: the full count always runs, so a slow runner cannot pass a
+    // short run.
+    while (if RACE_CAN_LEAK { overlapped } else { spawns }) < OVERLAPPED
+        && (!RACE_CAN_LEAK || Instant::now() < deadline)
+    {
         let before = bound.load(Ordering::Relaxed);
         let out = command("/bin/sh")
             .args(["-c", script])
             .output()
             .expect("spawn sh");
+        spawns += 1;
         if bound.load(Ordering::Relaxed) > before {
             overlapped += 1;
         }
@@ -283,12 +306,19 @@ fn no_child_inherits_a_listener_bound_while_it_spawns() {
     }
     stop.store(true, Ordering::Relaxed);
     let refused = binder.join().expect("binder thread");
-    assert!(leaked.is_empty(), "children inherited sockets: {leaked:?}");
     assert!(
-        overlapped >= MIN_OVERLAPPED,
-        "only {overlapped} of {SPAWNS} spawns had a listener made while they ran ({refused} binds \
-         refused for want of sockets): too few for the race to have been run"
+        leaked.is_empty(),
+        "{} of {spawns} children inherited sockets: {leaked:?}",
+        leaked.len()
     );
+    if RACE_CAN_LEAK {
+        assert!(
+            overlapped >= OVERLAPPED,
+            "only {overlapped} of {spawns} spawns had a listener made while they ran within \
+             {TIME_BOUND:?} ({refused} binds refused for want of sockets): too few for the race to \
+             have been run"
+        );
+    }
 }
 
 /// The hook leaves `std`'s close-on-exec error pipe alone, so a missing program is still an error
