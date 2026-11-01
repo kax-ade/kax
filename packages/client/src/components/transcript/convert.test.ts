@@ -1394,6 +1394,22 @@ describe("eventsToMessages - time separators", () => {
     const withDivider = eventsToMessages(events, SESSION);
     expect(withDivider.map(idOf)).toEqual(["s-1:0:0", "cadre-time:s-1:1", "s-1:1:0"]);
   });
+
+  /**
+   * Two `seq` spaces can meet in one array - a cached copy drawn ahead of a live ring the daemon has
+   * since renumbered from 0 - and both can put a divider above the same `seq`. The second would be a
+   * duplicate message key, so it is the one skipped.
+   */
+  it("never mints the same divider id twice", () => {
+    const events = [
+      evt(0, "user_message", { text: "a" }, NOON),
+      evt(1, "user_message", { text: "b" }, after(120)),
+      evt(1, "user_message", { text: "c" }, after(240)),
+    ];
+    const ids = eventsToMessages(events, SESSION).map(idOf);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.filter((id) => id?.startsWith("cadre-time:"))).toEqual(["cadre-time:s-1:1"]);
+  });
 });
 
 /**

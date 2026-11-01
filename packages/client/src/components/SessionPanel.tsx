@@ -8,6 +8,7 @@ import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@c
 import { providerCan, providerLabel, takeoverRefusal } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
+import { useCachedTranscript } from "./transcript/cachedTranscript.js";
 import { transcriptIsPending } from "./transcript/pending.js";
 import {
   TranscriptComposer,
@@ -384,6 +385,30 @@ export function SessionPanel({
     timestamp -- the two `seq` spaces share no key, but both carry the vendor's own clock.
   */
   const events = useMemo(() => joinHistory(older, live), [older, live]);
+  /*
+    **What the transcript draws**, which until the first history page lands may include the copy
+    kept last time - see `useCachedTranscript`. The same cut that removes the ring's overlap with
+    history removes the cached copy's overlap with whatever the daemon has already sent, so the
+    newest stretch on screen is always the live one and only what precedes it can be stale.
+
+    Drawn, and nothing else: `events` stays the daemon's account alone, because everything else in
+    this pane *acts* on it - the permission bar, a pending question, the stop button, the summary.
+    A stale copy that still showed a question answered yesterday must not offer to answer it again.
+  */
+  const contextId = useSessionState((s) => s.active.contextId);
+  const cached = useCachedTranscript(contextId, sessionId, controller, events.length === 0);
+  /*
+    Retired by the first history page to come back at all, not by the first non-empty one: an
+    empty page is the daemon saying there is nothing before the ring, and a copy drawn past that
+    answer would be showing something the daemon has just said is not there. A slice exists only
+    once a page has landed, and an evicted one stays as a tombstone - which still means the daemon
+    answered, so it keeps the copy retired rather than bringing last week's back over the ring.
+  */
+  const historyAnswered = useSessionState((s) => s.history.has(sessionId));
+  const drawn = useMemo(
+    () => (historyAnswered || cached === undefined ? events : joinHistory(cached, live)),
+    [historyAnswered, cached, events, live],
+  );
   const indexedRounds = useRoundHistory(sessionId, controller, live);
   /*
     **Paint what is already here while the round index is on its way.**
@@ -399,7 +424,7 @@ export function SessionPanel({
     exactly what it renders on a daemon that has no index at all - and switches to the indexed view
     the moment it arrives. With nothing held yet, the index's own loading state still applies.
   */
-  const roundHistory = indexedRounds?.initialLoading === true && events.length > 0 ? undefined : indexedRounds;
+  const roundHistory = indexedRounds?.initialLoading === true && drawn.length > 0 ? undefined : indexedRounds;
   /*
     The branch point is resolved **when the button is pressed** and kept, never re-derived while the
     dialog is open: a history page landing in between could otherwise move a `seq` from one space to
@@ -410,11 +435,17 @@ export function SessionPanel({
   eventsRef.current = { older: roundHistory?.historyEvents ?? older, live: roundHistory?.liveEvents ?? live };
   const indexedHistoryRef = useRef(false);
   indexedHistoryRef.current = roundHistory !== undefined;
+  // A message drawn from the cached copy carries a `seq` from a ring the daemon has since renumbered,
+  // so resolving it against the live arrays could name an unrelated event. Branching waits the few
+  // hundred milliseconds until the daemon's own account is what is on screen.
+  const drawingCacheRef = useRef(false);
+  drawingCacheRef.current = roundHistory === undefined && drawn !== events;
   const [branchIntent, setBranchIntent] = useState<
     { intent: BranchIntent; point: BranchPoint | undefined; opening: number } | undefined
   >(undefined);
   const branchOpenings = useRef(0);
   const openBranch = useCallback((intent: BranchIntent) => {
+    if (drawingCacheRef.current) return;
     const { older: pages, live: ring } = eventsRef.current;
     const point = intent.messageId === undefined
       ? undefined
@@ -435,7 +466,7 @@ export function SessionPanel({
    * daemon has not materialised, which is precisely the set that takes longest to open and the set
    * this whole line exists for.
    */
-  const transcriptPending = roundHistory === undefined ? transcriptIsPending(session, events.length) : roundHistory.initialLoading;
+  const transcriptPending = roundHistory === undefined ? transcriptIsPending(session, drawn.length) : roundHistory.initialLoading;
   /**
    * Whether what is held opens mid-conversation, and the vendor that decides how to caveat it.
    *
@@ -1921,7 +1952,7 @@ export function SessionPanel({
       ) : null}
       <TranscriptRuntimeProvider
         responseIdentity={{ vendor: session?.vendor }}
-        events={roundHistory?.events ?? events}
+        events={roundHistory?.events ?? drawn}
         roundHistory={roundHistory}
         sessionId={sessionId}
         onSend={sendInput}
