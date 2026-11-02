@@ -16,7 +16,7 @@ for (const delay of [220, 600]) {
           const answer = [...viewport.querySelectorAll("p")].find((p) => p.textContent?.startsWith("Paragraph 14:"));
           samples.push({ elapsed: performance.now() - started,
             visible: getComputedStyle(viewport).visibility === "visible",
-            indexed: viewport.querySelector('[data-round="indexed-round"]') !== null,
+            indexed: viewport.querySelector('[data-round="indexed-round"], [data-round="cached-round"]') !== null,
             top: answer?.getBoundingClientRect().top ?? -1 });
         }
         if (samples.length < 90) requestAnimationFrame(sample);
@@ -35,7 +35,6 @@ for (const delay of [220, 600]) {
     }).__firstPaintSamples);
     expect(samples.some((sample) => !sample.visible)).toBe(true);
     const visible = samples.filter((sample) => sample.visible);
-    expect(visible[0]!.elapsed).toBeGreaterThanOrEqual(180);
     expect(visible.every((sample) => sample.indexed)).toBe(true);
     expect(Math.max(...visible.map((sample) => Math.abs(sample.top - visible[0]!.top)))).toBeLessThanOrEqual(2);
     await page.screenshot({ path: `screenshots/session-open-settling-${width}-${delay}.png` });
@@ -49,6 +48,25 @@ test("a slow history request still reveals the cached transcript", async ({ page
   await expect(page.getByText("Paragraph 14: the cached answer and the indexed answer have the same content.", { exact: true })).toBeVisible();
   await expect(page.locator('[data-round="cached-round"]')).toBeVisible();
   await expect(page.getByRole("textbox", { name: "message" })).toBeVisible();
+});
+
+test("a background pane settles when it becomes displayed", async ({ page }) => {
+  await page.addInitScript(() => {
+    const style = document.createElement("style");
+    style.id = "hide-transcript-pane";
+    style.textContent = "[data-transcript-first-paint] { display: none !important; }";
+    const observer = new MutationObserver(() => {
+      if (document.head) { document.head.append(style); observer.disconnect(); }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+    if (document.head) { document.head.append(style); observer.disconnect(); }
+  });
+  await gotoScenario(page, "session-cache-handoff");
+  await page.waitForTimeout(350);
+  await expect(page.locator('[data-transcript-first-paint="settling"]')).toHaveCount(1);
+  await page.evaluate(() => document.getElementById("hide-transcript-pane")!.remove());
+  await expect(page.locator('[data-transcript-first-paint="visible"]')).toBeVisible();
+  await expect(page.locator('[data-round="cached-round"]')).toBeVisible();
 });
 
 test("a cold open never flashes replay contents while indexed history is pending", async ({ page }) => {

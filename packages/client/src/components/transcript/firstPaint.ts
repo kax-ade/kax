@@ -1,34 +1,49 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /** Let history, fonts and bottom alignment settle while the transcript still occupies its layout. */
-export function useTranscriptFirstPaint(key: string, ready: boolean, available = true): { visible: boolean; loading: boolean } {
+export function useTranscriptFirstPaint(key: string, available: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
   const [opening, setOpening] = useState({ key });
   if (opening.key !== key) setOpening({ key });
-  const [phase, setPhase] = useState<{ opening: object; deadline: boolean }>();
+  const [loadingOpening, setLoadingOpening] = useState<object>();
   const [visible, setVisible] = useState<object>();
   useEffect(() => {
-    const minimum = setTimeout(() => setPhase({ opening, deadline: false }), 200);
-    const deadline = setTimeout(() => setPhase({ opening, deadline: true }), 250);
-    return () => { clearTimeout(minimum); clearTimeout(deadline); };
+    const timer = setTimeout(() => setLoadingOpening(opening), 250);
+    return () => clearTimeout(timer);
   }, [opening]);
-  const eligible = phase?.opening === opening && available && (phase.deadline || ready);
-  const deadline = phase?.opening === opening && phase.deadline;
   useLayoutEffect(() => {
-    if (!eligible || visible === opening) return;
-    let cancelled = false;
-    let first = 0;
-    let second = 0;
-    const reveal = () => {
-      if (cancelled) return;
-      first = requestAnimationFrame(() => {
-        second = requestAnimationFrame(() => { if (!cancelled) setVisible(opening); });
-      });
+    if (!available || visible === opening) return;
+    const started = performance.now();
+    let previous: string | undefined;
+    let frame = 0;
+    const sample = () => {
+      const viewport = ref.current?.querySelector<HTMLElement>("[data-transcript-viewport]") ?? ref.current;
+      const box = viewport?.getBoundingClientRect();
+      let hidden = false;
+      if (box?.width === 0 || box?.height === 0) {
+        for (let parent: HTMLElement | null = viewport; parent; parent = parent.parentElement) {
+          if (getComputedStyle(parent).display === "none") { hidden = true; break; }
+        }
+      }
+      if (!box || hidden) {
+        previous = undefined;
+        frame = requestAnimationFrame(sample);
+        return;
+      }
+      const layout = box ? [box.x, box.y, box.width, box.height,
+        viewport!.scrollHeight, viewport!.scrollWidth, viewport!.scrollTop].join(",") : "";
+      const fontsReady = document.fonts?.status !== "loading";
+      // Compare actual geometry and scroll position; merely waiting two frames misses reflow.
+      if ((fontsReady && previous === layout) || performance.now() - started >= 250) {
+        setVisible(opening);
+        return;
+      }
+      previous = fontsReady ? layout : undefined;
+      frame = requestAnimationFrame(sample);
     };
-    // Fonts can change line wrapping. The deadline also bounds a stalled font request.
-    if (!deadline && document.fonts?.status === "loading") void document.fonts.ready.then(reveal);
-    else reveal();
-    return () => { cancelled = true; cancelAnimationFrame(first); cancelAnimationFrame(second); };
-  }, [opening, eligible, deadline, visible]);
-  return { visible: opening.key === key && visible === opening,
-    loading: opening.key === key && visible !== opening && deadline && !available };
+    frame = requestAnimationFrame(sample);
+    return () => cancelAnimationFrame(frame);
+  }, [opening, available, visible]);
+  return { ref, visible: opening.key === key && visible === opening,
+    loading: opening.key === key && visible !== opening && loadingOpening === opening && !available };
 }
