@@ -22,6 +22,7 @@ function controllerWith(cached: readonly SessionEventMsg[] | undefined) {
     get(_target, key: string) {
       if (key === "readSessionRounds") return () => new Promise(() => {});
       if (key === "readCachedTranscript") return readCachedTranscript;
+      if (key === "readCachedTranscriptView") return undefined;
       const held = spies.get(key);
       if (held !== undefined) return held;
       const spy = vi.fn(async () => undefined);

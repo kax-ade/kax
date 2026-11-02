@@ -1406,6 +1406,12 @@ function WindowedMessages({
   */
   const sent = useContext(SentContext);
   const indexedHistory = useContext(RoundHistoryContext);
+  // Correct the new DOM before paint; observers run too late to hide a handoff's wrong offset.
+  useLayoutEffect(() => {
+    if (!atBottom.current || anchor.current || revealInFlight.current) return;
+    const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
+    if (viewport && !readerIsScrolling(viewport)) viewport.scrollTop = viewport.scrollHeight;
+  });
   useEffect(() => {
     if (sent === 0 || viewportStore === null) return;
     // Reading an older page of indexed history: the end of *that* page is not where the message
