@@ -7,13 +7,7 @@ import { createSessionStore } from "../store/store.js";
 import { SessionPanel } from "./SessionPanel.js";
 
 /**
- * A first open paints what it already holds, without waiting for the round index.
- *
- * The indexed view has nothing to draw until `session.rounds` answers, and it used to stand in for
- * the whole pane until then: "Loading this conversation..." over a transcript the attach replay had
- * already delivered. On a first open the index is the slowest of the three replies, so it set the
- * open time - measured on sixteen conversations, the pane became readable 20-70 ms after the index
- * landed, every time, while the first events had been held for hundreds of milliseconds.
+ * A cold open waits for the indexed presentation instead of flashing an intermediate replay.
  */
 
 /** A controller whose round index never answers, and whose every other method is a quiet spy. */
@@ -51,16 +45,16 @@ function mount(withEvents: boolean) {
 }
 
 describe("SessionPanel's first paint", () => {
-  it("shows the transcript it holds while the round index is still on its way", () => {
+  it("keeps held replay contents hidden while the round index is still on its way", async () => {
     mount(true);
-    expect(screen.getByText(/what the agent last said/)).toBeTruthy();
-    expect(screen.queryByText(/Loading this conversation/)).toBeNull();
+    expect(screen.queryByText(/what the agent last said/)).toBeNull();
+    await waitFor(() => expect(document.querySelector('[data-transcript-first-paint="loading"]')).not.toBeNull());
+    expect(screen.queryByText(/what the agent last said/)).toBeNull();
   });
 
   /**
-   * The switch is the risky part: the plain view is replaced by the indexed one when the index
-   * lands, and the messages it already showed must be there exactly once afterwards - neither
-   * dropped by the swap nor drawn twice, once from the replay and once from the round's preview.
+   * Reconcile replay and index before revealing: messages must appear exactly once, including a
+   * newer turn that only the replay has seen.
    */
   it("shows each held message exactly once after the index arrives", async () => {
     let answer!: (page: SessionRoundsResultMsg) => void;
@@ -86,8 +80,7 @@ describe("SessionPanel's first paint", () => {
       },
     }) as unknown as Controller;
     render(<AppProvider value={{ store, controller: reading }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    // Before the index: the plain view, already readable.
-    expect(screen.getAllByText(/the answer given/)).toHaveLength(1);
+    expect(screen.queryByText(/the answer given/)).toBeNull();
     await act(async () => {
       answer({
         type: "session.rounds.result", requestId: "r", machineId: "local", sessionId: "s-1", count: 1, hasMore: false, events: [],
@@ -95,8 +88,7 @@ describe("SessionPanel's first paint", () => {
           toolCalls: 0, complete: true, outcome: "done", truncated: false }],
       });
     });
-    // After it: the indexed view, and still exactly one of each.
-    await waitFor(() => expect(document.querySelector("[data-round]")).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-transcript-first-paint="visible"]')).not.toBeNull());
     expect(screen.getAllByText(/the question asked/)).toHaveLength(1);
     expect(screen.getAllByText(/the answer given/)).toHaveLength(1);
     expect(screen.getAllByText(/a follow-up only the replay has/)).toHaveLength(1);

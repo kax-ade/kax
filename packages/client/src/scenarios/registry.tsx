@@ -10158,9 +10158,13 @@ export const SCENARIOS: Scenario[] = [
       const rounds: SessionRoundSummaryMsg[] = [{ id: "cached-round", head: prompt, prompt, response, tail: end,
         startedAt: ts, endedAt: ts, complete: true, outcome: "done", toolCalls: 0, truncated: false }];
       const indexReady = new Promise<void>((resolve) => { window.__cadreLoadRoundIndex = resolve; });
+      const historyDelay = new URLSearchParams(window.location.search).get("historyDelay");
+      const coldOpen = new URLSearchParams(window.location.search).get("coldOpen") === "true";
+      if (coldOpen) for (const event of cached.filter((entry) => entry.event.kind !== "status")) store.getState().applyEvent(event);
+      if (historyDelay !== null) setTimeout(() => window.__cadreLoadRoundIndex?.(), Number(historyDelay));
       const indexedController: Controller = { ...controller,
         async readCachedTranscript() { return cached; },
-        async readCachedTranscriptView() { return { takenAt: Date.now(), events: cached, rounds }; },
+        async readCachedTranscriptView() { return coldOpen ? undefined : { takenAt: Date.now(), events: cached, rounds }; },
         async readSessionRounds() {
           await indexReady;
           return { type: "session.rounds.result", machineId: "machine-local", requestId: "index", sessionId,

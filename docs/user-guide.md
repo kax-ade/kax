@@ -1,6 +1,10 @@
 # Using CADRE
 
 Previously opened desktop conversations reuse their saved round previews while history loads.
+Opening a conversation briefly lets history and layout settle before showing its contents,
+usually for 200-300 ms, to avoid flashing intermediate transcript layouts.
+If history takes longer and no indexed preview is saved, a loading state stays in place until
+the conversation is ready.
 The previews keep the same layout when current history arrives. After an upgrade, an older
 transcript cache is refreshed on its next open.
 

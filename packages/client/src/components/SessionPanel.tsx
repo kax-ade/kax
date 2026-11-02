@@ -9,6 +9,7 @@ import { providerCan, providerLabel, takeoverRefusal } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
 import { useCachedTranscript } from "./transcript/cachedTranscript.js";
+import { useTranscriptFirstPaint } from "./transcript/firstPaint.js";
 import { transcriptIsPending } from "./transcript/pending.js";
 import {
   TranscriptComposer,
@@ -410,21 +411,9 @@ export function SessionPanel({
     [historyAnswered, cached, events, live],
   );
   const indexedRounds = useRoundHistory(sessionId, controller, live, cached);
-  /*
-    **Paint what is already here while the round index is on its way.**
-
-    The indexed view has nothing to draw until `session.rounds` answers, and it used to stand in for
-    the whole pane until then - "Loading this conversation..." over a transcript the attach replay had
-    already delivered. On a first open that reply is the slowest of the three (the daemon builds the
-    index from the transcript file), so it set the open time: measured on sixteen conversations, the
-    pane became readable 20-70 ms after the index landed every time, 350-1,140 ms after the press,
-    while the first events had been held for hundreds of milliseconds already.
-
-    So until the index exists, the pane renders the plain path - history pages and the replay ring,
-    exactly what it renders on a daemon that has no index at all - and switches to the indexed view
-    the moment it arrives. With nothing held yet, the index's own loading state still applies.
-  */
-  const roundHistory = indexedRounds?.initialLoading === true && drawn.length > 0 ? undefined : indexedRounds;
+  // A replay is not laid out like indexed history. Keep it out of the first visible frame while
+  // the index is pending; cached indexed previews already use the final presentation.
+  const roundHistory = indexedRounds;
   /*
     The branch point is resolved **when the button is pressed** and kept, never re-derived while the
     dialog is open: a history page landing in between could otherwise move a `seq` from one space to
@@ -467,6 +456,9 @@ export function SessionPanel({
    * this whole line exists for.
    */
   const transcriptPending = roundHistory === undefined ? transcriptIsPending(session, drawn.length) : roundHistory.initialLoading;
+  const firstPaint = useTranscriptFirstPaint(`${contextId}\u0000${sessionId}`,
+    indexedRounds === undefined ? !transcriptPending : !indexedRounds.initialLoading && !indexedRounds.cached,
+    indexedRounds?.initialLoading !== true);
   /**
    * Whether what is held opens mid-conversation, and the vendor that decides how to caveat it.
    *
@@ -1993,7 +1985,11 @@ export function SessionPanel({
           standing notes sit above it. It holds no gutter for the card: the card floats over the
           margin beside the centred column, so there is nothing here to narrow.
         */}
-        <div className="relative flex min-h-0 flex-1 flex-col bg-inherit">
+        <div
+          className="relative flex min-h-0 flex-1 flex-col bg-inherit"
+          data-transcript-first-paint={firstPaint.visible ? "visible" : firstPaint.loading ? "loading" : "settling"}
+        >
+        <div className="contents bg-inherit" style={{ visibility: firstPaint.visible ? undefined : "hidden" }} aria-hidden={firstPaint.visible ? undefined : true}>
         <TranscriptThread
           seam={seam}
           pending={transcriptPending}
@@ -2029,6 +2025,12 @@ export function SessionPanel({
           */
           onLoopStatus={(status) => controller.setLoopStatus(sessionId, status)}
         />
+        </div>
+        {firstPaint.loading ? (
+          <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
+            {t("session.transcript.loading")}
+          </div>
+        ) : null}
         </div>
         {/*
           **The dock: everything under the transcript, in the transcript's own column (#1085).**
