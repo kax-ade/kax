@@ -105,6 +105,7 @@ import {
   SNAPSHOT_VERSION,
   startedAtMs,
   type RelaySnapshotStore,
+  type CachedTranscript,
 } from "./relaySnapshot.js";
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
@@ -1257,6 +1258,8 @@ export interface Controller {
    * because embedded replay-only controllers keep no cache.
    */
   readCachedTranscript?(sessionId: string, contextId?: ContextId): Promise<readonly SessionEventMsg[] | undefined>;
+  readCachedTranscriptView?(sessionId: string, contextId?: ContextId): Promise<CachedTranscript | undefined>;
+  cacheTranscriptView?(sessionId: string, contextId: ContextId, view: CachedTranscript): void;
   /** Embedded replay-only controllers can omit indexed history. */
   readSessionRounds?(sessionId: string, roundId?: string, cursor?: string): Promise<SessionRoundsResultMsg>;
   /**
@@ -1874,6 +1877,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
   /** One pending transcript write per session; see {@link scheduleTranscriptWrite}. */
   const transcriptTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const transcriptViews = new Map<string, { view: CachedTranscript; revision: SessionEventMsg | undefined }>();
+  const transcriptRevision = (events: readonly SessionEventMsg[]) => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i]!;
+      if (event.event.kind === "user_message" || event.event.kind === "assistant_text" || event.event.kind === "state_update") return event;
+    }
+    return undefined;
+  };
   /**
    * Local sessions written since the local family was last bounded; `undefined` until the first
    * write of a run, which bounds it once. See `scheduleTranscriptWrite`.
@@ -4769,12 +4780,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * ring alone. For a mirrored conversation the ring holds only the last few dozen events, and the
    * rest of the screen is history - so a ring-only copy painted as a first frame would be a sliver.
    */
-  function scheduleTranscriptWrite(sessionId: string): void {
+  function scheduleTranscriptWrite(sessionId: string, sourceContextId?: ContextId): void {
     if (disposed || snapshots === undefined) return;
     const state = store.getState();
     // Bound to the context it was scheduled in, not whichever is active three seconds later: a
     // switch inside the window would otherwise write - or skip - some other context's session.
-    const contextId = state.active.contextId;
+    const contextId = sourceContextId ?? state.active.contextId;
     const timerKey = `${contextId}\u0000${sessionId}`;
     if (transcriptTimers.has(timerKey)) return;
     if (!transcriptWorthSaving(state.contexts.get(contextId))) return;
@@ -4785,14 +4796,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // Bounded before the join, so a session whose history was read deep costs the same as one
       // that was not: only the newest stretch can survive the store's own cap anyway.
       const pages = ctx.history.get(sessionId)?.events ?? [];
-      const events = joinHistory(
+      const machineId = ctx.sessions.get(sessionId)?.machineId;
+      const viewKey = `${timerKey}\u0000${machineId}`;
+      const retained = transcriptViews.get(viewKey);
+      const replay = ctx.transcripts.get(sessionId) ?? [];
+      const view = retained?.revision === transcriptRevision(replay) ? retained?.view : undefined;
+      if (view === undefined) transcriptViews.delete(viewKey);
+      const events = view?.events ?? joinHistory(
         pages.length > TRANSCRIPT_MAX_EVENTS ? pages.slice(-TRANSCRIPT_MAX_EVENTS) : pages,
         ctx.transcripts.get(sessionId) ?? [],
       );
-      const machineId = ctx.sessions.get(sessionId)?.machineId;
       if (events.length === 0 || machineId === undefined) return;
       void snapshots.saveTranscript(ctx.contextId, machineId, sessionId, {
         takenAt: Date.now(),
+        ...(view?.rounds === undefined ? {} : { rounds: view.rounds }),
         // The newest stretch only, and sliced *before* the store serialises it: a session whose history
         // was read deep holds far more than the document can carry, and stringifying all of it on the
         // UI thread to throw most of it away would be the cost this cache exists to remove.
@@ -4831,13 +4848,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     sessionId: string,
     contextId?: ContextId,
   ): Promise<readonly SessionEventMsg[] | undefined> {
+    const held = await loadCachedTranscript(sessionId, contextId);
+    return held === undefined || held.events.length === 0 ? undefined : held.events;
+  }
+
+  async function readCachedTranscriptView(sessionId: string, contextId?: ContextId): Promise<CachedTranscript | undefined> {
+    const held = await loadCachedTranscript(sessionId, contextId);
+    // Old replay-only copies have a different layout. Rewarm them from the round index once.
+    return held?.rounds === undefined ? undefined : held;
+  }
+
+  async function loadCachedTranscript(sessionId: string, contextId?: ContextId): Promise<CachedTranscript | undefined> {
     if (snapshots === undefined) return undefined;
     const state = store.getState();
     const context = state.contexts.get(contextId ?? state.active.contextId);
     const machineId = context?.sessions.get(sessionId)?.machineId;
     if (context === undefined || machineId === undefined) return undefined;
     const held = await snapshots.loadTranscript(context.contextId, machineId, sessionId).catch(() => undefined);
-    return held === undefined || held.events.length === 0 ? undefined : held.events;
+    return held;
   }
 
   /**
@@ -7943,6 +7971,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       );
     },
     readCachedTranscript,
+    readCachedTranscriptView,
+    cacheTranscriptView(sessionId, contextId, view) {
+      const ctx = store.getState().contexts.get(contextId);
+      const machineId = ctx?.sessions.get(sessionId)?.machineId;
+      if (disposed || machineId === undefined) return;
+      const key = `${contextId}\u0000${sessionId}\u0000${machineId}`;
+      transcriptViews.delete(key);
+      transcriptViews.set(key, { view, revision: transcriptRevision(ctx?.transcripts.get(sessionId) ?? []) });
+      if (transcriptViews.size > SNAPSHOT_MAX_SESSIONS) transcriptViews.delete(transcriptViews.keys().next().value!);
+      scheduleTranscriptWrite(sessionId, contextId);
+    },
     readSessionRounds(sessionId, roundId, cursor) {
       return askVcs<SessionRoundsResultMsg>(sessionId, `session.rounds ${sessionId}`,
         (requestId, machineId) => ({ type: "session.rounds", requestId, machineId, sessionId,
@@ -8112,6 +8151,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       snapshotTimer = undefined;
       for (const timer of transcriptTimers.values()) clearTimeout(timer);
       transcriptTimers.clear();
+      transcriptViews.clear();
       if (historyTimer !== undefined) clearTimeout(historyTimer);
       historyTimer = undefined;
       historyQueue.length = 0;

@@ -166,6 +166,20 @@ describe("relay snapshot store", () => {
     expect(held!.events.length).toBeGreaterThan(0);
   });
 
+  it("keeps round metadata only when the complete preview fits", async () => {
+    const store = createRelaySnapshotStore(fakeConfig());
+    const preview = { seq: 1, ts: "2026-10-01T10:00:00Z", event: { kind: "assistant_text" as const, data: { text: "answer" } } };
+    const rounds = [{ id: "r", head: preview, tail: preview, response: preview, startedAt: preview.ts,
+      endedAt: preview.ts, complete: true, toolCalls: 0, truncated: false }];
+    await store.saveTranscript("srv1", "m1", "s1", { takenAt: 1, events: [fatEvent(1, 4)], rounds });
+    expect((await store.loadTranscript("srv1", "m1", "s1"))?.rounds).toEqual(rounds);
+    await store.saveTranscript("srv1", "m1", "s1", { takenAt: 2,
+      events: Array.from({ length: 8 }, (_, i) => fatEvent(i, TRANSCRIPT_MAX_BYTES / 4)), rounds });
+    const trimmed = await store.loadTranscript("srv1", "m1", "s1");
+    expect(trimmed!.events.length).toBeLessThan(8);
+    expect(trimmed?.rounds).toBeUndefined();
+  });
+
   it("writes nothing when even one event is over the ceiling", async () => {
     const config = fakeConfig();
     const store = createRelaySnapshotStore(config);

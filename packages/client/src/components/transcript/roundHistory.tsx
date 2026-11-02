@@ -1,6 +1,7 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
 import type { Controller } from "../../store/controller.js";
+import type { CachedTranscript } from "../../store/relaySnapshot.js";
 import { SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT, summaryText, type RoundStub, type RoundSummary } from "./rounds.js";
 import { useOptionalSessionState, useOptionalStoreApi } from "../../react/context.js";
 import { mergeRoundReviewEvents } from "./roundReview.js";
@@ -10,6 +11,8 @@ const EMPTY_EVENTS: readonly SessionEventMsg[] = [];
 type Detail = { events: readonly SessionEventMsg[]; cursor?: string };
 
 export interface RoundHistoryState {
+  /** Presentation only: never resolve a branch or fetch detail from a previous run's index. */
+  cached?: boolean;
   initialLoading: boolean;
   events: readonly SessionEventMsg[];
   historyEvents: readonly SessionEventMsg[];
@@ -131,7 +134,7 @@ function replaySeam(round: SessionRoundSummaryMsg, sessionId: string, live: read
 }
 
 /** The rail uses the whole index; the renderer receives only a bounded group of round previews. */
-export function useRoundHistory(sessionId: string, controller: Controller, live: readonly SessionEventMsg[]): RoundHistoryState | undefined {
+export function useRoundHistory(sessionId: string, controller: Controller, live: readonly SessionEventMsg[], cached?: CachedTranscript): RoundHistoryState | undefined {
   const store = useOptionalStoreApi();
   const contextId = useOptionalSessionState((state) => state.active.contextId, undefined);
   const scope = roundHistoryViewKey(contextId ?? "", sessionId);
@@ -280,7 +283,16 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
   const loadMore = useCallback((id: string) => readDetails(id, true), [readDetails]);
   const retry = useCallback((id: string) => readDetails(id, held.current.get(id)?.cursor !== undefined), [readDetails]);
 
-  const current = index?.scope === scope ? index : undefined;
+  const fresh = index?.scope === scope ? index : undefined;
+  const initialReplay = useRef({ scope, controller, watermark: live.at(-1)?.seq ?? -1 });
+  if (initialReplay.current.scope !== scope || initialReplay.current.controller !== controller) {
+    initialReplay.current = { scope, controller, watermark: live.at(-1)?.seq ?? -1 };
+  }
+  const initialWatermark = initialReplay.current.watermark;
+  const current = useMemo(() => fresh ?? (cached?.rounds === undefined ? undefined : {
+    scope, rounds: cached.rounds, watermark: initialWatermark,
+  }), [fresh, cached, scope, initialWatermark]);
+  const showingCache = fresh === undefined && current !== undefined;
   const begin = Math.min(start ?? Math.max(0, (current?.rounds.length ?? 0) - ROUND_PREVIEW_WINDOW), Math.max(0, (current?.rounds.length ?? 0) - 1));
   const visibleIds = current?.rounds.slice(begin, begin + ROUND_PREVIEW_WINDOW).map((round) => round.id).join("\n");
   visible.current = new Set(visibleIds?.split("\n") ?? []);
@@ -307,7 +319,15 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     const replayPreviews = [...historyEvents, ...visible.flatMap((round) => roundPreviewEvents(round, sessionId))];
     const events = [...historyEvents];
     let liveEvents: readonly SessionEventMsg[] = EMPTY_EVENTS;
-    if (current !== undefined && visible.at(-1)?.id === current.rounds.at(-1)?.id) {
+    if (showingCache && current !== undefined) {
+      // The initial replay belongs to the old run. Keep genuine updates received after this copy.
+      const boundary = current.rounds.at(-1)?.endedAt;
+      liveEvents = live.filter((event) => event.seq > current.watermark &&
+        (boundary === undefined || event.ts >= boundary) &&
+        !(event.event.kind === "status" && (event.event.data as { phase?: string } | undefined)?.phase === "informational") &&
+        !replayPreviews.some((preview) => duplicatesPreview(event, preview)));
+      events.push(...liveEvents);
+    } else if (current !== undefined && visible.at(-1)?.id === current.rounds.at(-1)?.id) {
       const boundary = current.rounds.at(-1)!.endedAt;
       const latest = current.rounds.at(-1)!;
       const seam = replaySeam(latest, sessionId, live, current.watermark);
@@ -323,20 +343,31 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
           prompt: String((event.event.data as { text?: unknown } | undefined)?.text ?? ""), outcome: undefined });
       }
     }
-    return { initialLoading: current === undefined, events, historyEvents, liveEvents, rounds, summaries, byId, loading, errors,
-      hasMore: new Set([...details].filter(([, detail]) => detail.cursor !== undefined).map(([id]) => id)), loaded: new Set(details.keys()), expand, retry, loadMore,
+    return { cached: showingCache, initialLoading: current === undefined, events, historyEvents, liveEvents, rounds, summaries, byId, loading, errors,
+      hasMore: new Set([...details].filter(([, detail]) => detail.cursor !== undefined).map(([id]) => id)), loaded: new Set(details.keys()),
+      expand: showingCache ? () => {} : expand, retry: showingCache ? () => {} : retry, loadMore: showingCache ? () => {} : loadMore,
       hasLater: begin + ROUND_PREVIEW_WINDOW < rounds.length,
-      advance: () => setStart(Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)),
-      reveal: (position: number) => setStart(Math.max(0, Math.min(position, rounds.length - ROUND_PREVIEW_WINDOW))),
+      advance: () => { if (!showingCache) setStart(Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)); },
+      reveal: (position: number) => { if (!showingCache) setStart(Math.max(0, Math.min(position, rounds.length - ROUND_PREVIEW_WINDOW))); },
       followLatest: () => setStart(undefined),
-      extend: () => setStart(Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)),
+      extend: () => { if (!showingCache) setStart(Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)); },
     };
-  }, [current, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry, loadMore]);
+  }, [current, showingCache, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry, loadMore]);
+  useEffect(() => {
+    if (fresh === undefined || contextId === undefined) return;
+    // A reply received during the request is not represented by this index yet.
+    if (liveRef.current.some((event) => event.seq > fresh.watermark &&
+      ["user_message", "assistant_text", "state_update"].includes(event.event.kind))) return;
+    const rounds = fresh.rounds.slice(-ROUND_PREVIEW_WINDOW);
+    controller.cacheTranscriptView?.(sessionId, contextId, {
+      takenAt: Date.now(), events: rounds.flatMap((round) => roundPreviewEvents(round, sessionId)), rounds,
+    });
+  }, [controller, sessionId, contextId, fresh]);
   const viewEvents = view?.events;
   const reviewEvents = view?.historyEvents;
   const initialLoading = view?.initialLoading;
   useEffect(() => {
-    if (store === undefined || contextId === undefined || initialLoading === true) return;
+    if (store === undefined || contextId === undefined || initialLoading === true || showingCache) return;
     const key = roundHistoryViewKey(contextId, sessionId);
     const views = new Map(store.getState().roundHistoryViews);
     if (viewEvents === undefined) {
@@ -349,6 +380,6 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     views.set(key, merged);
     if (views.size > 8) views.delete(views.keys().next().value!);
     store.setState({ roundHistoryViews: views });
-  }, [store, contextId, sessionId, viewEvents, reviewEvents, current?.rounds, initialLoading]);
+  }, [store, contextId, sessionId, viewEvents, reviewEvents, current?.rounds, initialLoading, showingCache]);
   return view;
 }

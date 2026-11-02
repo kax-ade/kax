@@ -39,7 +39,7 @@
  * this machine, not a hypothetical one.
  */
 
-import type { OrgTree, ProjectInfo, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { OrgTree, ProjectInfo, SessionEventMsg, SessionRoundSummaryMsg, SessionSummary } from "@cadre/protocol";
 import type { MachineRow } from "./context.js";
 import type { ConfigStore } from "./configStore.js";
 
@@ -127,6 +127,8 @@ export interface RelaySnapshot {
 export interface CachedTranscript {
   takenAt: number;
   events: SessionEventMsg[];
+  /** The same previews and header metadata the indexed view drew, rather than its replay ring. */
+  rounds?: SessionRoundSummaryMsg[];
 }
 
 /** The stored form: the triple is carried so a digest collision cannot serve the wrong events. */
@@ -306,7 +308,7 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
         return undefined;
       }
       if (!Array.isArray(held.events)) return undefined;
-      return { takenAt: held.takenAt, events: held.events };
+      return { takenAt: held.takenAt, events: held.events, ...(Array.isArray(held.rounds) ? { rounds: held.rounds } : {}) };
     },
 
     async saveTranscript(serverId, machineId, sessionId, transcript) {
@@ -322,6 +324,7 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
         machineId,
         sessionId,
         events,
+        ...(events === transcript.events && transcript.rounds !== undefined ? { rounds: transcript.rounds } : {}),
       });
       /*
         Trim to the byte ceiling by halving, oldest first.
