@@ -13,7 +13,7 @@ const suspended: Record<SyncMethod, () => unknown> = {
   interrupt: noop, refreshMcp: noop, stopSubagent: noop, backgroundSubagent: noop, restartAgent: noop,
   setModel: noop, setPermissionMode: noop, decide: noop, answerQuestion: noop, takeover: noop, grantRole: noop,
   acquireTurn: noop, releaseTurn: noop, addProject: noop, removeProject: noop, reconnectProject: noop,
-  listProjects: noop, listWorktrees: noop, mergeWorktree: noop, openReview: noop, dispose: noop,
+  listProjects: noop, listWorktrees: noop, mergeWorktree: noop, openReview: noop, dispose: noop, cacheTranscriptView: noop,
 };
 
 /** Each connection gets a controller view. Old callbacks cannot borrow a new connection. */
