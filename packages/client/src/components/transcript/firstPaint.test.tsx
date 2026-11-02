@@ -2,70 +2,109 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTranscriptFirstPaint } from "./firstPaint.js";
 
-beforeEach(() => { vi.useFakeTimers(); });
-afterEach(() => { vi.useRealTimers(); });
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+});
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); Reflect.deleteProperty(document, "fonts"); });
 const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+function renderPaint<Props>(render: (props: Props) => ReturnType<typeof useTranscriptFirstPaint>, options?: { initialProps: Props }) {
+  const hook = renderHook(render, options);
+  Object.assign(hook.result.current.ref, { current: document.createElement("div") });
+  return hook;
+}
 
 describe("a conversation's first visible paint", () => {
-  it("settles late-arriving history while the separate loading state is shown", async () => {
-    const { result, rerender } = renderHook(({ available }) => useTranscriptFirstPaint("local/a", available, available),
+  it("reveals ready history after two stable frames without a minimum wait", async () => {
+    const { result } = renderPaint(() => useTranscriptFirstPaint("local/a", true));
+    expect(result.current.visible).toBe(false);
+    await advance(16);
+    expect(result.current.visible).toBe(false);
+    await advance(32);
+    expect(result.current.visible).toBe(true);
+  });
+
+  it("reveals available cached history without waiting for a fresh index", async () => {
+    const { result, rerender } = renderPaint(({ available }) => useTranscriptFirstPaint("local/a", available),
+      { initialProps: { available: true } });
+    await advance(48);
+    expect(result.current.visible).toBe(true);
+    rerender({ available: false });
+    await advance(300);
+    expect(result.current.visible).toBe(true);
+    expect(result.current.loading).toBe(false);
+  });
+
+  it("settles cold history immediately after it arrives, preserving the loading state until then", async () => {
+    const { result, rerender } = renderPaint(({ available }) => useTranscriptFirstPaint("local/a", available),
       { initialProps: { available: false } });
-    await advance(500);
-    expect(result.current).toEqual({ visible: false, loading: true });
+    await advance(100);
+    expect(result.current.loading).toBe(false);
+    await advance(400);
+    expect(result.current.loading).toBe(true);
+    expect(result.current.visible).toBe(false);
     rerender({ available: true });
     expect(result.current.visible).toBe(false);
-    await advance(40);
-    expect(result.current).toEqual({ visible: true, loading: false });
-    rerender({ available: false });
-    expect(result.current).toEqual({ visible: true, loading: false });
-  });
-
-  it("keeps even ready history hidden until the short settling period and layout frames finish", async () => {
-    const { result } = renderHook(() => useTranscriptFirstPaint("local/a", true));
-    expect(result.current.visible).toBe(false);
-    await advance(199);
-    expect(result.current.visible).toBe(false);
-    await advance(1);
-    expect(result.current.visible).toBe(false);
-    await advance(40);
+    await advance(48);
     expect(result.current.visible).toBe(true);
   });
 
-  it("uses the deadline when the index never answers, then stays visible during updates", async () => {
-    const { result, rerender } = renderHook(({ ready }) => useTranscriptFirstPaint("local/a", ready), { initialProps: { ready: false } });
-    await advance(249);
+  it("restarts the frame comparison when scroll geometry changes", async () => {
+    const { result } = renderPaint(() => useTranscriptFirstPaint("local/a", true));
+    const viewport = document.createElement("div");
+    Object.assign(result.current.ref, { current: viewport });
+    await advance(16);
+    viewport.scrollTop = 100;
+    await advance(16);
     expect(result.current.visible).toBe(false);
-    await advance(1);
-    await advance(40);
-    expect(result.current.visible).toBe(true);
-    rerender({ ready: true });
-    rerender({ ready: false });
+    await advance(16);
     expect(result.current.visible).toBe(true);
   });
 
-  it("reveals an index that arrives inside the settling window", async () => {
-    const { result, rerender } = renderHook(({ ready }) => useTranscriptFirstPaint("local/a", ready), { initialProps: { ready: false } });
-    await advance(220);
+  it("waits for fonts but bounds a stalled font load once history is available", async () => {
+    Object.defineProperty(document, "fonts", { configurable: true, value: { status: "loading" } });
+    const { result } = renderPaint(() => useTranscriptFirstPaint("local/a", true));
+    await advance(240);
     expect(result.current.visible).toBe(false);
-    rerender({ ready: true });
-    await advance(40);
+    await advance(32);
+    expect(result.current.visible).toBe(true);
+  });
+
+  it("reveals as soon as fonts finish and two frames match", async () => {
+    const fonts = { status: "loading" };
+    Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+    const { result } = renderPaint(() => useTranscriptFirstPaint("local/a", true));
+    await advance(48);
+    expect(result.current.visible).toBe(false);
+    fonts.status = "loaded";
+    await advance(32);
     expect(result.current.visible).toBe(true);
   });
 
   it("resets immediately on a rapid A-B-A switch and cancels old reveal frames", async () => {
-    const { result, rerender } = renderHook(({ key }) => useTranscriptFirstPaint(key, true), { initialProps: { key: "local/a" } });
-    await advance(200);
-    await advance(40);
+    const { result, rerender } = renderPaint(({ key }) => useTranscriptFirstPaint(key, true), { initialProps: { key: "local/a" } });
+    await advance(48);
     expect(result.current.visible).toBe(true);
     rerender({ key: "local/b" });
-    expect(result.current.visible).toBe(false);
-    await advance(200);
+    await advance(16);
     rerender({ key: "local/a" });
     expect(result.current.visible).toBe(false);
-    await advance(40);
+    await advance(16);
     expect(result.current.visible).toBe(false);
-    await advance(160);
-    await advance(40);
+    await advance(32);
+    expect(result.current.visible).toBe(true);
+  });
+
+  it("keeps a background pane hidden until it has a measurable layout", async () => {
+    const { result } = renderPaint(() => useTranscriptFirstPaint("local/a", true));
+    const measure = vi.spyOn(result.current.ref.current!, "getBoundingClientRect").mockReturnValue(new DOMRect());
+    result.current.ref.current!.style.display = "none";
+    await advance(300);
+    expect(result.current.visible).toBe(false);
+    result.current.ref.current!.style.display = "flex";
+    measure.mockReturnValue(new DOMRect(0, 0, 800, 600));
+    await advance(32);
     expect(result.current.visible).toBe(true);
   });
 });

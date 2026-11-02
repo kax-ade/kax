@@ -456,9 +456,7 @@ export function SessionPanel({
    * this whole line exists for.
    */
   const transcriptPending = roundHistory === undefined ? transcriptIsPending(session, drawn.length) : roundHistory.initialLoading;
-  const firstPaint = useTranscriptFirstPaint(`${contextId}\u0000${sessionId}`,
-    indexedRounds === undefined ? !transcriptPending : !indexedRounds.initialLoading && !indexedRounds.cached,
-    indexedRounds?.initialLoading !== true);
+  const firstPaint = useTranscriptFirstPaint(`${contextId}\u0000${sessionId}`, !transcriptPending);
   /**
    * Whether what is held opens mid-conversation, and the vendor that decides how to caveat it.
    *
@@ -1986,6 +1984,7 @@ export function SessionPanel({
           margin beside the centred column, so there is nothing here to narrow.
         */}
         <div
+          ref={firstPaint.ref}
           className="relative flex min-h-0 flex-1 flex-col bg-inherit"
           data-transcript-first-paint={firstPaint.visible ? "visible" : firstPaint.loading ? "loading" : "settling"}
         >
