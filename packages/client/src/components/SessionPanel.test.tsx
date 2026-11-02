@@ -2313,12 +2313,12 @@ describe("SessionPanel - agent activity", () => {
     });
   }
 
-  it("says what the agent is doing, and stops the turn when Stop is pressed", () => {
+  it("says what the agent is doing, and stops the turn when Stop is pressed", async () => {
     const store = createSessionStore(); seed(store, "alive"); working(store);
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
     expect(screen.getByText("Reading convert.ts…")).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: /stop the agent/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /stop the agent/i }));
     expect(controller.interrupt).toHaveBeenCalledWith("s-1");
   });
 

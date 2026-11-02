@@ -14,13 +14,13 @@ import { SessionPanel } from "./SessionPanel.js";
  * the cached copy is what fills it - drawn only, and cut away wherever the daemon has spoken.
  */
 
-/** A controller whose round index never answers and whose cache answers `cached`. */
+/** A replay-only controller whose cache answers `cached`. */
 function controllerWith(cached: readonly SessionEventMsg[] | undefined) {
   const readCachedTranscript = vi.fn(async () => cached);
   const spies = new Map<string, (...args: unknown[]) => Promise<undefined>>();
   const controller = new Proxy({}, {
     get(_target, key: string) {
-      if (key === "readSessionRounds") return () => new Promise(() => {});
+      if (key === "readSessionRounds") return undefined;
       if (key === "readCachedTranscript") return readCachedTranscript;
       if (key === "readCachedTranscriptView") return undefined;
       const held = spies.get(key);
