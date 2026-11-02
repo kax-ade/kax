@@ -20,7 +20,7 @@ import type { ArchiveContentsResponse, EnvironmentIssueMsg, MachineModel, Machin
 import type { StoreApi } from "zustand/vanilla";
 import type { ClientCommandMsg } from "@cadre/protocol";
 import { PROTOCOL_VERSION } from "@cadre/protocol";
-import type { SessionRoundSummaryMsg } from "@cadre/protocol";
+import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
@@ -10137,6 +10137,38 @@ export const SCENARIOS: Scenario[] = [
       const sessionId = seedActiveTranscript(store, "session-claude", windowedRoundsTranscriptSample());
       installStreamHook(store, sessionId);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-cache-handoff",
+    title: "Session - cached transcript replaced by indexed history",
+    description: "The same answer remains in place while its cached copy gives way to the round index.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", []);
+      const ts = "2026-10-01T10:00:00.000Z";
+      const text = Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1}: the cached answer and the indexed answer have the same content.`).join("\n\n");
+      const prompt = { seq: 500, ts, event: { kind: "user_message" as const, data: { text: "Keep this answer in place." } } };
+      const response = { seq: 600, ts, event: { kind: "assistant_text" as const, data: { text } } };
+      const end = { seq: 700, ts, event: { kind: "state_update" as const, data: { state: "idle", stopReason: "end_turn" } } };
+      const cached: SessionEventMsg[] = [prompt, response, end].map((entry, seq) => ({ ...entry, seq, type: "session.event" as const, sessionId }));
+      // Replay includes a harness notice after the answer; indexed history omits that row.
+      cached.push({ type: "session.event", sessionId, seq: 3, ts,
+        event: { kind: "status", data: { phase: "informational", detail: "Goal paused" } } } as SessionEventMsg);
+      const rounds: SessionRoundSummaryMsg[] = [{ id: "cached-round", head: prompt, prompt, response, tail: end,
+        startedAt: ts, endedAt: ts, complete: true, outcome: "done", toolCalls: 0, truncated: false }];
+      const indexReady = new Promise<void>((resolve) => { window.__cadreLoadRoundIndex = resolve; });
+      const indexedController: Controller = { ...controller,
+        async readCachedTranscript() { return cached; },
+        async readCachedTranscriptView() { return { takenAt: Date.now(), events: cached, rounds }; },
+        async readSessionRounds() {
+          await indexReady;
+          return { type: "session.rounds.result", machineId: "machine-local", requestId: "index", sessionId,
+            count: 1, rounds: rounds.map((round) => ({ ...round, id: "indexed-round" })),
+            events: [], hasMore: false };
+        },
+      };
+      return renderComponent(store, indexedController, <SessionPanel sessionId={sessionId} />);
     },
   },
   {

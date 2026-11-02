@@ -406,10 +406,10 @@ export function SessionPanel({
   */
   const historyAnswered = useSessionState((s) => s.history.has(sessionId));
   const drawn = useMemo(
-    () => (historyAnswered || cached === undefined ? events : joinHistory(cached, live)),
+    () => (historyAnswered || cached === undefined ? events : joinHistory(cached.events, live)),
     [historyAnswered, cached, events, live],
   );
-  const indexedRounds = useRoundHistory(sessionId, controller, live);
+  const indexedRounds = useRoundHistory(sessionId, controller, live, cached);
   /*
     **Paint what is already here while the round index is on its way.**
 
@@ -439,7 +439,7 @@ export function SessionPanel({
   // so resolving it against the live arrays could name an unrelated event. Branching waits the few
   // hundred milliseconds until the daemon's own account is what is on screen.
   const drawingCacheRef = useRef(false);
-  drawingCacheRef.current = roundHistory === undefined && drawn !== events;
+  drawingCacheRef.current = roundHistory?.cached === true || (roundHistory === undefined && drawn !== events);
   const [branchIntent, setBranchIntent] = useState<
     { intent: BranchIntent; point: BranchPoint | undefined; opening: number } | undefined
   >(undefined);

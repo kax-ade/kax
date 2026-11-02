@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { SessionEventMsg } from "@cadre/protocol";
 import type { Controller } from "../../store/controller.js";
+import type { CachedTranscript } from "../../store/relaySnapshot.js";
 
 /**
  * **The copy of this conversation the window kept last time, while the daemon's own is on its way.**
@@ -19,24 +19,28 @@ import type { Controller } from "../../store/controller.js";
 export function useCachedTranscript(
   contextId: string,
   sessionId: string,
-  controller: Pick<Controller, "readCachedTranscript">,
+  controller: Pick<Controller, "readCachedTranscript" | "readCachedTranscriptView">,
   empty: boolean,
-): readonly SessionEventMsg[] | undefined {
+): CachedTranscript | undefined {
   // Keyed by the context too: the same session can be reached through the local daemon and through
   // a relay, and a copy read under one must not be drawn - or land late - under the other.
   const key = `${contextId}\u0000${sessionId}`;
-  const [held, setHeld] = useState<{ key: string; events: readonly SessionEventMsg[] }>();
+  const [held, setHeld] = useState<{ key: string; view: CachedTranscript }>();
   const read = controller.readCachedTranscript;
+  const readView = controller.readCachedTranscriptView;
   // Read through a ref so a pane filling up does not re-run the effect: the question is asked at
   // mount, and an answer that lands after the live events is simply cut away by `joinHistory`.
   const emptyRef = useRef(empty);
   emptyRef.current = empty;
   useEffect(() => {
-    if (read === undefined || !emptyRef.current) return;
+    if ((read === undefined && readView === undefined) || !emptyRef.current) return;
     let current = true;
-    void read(sessionId, contextId).then(
-      (events) => {
-        if (current && events !== undefined) setHeld({ key, events });
+    const request = readView !== undefined ? readView(sessionId, contextId) : read!(sessionId, contextId).then(
+      (events) => events === undefined ? undefined : { takenAt: 0, events: [...events] },
+    );
+    void request.then(
+      (view) => {
+        if (current && view !== undefined) setHeld({ key, view });
       },
       () => {
         // A head start that failed is no head start; the daemon's answer is still coming.
@@ -45,6 +49,6 @@ export function useCachedTranscript(
     return () => {
       current = false;
     };
-  }, [read, sessionId, contextId, key]);
-  return held?.key === key ? held.events : undefined;
+  }, [read, readView, sessionId, contextId, key]);
+  return held?.key === key ? held.view : undefined;
 }

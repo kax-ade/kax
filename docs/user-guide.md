@@ -1,5 +1,9 @@
 # Using CADRE
 
+Previously opened desktop conversations reuse their saved round previews while history loads.
+The previews keep the same layout when current history arrives. After an upgrade, an older
+transcript cache is refreshed on its next open.
+
 This guide assumes you have installed CADRE and followed the quick start in the
 [README](../README.md#quick-start-about-five-minutes). It covers what each part of the app does,
 how to work with other people, and exactly what leaves your machine and what does not. Read that

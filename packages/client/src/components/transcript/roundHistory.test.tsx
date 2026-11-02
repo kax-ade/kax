@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { SessionEventMsg, SessionRoundSummaryMsg, SessionRoundsResultMsg } from "@cadre/protocol";
 import type { Controller } from "../../store/controller.js";
+import type { CachedTranscript } from "../../store/relaySnapshot.js";
 import { ROUND_PREVIEW_WINDOW, roundPreviewEvents, useRoundHistory } from "./roundHistory.js";
 
 const ts = "2026-10-01T10:00:00.000Z";
@@ -26,6 +27,57 @@ function harness(count = 40) {
 }
 
 describe("round history loading", () => {
+  it("preserves messages received before a delayed cache read completes", () => {
+    const { controller, rounds, read } = harness(1);
+    read.mockImplementation(() => new Promise(() => {}));
+    const { result: hook, rerender } = renderHook(({ live, cached }) => useRoundHistory("s", controller, live, cached),
+      { initialProps: { live: [] as SessionEventMsg[], cached: undefined as CachedTranscript | undefined } });
+    const next = { ...event(100, "assistant_text", "new response"), ts: "2026-10-01T10:00:01.000Z" };
+    rerender({ live: [next], cached: undefined });
+    rerender({ live: [next], cached: { takenAt: Date.parse(ts), events: [], rounds } });
+    expect(hook.current?.cached).toBe(true);
+    expect(hook.current?.events.at(-1)).toEqual(next);
+  });
+
+  it("keeps new live messages visible while the cached index is on screen", () => {
+    const { controller, rounds, read } = harness(1);
+    read.mockImplementation(() => new Promise(() => {}));
+    const cached = { takenAt: Date.parse(ts), events: [], rounds };
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live, cached),
+      { initialProps: { live: [] as SessionEventMsg[] } });
+    const next = { ...event(100, "assistant_text", "new response"), ts: "2026-10-01T10:00:01.000Z" };
+    rerender({ live: [next] });
+    expect(hook.current?.cached).toBe(true);
+    expect(hook.current?.events.at(-1)).toEqual(next);
+  });
+
+  it("does not carry cached navigation offsets into the complete index", async () => {
+    const { controller, rounds, read } = harness(40);
+    let resolve!: (page: SessionRoundsResultMsg) => void;
+    read.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    const cached = { takenAt: 0, events: [], rounds: rounds.slice(-ROUND_PREVIEW_WINDOW) };
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, [], cached));
+    act(() => { hook.current!.reveal(0); hook.current!.extend(); });
+    await act(async () => resolve(result(rounds)));
+    expect(hook.current?.events[0]).toEqual(roundPreviewEvents(rounds[40 - ROUND_PREVIEW_WINDOW]!, "s")[0]);
+  });
+
+  it("draws cached previews without replay notices or detail requests until the index arrives", async () => {
+    const { controller, rounds, read } = harness(1);
+    let resolve!: (page: SessionRoundsResultMsg) => void;
+    read.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    const notice = { ...event(99, "status", ""), event: { kind: "status" as const, data: { phase: "informational" } } };
+    const cached = { takenAt: 0, events: [notice], rounds };
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, [notice], cached));
+    expect(hook.current?.cached).toBe(true);
+    expect(hook.current?.events).toEqual(roundPreviewEvents(rounds[0]!, "s"));
+    expect(hook.current?.liveEvents).toEqual([]);
+    act(() => hook.current!.expand(rounds[0]!.id));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => resolve(result(rounds)));
+    expect(hook.current?.cached).toBe(false);
+  });
+
   it("deduplicates undated replay despite different synthesized timestamps", async () => {
     const { controller, rounds } = harness(1);
     const round = rounds[0]!;
