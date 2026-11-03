@@ -9,9 +9,9 @@ for (const width of [390, 1100, 1600]) {
   test(`history loading preserves the chat and composer width at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "session-rounds-lazy", { query: { deferHistory: "1" } });
-    // The index has not arrived; the pane already shows what the replay delivered rather than a
-    // loading screen, so its own rail has the live rounds and not the indexed forty.
-    await expect(page.getByText("/repo/large.txt").first()).toBeVisible();
+    // Keep the cold replay hidden until the indexed presentation is ready.
+    await expect(page.locator('[data-transcript-first-paint="loading"]')).toBeVisible();
+    await expect(page.getByText("/repo/large.txt").first()).toHaveCount(0);
     expect(await page.locator("[data-round-dot]").count()).toBeLessThan(40);
     const geometry = () => page.evaluate(() => {
       const box = (selector: string) => {

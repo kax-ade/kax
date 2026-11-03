@@ -7,6 +7,7 @@ test(`the cached answer stays in place during the history handoff at ${width}px`
   await gotoScenario(page, "session-cache-handoff");
   const answer = page.getByText("Paragraph 14: the cached answer and the indexed answer have the same content.", { exact: true });
   await expect(answer).toBeInViewport();
+  await expect(answer).toBeVisible();
   await expect(page.locator("[data-log-label]")).toHaveCount(0);
   const samples = await page.evaluate(async () => {
     const viewport = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;

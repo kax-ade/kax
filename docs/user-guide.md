@@ -1,6 +1,12 @@
 # Using CADRE
 
 Previously opened desktop conversations reuse their saved round previews while history loads.
+Opening a conversation shows available history as soon as its fonts, layout and scroll position
+settle across two animation frames. There is no fixed minimum delay, including for saved previews.
+For a visible pane, settling is capped at the next animation frame after 250 ms once history is
+available so ongoing updates cannot keep it hidden. Background panes settle when shown.
+If history takes longer and no indexed preview is saved, a loading state stays in place until
+the conversation is ready.
 The previews keep the same layout when current history arrives. After an upgrade, an older
 transcript cache is refreshed on its next open.
 
