@@ -57,6 +57,8 @@ export interface SoleHoverCard {
   offTitle: () => void;
   /** The pointer reached this title's card: it has arrived, so nothing is on its way there any more. */
   pointerInCard: () => void;
+  /** Whether the pointer is still crossing from this title toward its card. */
+  aimingAtCard: (point: Point) => boolean;
 }
 interface Point { clientX: number; clientY: number }
 export function useSoleHoverCard(
@@ -95,6 +97,7 @@ export function useSoleHoverCard(
       pointerInCard: () => {
         shown.from = undefined;
       },
+      aimingAtCard: (point: Point) => aimingAt(shown, point),
     };
   });
   useLayoutEffect(() => {

@@ -289,6 +289,9 @@ composer. Inside a terminal it is left to the shell, since Ctrl+B is a common sh
 there. You can rebind it under **Settings › Keybindings**. The app remembers the width and whether
 the list is hidden.
 
+Hovering over a chat in the session list opens its details. Moving away closes the details
+immediately; you can still move into the details to select text, or keep them open with keyboard focus.
+
 ### The top of the list
 
 The list's first row holds the button that hides it and the Gear Cadre logo (on macOS, after the
