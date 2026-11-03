@@ -48,7 +48,8 @@ async function columnOf(viewport: Locator): Promise<{ left: number; right: numbe
   const outer = await viewport.boundingBox();
   const padding = await viewport.evaluate((el) => {
     const style = getComputedStyle(el);
-    return { left: Number.parseFloat(style.paddingLeft), right: Number.parseFloat(style.paddingRight) };
+    return { left: Number.parseFloat(style.paddingLeft),
+      right: Number.parseFloat(style.paddingRight) + (el as HTMLElement).offsetWidth - el.clientWidth };
   });
   const left = outer!.x + padding.left;
   const right = outer!.x + outer!.width - padding.right;

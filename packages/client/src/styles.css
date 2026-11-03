@@ -85,6 +85,9 @@
   .chat-column > * {
     max-width: var(--chat-measure);
   }
+  [data-transcript-viewport] {
+    scrollbar-gutter: stable;
+  }
 
   /*
     **The dock's one difference: the round rail.** The transcript always reserves
@@ -114,7 +117,7 @@
     And the other edge: a classic scrollbar (WebView2, WebKitGTK) is drawn inside the transcript's
     scroll box and comes out of its column, so the dock gives up the same width on the right.
     `--chat-dock-scrollbar` is measured, not assumed - `useTranscriptGutter` - because the bar is
-    there only while the transcript overflows and is zero wherever scrollbars overlay.
+    reserved even before the transcript overflows and is zero wherever scrollbars overlay.
   */
   .chat-dock {
     padding-right: calc(

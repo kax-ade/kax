@@ -10140,6 +10140,31 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-fixed-gutters",
+    title: "Session - fixed gutters across empty, short and long conversations",
+    description: "Switch between conversations without changing the transcript or composer column.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const ids = ["empty", "short", "long"].map((kind) => seedActiveTranscript(store, `gutter-${kind}`,
+        kind === "empty" ? [] : [
+          { kind: "user_message", data: { text: "Check the column edges." } },
+          { kind: "assistant_text", data: { text: kind === "short" ? "A short answer." :
+            Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1}: a longer answer with the same column edges.`).join("\n\n") } },
+          { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
+        ]));
+      function Switcher() {
+        const [selected, select] = useState(0);
+        return <div className="flex h-full min-h-0 flex-col">
+          <div className="flex shrink-0 gap-2">
+            {ids.map((id, index) => <button key={id} onClick={() => select(index)}>{id}</button>)}
+          </div>
+          <SessionPanel key={ids[selected]} sessionId={ids[selected]!} />
+        </div>;
+      }
+      return renderComponent(store, controller, <Switcher />);
+    },
+  },
+  {
     id: "session-cache-handoff",
     title: "Session - cached transcript replaced by indexed history",
     description: "The same answer remains in place while its cached copy gives way to the round index.",
