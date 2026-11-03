@@ -8,6 +8,7 @@ for (const vendor of ["claude", "codex"] as const) {
     const picker = page.getByTestId("composer-model");
     await expect(picker).toBeEnabled();
     await picker.click();
+    if (await page.locator(".effort-panel").count()) await page.locator(".effort-panel").getByRole("button").last().click();
     await page.getByRole("option", { name: vendor === "codex" ? "GPT-5 mini" : "Haiku", exact: true }).click();
     const model = vendor === "codex" ? "gpt-5-mini" : "haiku";
     await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.setModel")))

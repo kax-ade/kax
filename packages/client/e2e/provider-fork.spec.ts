@@ -4,8 +4,11 @@ import { gotoScenario } from "./_ready.js";
 for (const layout of ["workbench", "buddy"]) {
   test(`provider switching keeps a virtual fork in ${layout} until Send`, async ({ page }) => {
     await gotoScenario(page, `provider-fork-${layout}`);
-    await page.getByTestId("composer-provider").click();
-    await page.getByRole("option", { name: "codex", exact: true }).click();
+    await page.getByTestId("composer-model").click();
+    if (await page.locator(".effort-panel").count()) await page.locator(".effort-panel").getByRole("button").last().click();
+    const area = await page.locator(".model-provider-columns").boundingBox();
+    await page.mouse.move(area!.x + 15, area!.y + 15);
+    await page.getByRole("navigation").getByRole("button", { name: "Codex", exact: true }).click();
     await expect(page.getByRole("dialog")).toContainText("will fork this chat");
     await page.getByRole("button", { name: "Switch provider", exact: true }).click();
     const draft = page.getByTestId("provider-fork-draft");

@@ -11,6 +11,27 @@ test.beforeAll(() => {
 });
 
 for (const width of [390, 1280]) {
+  for (const theme of ["light", "dark"]) {
+    test(`captures effort-panel-${theme}-${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await gotoScenario(page, "session-model-picker-endpoint", { query: { mode: theme } });
+      await page.keyboard.press("Escape");
+      await page.getByTestId("composer-model").click();
+      await page.getByRole("slider").press("End");
+      await page.screenshot({ path: `screenshots/effort-panel-${theme}-${width}.png`, animations: "disabled" });
+      await page.locator(".effort-panel").getByRole("button", { name: "Sonnet", exact: true }).click();
+      await expect(page.getByRole("option", { selected: true })).toHaveAccessibleName("Sonnet");
+      await expect(page.getByRole("option", { selected: true })).toBeFocused();
+      await page.screenshot({ path: `screenshots/model-list-${theme}-${width}.png`, animations: "disabled" });
+      const area = await page.locator(".model-provider-columns").boundingBox();
+      await page.mouse.move(area!.x + 15, area!.y + 15);
+      await page.screenshot({ path: `screenshots/model-provider-hover-${theme}-${width}.png`, animations: "disabled" });
+    });
+  }
+}
+
+for (const width of [390, 1280]) {
   test(`captures session-rounds-lazy-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "session-rounds-lazy");
@@ -21,8 +42,11 @@ for (const width of [390, 1280]) {
   test(`captures provider-fork-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "provider-fork-buddy");
-    await page.getByTestId("composer-provider").click();
-    await page.getByRole("option", { name: "codex", exact: true }).click();
+    await page.getByTestId("composer-model").click();
+    if (await page.locator(".effort-panel").count()) await page.locator(".effort-panel").getByRole("button").last().click();
+    const area = await page.locator(".model-provider-columns").boundingBox();
+    await page.mouse.move(area!.x + 15, area!.y + 15);
+    await page.getByRole("navigation").getByRole("button", { name: "Codex", exact: true }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.screenshot({ path: `screenshots/provider-fork-confirm-${width}.png`, animations: "disabled" });
     await page.getByRole("button", { name: "Switch provider", exact: true }).click();

@@ -1,0 +1,326 @@
+.model-provider-columns {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  column-gap: 6px;
+  isolation: isolate;
+}
+.model-provider-models {
+  grid-area: 1 / 2;
+  max-height: min(360px, max(0px, calc(var(--available-height) - 96px)));
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+.model-provider-rail {
+  grid-area: 1 / 1;
+  align-self: start;
+  z-index: 1;
+  width: 36px;
+  padding-right: 4px;
+  border-right: 1px solid var(--border);
+}
+.model-provider-cell {
+  position: relative;
+  width: 30px;
+  height: 34px;
+}
+.model-provider-choice {
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 30px;
+  height: 30px;
+  overflow: hidden;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: var(--popover);
+  font-size: 12px;
+  text-align: left;
+  transition: width 200ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 200ms ease;
+}
+.model-provider-choice[aria-current="true"] {
+  background: linear-gradient(var(--accent), var(--accent)), var(--popover);
+}
+.model-provider-choice:disabled { color: var(--muted-foreground); }
+.model-provider-choice:disabled > [data-provider-icon] { opacity: 0.45; }
+.model-provider-name {
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.model-provider-cell:hover .model-provider-choice,
+.model-provider-choice:focus-visible {
+  z-index: 2;
+  width: 132px;
+  background: linear-gradient(var(--accent), var(--accent)), var(--popover);
+  box-shadow: 0 2px 8px #0002;
+}
+.model-provider-choice:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.model-provider-cell:hover .model-provider-name,
+.model-provider-choice:focus-visible .model-provider-name { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .model-provider-choice, .model-provider-name { transition: none; }
+}
+
+/* Gear Zero effort panel: the theme accent warms at Max and Ultra, with motion only while open. */
+@property --effort-t {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --effort-orbit {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+@property --effort-sweep {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+.effort-panel {
+  /* The two colours the top levels warm towards; everything else is the theme's accent. */
+  --effort-hot: #b8a2ff;
+  --effort-peak: #ef9fdc;
+  --effort-hot-light: color-mix(in srgb, var(--effort-hot) 55%, white);
+  --effort-peak-light: color-mix(in srgb, var(--effort-peak) 60%, white);
+  /* How far the colours have warmed: from Extra High towards Max, and from Max towards Ultra. */
+  --effort-warm: clamp(0, (var(--effort-t) - 0.6) * 2.5, 1);
+  --effort-top: clamp(0, (var(--effort-t) - 0.8) * 5, 1);
+  --effort-mid: color-mix(in srgb, var(--effort-hot) calc(var(--effort-warm) * 100%), var(--primary));
+  --effort-end: color-mix(in srgb, var(--effort-peak) calc(var(--effort-top) * 100%), var(--effort-mid));
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  /* Edge to edge in the picker panel, so the light fills it. */
+  margin: -6px;
+  padding: 6px;
+  border-radius: calc(4px + 5px);
+  transition: --effort-t 0.7s ease-out;
+}
+
+.effort-sparks {
+  position: absolute;
+  inset: 0;
+  /* A canvas is a replaced element: without a size of its own it grows with every frame it draws. */
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+}
+.effort-content {
+  position: relative;
+  z-index: 1;
+}
+.effort-label {
+  display: inline-block;
+  animation: effort-pop 0.45s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+.effort-label-text {
+  color: transparent;
+  -webkit-background-clip: text;
+  background-clip: text;
+  background-image:
+    linear-gradient(
+      100deg,
+      transparent 38%,
+      color-mix(in srgb, white calc(85% * var(--effort-t)), transparent) 50%,
+      transparent 62%
+    ),
+    linear-gradient(
+      90deg,
+      var(--primary-ink),
+      color-mix(in srgb, var(--effort-hot-light) calc(var(--effort-warm) * 100%), var(--primary-ink)) 55%,
+      color-mix(in srgb, var(--effort-peak-light) calc(var(--effort-top) * 100%), var(--primary-ink))
+    );
+  background-size:
+    300% 100%,
+    100% 100%;
+  background-repeat: no-repeat;
+  background-position:
+    var(--effort-sweep) 0,
+    0 0;
+  filter: drop-shadow(
+    0 0 calc(12px * var(--effort-t)) color-mix(in srgb, var(--primary) calc(75% * var(--effort-t)), transparent)
+  );
+  animation: effort-label-sweep calc(5s - 2.5s * var(--effort-s)) ease-in-out infinite;
+}
+/* Light panels keep the label in the accent ink: the warm tints would wash out on them. */
+:root:not(.dark) .effort-label-text {
+  background-image: none;
+  color: var(--primary-ink);
+  filter: none;
+}
+.effort-panel[data-auto] .effort-label-text {
+  background-image: none;
+  color: var(--foreground);
+  filter: none;
+}
+.effort-dial {
+  position: relative;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--muted);
+  touch-action: none;
+  cursor: pointer;
+}
+.effort-dial:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.effort-stop {
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  translate: -50% -50%;
+  background: var(--muted-foreground);
+}
+.effort-stop[data-filled] {
+  background: color-mix(in srgb, var(--popover) 60%, transparent);
+}
+.effort-fill {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: linear-gradient(90deg, var(--primary) 25%, var(--effort-mid) 70%, var(--effort-end));
+  box-shadow: 0 0 calc(14px * var(--effort-warm))
+    color-mix(in srgb, var(--effort-mid) calc(60% * var(--effort-warm)), transparent);
+  transition: width 0.45s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.effort-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: calc(0.25 + 0.75 * var(--effort-t));
+  background: linear-gradient(100deg, transparent 20%, color-mix(in srgb, white 70%, transparent) 45%, transparent 60%);
+  background-size: 220% 100%;
+  animation: effort-shine calc(4.2s - 3.2s * var(--effort-s)) linear infinite;
+}
+.effort-thumb {
+  position: absolute;
+  top: 50%;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: #fff;
+  translate: -50% -50%;
+  pointer-events: none;
+  transition: left 0.45s cubic-bezier(0.3, 1.4, 0.5, 1);
+  box-shadow:
+    0 1px 4px rgb(0 0 0 / 0.35),
+    0 0 calc(2px + 22px * var(--effort-t)) calc(6px * var(--effort-t))
+    color-mix(in srgb, var(--effort-end) calc(100% * var(--effort-t)), transparent);
+  animation: effort-pulse calc(2.6s - 1.7s * var(--effort-s)) ease-in-out infinite;
+}
+.effort-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 999px;
+  border: 2px solid var(--effort-end);
+  opacity: 0;
+}
+.effort-panel[data-hot] .effort-ring {
+  animation: effort-ring 1.1s ease-out infinite;
+}
+/* At Ultra a light runs round the panel's edge; it fades out at both ends, so it has no seam. */
+.effort-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: inherit;
+  padding: 1.5px;
+  opacity: var(--effort-top);
+  background:
+    conic-gradient(
+      from var(--effort-orbit),
+      transparent 0deg,
+      transparent 150deg,
+      color-mix(in srgb, var(--primary) 70%, transparent) 260deg,
+      color-mix(in srgb, var(--effort-hot) 25%, white) 345deg,
+      transparent 360deg
+    ),
+    color-mix(in srgb, var(--primary) 22%, transparent);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: effort-orbit 3.2s linear infinite;
+}
+
+
+@keyframes effort-pop {
+  from {
+    transform: scale(0.7);
+    opacity: 0;
+    filter: blur(4px);
+  }
+  to {
+    transform: none;
+    opacity: 1;
+    filter: none;
+  }
+}
+@keyframes effort-label-sweep {
+  from {
+    --effort-sweep: 100%;
+  }
+  to {
+    --effort-sweep: 0%;
+  }
+}
+@keyframes effort-shine {
+  from {
+    background-position: 180% 0;
+  }
+  to {
+    background-position: -60% 0;
+  }
+}
+@keyframes effort-pulse {
+  50% {
+    scale: calc(1 + 0.08 * var(--effort-t));
+  }
+}
+@keyframes effort-ring {
+  from {
+    opacity: 0.8;
+    scale: 0.7;
+  }
+  to {
+    opacity: 0;
+    scale: 1.6;
+  }
+}
+@keyframes effort-orbit {
+  to {
+    --effort-orbit: 360deg;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .effort-panel,
+  .effort-panel::before,
+  .effort-aurora,
+  .effort-label,
+  .effort-label-text,
+  .effort-fill,
+  .effort-fill::after,
+  .effort-thumb,
+  .effort-panel[data-hot] .effort-ring {
+    animation: none;
+    transition: none;
+  }
+}

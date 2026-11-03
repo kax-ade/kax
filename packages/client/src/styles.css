@@ -1,4 +1,5 @@
 @import "tailwindcss" source(none);
+@import "./components/effort-panel.css";
 @config "../tailwind.config.js";
 @source "../index.html";
 @source "./**/*.{ts,tsx}";

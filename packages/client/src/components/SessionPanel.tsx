@@ -2214,7 +2214,7 @@ export function SessionPanel({
               footer={
                 // The provider menu stays live so the reader can fork into a chat of their own; the
                 // settings another program owns are visibly disabled rather than dressed as labels.
-                <div data-read-only-session-settings className="relative z-30 flex flex-wrap items-center justify-end gap-1 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50">
+                <div data-read-only-session-settings className="relative z-30 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50">
                   <ContextMeter events={events} />
                   <ComposerModelPicker
                     sessionId={sessionId}

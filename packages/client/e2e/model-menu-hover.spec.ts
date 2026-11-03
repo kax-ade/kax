@@ -12,6 +12,7 @@ test("a hovered model row has no focus ring, and a keyboard-highlighted one does
   await gotoScenario(page, "session-model-picker-endpoint");
   await page.keyboard.press("Escape");
   await page.getByTestId("composer-model").click();
+  if (await page.locator(".effort-panel").count()) await page.locator(".effort-panel").getByRole("button").last().click();
 
   const hovered = page.getByRole("option", { name: /^Haiku/ });
   await hovered.hover();
