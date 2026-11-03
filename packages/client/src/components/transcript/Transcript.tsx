@@ -2614,11 +2614,10 @@ export function TranscriptComposer({
           ) : null}
           {leading}
           {/*
-            One right-edge group, so the model controls stay beside Send even if a narrow composer
-            wraps the toolbar. A free-standing flex spacer would remain on the first line and leave
-            a wrapped second line packed against the left edge.
+            Fill the remaining row so access mode can sit at its left edge while the model and
+            Send controls stay together at the right.
           */}
-          <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
+          <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center justify-end gap-1">
             {footer}
             <Tooltip label={tr("session.transcript.sendAria")}>
             <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND}>

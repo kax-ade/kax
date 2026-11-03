@@ -1169,15 +1169,28 @@ There is no separate 1M-context switch. When the CLI offers a 1M version of a mo
 
 ### Reasoning effort
 
-The **Effort** pill, immediately right of the model in a chat's message box, sets how much the
-agent thinks before it answers, for Claude and Codex. It offers the levels the machine reports for the chosen model (for example **Low** to
-**Max**), and hides itself for a model that takes none. The level travels with your next message:
+The model button in a chat's message box shows the model followed by its effort in muted text,
+for example **gpt-6.1-sol High**. Click it to open a shared popup for model and effort. Models
+always open the effort panel first; click its combined provider and model button to open the
+model list, or use the list's back arrow to return. Access mode sits at the left of the composer and
+model selection at the right. The provider icon and model name form one button in the popup.
+Its narrow left rail shows provider icons. Hover or keyboard focus widens only that provider's
+cell to reveal its name. The model list scrolls independently, keeping the provider icons fixed.
+Selecting another provider opens the existing confirmation to fork the conversation.
+The list shows the current provider's models and
+keeps the current session model selected, including custom or proxied models. Models without
+effort levels keep the effort panel visible without a dial.
+Effort sets how much the agent thinks before answering, for Claude and Codex:
+the selected level appears above a dial with one stop per reported level. Click or drag the dial,
+or use the arrow keys, Home and End, to choose a level. The dial's light and animation grow with
+effort; reduced-motion settings turn the animation off. The reset arrow returns to **Default**.
+The level travels with your next message:
 a message you type while the agent is busy waits, and so does its level. It then stays until you
 change it.
 
 **Default** hands the level back to the agent. For Claude that means your Claude settings. A Codex
 conversation cannot drop a level once one was set, so there **Default** sets the model's own default
-level, which the menu names.
+level, which the panel names.
 
 The level you pick in a chat also becomes what that provider's next new chat starts at. CADRE
 remembers it on this computer.

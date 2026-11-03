@@ -10886,6 +10886,22 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-model-picker-many",
+    title: "Session - independently scrolling model list",
+    description: "A long model list keeps its provider controls visible.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setMachineModels("machine-studio", Array.from({ length: 40 }, (_, index) => ({
+        vendor: "claude" as const, id: `claude-scroll-${index}`, label: `Model ${index + 1}`, source: "vendor" as const,
+      })));
+      seedSession(store, claudeSession(sessionId, "C:/work/cadre", {
+        machineId: "machine-studio", lastSeq: 4, model: "claude-scroll-0",
+      }), { active: true });
+      return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
+    },
+  },
+  {
     /**
      * **The transcript a reader actually gets, and the noise it no longer has in it.**
      *

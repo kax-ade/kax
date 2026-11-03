@@ -44,18 +44,18 @@ for (const { layout, width } of ["workbench", "buddy"].flatMap((layout) =>
   test(`an occupied ${layout} session can fork and choose a destination model at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await gotoScenario(page, `occupied-provider-fork-${layout}`);
-    const provider = page.getByTestId("composer-provider");
     const model = page.getByTestId("composer-model");
     const permissions = page.getByTestId("composer-permission-mode");
-    await expect(provider).toBeEnabled();
-    await expect(model).toBeDisabled();
+    await expect(page.getByTestId("composer-provider")).toHaveCount(0);
+    await expect(model).toBeEnabled();
     await expect(permissions).toBeDisabled();
-    expect(await model.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeLessThanOrEqual(0.5);
-    expect(await permissions.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeLessThanOrEqual(0.5);
-    expect(await provider.evaluate((el) => Number(getComputedStyle(el).opacity))).toBe(1);
-    await page.screenshot({ path: `screenshots/occupied-composer-${layout}-${width}.png` });
-    await provider.click();
-    await page.getByRole("option", { name: "codex", exact: true }).click();
+    await page.screenshot({ path: test.info().outputPath("occupied-composer.png") });
+    await model.click();
+    await page.locator(".effort-panel").getByRole("button").last().click();
+    await expect(page.getByRole("option", { selected: true })).toHaveAttribute("aria-disabled", "true");
+    const area = await page.locator(".model-provider-columns").boundingBox();
+    await page.mouse.move(area!.x + 15, area!.y + 15);
+    await page.getByRole("navigation").getByRole("button", { name: "Codex", exact: true }).click();
     await page.getByRole("button", { name: "Switch provider", exact: true }).click();
     const draft = page.getByTestId("provider-fork-draft");
     await expect(draft).toBeVisible();
