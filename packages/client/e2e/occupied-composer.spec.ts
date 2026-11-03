@@ -41,35 +41,13 @@ for (const { layout, width } of ["workbench", "buddy"].flatMap((layout) =>
     await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toBeVisible();
   });
 
-  test(`an occupied ${layout} session can fork and choose a destination model at ${width}px`, async ({ page }) => {
+  test(`an occupied ${layout} mirror cannot change provider or model at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await gotoScenario(page, `occupied-provider-fork-${layout}`);
-    const model = page.getByTestId("composer-model");
-    const permissions = page.getByTestId("composer-permission-mode");
     await expect(page.getByTestId("composer-provider")).toHaveCount(0);
-    await expect(model).toBeEnabled();
-    await expect(permissions).toBeDisabled();
-    await page.screenshot({ path: test.info().outputPath("occupied-composer.png") });
-    await model.click();
-    await page.locator(".effort-panel").getByRole("button").last().click();
-    await expect(page.getByRole("option", { selected: true })).toHaveAttribute("aria-disabled", "true");
-    const area = await page.locator(".model-provider-columns").boundingBox();
-    await page.mouse.move(area!.x + 15, area!.y + 15);
-    await page.getByRole("navigation").getByRole("button", { name: "Codex", exact: true }).click();
-    await page.getByRole("button", { name: "Switch provider", exact: true }).click();
-    const draft = page.getByTestId("provider-fork-draft");
-    await expect(draft).toBeVisible();
-    const nextModel = draft.getByRole("combobox", { name: "Model for the next message", exact: true });
-    await expect(nextModel).toBeEnabled();
-    await nextModel.click();
-    const target = page.getByRole("option", { name: "GPT-5", exact: true });
-    await target.click();
-    await expect(nextModel).toHaveText("GPT-5");
+    await expect(page.getByTestId("composer-model")).toBeDisabled();
+    await expect(page.getByTestId("composer-permission-mode")).toBeDisabled();
     expect(await page.evaluate(() => window.__cadreScenario!.sent.filter((command) =>
       ["session.takeover", "session.setModel", "session.branch", "session.input"].includes(command.type)))).toEqual([]);
-    await draft.getByRole("textbox").fill("Continue in the new model");
-    await draft.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.find((command) =>
-      command.type === "session.branch"))).toMatchObject({ vendor: "codex", model: "gpt-5", deferInput: true });
   });
 }

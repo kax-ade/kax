@@ -910,13 +910,20 @@ the controls tells you what will happen:
 
 The new chat's header says **Branched from** and names the chat it came from; click it to go back.
 
-You can also choose another provider in the chat composer's provider menu once its current turn
-has settled (or the session has ended). This menu is also available while another program runs
-a mirrored session, including during its response. Confirming the fork
-opens a saved **fork draft** with the source history. No destination agent or provider session
-starts until you send the first message. History is frozen when you select the provider; later
-activity in the original chat does not enter the fork. The new provider starts in the same folder
-with its default model, which you can change in the draft. This does not create a worktree.
+To switch a CADRE-managed chat to another provider, open its model and effort popup, click the
+provider and model button, choose a provider, then choose its model. Confirming the warning opens
+a **fork draft**. No destination agent or provider session starts until the first message is sent.
+The draft stays subscribed to the original chat, including new replies and history, until Send.
+Closing an unsent draft discards it without affecting the original. Mirrored sessions cannot change
+model or provider; take over the conversation first if you need to manage it in CADRE.
+
+On Send, CADRE stops the original agent, reads its latest history, and creates the new provider
+session in the same folder with the chosen model. The original is marked **Suspended**, with the
+reason **provider switched**, and its composer is locked. Click the locked composer and confirm
+**Resume chat** to unlock it; its provider restarts on the next prompt. The two chats then have
+independent histories. The fork relationship and suspension are saved by the daemon and survive
+reconnection and restart. If the daemon cannot read its session metadata, sending stays blocked
+until database access is restored and the daemon restarts. This does not create a worktree.
 
 Cross-provider handover carries a delimited conversation as context, including tool arguments,
 results, errors, file paths and compaction summaries. Destination instructions and approvals apply;
@@ -997,8 +1004,8 @@ A mirrored session appears in the list with a line over a disabled composer:
 
 The locked composer keeps the reported provider, model, reasoning effort and approval mode visible
 in its toolbar. Model, effort and approval controls are visibly disabled while another
-program owns the conversation. The provider menu remains available to fork into a separate chat,
-where you can choose its model before sending. The
+program owns the conversation. Provider switching is also unavailable for mirrors, including
+resting mirrors that CADRE has not taken over. The
 model comes from the vendor's transcript. Claude's native approval mode and Codex's approval policy
 are shown when recorded, including while the relay is unreachable.
 An unfamiliar native mode is labeled unknown rather than mapped to a different approval policy. The
@@ -1176,7 +1183,8 @@ model list, or use the list's back arrow to return. Access mode sits at the left
 model selection at the right. The provider icon and model name form one button in the popup.
 Its narrow left rail shows provider icons. Hover or keyboard focus widens only that provider's
 cell to reveal its name. The model list scrolls independently, keeping the provider icons fixed.
-Selecting another provider opens the existing confirmation to fork the conversation.
+Selecting another provider browses that provider's models. Picking a model opens the confirmation
+to create a live fork draft; the real fork is deferred until its first prompt.
 The list shows the current provider's models and
 keeps the current session model selected, including custom or proxied models. Models without
 effort levels keep the effort panel visible without a dial.

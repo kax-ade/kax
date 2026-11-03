@@ -1431,6 +1431,8 @@ pub enum ClientCommand {
     SessionBranchExport(SessionBranchExport),
     /// `type`: `session.setModel`
     SessionSetModel(SessionSetModel),
+    /// `type`: `session.resume`
+    SessionResume(SessionResume),
     /// `type`: `session.setPermissionMode`
     SessionSetPermissionMode(SessionSetPermissionMode),
     /// `type`: `session.rebind`
@@ -1693,6 +1695,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.setModel") => serde_json::from_value(value)
                 .map(Self::SessionSetModel)
+                .map_err(D::Error::custom),
+            Some("session.resume") => serde_json::from_value(value)
+                .map(Self::SessionResume)
                 .map_err(D::Error::custom),
             Some("session.setPermissionMode") => serde_json::from_value(value)
                 .map(Self::SessionSetPermissionMode)
@@ -11119,6 +11124,8 @@ pub struct SessionBranch {
     pub machine_id: MachineId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
+    #[serde(rename = "providerSwitch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub provider_switch: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -11171,6 +11178,8 @@ pub struct SessionBranchExportResult {
     pub error: Option<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(rename = "providerSwitchSupported", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub provider_switch_supported: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -11806,6 +11815,23 @@ impl SessionRename {
     pub const TYPE: &'static str = "session.rename";
 }
 
+/// `#/$defs/SessionResume`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionResume {
+    #[serde(rename = "clientMsgId")]
+    pub client_msg_id: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionResume {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.resume";
+}
+
 /// `#/$defs/SessionRotateKeyEvent`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -12311,6 +12337,8 @@ pub struct SessionSummary {
     pub state: SessionState,
     pub status: SessionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub suspension: Option<SessionSummarySuspension>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub title: Option<String>,
     #[serde(rename = "titlePending", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub title_pending: Option<bool>,
@@ -12319,6 +12347,26 @@ pub struct SessionSummary {
     pub vendor: Vendor,
     #[serde(rename = "worktreeId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub worktree_id: Option<WorktreeId>,
+}
+
+/// `SessionSummary.suspension`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionSummarySuspension {
+    pub at: Timestamp,
+    pub reason: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "targetSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub target_session_id: Option<SessionId>,
+    #[serde(rename = "targetVendor")]
+    pub target_vendor: Vendor,
+}
+
+impl SessionSummarySuspension {
+    /// The value the artifact pins `reason` to.
+    pub const REASON: &'static str = "provider-switched";
 }
 
 /// `#/$defs/SessionTakeover`

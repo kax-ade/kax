@@ -758,6 +758,7 @@ pub(crate) struct State {
     /// messages typed into a dead conversation in quick succession must not start two agents against
     /// one transcript. A mutex for the same reason [`State::materialising`] is one.
     pub awakening: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    pub provider_switches: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     /// Sessions whose occupying process a take-over is stopping right now. One stop per session at
     /// a time: a second `session.takeover` while the first is still waiting on the process is
     /// refused with `stopInProgress` rather than signalling it again - a second graceful request
@@ -929,6 +930,7 @@ impl State {
             spawn_requests: HashMap::new(),
             pending_branch_seeds: HashMap::new(),
             awakening: HashMap::new(),
+            provider_switches: HashMap::new(),
             stopping: HashSet::new(),
             turns: HashMap::new(),
             last_broadcast_state: HashMap::new(),
@@ -1316,7 +1318,20 @@ impl State {
     }
 
     /// Does this daemon hold a conversation row for the session — the second, independent axis.
-    fn is_tracked(&self, session_id: &str) -> bool {
+    pub(crate) fn provider_suspended(&self, session_id: &str) -> bool {
+        // An unreadable table may contain a suspension; never implicitly resume through it.
+        !self.session_meta_writable
+            || self
+                .summaries
+                .get(session_id)
+                .is_some_and(|s| s.suspension.is_some())
+            || self
+                .session_meta
+                .get(session_id)
+                .is_some_and(|r| r.suspension.is_some())
+    }
+
+    pub(crate) fn is_tracked(&self, session_id: &str) -> bool {
         if self.origins.get(session_id) == Some(&Origin::Spawned) {
             return true;
         }
@@ -1398,6 +1413,9 @@ impl State {
         }
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
+        summary.suspension = record
+            .and_then(|record| record.suspension.as_deref())
+            .and_then(|json| serde_json::from_str(json).ok());
         // What it was branched from (#1027), when a restart rebuilt the row: the branch wrote it
         // once, and a stored value that no longer parses is dropped rather than shown half-read.
         if summary.branched_from.is_none() {
@@ -1817,11 +1835,12 @@ impl State {
     pub fn register(
         &mut self,
         session_id: &str,
-        summary: SessionSummary,
+        mut summary: SessionSummary,
         started: StartedAgent,
         binding_id: Option<String>,
         resumed: Option<(i64, Vec<Buffered>)>,
     ) {
+        self.apply_session_meta(&mut summary);
         self.summaries.insert(session_id.to_string(), summary);
         if let Some(binding_id) = binding_id {
             self.session_bindings
@@ -4090,6 +4109,7 @@ pub(crate) fn discovered_summary(
         spawn_source_detail: None,
         automated: None,
         branched_from: None,
+        suspension: None,
     }
 }
 
@@ -4153,6 +4173,7 @@ pub(crate) fn spawned_summary(
         spawn_source_detail: None,
         automated: None,
         branched_from: None,
+        suspension: None,
     }
 }
 

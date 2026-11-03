@@ -540,6 +540,14 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * *subagent* and would file the branch under its source as a child.
    */
   branchedFrom: SessionBranchOrigin.optional(),
+  /** Explicit resume is required before sending to a source stopped by a provider switch. */
+  suspension: z.object({
+    reason: z.literal("provider-switched"),
+    requestId: RequestId,
+    targetVendor: Vendor,
+    targetSessionId: SessionId.optional(),
+    at: Timestamp,
+  }).optional(),
 }));
 export type SessionSummary = z.infer<typeof SessionSummary>;
 

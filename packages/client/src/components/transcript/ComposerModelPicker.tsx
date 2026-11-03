@@ -260,7 +260,9 @@ export function ComposerModelPicker({
   // Not a reason of its own: a machine that has advertised nothing yet still offers the vendor's own
   // `default`, so an empty list here means the machine cannot run this vendor - which is a state
   // `writable` and the composer's own note already speak for.
-  const disabled = why !== undefined || models.length === 0;
+  const tracked = useSessionState((s) => s.sessions.get(sessionId)?.tracked === true);
+  const suspended = useSessionState((s) => s.sessions.get(sessionId)?.suspension !== undefined);
+  const disabled = why !== undefined || models.length === 0 || !tracked || suspended;
 
   /*
     What the endpoint this session's machine authenticates through says it serves (#453, #454).
@@ -308,8 +310,8 @@ export function ComposerModelPicker({
         onChange={(next) => controller.setPermissionMode(sessionId, next)}
       />}
       </div>
-      <ProviderForkPicker sessionId={sessionId} writable={forkable}>{(providers) =>
-      <ModelEffortPicker providers={providers} vendor={vendor} model={option} models={models} menu={menu} endpoint={endpoint}
+      <ProviderForkPicker sessionId={sessionId} writable={forkable && tracked && !suspended}>{(providers) =>
+      <ModelEffortPicker providers={providers} machineId={machineId} vendor={vendor} model={option} models={models} menu={menu} endpoint={endpoint}
         label={option === undefined ? t("session.transcript.modelPlaceholder") : atLongContext ? t("session.transcript.longContextPill", { model: option.label }) : option.label}
         effort={effort} writable={writable} modelDisabled={disabled} why={why} whyId={whyId}
         atLongContext={atLongContext} openRequest={openRequest} onModel={pickRow}

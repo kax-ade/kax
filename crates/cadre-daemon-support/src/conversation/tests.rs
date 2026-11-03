@@ -296,6 +296,7 @@ async fn reads_session_meta_back_in_the_order_it_was_written() {
         kept: false,
         branched_from: None,
         pending_branch_seed: None,
+        suspension: None,
     };
     store
         .save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")])
@@ -359,6 +360,7 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
             kept: false,
             branched_from: Some(r#"{"sessionId":"src"}"#.into()),
             pending_branch_seed: Some("frozen handover history".into()),
+            suspension: None,
         }])
         .await
         .unwrap();

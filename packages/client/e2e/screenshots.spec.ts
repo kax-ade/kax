@@ -47,7 +47,8 @@ for (const width of [390, 1280]) {
     const area = await page.locator(".model-provider-columns").boundingBox();
     await page.mouse.move(area!.x + 15, area!.y + 15);
     await page.getByRole("navigation").getByRole("button", { name: "Codex", exact: true }).click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByRole("option").first().click();
+    await expect(page.getByRole("dialog", { name: "Switch provider", exact: true })).toBeVisible();
     await page.screenshot({ path: `screenshots/provider-fork-confirm-${width}.png`, animations: "disabled" });
     await page.getByRole("button", { name: "Switch provider", exact: true }).click();
     await expect(page.getByTestId("provider-fork-draft")).toBeVisible();
@@ -564,3 +565,14 @@ test("captures message-actions-tooltip-zh", async ({ page }) => {
   await expect(page.getByRole("tooltip")).toBeVisible();
   await page.screenshot({ path: "screenshots/message-actions-tooltip-zh.png", fullPage: false });
 });
+for (const width of [390, 1280]) {
+  test(`captures provider-suspended-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "provider-suspended");
+    await expect(page.getByTestId("suspended-composer")).toBeVisible();
+    await page.screenshot({ path: `screenshots/provider-suspended-${width}.png`, animations: "disabled" });
+    await page.getByTestId("suspended-composer").click();
+    await expect(page.getByRole("dialog", { name: "Resume chat", exact: true })).toBeVisible();
+    await page.screenshot({ path: `screenshots/provider-resume-${width}.png`, animations: "disabled" });
+  });
+}

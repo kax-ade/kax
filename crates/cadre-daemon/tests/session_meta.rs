@@ -571,6 +571,7 @@ async fn a_summary_built_before_the_metadata_is_read_is_not_filed() {
             kept: false,
             branched_from: None,
             pending_branch_seed: None,
+            suspension: None,
         }])
         .await
         .expect("save");
@@ -1039,6 +1040,7 @@ fn stored_name(session_id: &str, name: &str) -> SessionMetaRecord {
         kept: false,
         branched_from: None,
         pending_branch_seed: None,
+        suspension: None,
     }
 }
 

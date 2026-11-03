@@ -8,7 +8,9 @@ export const ForkDraft = z.object({
   source: SessionSummary,
   vendor: Vendor,
   model: z.string().optional(),
-  seed: BranchSeed,
+  seed: BranchSeed.optional(),
+  /** A provider-switch placeholder follows the source until its first send. */
+  liveSource: z.boolean().optional(),
   events: z.array(SessionEvent),
   text: z.string(),
   submittedText: z.string().optional(),
@@ -17,7 +19,7 @@ export const ForkDraft = z.object({
   clientMsgId: z.string().optional(),
   error: z.string().optional(),
   uncertain: z.boolean().optional(),
-});
+}).refine((draft) => draft.liveSource === true || draft.seed !== undefined);
 export type ForkDraft = z.infer<typeof ForkDraft>;
 export type ForkDraftMap = Record<string, ForkDraft>;
 

@@ -1862,6 +1862,9 @@
           "$ref": "#/$defs/SessionSetModel"
         },
         {
+          "$ref": "#/$defs/SessionResume"
+        },
+        {
           "$ref": "#/$defs/SessionSetPermissionMode"
         },
         {
@@ -11901,6 +11904,9 @@
         "deferInput": {
           "type": "boolean"
         },
+        "providerSwitch": {
+          "type": "boolean"
+        },
         "seed": {
           "$ref": "#/$defs/BranchSeed"
         }
@@ -11973,6 +11979,9 @@
           "type": "string"
         },
         "deferInputSupported": {
+          "type": "boolean"
+        },
+        "providerSwitchSupported": {
           "type": "boolean"
         }
       },
@@ -12869,6 +12878,27 @@
       ],
       "additionalProperties": true
     },
+    "SessionResume": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.resume"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "clientMsgId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "clientMsgId"
+      ],
+      "additionalProperties": true
+    },
     "SessionRotateKeyEvent": {
       "type": "object",
       "properties": {
@@ -13544,6 +13574,34 @@
         },
         "branchedFrom": {
           "$ref": "#/$defs/SessionBranchOrigin"
+        },
+        "suspension": {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "provider-switched"
+            },
+            "requestId": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "targetVendor": {
+              "$ref": "#/$defs/Vendor"
+            },
+            "targetSessionId": {
+              "$ref": "#/$defs/SessionId"
+            },
+            "at": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          },
+          "required": [
+            "reason",
+            "requestId",
+            "targetVendor",
+            "at"
+          ],
+          "additionalProperties": true
         }
       },
       "required": [

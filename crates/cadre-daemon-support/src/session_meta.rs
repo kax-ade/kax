@@ -157,6 +157,8 @@ pub struct SessionMetaRecord {
     pub branched_from: Option<String>,
     /// Deferred handover context and launch metadata, as JSON, until the adapter accepts input.
     pub pending_branch_seed: Option<String>,
+    /// Provider-switch suspension, encoded with the protocol summary schema.
+    pub suspension: Option<String>,
     pub updated_at: String,
 }
 
@@ -170,6 +172,7 @@ impl SessionMetaRecord {
             && !self.kept
             && self.branched_from.is_none()
             && self.pending_branch_seed.is_none()
+            && self.suspension.is_none()
     }
 }
 
@@ -342,6 +345,16 @@ impl SessionMetaSet {
         })
     }
 
+    pub fn set_suspension(&mut self, session_id: &str, value: Option<&str>, now: &str) -> bool {
+        self.update(session_id, now, |record| {
+            if record.suspension.as_deref() == value {
+                return false;
+            }
+            record.suspension = value.map(str::to_owned);
+            true
+        })
+    }
+
     pub fn set_pending_branch_seed(
         &mut self,
         session_id: &str,
@@ -454,6 +467,7 @@ impl SessionMetaSet {
                 kept: false,
                 branched_from: None,
                 pending_branch_seed: None,
+                suspension: None,
                 updated_at: now.to_string(),
             },
         };
@@ -478,7 +492,7 @@ impl SessionMetaSet {
             let Some(index) = self
                 .order
                 .iter()
-                .position(|row| row.pending_branch_seed.is_none())
+                .position(|row| row.pending_branch_seed.is_none() && row.suspension.is_none())
             else {
                 break;
             };
@@ -595,6 +609,7 @@ pub async fn fold_legacy_done_file(
             kept: false,
             branched_from: None,
             pending_branch_seed: None,
+            suspension: None,
         });
     }
     if carried.is_empty() {
@@ -635,6 +650,7 @@ mod tests {
             kept: false,
             branched_from: None,
             pending_branch_seed: None,
+            suspension: None,
         }
     }
 
@@ -896,6 +912,7 @@ mod tests {
                 kept: false,
                 branched_from: None,
                 pending_branch_seed: None,
+                suspension: None,
             }])
             .await
             .unwrap();
@@ -950,6 +967,7 @@ mod tests {
                 kept: false,
                 branched_from: None,
                 pending_branch_seed: None,
+                suspension: None,
             }])
             .await
             .unwrap();
@@ -982,5 +1000,22 @@ mod tests {
         );
         assert_eq!(store.load().await.unwrap().len(), 1);
         store.close().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod provider_switch_tests {
+    use super::*;
+    #[test]
+    fn suspensions_survive_capacity_pressure_and_release_only_on_resume() {
+        let mut set = SessionMetaSet::with_cap(1);
+        set.set_suspension("source", Some(r#"{"reason":"provider-switched"}"#), "T1");
+        set.set_name("other", "another session", "T2");
+        assert!(set.get("source").unwrap().suspension.is_some());
+        assert!(set.get("other").is_none());
+        let mut restored = SessionMetaSet::from_records(set.records().to_vec(), 1);
+        assert!(restored.get("source").unwrap().suspension.is_some());
+        restored.set_suspension("source", None, "T3");
+        assert!(restored.get("source").is_none());
     }
 }

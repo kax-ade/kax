@@ -412,6 +412,7 @@ export interface BranchRequest {
   requestId?: string;
   focus?: boolean;
   deferInput?: boolean;
+  providerSwitch?: boolean;
 }
 
 export class BranchPendingError extends Error {}
@@ -511,6 +512,7 @@ export interface Controller {
    */
   branchSession(request: BranchRequest): Promise<string>;
   exportBranch(request: BranchRequest): Promise<NonNullable<SessionBranchExportResultMsg["seed"]>>;
+  resumeSession(sessionId: string): void;
   renameSession(sessionId: string, name: string): void;
   /**
    * Declare a conversation finished, or take that back.
@@ -6683,7 +6685,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       }
     });
     if (exported.seed === undefined) throw new Error(exported.error ?? translate("session.branch.errorNoReason"));
-    if (request.deferInput && exported.deferInputSupported !== true) {
+    if ((request.providerSwitch && exported.providerSwitchSupported !== true)
+      || (request.deferInput && exported.deferInputSupported !== true)) {
       throw new Error(translate("session.providerFork.upgradeRequired"));
     }
     return exported.seed;
@@ -6867,6 +6870,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       }
     },
     openSession,
+    resumeSession(sessionId) {
+      send({ type: "session.resume", sessionId, clientMsgId: nextRequestId() },
+        { sessionId, failure: () => ({ sessionId, what: translate("session.providerFork.resume") }) });
+    },
     async branchSession(request) {
       const source = store.getState().sessions.get(request.sourceSessionId);
       if (source === undefined && request.seed === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
@@ -6878,6 +6885,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (crossMachine && seed === undefined) seed = await exportBranch(request);
       // The daemon defaults a same-machine branch to the source's folder, so only a choice travels.
       const cwd = request.cwd;
+      if (request.providerSwitch) {
+        const contextId = store.getState().active.contextId;
+        await exportBranch({ ...request, deferInput: true });
+        if (store.getState().active.contextId !== contextId) throw new Error(translate("session.providerFork.contextChanged"));
+      }
       if (crossMachine && cwd === undefined) throw new Error(translate("session.branch.errorNeedsFolder"));
       return new Promise<string>((resolve, reject) => {
         // Minted into `pendingSpawnRequests` so the refusal path correlates it as ours; the focus flag
@@ -6902,6 +6914,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           ...(cwd === undefined ? {} : { cwd }),
           ...(followUp === undefined ? {} : { followUp }),
           ...(request.deferInput === undefined ? {} : { deferInput: request.deferInput }),
+          ...(request.providerSwitch === undefined ? {} : { providerSwitch: request.providerSwitch }),
           ...(seed === undefined ? {} : { seed }),
         });
         if (!sent) {

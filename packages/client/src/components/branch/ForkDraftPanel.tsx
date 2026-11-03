@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Cpu, GitBranch, ExternalLink, X } from "lucide-react";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { BranchPendingError } from "../../store/controller.js";
+import { joinHistory } from "../transcript/joinHistory.js";
 import { useT } from "../../i18n/index.js";
 import { closeDraftPane } from "../../workbench/openDraft.js";
 import { COMPOSER_CARD, COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
@@ -19,6 +20,15 @@ export function ForkDraftPanel({ id }: { id: string }) {
   const store = useStoreApi();
   const draft = useSessionState((s) => s.forkDrafts[id]);
   const contextId = useSessionState((s) => s.active.contextId);
+  const sourceId = draft?.contextId === contextId && draft.liveSource === true && draft.requestId === undefined ? draft.source.sessionId : undefined;
+  const sourceLive = useSessionState((s) => sourceId === undefined ? undefined : s.transcripts.get(sourceId));
+  const sourceHistory = useSessionState((s) => sourceId === undefined ? undefined : s.history.get(sourceId)?.events);
+  const preview = sourceId === undefined ? draft?.events ?? [] : joinHistory(sourceHistory ?? [], sourceLive ?? []);
+  useEffect(() => {
+    if (sourceId === undefined) return;
+    controller.attach(sourceId);
+    return () => controller.detach(sourceId);
+  }, [controller, sourceId]);
   const localContext = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
   const connection = useSessionState((s) => s.connection);
   const models = useAvailableModels(draft?.source.machineId ?? "", draft?.vendor);
@@ -56,10 +66,11 @@ export function ForkDraftPanel({ id }: { id: string }) {
         controller.sendInput(current.sessionId, current.text);
       } else {
         const requestId = crypto.randomUUID();
-        store.getState().setForkDraft(id, { ...current, requestId, submittedText: current.text, error: undefined });
+        store.getState().setForkDraft(id, { ...current, requestId, submittedText: current.text, events: [...preview], error: undefined });
         const sessionId = await controller.branchSession({ sourceSessionId: current.source.sessionId,
           vendor: current.vendor, ...modelArgs(selectedModel), machineId: current.source.machineId,
-          cwd: current.source.cwd, seed: current.seed, deferInput: true, requestId, focus: false });
+          cwd: current.source.cwd, ...(current.liveSource === true ? { providerSwitch: true } : { seed: current.seed }),
+          deferInput: true, requestId, focus: false });
         const remaining = store.getState().forkDrafts[id];
         if (remaining) store.getState().setForkDraft(id, { ...remaining, sessionId });
         if (store.getState().active.contextId !== current.contextId) {
@@ -90,12 +101,12 @@ export function ForkDraftPanel({ id }: { id: string }) {
         }}><X className="size-4" /></Button>
     </div>
     {/* Local: the reader is the only human, so the preview's turns are theirs ("You"), as in the chat. */}
-    <TranscriptRuntimeProvider sessionId={draft.source.sessionId} events={draft.events} onlyHumanIsReader={localContext}>
+    <TranscriptRuntimeProvider sessionId={draft.source.sessionId} events={preview} onlyHumanIsReader={localContext}>
       <TranscriptThread />
     </TranscriptRuntimeProvider>
     <div className="shrink-0 px-4 pb-3">
       <p role="note" className="mb-2 text-xs text-muted-foreground">{t(draft.sessionId === undefined ? "session.providerFork.virtual" : "session.providerFork.created")}</p>
-      {draft.seed.truncated && <p role="note" className="mb-2 text-xs text-muted-foreground">{t("session.providerFork.truncated")}</p>}
+      {draft.seed?.truncated && <p role="note" className="mb-2 text-xs text-muted-foreground">{t("session.providerFork.truncated")}</p>}
       {draft.error && <p role="alert" className="mb-2 text-sm text-destructive">{draft.error}</p>}
       {draft.uncertain && <p role="alert" className="mb-2 text-sm text-muted-foreground">{t("session.providerFork.uncertain")}</p>}
       {draft.sessionId !== undefined && <Button variant="ghost" size="sm" disabled={draft.contextId !== contextId}

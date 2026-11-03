@@ -349,6 +349,14 @@ impl SessionManager {
         let plan = self.inner.with_state(|state| {
             // A rebind queued behind another one can arrive after shutdown began; starting an agent
             // then would outlive the daemon's own teardown.
+            if state.provider_suspended(session_id) {
+                state.reply_error(ctx, session_id, "this session is suspended; resume it before changing its binding", None);
+                return Plan::Done;
+            }
+            if to.model.is_some() && !state.is_tracked(session_id) {
+                state.reply_error(ctx, session_id, "mirrored sessions cannot change model", None);
+                return Plan::Done;
+            }
             if state.stopping_all {
                 return Plan::Done;
             }
