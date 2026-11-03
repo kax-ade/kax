@@ -3,16 +3,14 @@
 // Usage: swift render.swift <master.png> <out-1024.png>
 //
 // The master (`src-tauri/app-icon.svg`, rasterised to a 1024 px PNG by `make-macos-icon.mjs`) is
-// the Gear mark on a full-bleed white square. That is right for Windows and Linux, but every macOS
+// the Gear mark on a full-bleed white square. Windows uses an inset white tile; every macOS
 // app in the Dock follows Apple's icon grid instead: an 824x824 continuous-corner ("squircle")
 // body centred on the 1024 canvas, with the ~100 px margin left transparent apart from a soft drop
 // shadow. A full-bleed icon therefore renders visibly larger and square-cornered beside its
 // neighbours (#974).
 //
-// This scales the whole master into the 824 px body, clips it to Apple's shape, and adds the
-// shadow. The body is filled with the master's own corner colour first, so the anti-aliased edge
-// of the clip blends into the background colour rather than into transparency. The master's
-// padding around the mark is what keeps the mark clear of the rounded corners.
+// The master is inset to 82% of the 824 px body so the artwork clears the rounded
+// corners. The body is filled with the master's corner colour before clipping and adding shadow.
 //
 // Shape and shadow were fitted against /System/Applications/Calculator.app's AppIcon.icns on
 // macOS 27: of the candidates tried (circular and continuous corners, 820-826 px bodies), an
@@ -117,7 +115,8 @@ out.clip()
 // Draw the image upright in the flipped context.
 out.translateBy(x: 0, y: bodyRect.maxY + bodyRect.minY)
 out.scaleBy(x: 1, y: -1)
-out.draw(master, in: bodyRect)
+let artworkInset = body * 0.09
+out.draw(master, in: bodyRect.insetBy(dx: artworkInset, dy: artworkInset))
 out.restoreGState()
 
 guard
