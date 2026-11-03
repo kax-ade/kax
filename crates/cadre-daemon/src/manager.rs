@@ -115,6 +115,7 @@ pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
         // so; like a spawn it answers its own refusals, carrying the `requestId`.
         | ClientCommand::SessionBranch(_)
         | ClientCommand::SessionSetModel(_)
+        | ClientCommand::SessionResume(_)
         | ClientCommand::SessionSetPermissionMode(_)
         | ClientCommand::SessionRebind(_)
         | ClientCommand::SessionInput(_)
@@ -156,6 +157,7 @@ pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
 fn command_session_id(command: &ClientCommand) -> Option<String> {
     let id = match command {
         ClientCommand::SessionSetModel(c) => &c.session_id,
+        ClientCommand::SessionResume(c) => &c.session_id,
         ClientCommand::SessionSetPermissionMode(c) => &c.session_id,
         ClientCommand::SessionRebind(c) => &c.session_id,
         ClientCommand::SessionInput(c) => &c.session_id,
@@ -1028,6 +1030,10 @@ impl SessionManager {
             // The narrow T0 front door: same machinery, with the tier ceiling pinned at "no
             // restart". An adapter that cannot change model in place therefore produces a *reported*
             // T1 rather than a silent process restart (§4.2).
+            ClientCommand::SessionResume(cmd) => {
+                self.resume_provider_source(&cmd.session_id, &cmd.client_msg_id, ctx)
+                    .await;
+            }
             ClientCommand::SessionSetModel(cmd) => {
                 let to = RebindTarget {
                     model: Some(cmd.model.clone()),
@@ -1248,7 +1254,7 @@ impl SessionManager {
                     bridge.detach(&ctx.connection_id);
                 }
             }
-            ClientCommand::PtyInput(cmd) => self.pty_input(&cmd, ctx),
+            ClientCommand::PtyInput(cmd) => self.pty_input(&cmd, ctx).await,
             ClientCommand::PtyResize(cmd) => self.pty_resize(&cmd, ctx),
             // Everything else belongs to a subsystem this crate does not carry (`shell.*`, `fs.*`,
             // `project.*`). Deliberately not answered with a refusal: a composition root routes by

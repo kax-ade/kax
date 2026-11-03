@@ -151,6 +151,9 @@ impl Inner {
     /// injection into somebody else's session.
     pub(crate) async fn fire_loop(self: Arc<Self>, session_id: String, generation: u64) {
         let decision = self.with_state(|state| {
+            if state.provider_suspended(&session_id) {
+                return None;
+            }
             // Gone: forget the automation rather than leaving a map entry behind for a session id
             // nothing will ever mention again.
             if !state.summaries.contains_key(&session_id) {
@@ -211,6 +214,19 @@ impl Inner {
         };
         // Outside the lock, exactly as `input` does it, and the failure is reported the same way: a
         // refused send never happened, so the lifecycle is not told a turn started.
+        let delivery = self.with_state(|state| {
+            state
+                .sessions
+                .get(&session_id)
+                .map(|s| Arc::clone(&s.effort))
+        });
+        let _delivery = match delivery {
+            Some(lock) => Some(lock.lock_owned().await),
+            None => None,
+        };
+        if self.with_state(|state| state.provider_suspended(&session_id)) {
+            return;
+        }
         match agent.send(&text).await {
             Ok(()) => self.with_state(|state| {
                 // A loop's turn reads back from the transcript as a loop's, not a person's (#1133).

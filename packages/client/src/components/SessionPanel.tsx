@@ -53,6 +53,7 @@ import { LeaseCountdown } from "./LeaseCountdown.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { BranchContext, type BranchIntent } from "./branch/BranchContext.js";
 import { BranchDialog } from "./branch/BranchDialog.js";
+import { SuspensionNotice } from "./branch/SuspensionNotice.js";
 import { branchPointFor } from "./branch/branchPoint.js";
 import type { BranchPoint } from "@cadre/protocol";
 import { DiffSummary } from "./DiffSummary.js";
@@ -1053,7 +1054,7 @@ export function SessionPanel({
     isObserver,
     vendorName,
     relayOffline: relayOffline && !reachableLocally,
-  });
+  }) ?? (session?.suspension === undefined ? undefined : t("session.providerFork.suspended"));
   /**
    * **May this viewer write to this session at all** — a fact about their role and the session's
    * state, and deliberately *not* about whether a question happens to be open right now.
@@ -2340,7 +2341,9 @@ export function SessionPanel({
             enforceable elsewhere (`disabled` above), so this only has to *say* which one applies.
           */}
           <TranscriptComposer
-            reason={composerNote}
+            reason={session?.suspension === undefined ? composerNote : undefined}
+            fieldOverlay={session?.suspension === undefined ? undefined : <SuspensionNotice sessionId={sessionId}
+              disabled={isObserver || (relayOffline && !reachableLocally)} />}
             problem={composerProblem}
             leading={<McpStrip events={events} onOpen={() => void openMcpPane()} />}
             /*

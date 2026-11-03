@@ -1,7 +1,8 @@
 //! `session.branch` and `session.branchExport` — "Branch in new chat" (#1027).
 //!
 //! A branch is a **new** session carrying the conversation up to a chosen message. The source is
-//! only ever read. See `packages/protocol/src/branch.ts` for the wire contract; this module is where
+//! read by ordinary branches; an explicit provider switch also suspends it.
+//! See `packages/protocol/src/branch.ts` for the wire contract; this module is where
 //! the two gates, the cut and the choice of method live.
 //!
 //! # The two gates
@@ -294,6 +295,7 @@ fn live_anchor(ring: &[SessionEvent], seq: i64, side: Side) -> Result<Anchor, St
 fn refuse_export(cmd: &SessionBranchExport, reason: &str) -> SessionBranchExportResult {
     SessionBranchExportResult {
         defer_input_supported: Some(true),
+        provider_switch_supported: Some(true),
         error: Some(reason.to_owned()),
         machine_id: cmd.machine_id.clone(),
         request_id: cmd.request_id.clone(),
@@ -424,6 +426,7 @@ impl SessionManager {
             {
                 Ok(src) => SessionBranchExportResult {
                     defer_input_supported: Some(true),
+                    provider_switch_supported: Some(true),
                     error: None,
                     machine_id: cmd.machine_id.clone(),
                     request_id: cmd.request_id.clone(),
@@ -488,10 +491,69 @@ impl SessionManager {
             self.refuse_branch(&cmd, ctx, &reason);
             return;
         }
-        if cmd.defer_input == Some(true) && cmd.seed.is_none() {
+        if cmd.provider_switch == Some(true)
+            && (cmd.seed.is_some()
+                || cmd.at.is_some()
+                || cmd
+                    .source_machine_id
+                    .as_ref()
+                    .is_some_and(|id| id != &cmd.machine_id))
+        {
+            self.refuse_branch(
+                &cmd,
+                ctx,
+                "a provider switch requires the latest history of a managed same-machine session",
+            );
+            return;
+        }
+        let switch_gate = (cmd.provider_switch == Some(true)).then(|| {
+            self.inner.with_state(|state| {
+                Arc::clone(
+                    state
+                        .provider_switches
+                        .entry(cmd.source_session_id.clone())
+                        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+                )
+            })
+        });
+        let _serial_switch = match switch_gate {
+            Some(gate) => Some(gate.lock_owned().await),
+            None => None,
+        };
+        if cmd.provider_switch == Some(true) {
+            let existing = self.inner.with_state(|state| {
+                state.session_meta.records().iter().find_map(|r| {
+                    let origin: SessionBranchOrigin =
+                        serde_json::from_str(r.branched_from.as_deref()?).ok()?;
+                    (origin.request_id.as_deref() == Some(&cmd.request_id))
+                        .then(|| r.session_id.clone())
+                })
+            });
+            if let Some(id) = existing {
+                self.inner.with_state(|state| {
+                    if state.summaries.contains_key(&id) {
+                        state.emit_lifecycle(&id, cadre_protocol::generated::SessionLifecycleChange::Created, Some(cmd.request_id.clone()));
+                    } else { state.reply_error(ctx, &format!("branch:{}", cmd.request_id), &format!("this provider switch already created session {id}; refresh the roster"), Some(&cmd.request_id)); }
+                });
+                return;
+            }
+        }
+        if cmd.defer_input == Some(true) && cmd.seed.is_none() && cmd.provider_switch != Some(true)
+        {
             self.refuse_branch(&cmd, ctx, "a deferred branch requires an exported seed");
             return;
         }
+        let _switch = if cmd.provider_switch == Some(true) {
+            match self.suspend_provider_source(&cmd, ctx).await {
+                Ok(claim) => Some(claim),
+                Err(reason) => {
+                    self.refuse_branch(&cmd, ctx, &reason);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let follow_up = cmd.follow_up.clone().filter(|f| !f.trim().is_empty());
         let (cwd, launch) = if let Some(seed) = &cmd.seed {
             // Cross-machine: provenance is what the client reported, display-only.
@@ -575,6 +637,177 @@ impl SessionManager {
         self.spawn_inner(spawn, ctx, Some(launch)).await;
     }
 
+    /// Suspend before shutdown, so every delivery/restart path observes the barrier.
+    async fn suspend_provider_source(
+        &self,
+        cmd: &SessionBranch,
+        ctx: &ReplyContext,
+    ) -> Result<crate::ops::StopClaim, String> {
+        let claim = crate::ops::StopClaim::take(&self.inner, &cmd.source_session_id)
+            .ok_or("a provider switch or stop is already in progress")?;
+        let who = identity_of(ctx, None);
+        self.inner.with_state(|state| {
+            let source = state.summaries.get(&cmd.source_session_id).ok_or("unknown source session")?;
+            if source.vendor == cmd.vendor || !state.is_tracked(&cmd.source_session_id)
+                || state.state_of(&cmd.source_session_id) == cadre_protocol::generated::SessionState::Occupied {
+                return Err("provider switching requires a managed session and a different provider".to_string());
+            }
+            if state.effective_role(&cmd.source_session_id, &who.user_id) == cadre_protocol::generated::Role::Observer {
+                return Err("observer role is read-only".to_string());
+            }
+            if source.suspension.is_some() { return Err("this source is suspended; resume it before switching again".to_string()); }
+            if state.session_meta.records().iter().filter(|r| r.suspension.is_some() || r.pending_branch_seed.is_some()).count() >= state.deps.session_meta_cap.saturating_sub(1) {
+                return Err("too many pending provider switches on this machine".to_string());
+            }
+            let now = state.now();
+            let native_id = state.sessions.get(&cmd.source_session_id)
+                .and_then(|session| session.vendor_session_id())
+                .or_else(|| state.conversation_of.get(&cmd.source_session_id).and_then(|live| live.native_session_id.clone()))
+                .unwrap_or_else(|| state.native_id_of(&cmd.source_session_id));
+            let value = serde_json::json!({ "reason": "provider-switched", "requestId": cmd.request_id,
+                "targetVendor": cmd.vendor, "at": now,
+                "source": { "summary": source, "nativeId": native_id, "roles": state.roles.get(&cmd.source_session_id) } });
+            let suspension = serde_json::from_value(value.clone()).map_err(|e| format!("invalid suspension: {e}"))?;
+            state.session_meta.set_suspension(&cmd.source_session_id, Some(&value.to_string()), &now);
+            if let Some(source) = state.summaries.get_mut(&cmd.source_session_id) { source.suspension = Some(suspension); }
+            state.clear_pending_model(&cmd.source_session_id);
+            state.emit_lifecycle(&cmd.source_session_id, cadre_protocol::generated::SessionLifecycleChange::Created, None);
+            Ok(())
+        })?;
+        if !self.persist_session_meta(&cmd.source_session_id).await {
+            self.inner.with_state(|state| {
+                let now = state.now();
+                state
+                    .session_meta
+                    .set_suspension(&cmd.source_session_id, None, &now);
+                if let Some(source) = state.summaries.get_mut(&cmd.source_session_id) {
+                    source.suspension = None;
+                }
+                state.emit_lifecycle(
+                    &cmd.source_session_id,
+                    cadre_protocol::generated::SessionLifecycleChange::Created,
+                    None,
+                );
+            });
+            return Err("could not save source suspension; no provider was switched".to_string());
+        }
+        // Wait for any accepted delivery and rebind before ending the agent; export only afterward.
+        self.settle_rebind_all(&cmd.source_session_id).await;
+        let awakening = self.inner.with_state(|state| {
+            Arc::clone(
+                state
+                    .awakening
+                    .entry(cmd.source_session_id.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        });
+        let _awakening = awakening.lock().await;
+        let delivery = self.inner.with_state(|state| {
+            state
+                .sessions
+                .get(&cmd.source_session_id)
+                .map(|s| Arc::clone(&s.effort))
+        });
+        let _delivery = match delivery {
+            Some(lock) => Some(lock.lock_owned().await),
+            None => None,
+        };
+        // The pump may already be waiting to flush. Let it observe the barrier before awaiting it.
+        drop(_delivery);
+        self.end_agent(&cmd.source_session_id).await;
+        self.inner.with_state(|state| {
+            let mut saved: Value = serde_json::from_str(
+                state
+                    .session_meta
+                    .get(&cmd.source_session_id)
+                    .and_then(|row| row.suspension.as_deref())
+                    .unwrap_or("null"),
+            )
+            .unwrap_or(Value::Null);
+            if let Some(source) = state.summaries.get(&cmd.source_session_id) {
+                let mut summary = source.clone();
+                summary.suspension = None;
+                saved["source"]["summary"] = serde_json::to_value(summary).unwrap_or(Value::Null);
+            }
+            if let Some(native) = state
+                .conversation_of
+                .get(&cmd.source_session_id)
+                .and_then(|live| live.native_session_id.as_ref())
+            {
+                saved["source"]["nativeId"] = Value::String(native.clone());
+            }
+            let now = state.now();
+            state.session_meta.set_suspension(
+                &cmd.source_session_id,
+                Some(&saved.to_string()),
+                &now,
+            );
+        });
+        if !self.persist_session_meta(&cmd.source_session_id).await {
+            return Err("the source is suspended, but its final state could not be saved; resume it explicitly".to_string());
+        }
+        Ok(claim)
+    }
+
+    /// Resuming unlocks the conversation. Its next prompt uses the ordinary, serialized awakening.
+    pub(crate) async fn resume_provider_source(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        ctx: &ReplyContext,
+    ) {
+        let Some(_claim) = crate::ops::StopClaim::take(&self.inner, session_id) else {
+            self.inner.with_state(|state| {
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    "the provider switch is still in progress",
+                    Some(request_id),
+                )
+            });
+            return;
+        };
+        let previous = self.inner.with_state(|state| {
+            let who = identity_of(ctx, None);
+            if state.refuse_observer(ctx, session_id, &who.user_id, Some(request_id)) {
+                return None;
+            }
+            let previous = state.session_meta.get(session_id)?.suspension.clone()?;
+            let now = state.now();
+            // Keep the published barrier up until persistence succeeds.
+            state.session_meta.set_suspension(session_id, None, &now);
+            Some(previous)
+        });
+        let Some(previous) = previous else {
+            return;
+        };
+        if !self.persist_session_meta(session_id).await {
+            self.inner.with_state(|state| {
+                let now = state.now();
+                state
+                    .session_meta
+                    .set_suspension(session_id, Some(&previous), &now);
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    "could not save the resume; the session remains suspended",
+                    Some(request_id),
+                );
+            });
+            return;
+        }
+        self.inner.with_state(|state| {
+            if let Some(source) = state.summaries.get_mut(session_id) {
+                source.suspension = None;
+            }
+            state.emit_lifecycle(
+                session_id,
+                cadre_protocol::generated::SessionLifecycleChange::Created,
+                None,
+            );
+        });
+    }
+
     /// The method, and the native identity args when it is `fork`.
     fn plan(
         cmd: &SessionBranch,
@@ -626,6 +859,45 @@ impl SessionManager {
         branch: BranchLaunch,
         ctx: &ReplyContext,
     ) {
+        let source_changed = self.inner.with_state(|state| {
+            let now = state.now();
+            let value = state
+                .summaries
+                .get_mut(&branch.origin.session_id)
+                .and_then(|source| {
+                    let suspension = source.suspension.as_mut()?;
+                    if Some(&suspension.request_id) != branch.origin.request_id.as_ref() {
+                        return None;
+                    }
+                    suspension.target_session_id = Some(session_id.to_owned());
+                    let mut saved: Value = serde_json::from_str(
+                        state
+                            .session_meta
+                            .get(&branch.origin.session_id)?
+                            .suspension
+                            .as_deref()?,
+                    )
+                    .ok()?;
+                    saved["targetSessionId"] = Value::String(session_id.to_owned());
+                    serde_json::to_string(&saved).ok()
+                });
+            if let Some(value) = value {
+                state
+                    .session_meta
+                    .set_suspension(&branch.origin.session_id, Some(&value), &now);
+                state.emit_lifecycle(
+                    &branch.origin.session_id,
+                    cadre_protocol::generated::SessionLifecycleChange::Created,
+                    None,
+                );
+                true
+            } else {
+                false
+            }
+        });
+        if source_changed {
+            self.persist_session_meta(&branch.origin.session_id).await;
+        }
         let origin = serde_json::to_string(&branch.origin).ok();
         let changed = self.inner.with_state(|state| {
             let now = state.now();

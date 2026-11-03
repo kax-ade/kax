@@ -4161,7 +4161,7 @@ function workbenchScenario(
       send(command);
       if (command.type === "session.branchExport") queueMicrotask(() => mock.emit({
         type: "session.branchExport.result", requestId: command.requestId, machineId: command.machineId,
-        deferInputSupported: true,
+        deferInputSupported: true, providerSwitchSupported: true,
         sessionId: command.sessionId, seed: { text: "Frozen handover: keep the migration evidence.",
           turns: 2, omittedTurns: 0, truncated: false, sourceVendor: "claude" },
       }));
@@ -4331,6 +4331,7 @@ function workbenchScenario(
     store,
     claudeSession("session-editor", EDITOR_CWD, {
       machineId: "machine-studio", lastSeq: 5,
+      ...(options.providerHandover && !options.occupiedMirror ? { tracked: true } : {}),
       // A chat in an unregistered directory belongs to no project or worktree; claiming one that
       // `project.list.result` never carried would be a dangling reference, not a fixture.
       ...(options.noProject ? {} : { projectId: "project-cadre", worktreeId: "wt-main" }),
@@ -16609,7 +16610,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "provider-fork-workbench",
     title: "Provider fork draft",
-    description: "Provider selection exports history; the destination session is created only on Send.",
+    description: "Provider selection opens a live placeholder; the destination session is created only on Send.",
     render() { return workbenchScenario({ themeMode: "light", providerHandover: true }); },
   },
   {
@@ -16621,9 +16622,24 @@ export const SCENARIOS: Scenario[] = [
   ...(["workbench", "buddy"] as const).map((layoutMode) => ({
     id: `occupied-provider-fork-${layoutMode}`,
     title: `Occupied provider fork in ${layoutMode}`,
-    description: "Native session settings stay disabled while provider forks remain available; settings cover the composer.",
+    description: "Mirrored session settings stay disabled; settings cover the composer.",
     render() { return workbenchScenario({ themeMode: "light", layoutMode, providerHandover: true, occupiedMirror: true }); },
   })),
+  {
+    id: "provider-suspended",
+    title: "Provider switched - suspended source",
+    description: "The source composer is locked until the user explicitly resumes it.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = seedActiveTranscript(store);
+      const source = store.getState().sessions.get(sessionId)!;
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "created",
+        summary: { ...source, tracked: true, state: "dead", status: "ended",
+          suspension: { reason: "provider-switched", requestId: "switch-1", targetVendor: "codex",
+            targetSessionId: "s-target", at: source.startedAt } } });
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
   {
     id: "provider-fork-draft-narrow",
     title: "Provider fork in a narrow pane",

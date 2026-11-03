@@ -283,3 +283,29 @@ describe("controller branchSession (#1027)", () => {
     expect(attached).toContain("s-s");
   });
 });
+
+describe("provider switch capability", () => {
+  it("never sends a provider switch to an older daemon", async () => {
+    const { controller, engine, sent } = harness();
+    const pending = controller.branchSession({ sourceSessionId: "s-src", machineId: "m-1", vendor: "codex", providerSwitch: true, deferInput: true });
+    const request = sent().find((c: any) => c.type === "session.branchExport");
+    engine.emit({ type: "session.branchExport.result", requestId: request.requestId, machineId: "m-1", sessionId: "s-src",
+      deferInputSupported: true, seed: { text: "latest", turns: 1, omittedTurns: 0, truncated: false, sourceVendor: "claude" } });
+    await expect(pending).rejects.toThrow("needs an update");
+    expect(sent().some((c: any) => c.type === "session.branch")).toBe(false);
+  });
+  it("negotiates the provider switch and lets the daemon read fresh history", async () => {
+    const { controller, engine, sent } = harness();
+    const pending = controller.branchSession({ sourceSessionId: "s-src", machineId: "m-1", vendor: "codex", providerSwitch: true, deferInput: true });
+    const request = sent().find((c: any) => c.type === "session.branchExport");
+    engine.emit({ type: "session.branchExport.result", requestId: request.requestId, machineId: "m-1", sessionId: "s-src",
+      deferInputSupported: true, providerSwitchSupported: true,
+      seed: { text: "probe snapshot must not be sent", turns: 1, omittedTurns: 0, truncated: false, sourceVendor: "claude" } });
+    await flush();
+    const branch = sent().find((c: any) => c.type === "session.branch");
+    expect(branch).toMatchObject({ providerSwitch: true, deferInput: true });
+    expect(branch.seed).toBeUndefined();
+    engine.emit({ type: "session.lifecycle", sessionId: "s-new", requestId: branch.requestId, change: "created", summary: summary("s-new", "m-1") });
+    expect(await pending).toBe("s-new");
+  });
+});

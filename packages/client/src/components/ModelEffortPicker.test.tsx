@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelEffortPicker } from "./ModelEffortPicker.js";
+import { AppProvider } from "../react/context.js";
+import { createSessionStore } from "../store/store.js";
+import type { Controller } from "../store/controller.js";
 
 describe("effort popup navigation", () => {
   beforeEach(() => { vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} })); });
@@ -12,8 +15,10 @@ describe("effort popup navigation", () => {
       label: "Custom", effort: "high", writable, modelDisabled: !writable, why: undefined,
       whyId: "why", atLongContext: false, openRequest: 0, onModel: vi.fn(), onEffort,
       providers: { available: true, options: [{ vendor: "codex" as const, disabled: false }], select: vi.fn() } };
-    const view = render(<ModelEffortPicker {...props} />);
-    return { ...view, props, onEffort };
+    const store = createSessionStore();
+    const controller = new Proxy({}, { get: () => vi.fn(async () => undefined) }) as Controller;
+    const view = render(<ModelEffortPicker {...props} />, { wrapper: ({ children }) => <AppProvider value={{ store, controller }}>{children}</AppProvider> });
+    return { ...view, props, onEffort, store };
   }
 
   it("always opens effort first, including an open request and a model without reported effort levels", async () => {
@@ -28,6 +33,22 @@ describe("effort popup navigation", () => {
     expect(screen.getByRole("listbox")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Reasoning effort for the next message" }));
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("browses another provider without switching until a destination model is picked", async () => {
+    const { props, rerender, store } = setup();
+    store.getState().setMachines([{ machineId: "m", name: "Machine", online: true, capabilities: ["claude", "codex"],
+      lastSeenAt: new Date().toISOString(), models: [{ vendor: "claude", id: "sonnet", label: "Sonnet", source: "vendor" }] }]);
+    const select = vi.fn();
+    rerender(<ModelEffortPicker {...props} machineId="m" openRequest={1} providers={{ available: true,
+      options: [{ vendor: "codex", disabled: false }, { vendor: "claude", disabled: false }], select }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Custom" }));
+    fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "Claude" }));
+    expect(select).not.toHaveBeenCalled();
+    expect(screen.queryByRole("option", { name: "Custom" })).toBeNull();
+    fireEvent.click(await screen.findByRole("option", { name: "Sonnet" }));
+    expect(select).toHaveBeenCalledWith("claude", "sonnet");
+    expect(props.onModel).not.toHaveBeenCalled();
   });
 
   it("keeps effort visible but read-only while allowing provider selection", async () => {

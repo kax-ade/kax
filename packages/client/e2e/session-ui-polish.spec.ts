@@ -14,7 +14,7 @@ for (const width of [390, 1280]) {
     expect(blurBox!.height).toBeCloseTo(cardBox!.height, 0);
     expect(blurBox!.width).toBeCloseTo(cardBox!.width, 0);
     await expect(page.getByTestId("composer-model")).toBeVisible();
-    await expect(page.getByTestId("composer-model")).toBeEnabled();
+    await expect(page.getByTestId("composer-model")).toBeDisabled();
     const visibleNotice = page.locator("[data-occupied-composer-notice]");
     const restingColor = await visibleNotice.evaluate((element) => getComputedStyle(element).color);
     await notice.hover();
@@ -48,9 +48,7 @@ for (const width of [390, 1280]) {
     for (const id of ["composer-model", "composer-permission-mode"]) {
       const metadata = page.getByTestId(id);
       await expect(metadata).toBeVisible();
-      // The combined popup stays available for provider forks; access remains read-only.
-      if (id === "composer-model") await expect(metadata).toBeEnabled();
-      else await expect(metadata).toBeDisabled();
+      await expect(metadata).toBeDisabled();
       const box = await metadata.boundingBox();
       expect(box!.y).toBeGreaterThanOrEqual(noticeBox!.y + noticeBox!.height);
     }

@@ -121,6 +121,13 @@ export type SessionSpawnMsg = z.infer<typeof SessionSpawn>;
  * model picker needs no tier machinery. The daemon still refuses rather than silently restarting
  * when the adapter cannot do it in place — see `SessionRebind.acceptTier`.
  */
+export const SessionResume = z.object({
+  type: z.literal("session.resume"),
+  sessionId: SessionId,
+  clientMsgId: z.string(),
+});
+export type SessionResumeMsg = z.infer<typeof SessionResume>;
+
 export const SessionSetModel = z.object({
   type: z.literal("session.setModel"),
   sessionId: SessionId,
@@ -1318,6 +1325,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionBranch,
   SessionBranchExport,
   SessionSetModel,
+  SessionResume,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that never sees
   // the mode move in `binding_changed` learns the gate here is not switchable — which is the safe
   // way round, because the gate it could not switch off is still on.

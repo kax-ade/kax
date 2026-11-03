@@ -1988,34 +1988,18 @@ async fn a_rebind_of_a_discovered_conversation_awakens_it_into_the_mode_asked_fo
     manager.stop_all().await;
 }
 
-/// #149 C6 — the model asked for reaches the agent, **at the moment there is an agent to tell.**
-///
-/// C6's guarantee is that a `session.setModel` carrying `model` and nothing else is not silently
-/// dropped: the conversation must not come back under the vendor default while the caller is told
-/// the switch succeeded. This asserts that guarantee at the end that matters — the `SpawnOptions`
-/// the process was actually started with — and it is unchanged.
-///
-/// **What changed is when.** This used to start a vendor process on the selection itself, because
-/// the target went straight to `awaken`. That made the model picker beside a resting conversation a
-/// control that launches something, which nobody asks for by choosing from a dropdown, and the
-/// reader has 477 resting conversations to choose in. So a model-only target against a `Dead`
-/// conversation is now *recorded* (`State::pending_rebind`) and honoured by the next awakening —
-/// which is exactly what the composer beside it already promises: "Sending starts Claude again."
-///
-/// Asserted at three ends, because any one alone can pass while the defect stands: nothing is
-/// started by the pick, the summary moves so the picker (which is not optimistic) can draw it, and
-/// the process that eventually starts carries the model.
+/// A resting mirror cannot select a model; its next message may still awaken the original.
 #[tokio::test]
-async fn a_model_chosen_on_a_resting_conversation_is_kept_for_the_agent_that_starts_next() {
-    resting_model_is_used_on_send(Vendor::Claude, true).await;
+async fn a_resting_claude_mirror_refuses_model_changes_before_awakening() {
+    mirrored_model_changes_are_refused(Vendor::Claude, true).await;
 }
 
 #[tokio::test]
-async fn an_exited_codex_session_resumes_with_the_selected_model_without_in_place_support() {
-    resting_model_is_used_on_send(Vendor::Codex, false).await;
+async fn a_resting_codex_mirror_refuses_model_changes_before_awakening() {
+    mirrored_model_changes_are_refused(Vendor::Codex, false).await;
 }
 
-async fn resting_model_is_used_on_send(vendor: Vendor, can_set_model: bool) {
+async fn mirrored_model_changes_are_refused(vendor: Vendor, can_set_model: bool) {
     let model = if vendor == Vendor::Codex {
         "gpt-5-mini"
     } else {
@@ -2073,12 +2057,14 @@ async fn resting_model_is_used_on_send(vendor: Vendor, can_set_model: bool) {
     );
     assert_eq!(
         manager.list_session_summaries()[0].model.as_deref(),
-        Some(model),
-        "the picker draws whatever the daemon last reported, so a choice it never reports is a \
-         choice the reader watches snap back"
+        None,
+        "a mirrored conversation keeps its original model"
     );
 
-    // And now the send the composer's note promises. This is where the parked model is spent.
+    assert!(out
+        .error_text()
+        .contains("mirrored sessions cannot change model"));
+    // Sending may still awaken the conversation with its original binding.
     manager
         .handle(
             ClientCommand::SessionInput(cadre_protocol::generated::SessionInput {
@@ -2102,13 +2088,13 @@ async fn resting_model_is_used_on_send(vendor: Vendor, can_set_model: bool) {
     assert_eq!(adapter.starts().len(), 1);
     assert_eq!(
         adapter.starts()[0].model.as_deref(),
-        Some(model),
-        "the agent was started with the model the caller asked for"
+        None,
+        "the refused selection does not reach the awakened agent"
     );
     assert_eq!(
         manager.binding_of("found-2").and_then(|b| b.model),
-        Some(model.to_string()),
-        "and the recorded binding says so, so the roster does not report a model nobody chose"
+        None,
+        "the original binding is preserved"
     );
     manager.stop_all().await;
 }
@@ -2159,7 +2145,7 @@ async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_
                 to: RebindTarget {
                     permission_mode: None,
                     mode: Some(SessionMode::Pty),
-                    model: Some("opus".to_string()),
+                    model: None,
                     endpoint: Some("https://proxy.test".to_string()),
                     mcp_servers: Some(BTreeMap::from([("fs".to_string(), stdio("mcp-fs", "/a"))])),
                     cols: Some(120),
@@ -2176,7 +2162,7 @@ async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_
 
     assert_eq!(manager.state_of("found-4"), SessionState::Alive);
     let start = &adapter.starts()[0];
-    assert_eq!(start.model.as_deref(), Some("opus"), "model");
+    assert_eq!(start.model.as_deref(), None, "mirror model is unchanged");
     assert_eq!(
         start.env,
         BTreeMap::from([(
@@ -2201,7 +2187,7 @@ async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_
             permission_mode: None,
             vendor: Vendor::Claude,
             mode: SessionMode::Pty,
-            model: Some("opus".to_string()),
+            model: None,
             endpoint: Some("https://proxy.test".to_string()),
             mcp: Some(vec!["fs".to_string()]),
             cols: Some(120),

@@ -99,7 +99,7 @@ function setup(options: {
     summary: {
       sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x",
       status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive",
-      model: "claude-opus-5",
+      model: "claude-opus-5", tracked: true,
       ...options.summary,
     },
   });
@@ -188,17 +188,26 @@ describe("composer approval mode pill", () => {
 });
 
 describe("composer model picker", () => {
-  it("allows provider forks while keeping occupied-session settings read-only", async () => {
-    setup({ machine: MACHINE, summary: { state: "occupied", permissionMode: "bypass",
+  it("keeps occupied mirrors' model and provider switching unavailable", () => {
+    setup({ machine: MACHINE, summary: { state: "occupied", tracked: false, permissionMode: "bypass",
       occupant: { kind: "process", pid: 4821, processName: "2.1.280" } } });
-    expect(screen.queryByTestId("composer-provider")).toBeNull();
-    expect(screen.getByTestId("composer-model")).toHaveProperty("disabled", false);
-    await openModels(userEvent.setup());
-    expect(screen.getByRole("navigation", { name: "Provider running this session" })).toBeDefined();
-    expect(screen.getByRole("option", { selected: true }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByTestId("composer-model")).toHaveProperty("disabled", true);
     expect(screen.getByTestId("composer-permission-mode").getAttribute("disabled")).not.toBeNull();
-    expect(screen.getByTestId("composer-model").textContent).toContain("Opus 5");
-    expect(await screen.findByRole("button", { name: /Claude 2\.1\.280, process 4821/ })).toBeDefined();
+  });
+
+  it("keeps a dead mirror's model unavailable", () => {
+    setup({ machine: MACHINE, summary: { state: "dead", tracked: false } });
+    expect(screen.getByTestId("composer-model")).toHaveProperty("disabled", true);
+  });
+
+  it("locks a suspended chat and explains the explicit resume action", async () => {
+    const { controller } = setup({ machine: MACHINE, summary: { state: "dead", suspension: {
+      reason: "provider-switched", requestId: "switch-1", targetVendor: "codex", at: new Date().toISOString(), targetSessionId: "fork-1" } } });
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveProperty("disabled", true);
+    await userEvent.setup().click(screen.getByTestId("suspended-composer"));
+    expect(screen.getByRole("dialog").textContent).toContain("provider restarts when you send");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Resume chat" }));
+    expect(controller.resumeSession).toHaveBeenCalledWith("s-1");
   });
 
   it("shows Codex's recorded approval policy without treating it as a CADRE mode", async () => {
@@ -601,9 +610,9 @@ await openModels(user);
    * An older daemon applies a mid-turn `session.setModel` at once, into the reply in flight. Against
    * one (no `modelSwitchDefers` on its summaries) the picker still waits for the turn.
    */
-  it("still waits for the turn against a daemon that would switch the running reply", () => {
+  it("explains the in-place wait while allowing a managed provider fork", () => {
     setup({ machine: MACHINE, working: true });
-    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", true);
+    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
     expect(screen.getByText("Wait for the current turn to finish before changing the model.")).toBeDefined();
   });
 
@@ -744,7 +753,7 @@ await openModels(user);
    */
   it("reports that Codex cannot change model in place rather than dropping the control", () => {
     setup({ machine: MACHINE, summary: { vendor: "codex", model: "gpt-5" } });
-    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", true);
+    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
     expect(screen.getByText("Codex cannot change model without restarting the agent.")).toBeDefined();
   });
 });
