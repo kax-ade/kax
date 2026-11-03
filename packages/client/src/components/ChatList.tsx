@@ -841,6 +841,7 @@ export const SessionRow = memo(function SessionRow({
   const [cardOpen, setCardOpen] = useState(false);
   const cardTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const rowRef = useRef<HTMLLIElement>(null);
+  const rowPointer = useRef<{ clientX: number; clientY: number } | undefined>(undefined);
   const cardRef = useRef<HTMLDivElement>(null);
   const cardHadFocus = useRef(false);
   const restoringCardFocus = useRef(false);
@@ -848,18 +849,26 @@ export const SessionRow = memo(function SessionRow({
   const openCard = () => {
     // Back on a row whose card is up: what is pending, if anything, is a close -- cancel it.
     clearTimeout(cardTimer.current);
+    cardTimer.current = undefined;
     if (cardOpen || restoringCardFocus.current || cardPause.paused()) return;
     setCardOpen(true);
   };
   const closeCard = () => {
     clearTimeout(cardTimer.current);
+    cardTimer.current = undefined;
     setCardOpen(false);
   };
   const soleCard = useSoleHoverCard(cardOpen, closeCard, cardRef, () => openCard());
   const focusLeftCardArea = (next: EventTarget | null): boolean =>
     !(next instanceof Node)
     || (rowRef.current?.contains(next) !== true && cardRef.current?.contains(next) !== true);
-  const keepCard = () => clearTimeout(cardTimer.current);
+  const keepCard = () => {
+    clearTimeout(cardTimer.current);
+    cardTimer.current = undefined;
+  };
+  const closeUnfocusedCard = () => {
+    if (focusLeftCardArea(document.activeElement)) closeCard();
+  };
   const closeCardSoon = () => {
     keepCard();
     if (!focusLeftCardArea(document.activeElement)) return;
@@ -869,6 +878,7 @@ export const SessionRow = memo(function SessionRow({
   };
   // Crossing to the portalled card can pass over a row action before crossing the 8px gap.
   const onRowPointerOver = (event: React.PointerEvent) => {
+    rowPointer.current = { clientX: event.clientX, clientY: event.clientY };
     if (onCardExemptControl(event.target)) {
       cardPause.pointer(false);
       soleCard.offTitle();
@@ -880,6 +890,15 @@ export const SessionRow = memo(function SessionRow({
     }
   };
   useEffect(() => () => clearTimeout(cardTimer.current), []);
+  useEffect(() => {
+    if (!cardOpen) return;
+    const onPointerMove = (event: PointerEvent) => {
+      if (cardTimer.current === undefined || !focusLeftCardArea(event.target)) return;
+      if (!soleCard.aimingAtCard(event) && focusLeftCardArea(document.activeElement)) closeCard();
+    };
+    document.addEventListener("pointermove", onPointerMove);
+    return () => document.removeEventListener("pointermove", onPointerMove);
+  });
 
   /*
     Renaming in place, inside the row's own shape rather than instead of it.
@@ -930,10 +949,23 @@ export const SessionRow = memo(function SessionRow({
       ref={rowRef}
       className={shell}
       onPointerOver={onRowPointerOver}
+      onPointerMove={(event) => { rowPointer.current = { clientX: event.clientX, clientY: event.clientY }; }}
       onPointerLeave={(event) => {
         cardPause.pointer(false);
+        const from = rowPointer.current;
+        soleCard.pointerLeft(from ?? event);
+        if (!focusLeftCardArea(event.relatedTarget)) {
+          keepCard();
+          return;
+        }
+        const card = cardRef.current?.getBoundingClientRect();
+        // A diagonal path can leave through the row's bottom before crossing to the card.
+        const towardCard = from && card && card.width > 0
+          && (card.left >= from.clientX ? event.clientX > from.clientX : event.clientX < from.clientX)
+          && soleCard.aimingAtCard(event);
         soleCard.pointerLeft(event);
-        closeCardSoon();
+        if (towardCard) closeCardSoon();
+        else closeUnfocusedCard();
       }}
       onFocusCapture={(event) => {
         // Only the arrival that came from outside the row: a move between its own controls is not a
@@ -1152,7 +1184,9 @@ export const SessionRow = memo(function SessionRow({
           soleCard.pointerInCard();
           keepCard();
         }}
-        onPointerLeave={closeCardSoon}
+        onPointerLeave={(event) => {
+          if (focusLeftCardArea(event.relatedTarget)) closeUnfocusedCard();
+        }}
         onBlurCapture={(event) => {
           if (focusLeftCardArea(event.relatedTarget)) closeCard();
         }}
