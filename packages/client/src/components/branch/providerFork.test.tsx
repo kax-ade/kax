@@ -12,7 +12,7 @@ import { openDraftPane } from "../../workbench/openDraft.js";
 vi.mock("../../workbench/openDraft.js", () => ({ openDraftPane: vi.fn(async () => {}), closeDraftPane: vi.fn(async () => {}) }));
 
 const source: ForkDraft["source"] = { sessionId: "s-source", machineId: "fork-machine", vendor: "claude", cwd: "/repo",
-  name: "Fix the migration", status: "ended", state: "dead", lastSeq: 0, startedAt: "2026-10-07T01:00:00Z" };
+  name: "Fix the migration", tracked: true, status: "ended", state: "dead", lastSeq: 0, startedAt: "2026-10-07T01:00:00Z" };
 const seed: ForkDraft["seed"] = { text: "Frozen conversation and tool evidence", turns: 1, omittedTurns: 0,
   truncated: false, sourceVendor: "claude" };
 function harness() {
@@ -34,26 +34,13 @@ function harness() {
 
 describe("provider fork", () => {
   beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); });
-  it("forks an occupied session mid-response without changing or taking over its process", async () => {
+  it.each(["occupied", "dead"] as const)("refuses provider changes on an untracked %s mirror", (state) => {
     const { store, controller } = harness();
     store.getState().applyEvent({ type: "session.lifecycle", sessionId: source.sessionId, change: "created",
-      summary: { ...source, state: "occupied", status: "running" } });
-    store.getState().applyEvent({ type: "session.event", sessionId: source.sessionId, seq: 1, ts: source.startedAt,
-      event: { kind: "user_message", data: { text: "Frozen request" } } });
-    store.getState().applyEvent({ type: "session.event", sessionId: source.sessionId, seq: 2, ts: source.startedAt,
-      event: { kind: "tool_call", data: { toolCallId: "running", name: "Bash", input: { command: "pnpm test" } } } });
+      summary: { ...source, state, tracked: false } });
     render(<AppProvider value={{ store, controller }}><ProviderForkPicker sessionId={source.sessionId} /></AppProvider>);
-    expect(screen.getByTestId("composer-provider")).toHaveProperty("disabled", false);
-    const user = userEvent.setup();
-    await user.click(screen.getByTestId("composer-provider"));
-    await user.click(await screen.findByRole("option", { name: "codex" }));
-    await user.click(screen.getByRole("button", { name: "Switch provider" }));
-    await waitFor(() => expect(Object.keys(store.getState().forkDrafts)).toHaveLength(1));
-    expect(controller.exportBranch).toHaveBeenCalledWith(expect.objectContaining({ at: { space: "live", seq: 1, side: "assistant" } }));
-    expect(controller.takeover).not.toHaveBeenCalled();
-    expect(controller.setModel).not.toHaveBeenCalled();
-    expect(controller.branchSession).not.toHaveBeenCalled();
-    expect(store.getState().sessions.get(source.sessionId)?.state).toBe("occupied");
+    expect(screen.getByTestId("composer-provider")).toHaveProperty("disabled", true);
+    expect(controller.exportBranch).not.toHaveBeenCalled();
   });
 
   it("keeps an occupied session's provider unavailable without write access", () => {
@@ -65,7 +52,7 @@ describe("provider fork", () => {
     expect(screen.getByTestId("composer-provider")).toHaveProperty("disabled", true);
   });
 
-  it("exports at selection, warns, and confirms a durable virtual draft without creating a session", async () => {
+  it("warns and confirms a live placeholder without exporting or creating a session", async () => {
     const { store, controller } = harness();
     store.getState().setDraft(source.machineId, { path: "/other", text: "Ordinary draft" });
     render(<AppProvider value={{ store, controller }}><ProviderForkPicker sessionId={source.sessionId} /></AppProvider>);
@@ -73,17 +60,20 @@ describe("provider fork", () => {
     await user.click(screen.getByTestId("composer-provider"));
     await user.click(await screen.findByRole("option", { name: "codex" }));
     expect(screen.getByRole("dialog").textContent).toContain("will fork this chat");
-    expect(controller.exportBranch).toHaveBeenCalledOnce();
+    expect(controller.exportBranch).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Switch provider" }));
     await waitFor(() => expect(Object.keys(store.getState().forkDrafts)).toHaveLength(1));
     const [id, fork] = Object.entries(store.getState().forkDrafts)[0]!;
     expect(id).toMatch(/^fork:/);
-    expect(fork).toMatchObject({ vendor: "codex", seed, source, text: "" });
+    expect(fork).toMatchObject({ vendor: "codex", liveSource: true, source, text: "" });
+    expect(fork.seed).toBeUndefined();
     expect(openDraftPane).toHaveBeenCalledWith(id);
     expect(controller.branchSession).not.toHaveBeenCalled();
     expect(controller.probeMachineProviders).not.toHaveBeenCalled();
     expect(store.getState().drafts[source.machineId]?.text).toBe("Ordinary draft");
-    expect(createSessionStore().getState().forkDrafts[id]?.seed).toEqual(seed);
+    expect(createSessionStore().getState().forkDrafts[id]?.liveSource).toBe(true);
+    store.getState().closeDraft(id);
+    expect(store.getState().forkDrafts[id]).toBeUndefined();
   });
 
   it("cancels without creating a fork draft or a provider session", async () => {
@@ -137,6 +127,21 @@ describe("provider fork", () => {
     }));
     expect(store.getState().forkDrafts["fork:test"]?.text).toBe("Continue the migration");
     expect(store.getState().forkDrafts["fork:test"]?.requestId).toBeUndefined();
+  });
+
+  it("keeps the placeholder subscribed to the source and branches latest history only on Send", async () => {
+    const { store, controller, draft } = harness();
+    store.getState().setForkDraft("fork:live", { ...draft, liveSource: true, seed: undefined });
+    render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:live" /></AppProvider>);
+    expect(controller.attach).toHaveBeenCalledWith(source.sessionId);
+    await act(async () => store.getState().applyEvent({ type: "session.event", sessionId: source.sessionId,
+      seq: 1, ts: source.startedAt, event: { kind: "assistant_text", data: { text: "Latest source evidence" } } }));
+    expect(await screen.findByText("Latest source evidence")).toBeDefined();
+    await userEvent.setup().type(screen.getByRole("textbox"), "Continue here");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Send" }));
+    expect(controller.branchSession).toHaveBeenCalledWith(expect.objectContaining({ providerSwitch: true, deferInput: true }));
+    expect(vi.mocked(controller.branchSession).mock.calls[0]![0].seed).toBeUndefined();
+    expect(controller.detach).toHaveBeenCalledWith(source.sessionId);
   });
 
   it("retries in an already created session", async () => {
@@ -196,7 +201,7 @@ describe("provider fork", () => {
     expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("captures a settled prompt boundary and disables switching during a response", async () => {
+  it("does not freeze a prompt boundary and keeps managed provider switching available during a response", async () => {
     const { store, controller } = harness();
     store.getState().applyEvent({ type: "session.event", sessionId: source.sessionId, seq: 1, ts: source.startedAt,
       event: { kind: "user_message", data: { text: "Frozen request" } } });
@@ -204,13 +209,13 @@ describe("provider fork", () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId("composer-provider"));
     await user.click(await screen.findByRole("option", { name: "codex" }));
-    expect(controller.exportBranch).toHaveBeenCalledWith(expect.objectContaining({ at: { space: "live", seq: 1, side: "assistant" } }));
+    expect(controller.exportBranch).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await act(async () => {
       store.getState().applyEvent({ type: "session.lifecycle", sessionId: source.sessionId, change: "created", summary: { ...source, state: "alive" } });
       store.getState().applyEvent({ type: "session.event", sessionId: source.sessionId, seq: 2, ts: source.startedAt,
         event: { kind: "state_update", data: { state: "running" } } });
     });
-    expect((screen.getByTestId("composer-provider") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("composer-provider") as HTMLButtonElement).disabled).toBe(false);
   });
 });

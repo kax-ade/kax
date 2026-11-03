@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 import { ProviderLabel } from "../ProviderIcon.js";
-import { providerCan, type BranchSeed, type SessionEventMsg, type SessionSummary, type Vendor } from "@cadre/protocol";
-import { useController, useSessionState, useStoreApi } from "../../react/context.js";
+import { providerCan, type Vendor } from "@cadre/protocol";
+import { useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
 import { FORK_DRAFT_PREFIX } from "../../store/forkDrafts.js";
@@ -9,8 +9,8 @@ import { COMPOSER_PILL } from "../composer-chrome.js";
 import { DRAFT_VENDORS } from "../draft/draftSpawn.js";
 import { vendorSelectable } from "../draft/vendorSelectable.js";
 import { useMachineProviders } from "../useEndpointModels.js";
-import { joinHistory } from "../transcript/joinHistory.js";
-import { lifecycleKnown, sessionActivity } from "../transcript/activity.js";
+
+
 import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
@@ -18,7 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 export interface ProviderForkControls {
   available: boolean;
   options: readonly { vendor: Vendor; disabled: boolean }[];
-  select: (vendor: Vendor) => void;
+  select: (vendor: Vendor, model?: string) => void;
 }
 
 export function ProviderForkPicker({ sessionId, writable = true, children }: {
@@ -27,10 +27,10 @@ export function ProviderForkPicker({ sessionId, writable = true, children }: {
   children?: (controls: ProviderForkControls) => ReactNode;
 }) {
   const t = useT();
-  const controller = useController();
+
   const store = useStoreApi();
   const source = useSessionState((s) => s.sessions.get(sessionId));
-  const live = useSessionState((s) => s.transcripts.get(sessionId));
+
   const machine = useSessionState((s) => source === undefined ? undefined : s.machines.get(source.machineId));
   const access = useSessionState((s) => source === undefined ? undefined : s.machineAccess.get(source.machineId));
   // Reading configuration is safe for a virtual fork. Probing launches the destination CLI.
@@ -38,67 +38,33 @@ export function ProviderForkPicker({ sessionId, writable = true, children }: {
   const [target, setTarget] = useState<Vendor>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const prepared = useRef<{ contextId: string; source: SessionSummary; events: readonly SessionEventMsg[];
-    result: Promise<{ seed: BranchSeed } | { error: string }> } | undefined>(undefined);
-  const available = writable && source !== undefined && providerCan(source.vendor, "branching") && machine?.online !== false
-    && (source.state === "dead" || source.state === "occupied"
-      || (live !== undefined && lifecycleKnown(live) && sessionActivity(live).kind === "idle"))
+  const prepared = useRef<{ contextId: string; model?: string } | undefined>(undefined);
+  const available = writable && source?.tracked === true && source.suspension === undefined
+    && source.state !== "occupied" && providerCan(source.vendor, "branching") && machine?.online !== false
     && (access === undefined || access === "write");
 
   async function confirm() {
-    if (!source || !target || busy) return;
-    setBusy(true);
-    setError(undefined);
+    if (!source || !target || busy || !prepared.current || !available) return;
     const state = store.getState();
-    const snapshot = prepared.current;
-    if (snapshot === undefined) { setBusy(false); return; }
-    const { contextId, source: frozenSource, events } = snapshot;
-    if (state.active.contextId !== contextId) {
-      setError(t("session.providerFork.contextChanged"));
-      setBusy(false);
-      return;
-    }
-    const existing = Object.entries(state.forkDrafts).find(([, draft]) =>
-      draft.contextId === contextId && draft.source.sessionId === sessionId && draft.vendor === target);
-    if (existing !== undefined) {
-      store.getState().setActiveDraft(existing[0]);
-      await openDraftPane(existing[0]);
-      setTarget(undefined);
-      setBusy(false);
-      return;
-    }
+    const { contextId, model } = prepared.current;
+    if (state.active.contextId !== contextId) { setError(t("session.providerFork.contextChanged")); return; }
+    setBusy(true);
     try {
-      const result = await snapshot.result;
-      if ("error" in result) throw new Error(result.error);
-      const { seed } = result;
-      if (store.getState().active.contextId !== contextId) throw new Error(t("session.providerFork.contextChanged"));
-      const id = `${FORK_DRAFT_PREFIX}${crypto.randomUUID()}`;
-      store.getState().setForkDraft(id, { contextId, source: frozenSource, vendor: target, seed, events: [...events], text: "" });
+      const existing = Object.entries(state.forkDrafts).find(([, draft]) => draft.contextId === contextId
+        && draft.source.sessionId === sessionId && draft.vendor === target && draft.model === model && draft.liveSource === true);
+      const id = existing?.[0] ?? `${FORK_DRAFT_PREFIX}${crypto.randomUUID()}`;
+      if (!existing) store.getState().setForkDraft(id, { contextId, source, vendor: target, model, liveSource: true, events: [], text: "" });
       store.getState().setActiveDraft(id);
       await openDraftPane(id);
       setTarget(undefined);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
   }
 
-  const select = (next: Vendor) => {
-    if (!available || !DRAFT_VENDORS.some((vendor) => vendor === next)
-      || source === undefined || next === source.vendor || !vendorSelectable(machine, providers, next).selectable) return;
-    const state = store.getState();
-    const older = state.history.get(sessionId)?.events ?? [];
-    const live = state.transcripts.get(sessionId) ?? [];
-    const events = joinHistory(older, live);
-    const prompt = [...events].reverse().find((event) => event.seq >= 0 && event.event.kind === "user_message");
-    const at = prompt === undefined ? undefined : { seq: prompt.seq, side: "assistant" as const,
-      space: live.includes(prompt) ? "live" as const : "history" as const };
-    prepared.current = { contextId: state.active.contextId, source,
-      events,
-      result: controller.exportBranch({ sourceSessionId: sessionId, machineId: source.machineId, vendor: next, at, deferInput: true })
-        .then((seed) => ({ seed }), (cause: unknown) => ({ error: cause instanceof Error ? cause.message : String(cause) })),
-    };
+  const select = (next: Vendor, model?: string) => {
+    if (!available || !DRAFT_VENDORS.some((vendor) => vendor === next) || !source
+      || next === source.vendor || !vendorSelectable(machine, providers, next).selectable) return;
+    prepared.current = { contextId: store.getState().active.contextId, model };
     setTarget(next);
     setError(undefined);
   };

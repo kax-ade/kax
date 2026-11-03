@@ -5,7 +5,7 @@ import { gotoScenario } from "./_ready.js";
 test("a model picked mid-turn is sent for the next turn while the engine stays idle-only", async ({ page }) => {
   await gotoScenario(page, "session-model-picker-midturn");
   if (await page.locator(".effort-panel").count()) await page.locator(".effort-panel").getByRole("button").last().click();
-  await expect(page.getByRole("navigation").getByRole("button", { name: "Codex", exact: true })).toBeDisabled();
+  await expect(page.getByRole("navigation").getByRole("button", { name: "Codex", exact: true })).toBeEnabled();
   await page.getByRole("option", { name: "Sonnet", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.setModel")))
     .toEqual([expect.objectContaining({ type: "session.setModel", model: "sonnet" })]);

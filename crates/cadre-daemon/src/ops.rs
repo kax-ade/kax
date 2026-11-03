@@ -1875,6 +1875,10 @@ impl SessionManager {
                 }
                 // State next, and before the session lookup: a conversation nothing of ours executes
                 // is unwritable whether or not its tailer has been materialised.
+                if state.provider_suspended(&session_id) {
+                    state.reply_error(ctx, &session_id, "this session is suspended because its provider was switched; resume it explicitly before sending", Some(&msg_id));
+                    return Next::Done;
+                }
                 match state.state_of(&session_id) {
                     SessionState::Occupied => {
                         let message = state.occupied_refusal(&session_id);
@@ -2512,7 +2516,17 @@ impl SessionManager {
                     let effort_turn = self
                         .apply_effort(&session_id, &agent, turn_effort.clone())
                         .await;
-                    let delivered = agent.send(&to_send).await;
+                    let delivered = if self
+                        .inner
+                        .with_state(|state| state.provider_suspended(&session_id))
+                    {
+                        Err(crate::adapter::AgentError(
+                            "session suspended by provider switch".into(),
+                            None,
+                        ))
+                    } else {
+                        agent.send(&to_send).await
+                    };
                     drop(effort_turn);
                     match delivered {
                         // **The lifecycle's only input that is evidence without output**, and on a
@@ -3297,7 +3311,20 @@ impl SessionManager {
         queued_id: &str,
         ctx: &ReplyContext,
     ) {
+        let delivery = self.inner.with_state(|state| {
+            state
+                .sessions
+                .get(session_id)
+                .map(|s| Arc::clone(&s.effort))
+        });
+        let delivery = match delivery {
+            Some(lock) => Some(lock.lock_owned().await),
+            None => None,
+        };
         let text = self.inner.with_state(|state| {
+            if state.provider_suspended(session_id) {
+                return None;
+            }
             let session = state.sessions.get_mut(session_id)?;
             if !Arc::ptr_eq(&session.agent, &agent)
                 || session.interrupting
@@ -3317,7 +3344,9 @@ impl SessionManager {
         let Some(text) = text else {
             return;
         };
-        match agent.steer(queued_id, &text).await {
+        let outcome = agent.steer(queued_id, &text).await;
+        drop(delivery);
+        match outcome {
             Ok(cadre_protocol::lifecycle::SteerOutcome::Pending) => {}
             Ok(cadre_protocol::lifecycle::SteerOutcome::Delivered) => self
                 .inner
@@ -3565,6 +3594,12 @@ impl SessionManager {
     /// front of itself. Both re-read under the state lock, so whichever arrives second finds it
     /// empty and returns.
     pub(crate) async fn flush_queue(&self, session_id: &str) {
+        if self
+            .inner
+            .with_state(|state| state.provider_suspended(session_id))
+        {
+            return;
+        }
         // The agent, what to send it, and whether a refusal is this session's news.
         let next = self.inner.with_state(|state| {
             // The agent is resolved **before** anything is drained. Draining first and then finding
@@ -3660,7 +3695,17 @@ impl SessionManager {
             return;
         };
         let effort_turn = self.apply_effort(session_id, &agent, effort).await;
-        let delivered = agent.send(&to_send).await;
+        let delivered = if self
+            .inner
+            .with_state(|state| state.provider_suspended(session_id))
+        {
+            Err(crate::adapter::AgentError(
+                "session suspended by provider switch".into(),
+                None,
+            ))
+        } else {
+            agent.send(&to_send).await
+        };
         drop(effort_turn);
         match delivered {
             Ok(()) => self.inner.with_state(|state| {
@@ -3776,6 +3821,10 @@ impl SessionManager {
         });
         let _awakening = gate.lock().await;
         let plan = self.inner.with_state(|state| {
+            if state.provider_suspended(session_id) {
+                state.reply_error(ctx, session_id, "this session is suspended; resume it explicitly", None);
+                return Plan::Refused;
+            }
             // Re-read *after* the gate: whoever held it may have just awakened this conversation,
             // and resuming an already-running one is the corruption I1 exists to prevent.
             if state.state_of(session_id) == SessionState::Alive {
@@ -4355,6 +4404,39 @@ impl SessionManager {
                         cap,
                     );
                 for record in &records {
+                    if let Some(source) = record
+                        .suspension
+                        .as_deref()
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                        .and_then(|value| value.get("source").cloned())
+                    {
+                        if let (Some(summary), Some(native)) = (
+                            source.get("summary"),
+                            source.get("nativeId").and_then(Value::as_str),
+                        ) {
+                            if let Ok(mut summary) =
+                                serde_json::from_value::<SessionSummary>(summary.clone())
+                            {
+                                summary.state = SessionState::Dead;
+                                summary.status = SessionStatus::Ended;
+                                state.apply_session_meta(&mut summary);
+                                state
+                                    .mirror_resume_ids
+                                    .insert(record.session_id.clone(), native.to_owned());
+                                state.taken_over.insert(native.to_owned());
+                                state
+                                    .origins
+                                    .insert(record.session_id.clone(), Origin::Spawned);
+                                if let Some(roles) = source
+                                    .get("roles")
+                                    .and_then(|roles| serde_json::from_value(roles.clone()).ok())
+                                {
+                                    state.roles.insert(record.session_id.clone(), roles);
+                                }
+                                state.summaries.insert(record.session_id.clone(), summary);
+                            }
+                        }
+                    }
                     if let Some(text) = &record.pending_branch_seed {
                         let carried = match serde_json::from_str::<DeferredHandover>(text) {
                             Ok(mut saved) => {
@@ -4656,6 +4738,15 @@ impl SessionManager {
             if state.refuse_observer(ctx, &session_id, &who.user_id, None) {
                 return Route::Done;
             }
+            if state.provider_suspended(&session_id) {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "this session is suspended; use session.resume",
+                    Some(&command.client_msg_id),
+                );
+                return Route::Done;
+            }
             match state.state_of(&session_id) {
                 SessionState::Alive => Route::Lease,
                 SessionState::Dead => Route::Awaken,
@@ -4692,14 +4783,14 @@ impl SessionManager {
 }
 
 /// A session's claim on `State::stopping`, released when dropped. See `takeover`.
-struct StopClaim {
+pub(crate) struct StopClaim {
     inner: Arc<crate::manager::Inner>,
     session_id: String,
 }
 
 impl StopClaim {
     /// The claim, or `None` when another take-over of this session already holds it.
-    fn take(inner: &Arc<crate::manager::Inner>, session_id: &str) -> Option<Self> {
+    pub(crate) fn take(inner: &Arc<crate::manager::Inner>, session_id: &str) -> Option<Self> {
         inner
             .with_state(|state| state.stopping.insert(session_id.to_string()))
             .then(|| Self {

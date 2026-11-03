@@ -10,18 +10,21 @@ import { COMPOSER_PILL } from "./composer-chrome.js";
 import { DEFAULT_EFFORT, cliEffortLevels, effortLabel, effortLevelsFor, effortOffered } from "./effort.js";
 import { EffortPanel } from "./EffortPanel.js";
 import { familyKey } from "./ModelMenuGroups.js";
-import { groupModelOptions } from "./modelFamily.js";
+import { groupModelOptions, modelFamily, optionFamily } from "./modelFamily.js";
 import { longContextKeys, ModelRowAside } from "./ModelRowAside.js";
-import type { ModelOption } from "./useAvailableModels.js";
+import { useAvailableModels, shownModelOptions, withoutHiddenModels, type ModelOption } from "./useAvailableModels.js";
+import { useSessionState } from "../react/context.js";
+import { useEndpointModels } from "./useEndpointModels.js";
 import type { EndpointModels } from "./useEndpointModels.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { FOCUS_RING_INSET } from "./ui/focus.js";
 import { selectTriggerVariants } from "./ui/select.js";
 
 /** One popup for the next message's model and effort, following Gear Zero's two views. */
-export function ModelEffortPicker({ vendor, model, models, menu, endpoint, label, effort, writable,
-  modelDisabled, why, whyId, atLongContext, openRequest, onModel, onEffort, providers }: {
+export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, endpoint: currentEndpoint, label, effort, writable, machineId = "",
+  modelDisabled: currentModelDisabled, why, whyId, atLongContext, openRequest, onModel, onEffort, providers }: {
   providers?: ProviderForkControls;
+  machineId?: string;
   vendor: Vendor | undefined;
   model: ModelOption | undefined;
   models: readonly ModelOption[];
@@ -41,6 +44,18 @@ export function ModelEffortPicker({ vendor, model, models, menu, endpoint, label
   const t = useT();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"effort" | "models">("effort");
+  const [browsedVendor, setBrowsedVendor] = useState<Vendor>();
+  const listVendor = browsedVendor ?? vendor;
+  const otherProvider = listVendor !== vendor;
+  const otherModels = useAvailableModels(machineId, listVendor);
+  const otherEndpoint = useEndpointModels(machineId, listVendor, otherProvider && open);
+  const hiddenSources = useSessionState((s) => listVendor === undefined ? undefined : s.hiddenModelSources[listVendor]);
+  const hiddenModels = useSessionState((s) => listVendor === undefined ? undefined : s.hiddenModels[machineId]?.[listVendor]);
+  const endpoint = otherProvider ? otherEndpoint : currentEndpoint;
+  const menu = otherProvider ? withoutHiddenModels(shownModelOptions(otherModels.filter((row) => listVendor !== undefined
+    && (optionFamily(row, listVendor) === listVendor || (row.source === "custom" && modelFamily(row.id) === undefined))),
+    hiddenSources, undefined, endpoint.served, listVendor), hiddenModels, undefined, listVendor) : currentMenu;
+  const modelDisabled = otherProvider ? providers?.available !== true : currentModelDisabled;
 
   const rowPrefix = useId();
   const [activeId, setActiveId] = useState<string>();
@@ -55,13 +70,13 @@ export function ModelEffortPicker({ vendor, model, models, menu, endpoint, label
   const current = choice === DEFAULT_EFFORT ? defaultLevel ?? DEFAULT_EFFORT : choice;
   const unsupportedEffort = !effortOffered(choice, model);
   const showEffort = view === "effort";
-  const canOpen = !modelDisabled || (hasEffort && writable) || providers?.available === true;
+  const canOpen = !currentModelDisabled || (hasEffort && writable) || providers?.available === true;
   const activeRow = menu.find((row) => row.id === activeId) ?? menu.find((row) => row.id === model?.id) ?? menu[0];
-  const groups = vendor === undefined ? [{ family: undefined, options: menu }] : groupModelOptions(menu, vendor);
+  const groups = listVendor === undefined ? [{ family: undefined, options: menu }] : groupModelOptions(menu, listVendor);
   useEffect(() => {
     if (lastRequest.current === openRequest) return;
     lastRequest.current = openRequest;
-    if (canOpen) { typeahead.current = { text: "", at: 0 }; setView("effort"); setOpen(true); }
+    if (canOpen) { typeahead.current = { text: "", at: 0 }; setBrowsedVendor(undefined); setView("effort"); setOpen(true); }
   }, [openRequest, canOpen]);
   useEffect(() => {
     if (open && !showEffort) {
@@ -69,7 +84,7 @@ export function ModelEffortPicker({ vendor, model, models, menu, endpoint, label
       selected?.focus();
       selected?.scrollIntoView?.({ block: "nearest" });
     }
-  }, [open, showEffort, model?.id]);
+  }, [open, showEffort, model?.id, listVendor]);
   useEffect(() => {
     if (!open || showEffort || activeId === undefined || menu.some((row) => row.id === activeId)) return;
     setActiveId(activeRow?.id);
@@ -79,11 +94,12 @@ export function ModelEffortPicker({ vendor, model, models, menu, endpoint, label
   }, [open, showEffort, activeId, activeRow?.id, menu]);
   const pick = (row: ModelOption, longContext: boolean) => {
     if (modelDisabled) return;
-    onModel(row, longContext);
+    if (otherProvider && listVendor !== undefined) providers?.select(listVendor, longContext ? row.longContextId ?? row.id : row.id);
+    else onModel(row, longContext);
     // Wait for the daemon's model report before displaying its effort capabilities.
     setOpen(false);
   };
-  return <Popover open={open} onOpenChange={(next) => { setOpen(next); typeahead.current = { text: "", at: 0 }; if (next) setView("effort"); }}>
+  return <Popover open={open} onOpenChange={(next) => { setOpen(next); typeahead.current = { text: "", at: 0 }; if (next) { setBrowsedVendor(undefined); setView("effort"); } }}>
     <PopoverTrigger data-testid="composer-model" aria-label={t("session.transcript.modelAria")}
       disabled={!canOpen} title={why ?? (unsupportedEffort ? t("spawn.effort.notOffered") : undefined)} aria-describedby={why === undefined ? undefined : whyId}
       className={cn(selectTriggerVariants(), COMPOSER_PILL)}>
@@ -106,10 +122,9 @@ export function ModelEffortPicker({ vendor, model, models, menu, endpoint, label
         <div className="model-provider-columns">
           {providers ? <nav className="model-provider-rail" aria-label={t("session.transcript.providerAria")}>
             {providers.options.map((entry) => <div key={entry.vendor} className="model-provider-cell">
-              <button type="button" aria-label={VENDOR_LABELS[entry.vendor]} aria-current={entry.vendor === vendor ? "true" : undefined}
+              <button type="button" aria-label={VENDOR_LABELS[entry.vendor]} aria-current={entry.vendor === listVendor ? "true" : undefined}
                 disabled={entry.disabled} className="model-provider-choice" onClick={() => {
-                  if (entry.vendor !== vendor) { setOpen(false); providers.select(entry.vendor); }
-
+                  setBrowsedVendor(entry.vendor); setActiveId(undefined); typeahead.current = { text: "", at: 0 };
                 }}>
                 <ProviderIcon vendor={entry.vendor} /><span className="model-provider-name">{VENDOR_LABELS[entry.vendor]}</span>
               </button>
@@ -134,7 +149,7 @@ export function ModelEffortPicker({ vendor, model, models, menu, endpoint, label
         }}>
           {groups.map((group, index) => <div key={group.family ?? "other"} role={groups.length > 1 ? "group" : undefined} data-model-family={groups.length > 1 ? group.family ?? "other" : undefined}>
             {groups.length > 1 ? <div className={cn("px-2 py-1 text-xs text-muted-foreground", index > 0 && "mt-1 border-t border-border")}>{t(familyKey(group.family))}</div> : null}
-            {group.options.map((row) => <div key={row.id} data-value={row.id} role="option" aria-describedby={[vendor === undefined ? undefined : `${rowPrefix}-${encodeURIComponent(row.id)}-aside`, row.description === undefined ? undefined : `${rowPrefix}-${encodeURIComponent(row.id)}-description`].filter(Boolean).join(" ")} aria-label={row.label} aria-selected={row.id === model?.id} aria-disabled={modelDisabled}
+            {group.options.map((row) => <div key={row.id} data-value={row.id} role="option" aria-describedby={[listVendor === undefined ? undefined : `${rowPrefix}-${encodeURIComponent(row.id)}-aside`, row.description === undefined ? undefined : `${rowPrefix}-${encodeURIComponent(row.id)}-description`].filter(Boolean).join(" ")} aria-label={row.label} aria-selected={!otherProvider && row.id === model?.id} aria-disabled={modelDisabled}
               tabIndex={!modelDisabled && row.id === activeRow?.id ? 0 : -1} className={cn("group flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent focus:bg-accent aria-disabled:opacity-50 [[data-input=pointer]_&]:[outline:none]", FOCUS_RING_INSET)}
               onPointerMove={(event) => { if (!modelDisabled) event.currentTarget.focus(); }}
               onFocus={(event) => { setActiveId(row.id); event.currentTarget.setAttribute("data-highlighted", ""); }}
@@ -146,11 +161,11 @@ export function ModelEffortPicker({ vendor, model, models, menu, endpoint, label
               }}>
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-baseline gap-2"><span className="min-w-0 truncate">{row.label}</span>
-                  {vendor === undefined ? null : <span id={`${rowPrefix}-${encodeURIComponent(row.id)}-aside`} className="ml-auto min-w-0 shrink-[4] truncate"><ModelRowAside vendor={vendor} option={row} endpoint={endpoint} on={atLongContext && row.id === model?.id} onLongContext={(on) => pick(row, on)} /></span>}
+                  {listVendor === undefined ? null : <span id={`${rowPrefix}-${encodeURIComponent(row.id)}-aside`} className="ml-auto min-w-0 shrink-[4] truncate"><ModelRowAside vendor={listVendor} option={row} endpoint={endpoint} on={atLongContext && !otherProvider && row.id === model?.id} onLongContext={(on) => pick(row, on)} /></span>}
                 </span>
                 {row.description ? <span id={`${rowPrefix}-${encodeURIComponent(row.id)}-description`} className="line-clamp-1 text-2xs text-muted-foreground" title={row.description}>{row.description}</span> : null}
               </span>
-              {row.id === model?.id ? <Check className="size-3 shrink-0" aria-hidden /> : null}
+              {!otherProvider && row.id === model?.id ? <Check className="size-3 shrink-0" aria-hidden /> : null}
             </div>)}
           </div>)}
         </div>

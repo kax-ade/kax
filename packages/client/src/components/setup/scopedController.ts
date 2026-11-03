@@ -6,7 +6,7 @@ type SyncMethod = { [K in keyof Controller]-?: NonNullable<Controller[K]> extend
 const noop = () => {};
 // Keep the return contracts of fire-and-forget commands while the background is suspended.
 const suspended: Record<SyncMethod, () => unknown> = {
-  spawn: noop, spawnTo: noop, openSession: noop, renameSession: noop,
+  spawn: noop, spawnTo: noop, openSession: noop, renameSession: noop, resumeSession: noop,
   setSessionDone: () => false, setLoopStatus: () => false, setGoal: () => false, setGoalStatus: () => false, setLoop: () => false,
   attach: noop, detach: noop, sendInput: noop, removeQueued: noop, clearQueued: noop, flushQueued: noop, steerQueued: noop, deferQueued: noop,
   ptyAttach: () => noop, ptyResync: noop, sendPtyInput: noop, resizePty: noop, enterPtyMode: noop,

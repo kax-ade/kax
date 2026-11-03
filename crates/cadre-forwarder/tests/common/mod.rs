@@ -1163,6 +1163,7 @@ pub fn summary(session_id: &str) -> SessionSummary {
         worktree_id: None,
         automated: None,
         branched_from: None,
+        suspension: None,
         spawn_source: None,
         spawn_source_detail: None,
     }
