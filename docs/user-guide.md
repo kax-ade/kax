@@ -9,6 +9,8 @@ If history takes longer and no indexed preview is saved, a loading state stays i
 the conversation is ready.
 The previews keep the same layout when current history arrives. After an upgrade, an older
 transcript cache is refreshed on its next open.
+The history-dot rail and scrollbar space stay reserved across sessions, keeping transcript and
+composer widths consistent whether a conversation is empty, short, or scrollable.
 
 This guide assumes you have installed CADRE and followed the quick start in the
 [README](../README.md#quick-start-about-five-minutes). It covers what each part of the app does,
