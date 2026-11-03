@@ -14,7 +14,7 @@ for (const width of [390, 1280]) {
     expect(blurBox!.height).toBeCloseTo(cardBox!.height, 0);
     expect(blurBox!.width).toBeCloseTo(cardBox!.width, 0);
     await expect(page.getByTestId("composer-model")).toBeVisible();
-    await expect(page.getByTestId("composer-model")).toBeDisabled();
+    await expect(page.getByTestId("composer-model")).toBeEnabled();
     const visibleNotice = page.locator("[data-occupied-composer-notice]");
     const restingColor = await visibleNotice.evaluate((element) => getComputedStyle(element).color);
     await notice.hover();
@@ -44,17 +44,17 @@ for (const width of [390, 1280]) {
     const notice = page.getByRole("button", { name: /Claude 2\.1\.280, process 4821/ });
     await expect(notice).toBeVisible();
     const noticeBox = await page.locator("[data-occupied-composer-notice]").boundingBox();
-    for (const id of ["composer-provider", "composer-model", "composer-permission-mode"]) {
+    await expect(page.getByTestId("composer-provider")).toHaveCount(0);
+    for (const id of ["composer-model", "composer-permission-mode"]) {
       const metadata = page.getByTestId(id);
       await expect(metadata).toBeVisible();
-      // The provider menu stays live: it is how the reader forks into a chat of their own. The
-      // settings another program owns are disabled (see e2e/occupied-composer.spec.ts).
-      if (id === "composer-provider") await expect(metadata).toBeEnabled();
+      // The combined popup stays available for provider forks; access remains read-only.
+      if (id === "composer-model") await expect(metadata).toBeEnabled();
       else await expect(metadata).toBeDisabled();
       const box = await metadata.boundingBox();
       expect(box!.y).toBeGreaterThanOrEqual(noticeBox!.y + noticeBox!.height);
     }
-    await expect(page.getByTestId("composer-provider")).toContainText("claude");
+    await expect(page.getByTestId("composer-model").locator('[data-provider-icon="claude"]')).toBeVisible();
     await expect(page.getByTestId("composer-model")).not.toHaveText(/^Model$/);
     await expect(page.getByTestId("composer-permission-mode")).toContainText("Full access");
     await expect(page.getByRole("textbox", { name: "Message" })).toBeDisabled();

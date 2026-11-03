@@ -17,6 +17,17 @@ it("uses the newest reported model and gate, and preserves unfamiliar gate names
     .toEqual({ model: "claude-opus-5[1m]", permissionMode: "bypass" });
 });
 
+it("uses model rebindings ahead of older metadata until the vendor reports again", () => {
+  const prior = metadata({ phase: "session_metadata", model: "sonnet" });
+  const binding = (to: unknown): SessionEventMsg => ({ ...metadata(null),
+    event: { kind: "binding_changed", data: { from: { model: "sonnet" }, to } } });
+  expect(mirrorMetadata([prior, binding({ model: "default" })])).toEqual({ model: "default" });
+  expect(mirrorMetadata([prior, binding({})])).toEqual({ model: "default" });
+  expect(mirrorMetadata([prior, binding({ model: "default" }), metadata({ phase: "session_metadata", model: "opus" })]))
+    .toEqual({ model: "opus" });
+  expect(mirrorMetadata([prior, binding({ model: "sonnet", permissionMode: "bypass" })])).toEqual({ model: "sonnet" });
+});
+
 it("preserves the native Codex approval policy independently of CADRE modes", () => {
   expect(mirrorMetadata([metadata({ phase: "session_metadata", model: "gpt-5.6-sol", approvalPolicy: "never" })]))
     .toEqual({ model: "gpt-5.6-sol", approvalPolicy: "never" });
