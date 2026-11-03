@@ -73,6 +73,22 @@ describe("the session row's card", () => {
     expect(card()!.textContent).not.toContain("secret");
   });
 
+  it("closes immediately when the pointer leaves the row away from the card", () => {
+    mount();
+    fireEvent.pointerOver(row());
+    expect(card()).not.toBeNull();
+    fireEvent.pointerLeave(row().closest("li")!);
+    expect(card()).toBeNull();
+  });
+
+  it("closes immediately when the pointer leaves the card", () => {
+    mount();
+    fireEvent.pointerOver(row());
+    fireEvent.pointerEnter(card()!);
+    fireEvent.pointerLeave(card()!);
+    expect(card()).toBeNull();
+  });
+
   it("opens as soon as the pointer reaches the row", () => {
     mount();
     fireEvent.pointerOver(row());
@@ -104,14 +120,34 @@ describe("the session row's card", () => {
     const otherRow = () => screen.getByRole("button", { name: /^open session Ship the sidebar/ });
     const otherCard = () => screen.queryByLabelText("details for Ship the sidebar");
     /** Row A's card open at x 300..556, y 0..200, and the pointer gone from row A at (100, 20). */
-    const leaveTowardCard = () => {
+    const leaveTowardCard = (point = { clientX: 100, clientY: 20 }) => {
       mount(session, other);
       fireEvent.pointerOver(row());
       vi.spyOn(card()!, "getBoundingClientRect").mockReturnValue(
         { left: 300, right: 556, top: 0, bottom: 200, width: 256, height: 200, x: 300, y: 0, toJSON: () => ({}) },
       );
-      fireEvent.pointerLeave(row().closest("li")!, { clientX: 100, clientY: 20 });
+      vi.spyOn(row().closest("li")!, "getBoundingClientRect").mockReturnValue(
+        { left: 0, right: 100, top: 0, bottom: 30, width: 100, height: 30, x: 0, y: 0, toJSON: () => ({}) },
+      );
+      fireEvent.pointerMove(row(), { clientX: 50, clientY: 20 });
+      fireEvent.pointerLeave(row().closest("li")!, point);
     };
+
+    it("closes immediately when the pointer turns away while crossing to the card", () => {
+      leaveTowardCard();
+      expect(card()).not.toBeNull();
+      fireEvent.pointerMove(document.body, { clientX: 40, clientY: 40 });
+      expect(card()).toBeNull();
+    });
+
+    it("keeps the card when a diagonal crossing leaves through the bottom of the row", () => {
+      leaveTowardCard({ clientX: 80, clientY: 31 });
+      expect(card()).not.toBeNull();
+      fireEvent.pointerMove(document.body, { clientX: 200, clientY: 80 });
+      fireEvent.pointerEnter(card()!);
+      advance(300);
+      expect(card()).not.toBeNull();
+    });
 
     it("does not let a row crossed on the way take the slot", () => {
       leaveTowardCard();
@@ -257,7 +293,7 @@ describe("the session row's card", () => {
     fireEvent.pointerOver(row());
     advance(750);
     fireEvent.pointerOver(screen.getByRole("button", { name: "pin session Fix the transport race" }));
-    fireEvent.pointerLeave(row().closest("li")!);
+    fireEvent.pointerLeave(row().closest("li")!, { relatedTarget: card() });
     advance(100);
     fireEvent.pointerEnter(card()!);
     advance(300);
