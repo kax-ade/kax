@@ -1171,8 +1171,8 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
    cyan. Brand constants rather than theme tokens, as they are in Gear Zero - the lockup reads the
    same under every theme on a light ground, and the same under every theme on a dark one. */
 .gear-cadre-logo-mark,
-.gear-cadre-logo-gear { fill: #131d20; }
+.gear-cadre-logo-gear { fill: #131d20; color: #131d20; }
 .gear-cadre-logo-cadre { fill: #0a7390; }
-.dark .gear-cadre-logo-mark { fill: #ffffff; }
+.dark .gear-cadre-logo-mark { fill: #ffffff; color: #ffffff; }
 .dark .gear-cadre-logo-gear { fill: #eef5f5; }
 .dark .gear-cadre-logo-cadre { fill: #80eaff; }
