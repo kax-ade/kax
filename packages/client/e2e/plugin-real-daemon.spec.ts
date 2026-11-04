@@ -148,7 +148,7 @@ for (const mode of ["session", "project without chats", "ended chat"]) test(`${m
   await boot(page, mode === "project without chats", mode === "ended chat");
   await page.getByRole("button", { name: "Plugin Store" }).click();
   const store = page.getByRole("dialog", { name: "Plugin Store" });
-  await store.getByRole("button", { name: "Install 2D Asset Studio" }).click();
+  await store.getByRole("button", { name: "Enable 2D Asset Studio" }).click();
   await expect(store.getByRole("button", { name: "Install Pixel Studio" })).toHaveCount(0);
   await store.getByRole("button", { name: "Open 2D Asset Studio" }).click();
   const frame = page.locator("[data-cadre-plugin-pane] iframe");
@@ -183,8 +183,8 @@ for (const mode of ["session", "project without chats", "ended chat"]) test(`${m
   expect(existsSync(join(scratch[0]!, ".cadre", "asset-studio", "projects", ".migrated-from-dsh"))).toBe(true);
   expect(existsSync(join(scratch[0]!, ".dsh"))).toBe(false);
   await page.getByRole("button", { name: "Plugin Store" }).click();
-  await store.getByRole("button", { name: "Uninstall 2D Asset Studio" }).click();
-  await expect(store.getByRole("button", { name: "Install 2D Asset Studio" })).toBeVisible();
+  await store.getByRole("button", { name: "Disable 2D Asset Studio" }).click();
+  await expect(store.getByRole("button", { name: "Enable 2D Asset Studio" })).toBeVisible();
   await expect(frame).toHaveCount(0);
   expect(existsSync(join(scratch[0]!, ".cadre", "asset-studio", "documents"))).toBe(true);
 });
@@ -201,7 +201,7 @@ test('SVG editing copies and multi-frame GIF edits round-trip through the real d
   writeFileSync(join(scratch[0]!, 'walk.gif'), await sharp(raw, { raw: { width: 8, height: 16, channels: 4, pageHeight: 8 } }).gif({ delay: [10, 240], loop: 2 }).toBuffer());
   await page.getByRole('button', {name:'Plugin Store',exact:true}).click();
   const store = page.getByRole('dialog', {name:'Plugin Store'});
-  await store.getByRole('button', {name:'Install 2D Asset Studio',exact:true}).click();
+  await store.getByRole('button', {name:'Enable 2D Asset Studio',exact:true}).click();
   await store.getByRole('button', {name:'Open 2D Asset Studio',exact:true}).click();
   const view = page.locator('[data-cadre-plugin-pane] iframe').contentFrame();
   await expect(view.getByTestId('asset-studio')).toBeVisible({timeout:30000});

@@ -2360,8 +2360,8 @@ describe("PluginStorePage", () => {
 });
 
 
-it("disables without uninstalling, enables again, and can uninstall while disabled", async () => {
-  const plugin = { ...PLUGIN, manifest: { ...PLUGIN.manifest, contributions: PLUGIN.manifest.contributions.filter((item) => item.kind !== "editor") } };
+it.each(["path", "url", "registry"] as const)("keeps Disable and Uninstall for an enabled %s editor plugin", async (source) => {
+  const plugin = { ...PLUGIN, installed: { ...INSTALLED_AT, source } };
   const store = seed({ plugins: [{ ...plugin, enabled: true }], session: true });
   const write = vi.fn(async (_machine: string, _id: string, enabled: boolean) => {
     const plugins = [{ ...plugin, enabled }];
@@ -2386,11 +2386,72 @@ it("disables without uninstalling, enables again, and can uninstall while disabl
 });
 
 
-/**
- * A route naming a machine the roster does not carry is not an instruction to show nothing: every
- * candidate goes through the same `known()` filter, so an unknown one falls through to the next
- * preference. One machine still needs no picker -- the lead sentence already names it.
- */
+it("offers only Disable and Enable for a bundled editor, preserving its installation", async () => {
+  const plugin = { ...PLUGIN, enabled: true, installed: { ...INSTALLED_AT, source: "bundled" as const } };
+  const store = seed({ plugins: [plugin], session: true });
+  const write = vi.fn(async (_machine: string, _id: string, enabled: boolean) => {
+    const plugins = [{ ...plugin, enabled }];
+    store.getState().setMachinePlugins("m-1", plugins);
+    return { plugins, broken: [], unreadable: [], installing: [] };
+  });
+  const active = mount(store, controller({ setMachinePluginEnabled: write }));
+  const user = userEvent.setup();
+  expect(await screen.findByRole("button", { name: "Open Asset Studio" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Uninstall Asset Studio" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Disable Asset Studio" }));
+  expect(write).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", false, undefined);
+  expect(store.getState().installedPlugins).toContain("cadre.asset-studio");
+  expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Uninstall Asset Studio" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Enable Asset Studio" }));
+  expect(write).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", true, undefined);
+  expect(screen.getByRole("button", { name: "Disable Asset Studio" })).toBeDefined();
+  expect(active.uninstallMachinePlugin).not.toHaveBeenCalled();
+});
+
+it("enables a bundled plugin that is not yet installed app-wide", async () => {
+  const plugin = { ...PLUGIN, installed: { ...INSTALLED_AT, source: "bundled" as const } };
+  const store = seed({ plugins: [plugin] });
+  const active = mount(store);
+  expect(screen.queryByRole("button", { name: "Install Asset Studio" })).toBeNull();
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Enable Asset Studio" }));
+  expect(active.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
+  expect(store.getState().installedPlugins).toContain("cadre.asset-studio");
+});
+
+it("offers Enable and Disable for bundled app plugins without a daemon", async () => {
+  const store = createSessionStore();
+  store.setState({ installedPlugins: [] });
+  const active = mount(store);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Enable Desktop Pet" }));
+  expect(screen.queryByRole("button", { name: "Uninstall Desktop Pet" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Disable Desktop Pet" }));
+  expect(store.getState().installedPlugins).toContain("cadre.desktop-pet");
+  expect(store.getState().disabledAppPlugins).toContain("cadre.desktop-pet");
+  expect(screen.getByRole("button", { name: "Enable Desktop Pet" })).toBeDefined();
+  expect(active.setMachinePluginEnabled).not.toHaveBeenCalled();
+});
+
+it("shows a pending Enable for a bundled plugin and prevents duplicate writes", async () => {
+  const plugin = { ...PLUGIN, installed: { ...INSTALLED_AT, source: "bundled" as const } };
+  const store = seed({ plugins: [plugin] });
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const write = vi.fn(async () => { await pending; return { plugins: [plugin], broken: [], unreadable: [], installing: [] }; });
+  mount(store, controller({ setMachinePluginEnabled: write }));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Enable Asset Studio" }));
+  const enabling = screen.getByRole("button", { name: "Enable Asset Studio" }) as HTMLButtonElement;
+  expect(enabling.textContent).toBe("Enabling\u2026");
+  expect(enabling.disabled).toBe(true);
+  expect(enabling.getAttribute("aria-busy")).toBe("true");
+  await user.click(enabling);
+  expect(write).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+});
+
+/** An unknown route falls back to a known machine; one machine needs no picker. */
 it("falls back to a machine it knows when the route names one it does not", async () => {
   const store = seed({ plugins: [PLUGIN], broken: [], unreadable: [], installing: [] });
   const activeController = controller();
@@ -2537,11 +2598,12 @@ it("offers both rosters, active machines first, and lets the active row win a sh
 });
 
 
-it("omits Disable for editor plugins and still lets a disabled editor be enabled", async () => {
+it("offers Disable alongside Open and Uninstall for an editor plugin", async () => {
   const store = seed({ plugins: [{ ...PLUGIN, enabled: true }], session: true });
   mount(store);
   expect(await screen.findByRole("button", { name: "Open Asset Studio" })).toBeDefined();
-  expect(screen.queryByRole("button", { name: "Disable Asset Studio" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Disable Asset Studio" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
   act(() => store.getState().setMachinePlugins("m-1", [{ ...PLUGIN, enabled: false }]));
   expect(await screen.findByRole("button", { name: "Enable Asset Studio" })).toBeDefined();
 });

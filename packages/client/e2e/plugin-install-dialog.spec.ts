@@ -145,13 +145,7 @@ test.describe("plugin install dialog, re-raised for a changed declaration", () =
     await page.getByRole("dialog").getByRole("button", { name: "Add", exact: true }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Turn it on" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    /*
-      **The machine bit moved.** Asserted on the Store's *status*, not on a Disable button: the row
-      draws Enable/Disable only while `!isEnabled || editor === undefined` (`PluginStorePage.tsx`),
-      and Asset Studio has an editor -- so a plugin that is enabled shows no toggle at all. "Is there
-      a Disable button" would therefore have been an assertion that passes whether or not the enable
-      landed, which is the shape of test this whole file exists to avoid.
-    */
+    await expect(store.getByRole("button", { name: "Disable 2D Asset Studio" })).toBeVisible();
     await expect(store.getByRole("listitem").filter({ hasText: "2D Asset Studio" }).getByText("installed", { exact: false })).toBeVisible();
   });
 });

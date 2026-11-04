@@ -118,8 +118,8 @@ test.describe("the plugin registry's catalog", () => {
       on the day somebody typed it.
     */
     await expect(machineCatalog.getByRole("listitem")).toHaveCount(BUNDLED_PLUGIN_ROSTER.length);
-    await machineCatalog.getByRole("button", { name: "Uninstall 2D Asset Studio" }).click();
-    await expect(machineCatalog.getByRole("button", { name: "Install 2D Asset Studio" })).toBeVisible();
+    await machineCatalog.getByRole("button", { name: "Disable 2D Asset Studio" }).click();
+    await expect(machineCatalog.getByRole("button", { name: "Enable 2D Asset Studio" })).toBeVisible();
   });
 
   test("an outdated registry package offers Update, through the same confirmation", async ({ page }) => {
