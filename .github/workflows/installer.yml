@@ -119,6 +119,12 @@ jobs:
         with:
           toolchain: '1.96.0'
 
+      # The workspace build includes services/api, which compiles the Go binaries.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: services/api/go.mod
+          cache: false
+
       # A separate cache entry from `ci.yml`'s `rust` job by construction: rust-cache keys on the job
       # id as well as on the lockfile, and this one builds the release profile rather than dev+test.
       #
