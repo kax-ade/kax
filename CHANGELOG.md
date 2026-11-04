@@ -52,6 +52,56 @@ _Written by hand when 0.3.0 is cut._
 
 _Written by hand when 0.3.0 is cut._
 
+## [0.2.25] — 2026-11-04
+
+Model and effort controls in one popup, provider switches that wait for your first message,
+and a faster, more compact desktop. The relay minimum version is unchanged.
+
+### Added
+
+- **Model and effort together.** The model button shows the current model and effort. Its popup
+  keeps the effort controls and opens a provider/model picker showing only the chosen provider
+  models, with the current session model selected. Provider icons expand their labels on hover
+  and stay in place while the model list scrolls (#1570).
+- **Preview a provider switch.** Choosing another provider asks for confirmation, then opens a
+  temporary conversation that follows the original history. The new provider starts only when
+  you send your first message; closing the temporary conversation discards it. Sending pauses
+  the original conversation with a provider-switch reason. Click its locked message box to
+  resume it. Fork relationships and suspension survive an engine restart; mirrored
+  conversations keep their model and provider locked (#1571).
+- **More room for conversations.** A frameless desktop window, an optional auto-hide workspace
+  rail, and a chat-list toggle beside the machine selector leave more space for your work.
+  Search, new chat and connection actions open focused dialogs (#1535, #1541).
+- Session title cards open on hover, one at a time, and stay open when clicked (#1539).
+- A new engraved gear app icon (#1568).
+
+### Changed
+
+- **Faster conversation opening.** Reopening a conversation paints its cached transcript first.
+  Large conversations load their round index in windows, and the engine avoids repeatedly
+  resolving every session folder for file requests (#1549, #1551, #1552, #1554, #1557).
+- CADRE recommends Claude CLI 2.1.304 or later (#1545).
+- Daemon startup diagnostics name the boot step that is taking time (#1548).
+
+### Fixed
+
+- Conversation panes settle their layout before revealing content, with stable scrollbar
+  gutters and columns (#1559, #1565, #1567).
+- Session details dismiss immediately when the pointer leaves (#1569).
+- A new chat fills the page in buddy mode, and its title strip keeps a usable drag area
+  (#1534, #1536, #1540).
+- Taking over a conversation can force-stop an unresponsive occupant (#1529).
+- Relay-hosted conversations correctly forward fork, key rotation and seeded mentions (#1531).
+- Message delivery confirmation follows the sent message identity through queued sends (#1523).
+- Trusted workspaces can provide archive keys through the relay, including for newly added
+  readers (#1528).
+- On macOS, newly created sockets are kept out of spawned child processes; Gemini agent
+  launches use the same guarded process path (#1533, #1544).
+
+### Security
+
+- Updated dependencies include a body-parser security fix (#1543).
+
 ## [0.2.24] — 2026-10-27
 
 Computer use for every agent, steering a running turn, the Approve for me mode, and simpler key
