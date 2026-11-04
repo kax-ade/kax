@@ -204,7 +204,7 @@ test('SVG editing copies and multi-frame GIF edits round-trip through the real d
   await store.getByRole('button', {name:'Install 2D Asset Studio',exact:true}).click();
   await store.getByRole('button', {name:'Open 2D Asset Studio',exact:true}).click();
   const view = page.locator('[data-cadre-plugin-pane] iframe').contentFrame();
-  await expect(view.getByLabel('Pixel canvas', {exact:true})).toBeVisible({timeout:30000});
+  await expect(view.getByTestId('asset-studio')).toBeVisible({timeout:30000});
   await expect(view.locator('.studio2d-footer')).toContainText('Source loaded');
   await view.getByLabel('Resource format').selectOption('svg');
   await expect(view.getByRole('option', {name:/icon.svg/})).toBeVisible({timeout:30000});
