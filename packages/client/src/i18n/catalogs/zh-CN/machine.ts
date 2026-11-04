@@ -144,6 +144,8 @@ export const machine: Catalog["machine"] = {
   },
 
   providers: {
+    pluginOff: "{{vendor}} 插件已关闭。",
+    enablePlugin: "启用",
     cliUpdate: {
       checking: "正在检查运行中的进程…",
       title: "更新 {{vendor}}",

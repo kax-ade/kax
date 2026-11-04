@@ -1420,8 +1420,10 @@ impl PluginsShared {
         };
         // Outside the lock: `set_enabled` reaches a supervisor, and holding a registry lock across
         // another subsystem's is how two locks become one deadlock.
+        let enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
+        let blocked = extensions::blocked_reasons(&self.roster(), &enabled);
         for (plugin_id, service) in services {
-            service.set_enabled(self.plugin_enabled(&plugin_id));
+            service.set_enabled(enabled.contains(&plugin_id) && !blocked.contains_key(&plugin_id));
         }
         // Providers are not services, but they settle on the same occasions: an enable, a disable,
         // an install. One call site rather than a second list of them to keep in step.
@@ -4473,6 +4475,44 @@ mod tests {
             .expect("answered");
         assert_eq!(studio.enabled(), [false, false, true, false]);
         assert_eq!(ui_studio.enabled(), [false, false, false]);
+    }
+
+    #[test]
+    fn disabling_a_dependency_revokes_its_dependents_services() {
+        let Some((_, roots)) = fixture("dependency-service-disable") else {
+            return;
+        };
+        let shared = shared_for(roots);
+        let forge = Arc::new(Recorder::default());
+        shared.set_service("cadre.github", Arc::new(Arc::clone(&forge)));
+        let now = || "2026-11-05T00:00:00Z".to_string();
+        shared
+            .answer_roster(true, &now, &set_enabled("cadre.git-panel", true, "git-on"))
+            .unwrap();
+        shared
+            .answer_roster(true, &now, &set_enabled("cadre.github", true, "github-on"))
+            .unwrap();
+        assert_eq!(forge.enabled().last(), Some(&true));
+        shared
+            .answer_roster(
+                true,
+                &now,
+                &set_enabled("cadre.git-panel", false, "git-off"),
+            )
+            .unwrap();
+        assert_eq!(
+            forge.enabled().last(),
+            Some(&false),
+            "GitHub kept its capabilities after Git was disabled"
+        );
+        shared
+            .answer_roster(
+                true,
+                &now,
+                &set_enabled("cadre.git-panel", true, "git-back"),
+            )
+            .unwrap();
+        assert_eq!(forge.enabled().last(), Some(&true));
     }
 
     /// The Node runtime's role rule over a relay: **any role reads, `Owner` writes and installs.**
