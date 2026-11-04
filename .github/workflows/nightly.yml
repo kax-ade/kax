@@ -268,6 +268,11 @@ jobs:
         working-directory: services/api
         run: go build -o "${{ runner.temp }}/cadre-relay.exe" ./cmd/cadre-relay
 
+      # Plugin service tests launch Node; a runner service need not inherit an interactive PATH.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
       # 30 on the step against 45 on the job, so a slow `rust-cache` save on a hosted Windows image
       # still has room and a hang fails the step (keeping its log) rather than cancelling the job.
       - name: Test
