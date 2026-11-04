@@ -80,7 +80,7 @@ and a faster, more compact desktop. The relay minimum version is unchanged.
 - **Faster conversation opening.** Reopening a conversation paints its cached transcript first.
   Large conversations load their round index in windows, and the engine avoids repeatedly
   resolving every session folder for file requests (#1549, #1551, #1552, #1554, #1557).
-- CADRE recommends Claude CLI 2.1.304 or later (#1545).
+- CADRE recommends Claude CLI 2.1.310 or later, matching the bundled Claude Agent SDK.
 - Daemon startup diagnostics name the boot step that is taking time (#1548).
 
 ### Fixed
