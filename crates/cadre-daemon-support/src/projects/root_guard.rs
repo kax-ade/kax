@@ -473,7 +473,11 @@ mod tests {
         }
         let guard = RootGuard::new(&home);
         assert_eq!(guard.kind(&home), Some(OverBroad::Home));
-        assert_eq!(guard.kind(&system), Some(OverBroad::System));
+        // The test home may itself be under a system folder, as in C:\Windows\Temp.
+        assert_eq!(
+            RootGuard::new(Path::new("")).kind(&system),
+            Some(OverBroad::System)
+        );
         assert_eq!(guard.kind(&project), None);
         assert_eq!(RootGuard::new(Path::new("")).kind(&home), None);
     }
