@@ -1012,7 +1012,8 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     const bridgedNow = current.active.contextId !== "local" && machineId === selectLocalMachineId(current);
     if (!currentPlugin || !machineId || !machineWritableNow(current)
       || (!bridgedNow && machineRowNow(current, machineId)?.online === false)) return;
-    const action: PluginAction = !enabled ? "disable" : isInstalled(currentPlugin) ? "enable" : "install";
+    const action: PluginAction = !enabled ? "disable"
+      : isInstalled(currentPlugin) || currentPlugin.installed?.source === "bundled" ? "enable" : "install";
     const mine = generation.current;
     setPendingActions((current) => new Map(current).set(pluginId, action));
     setBusyIds((current) => new Set(current).add(pluginId));
@@ -1574,7 +1575,6 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
 
   const actionButtons = (plugin: PluginState) => {
     const editors = plugin.manifest.contributions.filter(isTabContribution);
-    const editor = editors[0];
     const zeroPlugin = ["cadre.gear-zero-sync", "cadre.gear-zero-help"].includes(plugin.manifest.id);
     /*
       Two kinds of busy, and they must not be confused. `appBusy` is a command *this page* has in
@@ -1590,6 +1590,8 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     const busy = appBusy || installingHere;
     const locallyAvailable = installableHere(plugin);
     const installed = isInstalled(plugin);
+    const bundled = plugin.installed?.source === "bundled" || APP_CATALOG.includes(plugin);
+    const enabled = installed && isEnabled(plugin);
     const pending = pendingActions.get(plugin.manifest.id);
     const action = installed ? "uninstall" : "install";
     const waiting = appBusy && (pending === action || pending === undefined);
@@ -1675,7 +1677,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
             {t("workspace.pluginStore.catalogUpdate", { version: update.to })}
           </Button>
         ) : null}
-        <Button
+        {!bundled ? <Button
           size="sm"
           variant={installed ? "secondary" : "default"}
           className={cn("h-7 rounded-full px-3 text-xs", installed && "shadow-none")}
@@ -1685,17 +1687,17 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
           onClick={() => void setInstalled(plugin.manifest.id, !installed)}
         >
           {actionLabel}
-        </Button>
-        {installed && (!isEnabled(plugin) || editor === undefined) ? (
-          <Button size="sm" variant={isEnabled(plugin) ? "secondary" : "default"}
-            className={cn("h-7 rounded-full px-3 text-xs", isEnabled(plugin) && "shadow-none")}
+        </Button> : null}
+        {bundled || installed ? (
+          <Button size="sm" variant={enabled ? "secondary" : "default"}
+            className={cn("h-7 rounded-full px-3 text-xs", enabled && "shadow-none")}
             disabled={busy || !locallyAvailable || (!appOnly(plugin) && (!writable || offline))}
             aria-busy={appBusy && (pending === "disable" || pending === "enable")}
-            aria-label={t(isEnabled(plugin) ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
-            onClick={() => void setInstalled(plugin.manifest.id, !isEnabled(plugin), true)}>
+            aria-label={t(enabled ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
+            onClick={() => void setInstalled(plugin.manifest.id, !enabled, true)}>
             {t(appBusy && (pending === "disable" || pending === "enable")
-              ? isEnabled(plugin) ? "workspace.pluginStore.disabling" : "workspace.pluginStore.enabling"
-              : isEnabled(plugin) ? "workspace.pluginStore.disable" : "workspace.pluginStore.enable")}
+              ? enabled ? "workspace.pluginStore.disabling" : "workspace.pluginStore.enabling"
+              : enabled ? "workspace.pluginStore.disable" : "workspace.pluginStore.enable")}
           </Button>
         ) : null}
         {packageAction ? (

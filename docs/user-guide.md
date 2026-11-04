@@ -504,6 +504,10 @@ Plugin authors: see [Plugin tools, skills and prompts for agents](./plugin-agent
 
 ### Opening a plugin from the Plugin Store
 
+Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
+uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a
+plugin keeps it installed so you can enable it again, including plugins that open an editor tab.
+
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
 for the chat in front of you. This is deliberate: the tab stays open when you switch between the
 project's chats. If the project has several folders on the machine, CADRE asks which one to use.
