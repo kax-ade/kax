@@ -1048,7 +1048,8 @@ can make you a collaborator.
 
 Each chat has a **Summary** card at the top right, under the chat's header. The bundled **Core**
 plugin supplies the session overview. The core plugin set comprises Core, Git, GitHub, Claude,
-Codex and Gemini: all six are installed app-wide and enabled by default. Existing app installations
+Codex and Gemini: all six are always bundled with the desktop app, installed app-wide and enabled
+by default. They can be disabled; their bundled packages cannot be uninstalled. Existing app installations
 receive any missing core plugins once on upgrade. A later Disable choice is preserved across
 restarts. The optional studio plugins start off.
 The card opens with the chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
