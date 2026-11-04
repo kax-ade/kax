@@ -76,8 +76,9 @@
  * writing, which is what CI runs.
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, writeFileSync, readdirSync, existsSync, realpathSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
+import { fileURLToPath } from "node:url";
 import { absentPluginsNotice, bundledPluginsMode } from "./check-plugins-submodule.mjs";
 
 const OUT = "THIRD_PARTY_NOTICES";
@@ -104,7 +105,7 @@ function shippingRoute(id) {
 function unreferencedTarballs(id, used) {
   return readdirSync(join("plugins", id, "vendor"))
     .filter((f) => f.endsWith(".tgz"))
-    .map((f) => join("plugins", id, "vendor", f))
+    .map((f) => posix.join("plugins", id, "vendor", f))
     .filter((f) => f !== used)
     .sort();
 }
@@ -123,7 +124,7 @@ function vendoredTarball(id) {
   const manifest = JSON.parse(readFileSync(join("plugins", id, "package.json"), "utf8"));
   const entry = Object.entries(manifest.dependencies ?? {})
     .find(([, spec]) => String(spec).startsWith("file:vendor/"));
-  return entry ? join("plugins", id, "vendor", entry[1].slice("file:vendor/".length)) : null;
+  return entry ? posix.join("plugins", id, "vendor", entry[1].slice("file:vendor/".length)) : null;
 }
 
 /** Line endings are normalised everywhere: a Windows checkout would otherwise make `--check` fail. */
@@ -143,7 +144,7 @@ function member(tarball, path) {
 /** Non-code files in a tarball: images, models, fonts, audio. Their licence is often not the code's. */
 const ASSET = /\.(hdr|exr|glb|gltf|bin|png|jpe?g|webp|gif|svg|ttf|otf|woff2?|wav|mp3|ogg)$/i;
 function assets(tarball) {
-  return execFileSync("tar", ["-tzf", tarball], { encoding: "utf8", maxBuffer: 16 << 20 })
+  return lf(execFileSync("tar", ["-tzf", tarball], { encoding: "utf8", maxBuffer: 16 << 20 }))
     .split("\n").filter((f) => ASSET.test(f)).sort();
 }
 
@@ -604,36 +605,42 @@ const BUNDLED_AS = "../../../THIRD_PARTY_NOTICES";
 // nothing here to compare it against -- and a write is refused. Where plugins/ is required
 // (`CADRE_REQUIRE_PLUGINS=1`, as in every CI workflow that fetches it, or an official build)
 // `bundledPluginsMode` throws, so CI still checks the file or fails.
-let pluginsMode;
-try {
-  pluginsMode = bundledPluginsMode(".");
-} catch (error) {
-  console.error(error instanceof Error ? error.message : error);
-  process.exit(1);
-}
-if (pluginsMode === "absent") {
-  if (process.argv.includes("--check")) {
-    console.log(absentPluginsNotice(`${OUT} is not checked: it lists the bundled plugins' notices`));
-    process.exit(0);
-  }
-  console.error(absentPluginsNotice(`${OUT} cannot be regenerated: it would drop every plugin's entry`));
-  process.exit(1);
-}
-
-const text = render();
-if (!RESOURCES.includes(BUNDLED_AS)) {
-  console.error(`packages/client/src-tauri/tauri.conf.json: bundle.resources must include "${BUNDLED_AS}", or ${OUT} never reaches an installed app.`);
-  process.exit(1);
-}
-if (process.argv.includes("--check")) {
-  let current = "";
-  try { current = lf(readFileSync(OUT, "utf8")); } catch { /* missing counts as stale */ }
-  if (current !== text) {
-    console.error(`${OUT} is stale. Run 'node scripts/third-party-notices.mjs' and commit the result.`);
+function main() {
+  let pluginsMode;
+  try {
+    pluginsMode = bundledPluginsMode(".");
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
     process.exit(1);
   }
-  console.log(`${OUT}: up to date`);
-} else {
-  writeFileSync(OUT, text);
-  console.log(`${OUT}: written (${text.split("\n").length} lines)`);
+  if (pluginsMode === "absent") {
+    if (process.argv.includes("--check")) {
+      console.log(absentPluginsNotice(`${OUT} is not checked: it lists the bundled plugins' notices`));
+      process.exit(0);
+    }
+    console.error(absentPluginsNotice(`${OUT} cannot be regenerated: it would drop every plugin's entry`));
+    process.exit(1);
+  }
+
+  const text = render();
+  if (!RESOURCES.includes(BUNDLED_AS)) {
+    console.error(`packages/client/src-tauri/tauri.conf.json: bundle.resources must include "${BUNDLED_AS}", or ${OUT} never reaches an installed app.`);
+    process.exit(1);
+  }
+  if (process.argv.includes("--check")) {
+    let current = "";
+    try { current = lf(readFileSync(OUT, "utf8")); } catch { /* missing counts as stale */ }
+    if (current !== text) {
+      console.error(`${OUT} is stale. Run 'node scripts/third-party-notices.mjs' and commit the result.`);
+      process.exit(1);
+    }
+    console.log(`${OUT}: up to date`);
+  } else {
+    writeFileSync(OUT, text);
+    console.log(`${OUT}: written (${text.split("\n").length} lines)`);
+  }
 }
+
+export { assets, unreferencedTarballs, vendoredTarball };
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();
