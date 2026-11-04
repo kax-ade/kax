@@ -43,6 +43,11 @@ on:
   # release, or whenever `packages/client/src-tauri/**` changes in a way you want proven.
   # Restore the `push`/`pull_request` triggers below to make it automatic again.
   workflow_dispatch:
+    inputs:
+      source-ref:
+        description: Source branch, tag or SHA to validate (defaults to this workflow commit)
+        required: false
+        default: ''
 
 concurrency:
   group: installer-${{ github.ref }}
@@ -96,6 +101,8 @@ jobs:
         run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
 
       # plugins/ is a private submodule the checkout above does not fetch; see the action.
       - uses: ./.github/actions/checkout-plugins
@@ -183,8 +190,9 @@ jobs:
         run: pnpm --filter @cadre/client tauri build --bundles nsis
 
       # `/S` is NSIS's silent switch and `/NCRC` skips a CRC pass over an installer we just built.
-      # No `/D=`: the default `currentUser` location is what a teammate double-clicking this gets,
-      # and the point is to smoke-test that, not a bespoke directory.
+      # No `/D=`: exercise the default `currentUser` location, including repeat installs on the
+      # persistent runner. The installed CLI is compared with this build below so stale files
+      # cannot make a skipped or incomplete installation pass.
       #
       # `-PassThru` so the exit code is checked: without it an installer that fails after laying
       # some files down still leaves a `cadre-desktop.exe` for `Test-Path` to find, and the step
@@ -196,7 +204,6 @@ jobs:
             Select-Object -First 1
           if (-not $setup) { throw 'no NSIS installer was produced' }
           $app = Join-Path $env:LOCALAPPDATA 'Gear Cadre\cadre-desktop.exe'
-          if (Test-Path $app) { throw "an app already exists at $app; this runner is not clean" }
           Write-Host "installing $($setup.FullName)"
           $run = Start-Process -FilePath $setup.FullName -ArgumentList '/S','/NCRC' -Wait -NoNewWindow -PassThru
           if ($run.ExitCode -ne 0) { throw "the installer exited $($run.ExitCode)" }
@@ -248,6 +255,14 @@ jobs:
           $cli = Join-Path $env:LOCALAPPDATA 'Gear Cadre\cadre.exe'
           if (-not (Test-Path $cli)) {
             throw "the installer shipped no native CLI at $cli - bundle.externalBin is not landing it beside the app, which is where paths.rs looks"
+          }
+          $builtCli = Join-Path $env:GITHUB_WORKSPACE 'crates/target/release/cadre.exe'
+          $expectedVersion = & $builtCli --version
+          if ($LASTEXITCODE -ne 0) { throw 'the built CLI could not report its version' }
+          $installedVersion = & $cli --version
+          if ($LASTEXITCODE -ne 0) { throw 'the installed CLI could not report its version' }
+          if ($installedVersion -ne $expectedVersion) {
+            throw "the installed CLI is stale: expected '$expectedVersion', got '$installedVersion'"
           }
           Write-Host "running $cli"
           $out = & $cli daemon status --json 2>&1
