@@ -22,6 +22,7 @@ use crate::testing::TempDir;
 /// a sequence the way the TypeScript asserts on `events.map(e => `${e.change}:${e.sessionId}`)`.
 #[derive(Default)]
 struct RecordingManager {
+    disabled: Mutex<HashSet<Vendor>>,
     calls: Mutex<Vec<String>>,
     registered: Mutex<Vec<DeferredMirror<TestTail>>>,
     claimed: Mutex<HashSet<String>>,
@@ -68,6 +69,9 @@ impl RecordingManager {
 
 #[async_trait::async_trait]
 impl MirrorManager<TestTail> for RecordingManager {
+    fn vendor_enabled(&self, vendor: Vendor) -> bool {
+        !self.disabled.lock().unwrap().contains(&vendor)
+    }
     fn is_claimed(&self, id: &str) -> bool {
         self.claimed.lock().unwrap().contains(id)
     }
@@ -326,6 +330,50 @@ impl MirrorAdapter<TestTail> for CountingAdapter {
 }
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_disabled_provider_is_not_discovered_or_indexed_and_can_be_enabled_again() {
+    for vendor in [Vendor::Claude, Vendor::Codex] {
+        let root = TempDir::new("plugin-off-mirror");
+        let path = match vendor {
+            Vendor::Claude => write_transcript(&root, "s1", "/repo"),
+            _ => write_rollout(&root, "s1", "/repo"),
+        };
+        let f = build(
+            |adapter| {
+                vec![match vendor {
+                    Vendor::Claude => claude_source(&[root.path()], adapter),
+                    _ => codex_source(&[root.path()], adapter),
+                }]
+            },
+            None,
+            MirrorTuning::default(),
+            None,
+        );
+        f.manager.disabled.lock().unwrap().insert(vendor);
+        f.discovery.scan_once().await;
+        f.discovery.scan_paths([path.clone()]).await;
+        assert!(
+            f.manager.registered_ids().is_empty(),
+            "a disabled provider was discovered"
+        );
+        f.manager.disabled.lock().unwrap().clear();
+        f.discovery.scan_once().await;
+        assert_eq!(f.manager.registered_ids(), vec!["s1"]);
+        assert_eq!(f.discovery.tracked_transcripts().len(), 1);
+        f.manager.disabled.lock().unwrap().insert(vendor);
+        f.discovery.scan_once().await;
+        assert!(f.discovery.tracked_transcripts().is_empty());
+        f.manager.disabled.lock().unwrap().clear();
+        f.discovery.scan_once().await;
+        assert_eq!(f.discovery.tracked_transcripts().len(), 1);
+        assert_eq!(
+            f.manager.registered_ids(),
+            vec!["s1"],
+            "enabling duplicated the mirror"
+        );
+    }
+}
 
 #[tokio::test]
 async fn provider_probes_are_excluded_from_cold_and_cached_discovery() {

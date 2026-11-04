@@ -222,6 +222,7 @@ impl ReplyContext {
 
 type Clock = Arc<dyn Fn() -> String + Send + Sync>;
 type IdGen = Arc<dyn Fn() -> String + Send + Sync>;
+type ProviderRefusal = Arc<dyn Fn(Vendor) -> Option<String> + Send + Sync>;
 
 /// What one connection's reply channel can do **beyond** delivering a `DaemonEvent`.
 ///
@@ -273,6 +274,8 @@ pub struct PtyTuning {
 /// Everything injected. Held behind an `Arc` so a timer callback can read it without the state lock.
 pub struct Deps {
     pub registry: Arc<AdapterRegistry>,
+    /// A live plugin decision, distinct from CLI availability. Absent for embedders without plugins.
+    pub provider_refusal: Option<ProviderRefusal>,
     pub now: Clock,
     pub new_id: IdGen,
     /// A *separate* generator from `new_id` on purpose: a conversation id and a session id name
@@ -455,6 +458,7 @@ impl Deps {
     pub fn new(registry: Arc<AdapterRegistry>) -> Self {
         Self {
             registry,
+            provider_refusal: None,
             now: Arc::new(|| {
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
             }),
@@ -991,6 +995,22 @@ impl SessionManager {
     /// happened or failed by the time this resolves) and it is the reason the tests in this crate
     /// assert directly rather than sleeping.
     pub async fn handle(&self, command: ClientCommand, ctx: &ReplyContext) {
+        if is_session_write(&command) {
+            if let Some(id) = command_session_id(&command) {
+                let vendor = self
+                    .inner
+                    .with_state(|state| state.summaries.get(&id).map(|s| s.vendor));
+                if let Some(reason) = vendor.and_then(|vendor| self.provider_refusal(vendor)) {
+                    let answers = match &command {
+                        ClientCommand::SessionInput(cmd) => Some(cmd.client_msg_id.as_str()),
+                        _ => None,
+                    };
+                    self.inner
+                        .with_state(|state| state.reply_error(ctx, &id, &reason, answers));
+                    return;
+                }
+            }
+        }
         /*
           **A relay principal this machine does not name may change nothing** (issue #867).
 
@@ -1503,6 +1523,15 @@ impl SessionManager {
     #[must_use]
     pub fn state_of(&self, session_id: &str) -> SessionState {
         self.inner.with_state(|state| state.state_of(session_id))
+    }
+
+    /// The current plugin decision; CLI discovery is intentionally a separate question.
+    pub fn provider_refusal(&self, vendor: Vendor) -> Option<String> {
+        self.inner
+            .deps
+            .provider_refusal
+            .as_ref()
+            .and_then(|read| read(vendor))
     }
 
     /// True if a transcript with this id should NOT be discovered: CADRE spawned the process writing
