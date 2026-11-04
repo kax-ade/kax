@@ -7,7 +7,8 @@
     "frontendDist": "../dist",
     "devUrl": "http://localhost:3000",
     "beforeDevCommand": "pnpm --filter @cadre/client dev",
-    "beforeBuildCommand": "pnpm --filter @cadre/client build && pnpm --filter @cadre/client build:sidecar"
+    "beforeBuildCommand": "pnpm --filter @cadre/client build && pnpm --filter @cadre/client build:sidecar",
+    "beforeBundleCommand": "node scripts/check-core-plugin-bundles.mjs"
   },
   "app": {
     "windows": [

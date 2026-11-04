@@ -14,7 +14,7 @@
 // them on that path.
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildLoaderFrame, buildPluginPackages } from "./build-plugin-packages.mjs";
+import { buildLoaderFrame, buildPluginPackages, verifyCorePluginBundles } from "./build-plugin-packages.mjs";
 import { claudeHostResourcesOverlay } from "./bundle-claude-host.mjs";
 import { shippedCsp } from "./plugin-frame-csp.mjs";
 import { spawnPnpmSync } from "./pnpm-command.mjs";
@@ -23,7 +23,12 @@ const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 
 function runPnpm(argv) {
-  const result = spawnPnpmSync(argv, { cwd: PACKAGE_DIR, stdio: "inherit" });
+  const packaging = args[0] === "build" || args[0] === "bundle";
+  const result = spawnPnpmSync(argv, {
+    cwd: PACKAGE_DIR,
+    stdio: "inherit",
+    env: { ...process.env, ...(packaging ? { CADRE_DESKTOP_PACKAGING: "1" } : {}) },
+  });
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
@@ -36,13 +41,20 @@ if (args[0] === "dev" || args[0] === "build") {
   // The Claude host ships by default (the owner approved redistributing the Agent SDK it inlines,
   // #1366; see `bundle-claude-host.mjs`), so `tauri.conf.json` declares its resource directory and
   // `src-tauri/build.rs` refuses a release build that declares it with no host inside. The only
-  // overlay is an opt-out's (`CADRE_BUNDLE_CLAUDE_HOST=0`): a merge-patch `null` that removes the
+  // host overlay is an opt-out's (`CADRE_BUNDLE_CLAUDE_HOST=0`): a merge-patch `null` that removes the
   // declaration, refused outright on an official build. `beforeBuildCommand` skips building the
   // host under the same variable.
   if (args[0] === "build") {
     const resources = claudeHostResourcesOverlay();
-    if (resources !== undefined) overlay.bundle = { resources };
+    // Pin the core resource mapping after any user config overlays.
+    overlay.bundle = { resources: { ...resources, "plugin-bundles/": "plugin-bundles/" } };
   }
   extra.push("--config", JSON.stringify(overlay));
+}
+if (args[0] === "bundle") {
+  const target = args.find((arg) => arg.startsWith("--target="))?.slice("--target=".length)
+    ?? (args.includes("--target") ? args[args.indexOf("--target") + 1] : undefined);
+  verifyCorePluginBundles(undefined, target);
+  extra.push("--config", JSON.stringify({ bundle: { resources: { "plugin-bundles/": "plugin-bundles/" } } }));
 }
 runPnpm(["exec", "tauri", ...args, ...extra]);
