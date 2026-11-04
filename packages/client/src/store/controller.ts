@@ -143,6 +143,7 @@ import {
   selectRelayOffline,
   type ActiveScope,
   type ContextId,
+  type MachineRow,
   type PromptEnhancementSnapshot,
   type RelayContext,
   type ComputerUseSnapshot,
@@ -4389,7 +4390,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken, unreadable: snapshot.unreadable, installing: snapshot.installing }, store.getState().active.contextId);
     // The app-wide installed set is seeded once, from the first roster this install ever sees: an
     // existing user keeps the plugins they had enabled, and a fresh install records the defaults
-    // (`DEFAULT_INSTALLED_PLUGINS`: the theme, the pet and Git).
+    // (`DEFAULT_INSTALLED_PLUGINS`: the theme, the pet and the full core set, including providers).
     // Nothing after that first answer re-seeds (spec §3).
     store.getState().seedInstalledPlugins(snapshot.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
     mirrorMachinePlugins(machineId, snapshot.plugins);
@@ -6037,8 +6038,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * machine (`SpawnModeChoice`, the capability chips) gets the same answer for the local daemon it
      * already gets for a relay-attached one.
      *
-     * `adapters` is spread rather than assigned: absent on the wire means "this daemon predates mode
-     * advertisement", and writing `[]` for it would tell a spawn surface the machine can run nothing.
+     * Absent `adapters` means "this daemon predates mode advertisement"; `[]` would mean that the
+     * machine can run nothing. Each response replaces these advertised fields while retaining the
+     * plugin roster and other independently loaded machine data.
      *
      * **`unavailable` is kept for the same reason `capabilities` is, and dropping it was a real
      * defect.** It is the other half of the same statement - the supported vendors this machine
@@ -6046,8 +6048,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * the two fixes - and it is carried by `daemon.info.result` alone. Thrown away here, every
      * surface downstream could see *that* a vendor was missing and had to invent *why*: the terminal
      * notes settled on "node-pty failed to load", which is a native-module hunt handed to somebody
-     * whose actual problem is a CLI they never installed. Spread like `adapters`, so absent stays
-     * absent rather than becoming an assertion that nothing is missing.
+     * whose actual problem is a CLI they never installed. An absent value clears an earlier reason
+     * when a provider is enabled again.
      *
      * **And it is where the row learns its own id**, which turned out to matter more than any of the
      * capability fields; see `machineId` below.
@@ -6124,19 +6126,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           actually adopted; a result for a context that has gone has told this client nothing.
         */
         localMachineIdSettled = true;
+        const previousMachine: MachineRow = local.machines.get(machineId) ?? local.machines.get(LOCAL_MACHINE.machineId) ?? LOCAL_MACHINE;
+        const {
+          adapters: _adapters, unavailable: _unavailable, pathStyle: _pathStyle, models: _models,
+          ...machineData
+        } = previousMachine;
         store.getState().setMachines([{
           ...LOCAL_MACHINE,
+          // Capability refreshes after provider toggles must retain separately loaded machine data.
+          ...machineData,
           machineId,
           capabilities: event.capabilities,
           ...(event.adapters === undefined ? {} : { adapters: event.adapters }),
           ...(event.unavailable === undefined ? {} : { unavailable: event.unavailable }),
-          // Spread for the same reason `adapters` is, and with the same meaning: until this result
-          // lands the local row says nothing about its path rules, and the workbench reads them off
-          // the paths themselves rather than off the OS the window is drawn on (#33).
+          // Until this result lands the workbench infers path rules from the paths themselves (#33).
           ...(event.pathStyle === undefined ? {} : { pathStyle: event.pathStyle }),
           /*
-            Spread for the third time, and for the third time the omission is the statement: a
-            daemon that harvests its model list from real sessions has nothing to say until one has
+            A daemon that harvests its model list from real sessions has nothing to say until one has
             run, so absent means "not known yet" and an empty array would mean "runs no models".
 
             Without this line the advertisement reaches a relay machine through `MachineInfo` and

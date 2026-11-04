@@ -1688,6 +1688,12 @@ function registryCatalogScenarios(): Scenario[] {
       {
         ...controller,
         readMachinePlugins: async () => ({ plugins: options.plugins, broken: [], unreadable: [], installing: [] }),
+        setMachinePluginEnabled: async (machineId, pluginId, enabled) => {
+          const plugins = (store.getState().machines.get(machineId)?.plugins ?? options.plugins)
+            .map((plugin) => plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin);
+          store.getState().setMachinePlugins(machineId, plugins);
+          return { plugins, broken: [], unreadable: [], installing: [] };
+        },
         /*
           Recorded, and answered with a roster that now contains the package -- which is what lets a
           spec assert the *outcome* of a Get rather than the call. The `installed` field is the

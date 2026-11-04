@@ -504,6 +504,17 @@ Plugin authors: see [Plugin tools, skills and prompts for agents](./plugin-agent
 
 ### Opening a plugin from the Plugin Store
 
+The Store shows local and registry plugins in one list, with each plugin appearing once.
+**Official** and **Installed** are tags and independent filters: combine either or both with one
+contribution-type filter, such as **Editor** or **Agent**. With those filters off and **All**
+selected, the list includes every plugin returned by your registry. A newer compatible registry
+release offers **Update** on the existing row, including for bundled packages. Built-in providers
+update with CADRE; sideloaded packages stay under your control.
+
+Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
+uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a
+plugin keeps it installed so you can enable it again, including plugins that open an editor tab.
+
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
 for the chat in front of you. This is deliberate: the tab stays open when you switch between the
 project's chats. If the project has several folders on the machine, CADRE asks which one to use.
@@ -1035,8 +1046,13 @@ can make you a collaborator.
 
 ### The Summary card
 
-Each chat has a **Summary** card at the top right, under the chat's header. It opens with the
-chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
+Each chat has a **Summary** card at the top right, under the chat's header. The bundled **Core**
+plugin supplies the session overview. The core plugin set comprises Core, Git, GitHub, Claude,
+Codex and Gemini: all six are always bundled with the desktop app, installed app-wide and enabled
+by default. They can be disabled; their bundled packages cannot be uninstalled. Existing app installations
+receive any missing core plugins once on upgrade. A later Disable choice is preserved across
+restarts. The optional studio plugins start off.
+The card opens with the chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
 took). Then, when the chat's folder is a git repository and the **Git** plugin is on (it comes
 with CADRE and is on by default; turn it off in the Store and the card has no git), the card has a
