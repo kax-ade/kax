@@ -207,3 +207,36 @@ fn git_default_leaves_a_plugin_awaiting_a_permission_answer_off() {
         assert!(!crate::paths::read_enabled_plugins(dir.path()).contains("cadre.git-panel"));
     }
 }
+
+#[test]
+fn core_default_is_enabled_once_on_fresh_and_existing_machines() {
+    for existing in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        if existing {
+            crate::paths::set_plugin_enabled(dir.path(), "cadre.asset-studio", true).unwrap();
+        }
+        crate::paths::migrate_core_default(dir.path()).unwrap();
+        let enabled = crate::paths::read_enabled_plugins(dir.path());
+        assert!(enabled.contains("cadre.core"));
+        assert_eq!(enabled.contains("cadre.asset-studio"), existing);
+        crate::paths::set_plugin_enabled(dir.path(), "cadre.core", false).unwrap();
+        crate::paths::migrate_core_default(dir.path()).unwrap();
+        assert!(!crate::paths::read_enabled_plugins(dir.path()).contains("cadre.core"));
+    }
+}
+
+#[test]
+fn core_default_does_not_answer_pending_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let question = crate::paths::AwaitingAnswer {
+        id: "core-question".into(),
+        version: "9.9.9".into(),
+        permissions: vec!["network".into()],
+    };
+    crate::paths::mark_awaiting_permission_answer(dir.path(), "cadre.core", question).unwrap();
+    crate::paths::migrate_core_default(dir.path()).unwrap();
+    assert!(!crate::paths::read_enabled_plugins(dir.path()).contains("cadre.core"));
+    crate::paths::set_plugin_enabled(dir.path(), "cadre.core", false).unwrap();
+    crate::paths::migrate_core_default(dir.path()).unwrap();
+    assert!(!crate::paths::read_enabled_plugins(dir.path()).contains("cadre.core"));
+}
