@@ -174,12 +174,13 @@ jobs:
           set -euo pipefail
           grep -E '^CADRE_OFFICIAL_RELAY_URL=' packages/client/distribution.env | tee -a "$GITHUB_ENV"
 
-      # Produces `bundle/msi/*.msi` and `bundle/nsis/*-setup.exe`, because `bundle.targets` is "all".
+      # Exercise the NSIS installer that the public release ships. WiX's MSI validation needs
+      # Windows Installer services unavailable to this runner's NetworkService account.
       # `build.rs` fails a release build outright if the `cadre` sidecar is missing or is the
       # zero-byte placeholder, so an installer that would ship nothing for the app to run cannot get
       # past this step.
       - name: Build installer
-        run: pnpm --filter @cadre/client tauri build
+        run: pnpm --filter @cadre/client tauri build --bundles nsis
 
       # `/S` is NSIS's silent switch and `/NCRC` skips a CRC pass over an installer we just built.
       # No `/D=`: the default `currentUser` location is what a teammate double-clicking this gets,
@@ -268,8 +269,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gear-cadre-windows-unsigned
-          path: |
-            packages/client/src-tauri/target/release/bundle/msi/*.msi
-            packages/client/src-tauri/target/release/bundle/nsis/*-setup.exe
+          path: packages/client/src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
           retention-days: 14
