@@ -430,6 +430,8 @@ export interface SessionState {
   zeroPluginsSplitVersion?: number;
   /** `1` once the Git plugin has been added to an existing installed set (see the loader). */
   gitPanelDefaultVersion?: number;
+  /** `1` once Core has been added to an existing installed set. */
+  corePluginDefaultVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   /**
@@ -1656,6 +1658,8 @@ interface PersistedSettings {
   zeroPluginsSplitVersion?: number;
   /** `1` once the Git plugin has been added to an existing installed set (see the loader). */
   gitPanelDefaultVersion?: number;
+  /** `1` once Core has been added to an existing installed set. */
+  corePluginDefaultVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   pluginWidgets: Record<string, PluginWidgetPrefs>;
@@ -2187,6 +2191,11 @@ function parseSettings(raw: string | null | undefined): {
       installedPlugins = [...installedPlugins, GIT_PANEL_PLUGIN_ID];
       upgraded = true;
     }
+    // Core supplies the Summary's session overview. Add it once, retaining app-level disables.
+    if ((parsed.corePluginDefaultVersion ?? 0) < 1 && installedPlugins !== undefined && !installedPlugins.includes("cadre.core")) {
+      installedPlugins = [...installedPlugins, "cadre.core"];
+      upgraded = true;
+    }
     let selectionMemory = loadSelectionMemory(parsed.selectionMemory);
     const storedNothing = Object.keys(selectionMemory.projects).length === 0
       && Object.keys(selectionMemory.sessions).length === 0;
@@ -2354,7 +2363,7 @@ function parseSettings(raw: string | null | undefined): {
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
       // Validated the same way: it is the same shape, a record of `true`.
       collapsedProjects: loadCollapsedMachines(parsed.collapsedProjects),
-      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1, gitPanelDefaultVersion: 1,
+      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1, gitPanelDefaultVersion: 1, corePluginDefaultVersion: 1,
       pluginWidgets: readPluginWidgetPrefs(parsed.pluginWidgets),
       roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
@@ -2855,6 +2864,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     installedPlugins: s.installedPlugins,
     zeroPluginsSplitVersion: 1,
     gitPanelDefaultVersion: 1,
+    corePluginDefaultVersion: 1,
     disabledAppPlugins: s.disabledAppPlugins,
     pluginWidgets: s.pluginWidgets,
     pluginConfirmationsOff: s.pluginConfirmationsOff,
@@ -3122,21 +3132,21 @@ export const GIT_PANEL_PLUGIN_ID = "cadre.git-panel";
  * The bundled plugins a **fresh install** starts with (#752): the theme and the pet, which are
  * app-level, self-contained and run no service -- and Git (#1157), because the Summary card's git
  * section is that plugin's alone since the built-in copy was removed (#1226); leaving it out took
- * git away from every default user. The daemon turns it on to match (`migrate_git_default`). `frame-runtime` is not in the list because it is not
+ * git away from every default user. Core provides the Summary's session overview. The daemon turns
+ * both on to match (`migrate_git_default`, `migrate_core_default`). `frame-runtime` is not in the list because it is not
  * a plugin - it is the bridge library `desktop-pet` imports, and it ships inside that bundle.
  *
  * Everything else that is bundled - the studio plugins (`gear-zero-*`, `godot-play`, `ui-studio`,
- * `asset-studio`, `3d-previewer`) - stays bundled and starts **off**: the daemon's `plugins.json`
- * holds an enabled set that is empty on a machine that never wrote it, and the store page is where
- * somebody who wants one turns it on.
+ * `asset-studio`, `3d-previewer`) - stays bundled and starts **off**. The store page is where
+ * somebody who wants one turns it on. Built-in providers and GitHub are seeded from the daemon.
  *
  * **Only a fresh install.** This is read in exactly one place, {@link SessionState.seedInstalledPlugins},
  * which does nothing once `installedPlugins` has *any* recorded answer - including an empty one. So
  * an existing install keeps precisely the set it has: nothing it enabled is disabled, and nothing it
- * uninstalled comes back. The one exception is Git, added once to an existing set by the settings
- * loader (`gitPanelDefaultVersion`) for the reason above.
+ * uninstalled comes back. Git and Core are added once to an existing set by the settings loader
+ * (`gitPanelDefaultVersion`, `corePluginDefaultVersion`) for the reasons above.
  */
-export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["cadre.zero-theme", "cadre.desktop-pet", GIT_PANEL_PLUGIN_ID];
+export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["cadre.zero-theme", "cadre.desktop-pet", GIT_PANEL_PLUGIN_ID, "cadre.core"];
 
 export function createSessionStore(options: {
   servers?: JoinedServer[];

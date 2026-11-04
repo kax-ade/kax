@@ -144,6 +144,22 @@ async function expectSavedThroughWriteConfirmation(page: Page, footer: Locator, 
   expect(answered, "the save never raised the host's write confirmation").toBeGreaterThan(0);
 }
 
+test("a fresh install enables Core by default and preserves Disable when reopened", async ({ page }) => {
+  await boot(page, false);
+  await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+  const store = page.getByRole("dialog", { name: "Plugin Store" });
+  await expect(store.getByRole("button", { name: "Disable Core", exact: true })).toBeVisible();
+  await expect(store.getByRole("button", { name: "Uninstall Core", exact: true })).toHaveCount(0);
+  await store.getByRole("button", { name: "Disable Core", exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "screenshots/plugin-store-core-default.png" });
+  await store.getByRole("button", { name: "Disable Core", exact: true }).click();
+  await expect(store.getByRole("button", { name: "Enable Core", exact: true })).toBeVisible();
+  const reopened = await page.context().newPage();
+  await reopened.goto(`${dist.origin}/index.html`);
+  await reopened.getByRole("button", { name: "Plugin Store", exact: true }).click();
+  await expect(reopened.getByRole("dialog", { name: "Plugin Store" }).getByRole("button", { name: "Enable Core", exact: true })).toBeVisible();
+});
+
 for (const mode of ["session", "project without chats", "ended chat"]) test(`${mode}: edits and generates 2D resources through the real supervised service`, async ({ page }) => {
   await boot(page, mode === "project without chats", mode === "ended chat");
   await page.getByRole("button", { name: "Plugin Store" }).click();

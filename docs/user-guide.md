@@ -1039,8 +1039,10 @@ can make you a collaborator.
 
 ### The Summary card
 
-Each chat has a **Summary** card at the top right, under the chat's header. It opens with the
-chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
+Each chat has a **Summary** card at the top right, under the chat's header. The bundled **Core**
+plugin supplies the session overview and is enabled by default, including once on upgrade. A later
+Disable choice is preserved across restarts. The optional studio plugins start off.
+The card opens with the chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
 took). Then, when the chat's folder is a git repository and the **Git** plugin is on (it comes
 with CADRE and is on by default; turn it off in the Store and the card has no git), the card has a
