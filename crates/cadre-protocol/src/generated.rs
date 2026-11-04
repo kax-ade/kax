@@ -911,8 +911,12 @@ pub struct AuthChallengeResponse {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AuthConfigResponse {
+    #[serde(rename = "clerkEnabled", default = "default_auth_config_response_clerk_enabled")]
+    pub clerk_enabled: bool,
     #[serde(rename = "emailVerificationRequired")]
     pub email_verification_required: bool,
+    #[serde(rename = "localLoginEnabled", default = "default_auth_config_response_local_login_enabled")]
+    pub local_login_enabled: bool,
 }
 
 /// `#/$defs/AuthKeyCreateRequest`
@@ -14728,6 +14732,16 @@ fn default_archive_key_wrap_post_request_key_id() -> i64 {
     serde_json::from_str("0").expect("artifact default parses as its own field type")
 }
 
+/// `AuthConfigResponse.clerkEnabled`'s `default` in the artifact: `false`.
+fn default_auth_config_response_clerk_enabled() -> bool {
+    serde_json::from_str("false").expect("artifact default parses as its own field type")
+}
+
+/// `AuthConfigResponse.localLoginEnabled`'s `default` in the artifact: `true`.
+fn default_auth_config_response_local_login_enabled() -> bool {
+    serde_json::from_str("true").expect("artifact default parses as its own field type")
+}
+
 /// `AuthKeyCreateRequest.maxUses`'s `default` in the artifact: `1`.
 fn default_auth_key_create_request_max_uses() -> i64 {
     serde_json::from_str("1").expect("artifact default parses as its own field type")
@@ -14886,6 +14900,8 @@ mod default_selfcheck {
     fn every_default_parses_as_its_field_type() {
         let _ = super::default_archive_info_current_key_id();
         let _ = super::default_archive_key_wrap_post_request_key_id();
+        let _ = super::default_auth_config_response_clerk_enabled();
+        let _ = super::default_auth_config_response_local_login_enabled();
         let _ = super::default_auth_key_create_request_max_uses();
         let _ = super::default_auth_key_create_request_role();
         let _ = super::default_binding_changed_data_lost();

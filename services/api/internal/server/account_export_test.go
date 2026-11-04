@@ -281,7 +281,8 @@ func TestTheExportIsOnTheCredentialBucket(t *testing.T) {
 func TestTheExportCoversEveryTable(t *testing.T) {
 	h := newAccountHarness(t, "acct_export_tables", harnessOptions{})
 	included := map[string]bool{
-		"User": true, "Device": true, "DeviceAuthRequest": true, "RefreshToken": true,
+		"ClerkIdentity": true,
+		"User":          true, "Device": true, "DeviceAuthRequest": true, "RefreshToken": true,
 		"EmailVerification": true, "EmailReclaim": true, "UserRootWrap": true, "UserRecoveryWrap": true,
 		"RecoveryShare": true, "OrgRecoveryShare": true, "Workspace": true, "WorkspaceMember": true,
 		"WorkspaceProject": true, "WorkspaceProjectMember": true, "WorkspaceInvite": true, "AuthKey": true,
