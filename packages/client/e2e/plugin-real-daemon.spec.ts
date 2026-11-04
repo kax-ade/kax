@@ -50,7 +50,7 @@ test.afterEach(async () => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
 });
 
-async function boot(page: Page, projectOnly: boolean, ended = false): Promise<void> {
+async function boot(page: Page, projectOnly: boolean, ended = false, installedPlugins?: readonly string[]): Promise<void> {
   test.setTimeout(300_000);
   const cwd = mkdtempSync(join(tmpdir(), "cadre-asset-ui-workspace-"));
   const stateDir = mkdtempSync(join(tmpdir(), "cadre-asset-ui-state-"));
@@ -97,6 +97,7 @@ async function boot(page: Page, projectOnly: boolean, ended = false): Promise<vo
     themeMode: "dark",
     servers: [],
     pinnedWorkspaces: [],
+    ...(installedPlugins === undefined ? {} : { installedPlugins, gitPanelDefaultVersion: 1, corePluginDefaultVersion: 1 }),
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
@@ -144,20 +145,27 @@ async function expectSavedThroughWriteConfirmation(page: Page, footer: Locator, 
   expect(answered, "the save never raised the host's write confirmation").toBeGreaterThan(0);
 }
 
-test("a fresh install enables Core by default and preserves Disable when reopened", async ({ page }) => {
-  await boot(page, false);
+for (const install of ["fresh", "upgraded"] as const) test(`${install} install enables the full core set and preserves Disable when reopened`, async ({ page }) => {
+  await boot(page, false, false, install === "fresh" ? undefined : ["cadre.asset-studio", "cadre.git-panel", "cadre.core", "cadre.claude"]);
   await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
   const store = page.getByRole("dialog", { name: "Plugin Store" });
   await expect(store.getByRole("button", { name: "Disable Core", exact: true })).toBeVisible();
   await expect(store.getByRole("button", { name: "Uninstall Core", exact: true })).toHaveCount(0);
+  for (const name of ["Git", "GitHub", "Claude", "Codex", "Gemini"]) {
+    await expect(store.getByRole("button", { name: `Disable ${name}`, exact: true })).toBeVisible();
+    await expect(store.getByRole("button", { name: `Uninstall ${name}`, exact: true })).toHaveCount(0);
+  }
   await store.getByRole("button", { name: "Disable Core", exact: true }).scrollIntoViewIfNeeded();
-  await page.screenshot({ path: "screenshots/plugin-store-core-default.png" });
+  await page.screenshot({ path: `screenshots/plugin-store-core-default-${install}.png` });
+  await store.getByRole("button", { name: "Disable Codex", exact: true }).click();
+  await expect(store.getByRole("button", { name: "Enable Codex", exact: true })).toBeVisible();
   await store.getByRole("button", { name: "Disable Core", exact: true }).click();
   await expect(store.getByRole("button", { name: "Enable Core", exact: true })).toBeVisible();
   const reopened = await page.context().newPage();
   await reopened.goto(`${dist.origin}/index.html`);
   await reopened.getByRole("button", { name: "Plugin Store", exact: true }).click();
   await expect(reopened.getByRole("dialog", { name: "Plugin Store" }).getByRole("button", { name: "Enable Core", exact: true })).toBeVisible();
+  await expect(reopened.getByRole("dialog", { name: "Plugin Store" }).getByRole("button", { name: "Enable Codex", exact: true })).toBeVisible();
 });
 
 for (const mode of ["session", "project without chats", "ended chat"]) test(`${mode}: edits and generates 2D resources through the real supervised service`, async ({ page }) => {
