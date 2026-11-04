@@ -195,6 +195,17 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
     steps:
+      # Git for Windows is installed, but its Bash directory need not be on a service's PATH.
+      - name: Add Git for Windows Bash to PATH
+        working-directory: ${{ github.workspace }}
+        shell: pwsh
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git.exe -ErrorAction Stop).Source -Parent) -Parent
+          $candidates = @((Join-Path $gitRoot 'bin/bash.exe'), (Join-Path $gitRoot '../bin/bash.exe'))
+          $bash = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $bash) { throw 'Git for Windows Bash is required by this workflow' }
+          (Split-Path (Resolve-Path -LiteralPath $bash).Path -Parent) | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
       # Self-hosted, so the workspace may hold a sparse checkout an earlier job left: see `ci.yml`.
       - name: Undo a sparse checkout an earlier job left in this workspace
         working-directory: ${{ github.workspace }}
