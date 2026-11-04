@@ -103,7 +103,7 @@ press Enter to apply a typed path. These layouts are
 shared with the original Settings sections.
 The agent list shows installation status and version, with a tick only after an authentication test
 passes. Installation and update links are in the selected agent's panel. CADRE recommends Claude
-Code **2.1.304+** (the CLI paired with Claude Agent SDK 0.3.304), Codex **0.164.0+** (the recorded
+Code **2.1.310+** (the CLI paired with Claude Agent SDK 0.3.310), Codex **0.164.0+** (the recorded
 app-server contract), and Gemini **0.55.1+** (the tested ACP implementation). Older known versions
 show an update recommendation; this does not block configuration or force an update.
 
