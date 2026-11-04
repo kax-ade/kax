@@ -35,6 +35,7 @@ import { FOCUS_RING } from "../ui/focus.js";
  * never persisted -- the wrap it opens is what gets stored.
  */
 export type Credentials = {
+  keys?: {publicKey: string; secretKey: string};
   token: string;
   refreshToken: string;
   userId: string;

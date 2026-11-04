@@ -7,9 +7,12 @@ import { nextPath } from "../next.js";
 import { LegalLinks } from "./LegalLinks.js";
 import { reclaimPath } from "./Reclaim.js";
 import { BusyStatus } from "./BusyStatus.js";
+import { useAuthConfig } from "../auth-config.js";
+import { ClerkButton, ClerkError } from "./Clerk.js";
 
 export function Login({ navigate }: { navigate: (path: string) => void }): JSX.Element {
   const t = useT();
+  const config = useAuthConfig();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +52,8 @@ export function Login({ navigate }: { navigate: (path: string) => void }): JSX.E
       <section className="panel" data-email-verification={verifying === null ? "pending" : verifying ? "on" : "off"}>
         <h1>{t("login.title")}</h1>
         <p>{t("login.lede")}</p>
+        <ClerkError />
+        {config?.clerkEnabled ? <ClerkButton /> : null}
         <form onSubmit={submit}>
           <label>
             {t("login.email")}

@@ -64,8 +64,11 @@ Then:
 4. **Sign in to a relay.** The desktop app is local-only out of the box: switch on
    **Settings → Experiments → Remote workspaces** first, which brings the server button and **+**
    to the workspace rail. Then open **Join a server** and choose **Sign in with the official relay**
-   (or **Use a custom relay** for one you host). Create an account; your password is enough to
-   sign in on your other machines. Then press **Add this machine** so your sessions are reachable
+   (or **Use a custom relay** for one you host). The official relay uses **Continue with AlayaLab
+   account** to sign in through Clerk in your browser. Save the recovery code shown on your first
+   device; a new device needs that code, an exported recovery key, or another device's approval.
+   Self-hosted relays can keep local passwords or optionally enable Clerk.
+   Then press **Add this machine** so your sessions are reachable
    through the relay.
 5. **Invite a teammate.** Open the machine switcher at the top of the sidebar and choose
    **Invite people…** (or **Workspace settings…**, then **Invite**), choose a role and

@@ -1226,6 +1226,14 @@
       "properties": {
         "emailVerificationRequired": {
           "type": "boolean"
+        },
+        "localLoginEnabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "clerkEnabled": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [

@@ -130,7 +130,7 @@ func (e *Exporter) Build(ctx context.Context, userID string, now time.Time) (*Do
 		return nil, err
 	}
 	for _, step := range []func(*Document) error{
-		b.suspension, b.devices, b.deviceSignIns, b.refreshTokens, b.emailVerifications,
+		b.suspension, b.clerkIdentities, b.devices, b.deviceSignIns, b.refreshTokens, b.emailVerifications,
 		b.rootWraps, b.recoveryWraps, b.recoverySharesOfAccount, b.recoverySharesHeld, b.orgRecoverySharesHeld,
 		b.workspaces, b.projects, b.invitesCreated, b.invitesRedeemed, b.authKeys,
 		b.machines, b.machineRolePolicies, b.checkouts, b.sessions, b.sharesReceived, b.sharesGranted,
@@ -164,8 +164,9 @@ type Document struct {
 	Notes      []string    `json:"notes"`
 	Excluded   []Exclusion `json:"excluded"`
 
-	Account    Account     `json:"account"`
-	Suspension *Suspension `json:"suspension"`
+	Account         Account         `json:"account"`
+	Suspension      *Suspension     `json:"suspension"`
+	ClerkIdentities []ClerkIdentity `json:"clerkIdentities"`
 
 	Devices               []Device            `json:"devices"`
 	DeviceSignInRequests  []DeviceSignIn      `json:"deviceSignInRequests"`
@@ -209,6 +210,24 @@ type Account struct {
 	RecoveryCodeWrap  *string `json:"recoveryCodeWrap"`
 	RecoveryPublicKey *string `json:"recoveryPublicKey"`
 	Avatar            *Avatar `json:"avatar"`
+}
+
+type ClerkIdentity struct {
+	Issuer    string `json:"issuer"`
+	Subject   string `json:"subject"`
+	CreatedAt string `json:"createdAt"`
+}
+
+func (b *builder) clerkIdentities(d *Document) (err error) {
+	d.ClerkIdentities, err = collect(b, "Clerk identities", `SELECT issuer, subject, "createdAt" FROM public."ClerkIdentity" WHERE "userId"=$1 ORDER BY issuer, subject`,
+		func(r *sql.Rows) (ClerkIdentity, error) {
+			var v ClerkIdentity
+			var created time.Time
+			err := r.Scan(&v.Issuer, &v.Subject, &created)
+			v.CreatedAt = iso(created)
+			return v, err
+		}, b.user)
+	return err
 }
 
 // Avatar is the profile picture, base64.
