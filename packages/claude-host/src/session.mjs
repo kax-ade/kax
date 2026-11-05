@@ -58,6 +58,7 @@ export const CADRE_ENTRYPOINT = "sdk-rs";
  */
 const SUBTYPES = {
   setModel: "set_model",
+  getUsage: "get_usage",
   interrupt: "interrupt",
   setPermissionMode: "set_permission_mode",
   setEffort: "apply_flag_settings",
@@ -543,6 +544,11 @@ export class Session {
   async control(op, value) {
     try {
       switch (op) {
+        case "getUsage": {
+          const read = this.#started.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+          if (typeof read !== "function") return { unsupported: true, reason: "this SDK cannot read provider quota" };
+          return await read.call(this.#started, { skipBehaviors: true });
+        }
         case "setModel":
           await this.#started.setModel(value ?? undefined);
           return { ok: true };

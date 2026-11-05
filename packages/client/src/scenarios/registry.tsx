@@ -1,3 +1,4 @@
+import { ContextControlsContent } from "../components/transcript/ContextControls.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
@@ -9071,6 +9072,40 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 }
 
 export const SCENARIOS: Scenario[] = [
+  {
+    id: "session-context-controls-popover",
+    title: "Session context controls popover",
+    description: "Live composer controls read capabilities, refresh limits and request compaction.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", roundsTranscriptSample());
+      const send = mock.send.bind(mock);
+      mock.send = (command) => {
+        send(command);
+        if (command.type !== "session.context") return;
+        queueMicrotask(() => mock.emit({
+          type: "session.context.result", requestId: command.requestId, sessionId: command.sessionId,
+          ok: true, canCompact: true, canReadQuota: true,
+          ...(command.action === "quota" ? { quota: { measuredAt: new Date().toISOString(), available: true,
+            windows: [{ id: "5h", minutes: 300, usedPercent: 37 }] } } : {}),
+        }));
+      };
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-context-controls",
+    title: "Context and provider limits",
+    description: "Explicit compaction, measured 5-hour/weekly limits, unknown usage and a stale reading.",
+    startsWorkbench: false,
+    render() { return <div className="mx-auto my-10 w-80 rounded-md border border-border bg-background p-4 text-foreground"><ContextControlsContent writable busy={false} request={async (action) => ({
+      type: "session.context.result", requestId: "scenario-context", sessionId: "scenario-session", ok: true, canCompact: true, canReadQuota: true,
+      ...(action === "quota" ? { quota: { measuredAt: new Date(Date.now() - 90_000).toISOString(), available: true, windows: [
+        { id: "5h", minutes: 300, usedPercent: 37, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+        { id: "week", minutes: 10_080 },
+      ] } } : {}),
+    })} /></div>; },
+  },
   {
     id: "plugin-sidebar-isolation",
     title: "Plugin checkout isolation",

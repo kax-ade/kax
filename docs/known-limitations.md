@@ -647,6 +647,20 @@ A few platform limits apply too:
   the installer registers CADRE's own application id.
 - **Linux:** notifications need a running notification daemon (most desktops have one).
 
+## Context compaction and provider limits
+
+Manual compaction requires a live supported adapter: Codex app-server, or a Claude SDK session
+whose CLI advertises `compact`. It is unavailable on mirrors, terminal bindings, and unsupported
+ACP adapters. Dispatch acknowledgement does not establish that compaction succeeded; the vendor's
+transcript is the completion evidence. Custom compaction instructions are not supported.
+If a provider accepts compaction but never reports its terminal event, restart that session
+before sending more work; CADRE keeps the operation reserved rather than inferring completion.
+
+Provider limits are read explicitly from the running session. Older Claude builds, API keys,
+proxies, and providers without structured plan telemetry may report no limits. Missing readings
+stay unknown, and expired readings stay stale until refreshed; displayed quota never changes the
+account or automatically retries work. No provider login or credential-copy flow is added.
+
 ## Where these come from
 
 The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-build-plan) under

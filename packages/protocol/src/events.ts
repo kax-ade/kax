@@ -1,3 +1,4 @@
+import { SessionContextResult } from "./context-controls.js";
 import { z } from "./zod.js";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, PermissionMode, SessionMode, VendorUnavailable } from "./binding.js";
@@ -2514,6 +2515,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   MachineProviderModelsDiscovered,
   SessionEvent,
   SessionInputAccepted,
+  SessionContextResult,
   SessionListResult,
   SessionLifecycle,
   Presence,

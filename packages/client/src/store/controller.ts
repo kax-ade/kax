@@ -1,5 +1,7 @@
 import type { StoreApi } from "zustand/vanilla";
 import type {
+  SessionContextMsg,
+  SessionContextResultMsg,
   MachineProviderCliPlanMsg,
   MachineProviderCliUpdatedMsg,
   CheckoutCreateRequest,
@@ -658,6 +660,7 @@ export interface Controller {
    * daemon publishes an `mcp_status`, never on the click.
    */
   refreshMcp(sessionId: string): void;
+  contextControl(sessionId: string, action: SessionContextMsg["action"]): Promise<SessionContextResultMsg>;
   /**
    * Stop one subagent of a session (`session.subagent.stop`) - the Stop in a subagent tab's header.
    * Not optimistic: the agent's next `subagent` event saying `cancelled` is the answer, and a
@@ -4476,6 +4479,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     });
   }
 
+  const pendingContext = new Map<string, Pending<SessionContextResultMsg> & { sessionId: string }>();
+  function askContext(sessionId: string, action: SessionContextMsg["action"]): Promise<SessionContextResultMsg> {
+    return new Promise((resolve, reject) => {
+      const requestId = nextRequestId();
+      const machineId = store.getState().sessions.get(sessionId)?.machineId ?? "";
+      const timer = setTimeout(() => {
+        pendingContext.delete(requestId);
+        reject(new Error(translate("session.contextControls.timeout")));
+      }, 35_000);
+      pendingContext.set(requestId, { resolve, reject, timer, machineId, sessionId });
+      if (!engine.send({ type: "session.context", requestId, sessionId, userId: store.getState().userId, action })) {
+        pendingContext.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(translate("session.contextControls.notSent")));
+      }
+    });
+  }
+
   /**
    * A draft's `commands.list`, one promise per ask. See {@link Controller.listCommands}.
    *
@@ -5001,6 +5022,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingPlugins,
         pendingPluginConfig,
         pendingCommandLists,
+        pendingContext,
         pendingDiscovery,
         pendingHistory,
         pendingRounds,
@@ -5057,6 +5079,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   function failPendingForConnection(reason: string): void {
     const reads: Map<string, Omit<Pending<never>, "resolve">>[] = [
+      pendingContext,
       pendingHistory,
       pendingRounds,
       pendingTaskOutput,
@@ -5470,6 +5493,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       settlePluginConfig(event);
     }
     // A draft's `/` menu asked; the answer finds its promise or is nobody's and is dropped.
+    if (event.type === "session.context.result") {
+      const pending = pendingContext.get(event.requestId);
+      if (pending) {
+        pendingContext.delete(event.requestId);
+        clearTimeout(pending.timer);
+        if (pending.sessionId !== event.sessionId) pending.reject(new Error(translate("session.contextControls.invalidResponse")));
+        else if (!event.ok) pending.reject(new Error(event.error ?? translate("session.contextControls.refused")));
+        else pending.resolve(event);
+      }
+    }
     if (event.type === "commands.list.result") {
       settleCommandList(event);
     }
@@ -7102,6 +7135,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
       );
     },
+    contextControl(sessionId, action) { return askContext(sessionId, action); },
     refreshMcp(sessionId) {
       const { userId } = store.getState();
       send(
