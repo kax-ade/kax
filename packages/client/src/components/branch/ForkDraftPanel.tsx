@@ -4,6 +4,7 @@ import { useController, useSessionState, useStoreApi } from "../../react/context
 import { stageRewindInput } from "./rewindAttachments.js";
 import type { SessionRewindResultMsg } from "@cadre/protocol";
 import { BranchPendingError } from "../../store/controller.js";
+import { configWritesSettled, persistSettingsNow } from "../../store/store.js";
 import { joinHistory } from "../transcript/joinHistory.js";
 import { useT } from "../../i18n/index.js";
 import { closeDraftPane } from "../../workbench/openDraft.js";
@@ -37,6 +38,8 @@ export function ForkDraftPanel({ id }: { id: string }) {
   const selectedModel = resolveModel(draft?.model, models);
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [restoreTick, setRestoreTick] = useState(0);
   const restoring = useRef<{ key: string; promise: Promise<SessionRewindResultMsg> } | undefined>(undefined);
   const recoveryId = draft?.rewind?.requestId;
@@ -46,8 +49,16 @@ export function ForkDraftPanel({ id }: { id: string }) {
     let active = true;
     const frozen = draft.rewind;
     const key = `${contextId}:${frozen.requestId}:${restoreTick}`;
-    if (restoring.current?.key !== key) restoring.current = { key, promise: controller.rewindSession({
-      sessionId: draft.source.sessionId, machineId: draft.source.machineId, requestId: frozen.requestId, action: "apply", at: frozen.at, expectedVersion: frozen.version }) };
+    if (restoring.current?.key !== key) restoring.current = { key, promise: (async () => {
+      persistSettingsNow(store);
+      if (!await configWritesSettled()) throw new Error(t("session.rewind.saveFailed"));
+      if (!mounted.current || store.getState().active.contextId !== contextId || store.getState().connection !== "connected"
+        || store.getState().forkDrafts[id]?.rewind?.requestId !== frozen.requestId) {
+        throw new Error(t("session.rewind.unavailable"));
+      }
+      return controller.rewindSession({ sessionId: draft.source.sessionId, machineId: draft.source.machineId,
+        requestId: frozen.requestId, action: "apply", at: frozen.at, expectedVersion: frozen.version });
+    })() };
     setBusy(true);
     void restoring.current.promise.then((result) => {
       if (!active) return;

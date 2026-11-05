@@ -34,6 +34,7 @@ export const session = {
     warning: "Stop and suspend the original conversation, preserve it as an audit record, and recover this prompt and later inputs into an unsent draft. The continuation is created only when you press Send.",
     filesUnavailable: "File restore is unavailable. Rewind leaves project files as they are.",
     unavailable: "This prompt cannot be rewound on the current machine.",
+    saveFailed: "The recovery reference could not be saved. Free some storage and try again.",
     sourceSuspended: "The original is suspended; retry this operation or resume it explicitly.",
     recoveredCount: "{{media}} attachments · {{followUps}} later inputs · {{retained}} queued inputs retained with their original owners",
     mediaOnly: "Media-only input",

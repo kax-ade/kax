@@ -2,6 +2,28 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
 for (const width of [390, 1280]) {
+  test(`rewind refuses to stop when its recovery reference cannot be saved at ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "branch-message-actions");
+    await page.locator("[data-message-actions='user']").first().getByTestId("message-rewind").click();
+    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.rewind").length)).toBe(1);
+    await page.evaluate(() => {
+      const handle = window.__cadreScenario!;
+      const request = handle.sent.find((command) => command.type === "session.rewind")!;
+      if (request.type !== "session.rewind") throw new Error("missing preview");
+      handle.emit({ ...request, type: "session.rewind.result", outcome: "preview", version: "v1", recovery: {
+        at: request.at, seed: { text: "Preserved earlier context", turns: 1, omittedTurns: 0, truncated: false, sourceVendor: "claude" },
+        prompt: { text: "Review the sidebar layout.", attachments: [] }, followUps: [], files: "unavailable", retainedQueueCount: 0,
+      } });
+    });
+    const dialog = page.getByTestId("rewind-dialog");
+    await expect(dialog.getByRole("button", { name: "Stop and recover draft" })).toBeEnabled();
+    await page.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException("quota", "QuotaExceededError"); }; });
+    await dialog.getByRole("button", { name: "Stop and recover draft" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("recovery reference could not be saved");
+    expect(await page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.rewind" && command.action === "apply"))).toHaveLength(0);
+    await page.screenshot({ path: `screenshots/rewind-storage-failed-${width}.png` });
+  });
   test(`rewind stays unsent and sends recovered inputs one at a time at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, `rewind-draft-${width === 390 ? "narrow" : "wide"}`);

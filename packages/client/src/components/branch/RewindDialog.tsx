@@ -3,6 +3,7 @@ import type { BranchPoint, SessionRewindResultMsg, SessionSummary } from "@cadre
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { FORK_DRAFT_PREFIX } from "../../store/forkDrafts.js";
+import { configWritesSettled } from "../../store/store.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
 import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog.js";
@@ -22,6 +23,8 @@ export function RewindDialog({ source, at, onClose }: { source: SessionSummary; 
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(true);
   const applying = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const available = source.tracked === true && source.state !== "occupied" && source.suspension === undefined
     && (access === undefined || access === "write") && connection === "connected" && currentContext === contextId;
   useEffect(() => {
@@ -46,6 +49,11 @@ export function RewindDialog({ source, at, onClose }: { source: SessionSummary; 
       store.getState().setForkDraft(id, { contextId, source, vendor: source.vendor, model: source.model,
         seed: preview.recovery!.seed, text: preview.recovery!.prompt.text, events: [],
         rewind: { requestId, at, inputIndex: 0, version: preview.version, applyPending: true } });
+      if (!await configWritesSettled()) throw new Error(t("session.rewind.saveFailed"));
+      if (!mounted.current || store.getState().active.contextId !== contextId || store.getState().connection !== "connected"
+        || store.getState().forkDrafts[id]?.rewind?.requestId !== requestId) {
+        throw new Error(t("session.rewind.unavailable"));
+      }
       const result = await controller.rewindSession({ sessionId: source.sessionId, machineId: source.machineId, requestId, action: "apply", at, expectedVersion: preview.version });
       if (result.outcome !== "applied" || !result.recovery) {
         throw new Error(`${result.error ?? t("session.rewind.unavailable")}${result.sourceSuspended ? ` ${t("session.rewind.sourceSuspended")}` : ""}`);

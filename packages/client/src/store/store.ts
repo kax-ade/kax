@@ -2596,11 +2596,14 @@ function saveSettings(s: PersistedSettings): void {
     queueConfigWrite(externalConfig, body);
     return;
   }
-  if (typeof localStorage === "undefined") return;
+  if (typeof localStorage === "undefined") { lastConfigWriteFailed = true; return; }
   try {
     localStorage.setItem(STORAGE_KEY, body);
+    lastConfigWriteFailed = false;
   } catch {
-    /* ignore quota / disabled storage */
+    // Preferences stay usable in memory, but recovery must not stop its source until its reference
+    // is saved. Expose quota/disabled storage through the existing persistence gate.
+    lastConfigWriteFailed = true;
   }
 }
 
@@ -2720,10 +2723,12 @@ export function resetConfigLocationForTests(): void {
 /**
  * Wait for the queued config writes, and answer whether the last one landed.
  *
- * The migration's gate. `saveSettings` is synchronous and only *queues* the write, so clearing the
- * `localStorage` copy on the next line meant a rejected `invoke`, or a process that exited first,
+ * The migration and recovery gate. `saveSettings` is synchronous and only *queues* the write, so
+ * clearing the `localStorage` copy on the next line meant a rejected `invoke`, or a process that exited first,
  * left **no** copy anywhere - the one failure a migration must not have. Raised by an independent
  * review.
+ * Recovery deliberately waits for the whole document queue: later snapshots also contain its
+ * reference, and any final write failure conservatively refuses a new apply.
  */
 export async function configWritesSettled(): Promise<boolean> {
   await pendingConfigWrite;

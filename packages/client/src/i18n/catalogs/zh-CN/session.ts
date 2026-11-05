@@ -15,6 +15,7 @@ export const session = {
     warning: "停止并暂停原对话，将其保留为审计记录，并将此提示词及后续输入恢复为未发送草稿。只有点击发送后才会创建后续会话。",
     filesUnavailable: "暂不支持文件恢复。回退不会更改项目文件。",
     unavailable: "当前机器无法回退此提示词。",
+    saveFailed: "无法保存恢复引用。请释放一些存储空间后重试。",
     sourceSuspended: "原对话已暂停；请重试本次操作，或明确恢复原对话。",
     recoveredCount: "{{media}} 个附件 · {{followUps}} 条后续输入 · {{retained}} 条排队输入仍归原作者所有",
     mediaOnly: "仅含媒体的输入",
