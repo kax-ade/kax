@@ -702,6 +702,12 @@ does); **observers** cannot, and do not see the button.
 
 ### Reading what the agent did
 
+Code blocks in chat replies and Markdown documents have a **Copy** button. It copies the
+block's plain code, including indentation and blank lines. **Copied** appears only after the
+clipboard accepts it; if copying fails, select the code and copy it yourself.
+
+![A code block with its Copy button](images/markdown-code-copy/light.png)
+
 Each command, file read, edit or search the agent makes shows up in the chat as one short line, for
 example "Ran cargo test" or "Read src/App.tsx". A spinning icon means the command is still running,
 and a failed one says so in red, with its exit code when the tool reported one. Click a line (or
