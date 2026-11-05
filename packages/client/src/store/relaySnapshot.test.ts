@@ -33,6 +33,29 @@ function fakeConfig(external = true): ConfigStore & { docs: Map<string, string> 
   };
 }
 
+it.each([false, true])("coalesces overlapping transcript saves after a pending write (failure=%s)", async (failFirst) => {
+  const config = fakeConfig();
+  const writes: { name: string; body: string; finish(): void }[] = [];
+  config.write = (name, body) => new Promise<void>((resolve, reject) => {
+    const index = writes.length;
+    writes.push({ name, body, finish() {
+      if (failFirst && index === 0) reject(new Error("disk busy"));
+      else { config.docs.set(name, body); resolve(); }
+    } });
+  });
+  const store = createRelaySnapshotStore(config);
+  const saves = [1, 2, 3].map((takenAt) => store.saveTranscript("s", "m", "chat", { takenAt, events: [] }));
+  expect(writes).toHaveLength(1);
+  writes[0]!.finish();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(writes).toHaveLength(2);
+  expect(JSON.parse(writes[1]!.body).takenAt).toBe(3);
+  writes[1]!.finish();
+  await Promise.all(saves);
+  expect((await store.loadTranscript("s", "m", "chat"))?.takenAt).toBe(3);
+});
+
 const snapshot: RelaySnapshot = {
   version: SNAPSHOT_VERSION,
   takenAt: 1_000,
@@ -40,6 +63,24 @@ const snapshot: RelaySnapshot = {
   sessions: {},
   projects: {},
 };
+
+it("clearing a relay also clears a preview whose write was still pending", async () => {
+  const config = fakeConfig();
+  const writes: (() => void)[] = [];
+  config.write = (name, body) => new Promise<void>((resolve) => {
+    writes.push(() => { config.docs.set(name, body); resolve(); });
+  });
+  const store = createRelaySnapshotStore(config);
+  const first = store.saveTranscript("s", "m", "chat", { takenAt: 1, events: [] });
+  const next = store.saveTranscript("s", "m", "chat", { takenAt: 2, events: [] });
+  const cleared = store.clear("s");
+  writes[0]!();
+  await Promise.resolve();
+  await Promise.resolve();
+  writes[1]?.();
+  await Promise.all([first, next, cleared]);
+  expect(config.docs.size).toBe(0);
+});
 
 /** An event of a stated serialised size, so the byte cap can be exercised deterministically. */
 function fatEvent(seq: number, bytes: number): SessionEventMsg {

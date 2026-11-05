@@ -1,4 +1,5 @@
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
+import { seedMemorySessions, SessionMemoryScenario } from "./sessionMemory.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
 import { openPanelViewForFrame } from "../components/openPlugin.js";
@@ -9706,6 +9707,16 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-memory",
+    title: "Session Memory",
+    description: "Open, close and revisit long conversations through the real pane lifecycle.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      seedMemorySessions(store, mock);
+      return renderComponent(store, controller, <SessionMemoryScenario />);
+    },
+  },
+  {
     id: "session-transcript",
     title: "Session Transcript",
     description: "A running Claude session with transcript and composer.",
@@ -10151,7 +10162,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Session - fixed gutters across empty, short and long conversations",
     description: "Switch between conversations without changing the transcript or composer column.",
     render() {
-      const { store, controller } = createScenarioContext();
+      const { store, controller, mock } = createScenarioContext();
       const ids = ["empty", "short", "long"].map((kind) => seedActiveTranscript(store, `gutter-${kind}`,
         kind === "empty" ? [] : [
           { kind: "user_message", data: { text: "Check the column edges." } },
@@ -10159,6 +10170,17 @@ export const SCENARIOS: Scenario[] = [
             Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1}: a longer answer with the same column edges.`).join("\n\n") } },
           { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
         ]));
+      // The fixture daemon keeps history after a pane releases its client-side payloads.
+      const history = new Map(ids.map((id) => [id, store.getState().transcripts.get(id) ?? []]));
+      const send = mock.send.bind(mock);
+      mock.send = (command) => {
+        send(command);
+        if (command.type === "session.history" && history.has(command.sessionId)) {
+          queueMicrotask(() => mock.emit({ type: "session.history.result", requestId: command.requestId,
+            sessionId: command.sessionId, machineId: command.machineId,
+            events: history.get(command.sessionId)!, hasMore: false }));
+        }
+      };
       function Switcher() {
         const [selected, select] = useState(0);
         return <div className="flex h-full min-h-0 flex-col">
