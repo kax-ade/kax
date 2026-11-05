@@ -232,6 +232,19 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("a")!.sent.some((c) => c.type === "fs.roots")).toBe(false);
   });
 
+  it("routes project.inspect only to its named machine and refuses unknown machines", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a"); await transport.addMachine("b");
+    clients.get("a")!.sent.length = 0; clients.get("b")!.sent.length = 0;
+    const command = { type: "project.inspect" as const, machineId: "b", path: "/private/game", requestId: "inspect-one" };
+    expect(transport.send(command)).toBe(true);
+    expect(clients.get("a")!.sent).toEqual([]);
+    expect(clients.get("b")!.sent).toEqual([command]);
+    expect(transport.send({ ...command, machineId: "missing" })).toBe(false);
+    expect(clients.get("a")!.sent).toEqual([]);
+    expect(clients.get("b")!.sent).toEqual([command]);
+  });
+
   /**
    * `session.search` is addressed by **machine**, not by session, and it is the one `session.*`
    * command that is.

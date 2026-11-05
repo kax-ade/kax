@@ -502,6 +502,18 @@ The chat shows the message as the agent received it. Prompts work with every age
 
 Plugin authors: see [Plugin tools, skills and prompts for agents](./plugin-agent-tools.md).
 
+### Game Library, starters and existing folders
+
+Enable **Game Library** in the Plugin Store and open it on a machine you own. Choose a **Game title** and **Starter** (Godot 4 2D/3D or Web 2D/WebGL 3D), set a default games directory if wanted, and choose **Review new game**. Review the unique new-folder path and exact file list before explicitly trusting the project scope and choosing **Create game**. Starters are original, self-contained files; no dependency install, build or agent runs during creation.
+
+To adopt an existing game, choose or enter its folder and select **Inspect folder**. The picker/inspection write nothing. Review the selected game/build root, actual registered repository root, recognized immediate-child candidates, nested repositories and project configuration paths. Choose a child candidate if that is the game you want. A bounded scan explicitly reports incomplete large/deep/unreadable trees. Trust applies to the entire named game/repository/parent configuration scope, including changes by its authors. Trusted settings and hooks may execute when you later start an agent.
+
+**Add to library** exclusively creates an absent `.cadre-game.json` and, if absent, `NOTES.md` inside the selected game folder. It preserves every existing file, Git/Perforce state and nested repository. Existing Game Ideas manifests retain identity and provenance. A changed preview requires a new review. Interrupted writes keep their partial folder and save its path for inspection; no automatic cleanup or repair occurs. Inspect and explicitly adopt/restore that folder before another creation/adoption writes to a different path, or choose **Dismiss notice and keep files** to forget only its notice. Copy the displayed path first if you want to inspect retained files later.
+
+Search matches titles and paths. **Pin**, **Move earlier/later**, **Rename title** and covers organize cards. Rename changes only the library title. **Unlist game** hides its card while retaining files, metadata and chat history; **Show unlisted** restores it. Inspecting its same manifest-bearing folder also restores the retained entry. Duplicate copied IDs or a missing/changed manifest at a listed path are refused instead of silently assigning old history to new content.
+
+**Open chat** requires another explicit folder trust review, then prepares a normal draft. Existing unsent chats are preserved; choose the provider/model and press **Send** when ready. Library metadata/covers/default directory are saved in this browser for the connection, machine and viewer, not synced to another device. Clearing browser data retains the actual game folders and manifests, which can be adopted again.
+
 ### Game Ideas before creating a project
 
 Enable **Game Ideas** in the Plugin Store on an online machine you can write to, then open it at the machine level. **New idea** creates no game files. Chat about the design, choose **Godot 4** or **Web**, and fill the eight-field brief. **Save brief** stores edits; switching ideas saves them too. Ideas and original reference images are saved in this client, scoped to the connection, machine and viewer. They do not sync to another device. Delete a saved idea only after its inline confirmation; created game folders are kept. If another tab changed an idea, **Reload saved idea** loads its saved version and preserves this tab’s brief edits under **Restore my unsaved edits** for review before saving.

@@ -199,6 +199,7 @@ pub mod executables;
 pub mod folder_vet;
 pub mod forges;
 pub mod fs;
+mod game_inspect;
 mod gear_zero_api;
 pub mod gear_zero_assets;
 pub mod gear_zero_sync;

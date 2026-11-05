@@ -114,6 +114,7 @@ function noop(): Controller {
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     readMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     readMachineName: vi.fn(async () => ({ name: null, hostname: "stub", version: "v0" })),
+    inspectProject: vi.fn(),
     vetFolders: vi.fn(async () => []),
     checkMachineEnvironment: vi.fn(async () => []),
     fixMachineEnvironment: vi.fn(async () => { throw new Error("not in this test"); }),
