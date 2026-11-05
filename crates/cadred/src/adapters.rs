@@ -330,6 +330,9 @@ impl dm::AgentAdapter for BridgedAdapter {
     /// here would make the answer depend on which profile happened to be active, which is a
     /// different question (`machine.providers.discover` asks that one, over HTTP).
     async fn refresh_models(&self) -> cadre_protocol::generated::ModelHarvestOutcome {
+        if self.turned_off().is_some() {
+            return cadre_protocol::generated::ModelHarvestOutcome::Unsupported;
+        }
         self.inner.refresh_models().await
     }
 
@@ -481,10 +484,37 @@ impl dm::AgentAdapter for BridgedAdapter {
                 .and_then(|tools| tools.skills_dir());
         }
         let (session, events) = self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
+        let session: Arc<dyn ad::AgentSession> = Arc::from(session);
+        // Includes starts already in flight and internal probes that the session manager does not
+        // own. The stream owns this watch, so an ended session cannot leave a waiting task behind.
+        let watch = self.gate.as_ref().map(|gate| {
+            let mut changes = gate.subscribe();
+            let gate = Arc::clone(gate);
+            let vendor = self.inner.vendor();
+            let weak = Arc::downgrade(&session);
+            ProviderWatch(tokio::spawn(async move {
+                loop {
+                    if gate.turned_off(vendor).is_some() {
+                        if let Some(session) = weak.upgrade() {
+                            // Stopping closes the stream that owns this watch. Let teardown finish
+                            // even if that stream is dropped before stop() has reaped the child.
+                            tokio::spawn(async move {
+                                let _ = session.stop().await;
+                            });
+                        }
+                        break;
+                    }
+                    if changes.changed().await.is_err() {
+                        break;
+                    }
+                }
+            }))
+        });
         let provider_worker = self.provider_worker;
         let session_tools = registration.as_ref().map(|r| Arc::clone(&r.tools));
         let injected = registration.as_mut().and_then(|r| r.injected.take());
         let vendor = events.into_stream().map(move |event| {
+            let _watch = &watch;
             if provider_worker {
                 if let Some(message) = cadre_provider_host::worker_failure_message(&event) {
                     // The whole failure record, not just its sentence: `workerFailure` (the turn in
@@ -526,9 +556,13 @@ impl dm::AgentAdapter for BridgedAdapter {
         };
         Ok(dm::StartedAgent {
             session: Arc::new(BridgedSession {
-                inner: Arc::from(session),
+                inner: session,
                 can_set_model: self.can_set_model,
                 tools: session_tools,
+                provider: self
+                    .gate
+                    .as_ref()
+                    .map(|gate| (Arc::clone(gate), self.inner.vendor())),
             }),
             // The manager's stream is `Result`-typed because it models an agent that can fail
             // mid-run; `cadre-adapter`'s queue carries only events and reports failure as an
@@ -542,16 +576,42 @@ impl dm::AgentAdapter for BridgedAdapter {
     }
 }
 
+struct ProviderWatch(tokio::task::JoinHandle<()>);
+
+impl Drop for ProviderWatch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct BridgedSession {
     inner: Arc<dyn ad::AgentSession>,
     can_set_model: bool,
     /// This session's plugin tools, whose approvals are answered here rather than by the vendor.
     tools: Option<Arc<crate::agent_tools::SessionTools>>,
+    provider: Option<(
+        Arc<crate::provider_gate::ProviderGate>,
+        cadre_protocol::generated::Vendor,
+    )>,
+}
+
+impl BridgedSession {
+    fn ensure_enabled(&self) -> Result<(), dm::AgentError> {
+        match self
+            .provider
+            .as_ref()
+            .and_then(|(gate, vendor)| gate.turned_off(*vendor))
+        {
+            Some(reason) => Err(dm::AgentError::new(reason)),
+            None => Ok(()),
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl dm::AgentSession for BridgedSession {
     async fn send(&self, text: &str) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner.send(text).await.map_err(|e| agent_error(&e))
     }
 
@@ -562,6 +622,7 @@ impl dm::AgentSession for BridgedSession {
         scope: dm::ApprovalScope,
         by: Option<cadre_daemon::adapter::ApprovalDecider>,
     ) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         let allow = matches!(decision, dm::Decision::Allow);
         // A plugin tool's approval was raised by the daemon, not the vendor: answer it here. The
         // vendor never saw the request and would not know the id.
@@ -605,6 +666,7 @@ impl dm::AgentSession for BridgedSession {
         request_id: &str,
         answer: &dm::QuestionAnswer<'_>,
     ) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         let option_ids: Vec<Vec<&str>> = answer
             .answers
             .iter()
@@ -638,6 +700,7 @@ impl dm::AgentSession for BridgedSession {
     /// the sentence that says it cannot. That is the flattening the `supports` bridge below warns
     /// about, in the one place where the two defaults happen to agree.
     async fn refresh_mcp(&self) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner.refresh_mcp().await.map_err(|e| agent_error(&e))
     }
 
@@ -683,6 +746,7 @@ impl dm::AgentSession for BridgedSession {
     }
 
     async fn set_model(&self, model: &str) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner
             .set_model(model)
             .await
@@ -690,6 +754,7 @@ impl dm::AgentSession for BridgedSession {
     }
 
     async fn set_permission_mode(&self, mode: &str) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner
             .set_permission_mode(mode)
             .await
@@ -697,6 +762,7 @@ impl dm::AgentSession for BridgedSession {
     }
 
     async fn set_approvals_bypassed(&self, bypassed: bool) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner
             .set_approvals_bypassed(bypassed)
             .await
@@ -704,6 +770,7 @@ impl dm::AgentSession for BridgedSession {
     }
 
     async fn set_effort(&self, effort: &str) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner
             .set_effort(effort)
             .await
@@ -725,6 +792,7 @@ impl dm::AgentSession for BridgedSession {
         steer_id: &str,
         text: &str,
     ) -> Result<cadre_protocol::lifecycle::SteerOutcome, dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner
             .steer(steer_id, text)
             .await
@@ -2134,6 +2202,7 @@ mod tests {
             inner: Arc::clone(&inner) as Arc<dyn ad::AgentSession>,
             can_set_model: false,
             tools: None,
+            provider: None,
         };
         dm::AgentSession::respond_permission(
             &session,
@@ -2166,6 +2235,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_bridge_revokes_sends_models_and_approvals_when_its_provider_is_disabled() {
+        use dm::AgentSession as _;
+        let inner = Arc::new(RecordingSession::default());
+        let gate = Arc::new(crate::provider_gate::ProviderGate::new());
+        let session = BridgedSession {
+            inner: inner.clone(),
+            can_set_model: true,
+            tools: None,
+            provider: Some((gate.clone(), cadre_protocol::generated::Vendor::Claude)),
+        };
+        session.send("on").await.unwrap();
+        gate.set(vec![(
+            cadre_protocol::generated::Vendor::Claude,
+            "plugin off".into(),
+        )]);
+        assert!(session.send("off").await.is_err());
+        assert!(session.set_model("off").await.is_err());
+        assert!(session
+            .respond_permission("r1", dm::Decision::Allow, dm::ApprovalScope::Once, None)
+            .await
+            .is_err());
+        assert_eq!(*inner.seen.lock().unwrap(), vec!["send:on"]);
+        // Teardown must remain possible even while all provider operations are revoked.
+        session.stop().await.unwrap();
+        gate.set(vec![]);
+        session.send("back").await.unwrap();
+        assert_eq!(*inner.seen.lock().unwrap(), vec!["send:on", "send:back"]);
+    }
+
+    #[tokio::test]
     async fn a_session_that_cannot_change_model_says_so_while_still_delegating() {
         // Registration says "no", so the manager prices a model change as a T1 restart — but the
         // call itself is not intercepted here. If it were, a registration mistake would be
@@ -2175,6 +2274,7 @@ mod tests {
             inner: Arc::clone(&inner) as Arc<dyn ad::AgentSession>,
             can_set_model: false,
             tools: None,
+            provider: None,
         };
         assert!(!dm::AgentSession::can_set_model(&session));
         dm::AgentSession::set_model(&session, "opus")

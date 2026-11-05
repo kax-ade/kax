@@ -390,6 +390,8 @@ export const machine = {
    * because a model list is now a *part* of a provider rather than a page of its own.
    */
   providers: {
+    pluginOff: "{{vendor}} plugin is turned off.",
+    enablePlugin: "Enable",
     /**
      * The in-place update of a vendor's CLI (`claude update`, `codex update`). The confirmation
      * lists every process it will end, CADRE's own and the rest, because ending a terminal's
