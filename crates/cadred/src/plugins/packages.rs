@@ -2373,6 +2373,7 @@ mod tests {
                 "cadre.core",
                 "cadre.desktop-pet",
                 "cadre.game-ideas",
+                "cadre.game-library",
                 "cadre.gear-zero-assets",
                 "cadre.gear-zero-help",
                 "cadre.gear-zero-sync",
