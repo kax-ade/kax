@@ -1536,7 +1536,19 @@ Two things to know:
 
 ### Being told when a session needs you
 
-CADRE can put a notification on your desktop when a session needs you:
+The **bell** at the foot of the workspace rail opens a persistent notification inbox. It lists
+unanswered questions and permissions (including native plan approvals), the latest unfinished plan,
+ongoing background tasks, and recent session activity. Opening it marks activity read; **Mark all
+read** also marks requests read, but requests keep their **Waiting for you** badge until answered,
+denied or withdrawn in the session. **Clear read activity** removes read history without dismissing
+outstanding work. Select a row to open its session; unavailable sessions cannot be activated.
+
+The bell and supported OS app icons count unread entries plus requests still waiting for you.
+The inbox keeps up to 200 entries per device, including read state across restarts, independently
+of the OS notification mode. It records only sessions/events this window receives, and does not
+connect to extra workspaces. Remote entries are hidden while remote features are disabled or their account is signed out.
+
+CADRE can also put a notification on your desktop when a session needs you:
 
 - an agent **finished** its turn, or **stopped** before finishing;
 - an agent is waiting for you to **approve a permission**;

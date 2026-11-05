@@ -877,7 +877,7 @@ export function AppShell() {
           list is hidden - so the rail never covers the window controls or the chat-list toggle.
         */}
         <RailHost top={(flushTopRight ? 0 : 6) + TAB_HEIGHT}>
-          <WorkspaceRail onOpenSettings={() => openSettings()} />
+          <WorkspaceRail onOpenSettings={() => openSettings()} openNotificationEditor={openSessionEditor} />
         </RailHost>
         {/* A definite width - the stored one, or the drag's - so the sidebar part has a box to lay
             out into. Dragged by its right edge and hidden from the rail; see `SessionSidebarFrame`. */}
