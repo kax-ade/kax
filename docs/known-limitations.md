@@ -1,5 +1,16 @@
 # Known limitations
 
+## Clerk sign-in and recovery
+
+The official relay accepts AlayaLab/Clerk browser sign-in only. Self-hosted relays keep local
+password login unless their operator enables Clerk. Older desktop builds that only offer a
+password form need updating for a Clerk-only relay; CLI browser device approval still works.
+
+Clerk sign-in does not recover CADRE encryption keys. Keep the first-device recovery code or
+an exported recovery key, or approve the new device from one that holds the key. Existing local
+accounts require an operator to link their verified Clerk identity; email matching never links
+accounts automatically. Passwordless account deletion uses the relay's browser account page.
+
 CADRE is an **alpha**. This page lists what it does not do yet, what it does differently from
 what you might expect, and the few places where the app shows something that does not work.
 It describes the current release. Where a limitation is tracked, the issue is linked.

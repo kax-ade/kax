@@ -455,6 +455,7 @@ export const settings = {
     signedOut: "Your sign-in on this server has expired. Sign in again, then download your data.",
   },
   deleteAccount: {
+    openBrowser: "Open account in browser",
     /** The notice once the account is gone. `{{host}}` is the relay's host. */
     deleted: "Your account on {{host}} was deleted.",
     open: "Delete account...",

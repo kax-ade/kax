@@ -2,7 +2,7 @@
 
 > **Alpha, pre-release text. Not reviewed by a lawyer.** This is a plain-language description of
 > what the hosted CADRE relay stores while CADRE is in alpha. A full, lawyer-reviewed Privacy Policy
-> will replace it before sign-up opens to the general public. Last updated: 26 September 2026.
+> will replace it before sign-up opens to the general public. Last updated: 5 November 2026.
 
 This notice covers the **hosted relay** that the CADRE maintainers run at `cadre.tc-imba.com`: the
 server that the CADRE desktop app, the `cadre` command-line tool and the web pages at that address
@@ -27,10 +27,11 @@ knows that a session exists, on which machine, and when it last changed.
 
 In plain text, in its database:
 
-- **Your account:** email address, display name, avatar image (if you upload one), when the account
-  was created and when the email address was confirmed (while the relay does not confirm
-  addresses, this is recorded as the time the account was created), whether it is an administrator, a hash of
-  your password (never the password itself), and hashes of your sign-in and refresh tokens.
+- **Your account:** Clerk issuer and immutable user id, verified email address when available,
+  display name, avatar image (if you upload one), when the account was created and when its
+  verified address was recorded, whether it is an administrator, and hashes of CADRE refresh
+  tokens. The hosted relay uses AlayaLab/Clerk for new sign-ins and does not receive your Clerk
+  password. Historical local accounts may retain a relay password hash (never the password).
 - **Your devices and machines:** the name of each device and machine you enrol (the machine's
   hostname by default) and any name you give it instead, their public keys and device certificates,
   who owns them, and when they were enrolled, last seen or revoked.
@@ -89,11 +90,11 @@ first.
 
 The relay uses these third parties ("sub-processors"):
 
-- **An email provider,** which delivers the email-confirmation and address-reclaim messages we send
-  (your address and the message). **For now the hosted relay sends no email:** it has no email
-  provider, so no provider receives your address, and your address is not confirmed when you
-  register. When an email provider is added, this notice will name it, and new accounts will be
-  asked to confirm their address.
+- **Clerk, through AlayaLab account sign-in,** which handles authentication and any identity
+  verification in the browser. Clerk receives the identity and browser information used to sign
+  in. CADRE receives the provider user id, verified email when available and display name. Clerk
+  access tokens are used for the identity lookup and are not stored by CADRE. Clerk does not
+  receive CADRE session content or its encryption keys.
 - **A TURN server host,** which carries peer-to-peer traffic when a direct connection is not possible.
   That traffic is still end-to-end encrypted; the host sees IP addresses and the TURN user name.
 - **Tencent EdgeOne,** a content-delivery network that serves the download page and the update feed
@@ -103,8 +104,8 @@ The relay uses these third parties ("sub-processors"):
 - **GitHub,** which hosts the source code, the releases and the issue tracker. Anything you post
   there is covered by GitHub's own privacy terms.
 
-**Still to be stated, before sign-up opens to the public:** the names of the email provider and of
-the hosting provider, and the country the servers are in. During the alpha the relay and the TURN
+**Still to be stated, before sign-up opens to the public:** the name of
+the hosting provider and the country the servers are in. During the alpha the relay and the TURN
 server run on hardware operated by the CADRE maintainers.
 
 ## How long we keep it
@@ -170,7 +171,10 @@ You can delete your account yourself, at any time:
 - in the desktop app: **Settings › Account › Delete account**;
 - in a browser: the **Delete your account** page at `/account` on the relay.
 
-Deleting asks for your password again and cannot be undone. It deletes your account, devices and
+Deleting requires a recent Clerk sign-in in the relay's browser account page and cannot be undone.
+The desktop's deletion controls offer **Open account in browser**. This deletes the CADRE account
+and its Clerk binding; it does not delete your external AlayaLab/Clerk account.
+It deletes your account, devices and
 sign-ins, the machines you enrolled and their sessions, your archives, your recovery material, your
 shares and memberships, any suspension record, and any workspace that only you use. Deletion is
 refused, with nothing deleted, if it would orphan or destroy other people's data: when you are the

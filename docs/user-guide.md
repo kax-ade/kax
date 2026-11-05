@@ -1609,8 +1609,15 @@ The file is your account, so store it like a password; a new device accepts it u
 key instead** when it asks for your recovery code. See
 [state-directory.md](./state-directory.md#keep-your-own-copy-of-the-recovery-key).
 
-A new account is not shown a recovery code: your account password unlocks it on your other
-machines. If you want a code as well, Settings → Account → **Regenerate recovery code** makes one.
+A new Clerk account is shown a recovery code on its first device. Save it: signing in through
+Clerk proves your identity but cannot unlock your CADRE encryption keys on another device. Use
+the recovery code, an exported recovery key, or approval from a device that holds the key.
+Losing all three means losing access to the encrypted data; resetting a Clerk password cannot
+restore it. Existing accounts linked by an operator keep their original recovery material.
+
+For an account created with a local relay password, that password normally unlocks the key on
+another machine, so a new account is not shown a code. Settings → Account → **Regenerate
+recovery code** makes one.
 
 **Sessions are not backed up anywhere.** They live on the machine that runs them. If that machine,
 or that directory, is lost, the conversation's history is gone. This is deliberate in the alpha:
@@ -1641,7 +1648,7 @@ account:
 
 The note is read-only. There is no setting that switches an account into or out of Secure mode.
 Accounts that never chose it see no note; for them the password is normally enough on a new
-machine, and the sign-in asks for the recovery code only if the account's password copy of the key
+machine when using local password login, and sign-in asks for the recovery code if the account's password copy of the key
 is missing or out of date.
 
 ## 6. What the relay can see
@@ -1736,7 +1743,13 @@ needed, and a relay allows a few downloads an hour per account.
 
 To remove yourself from a relay entirely, delete your account: in the desktop app under
 **Settings › Account › Delete account...**, or in a browser at `https://<relay>/account`. Either
-asks for your account password, and neither can be undone. Deleting removes, on that relay:
+requires confirmation, and neither can be undone. Local accounts can confirm with their relay
+password. Clerk users choose **Open account in browser** from the desktop's deletion controls,
+or visit `/account` directly, sign in, and choose **Confirm with AlayaLab account** before
+deleting. Confirm with the same account; choosing another account leaves the original account
+signed in and refuses deletion.
+The browser confirmation expires after five minutes. Deleting the CADRE account does not delete
+your AlayaLab/Clerk account. Deleting removes, on that relay:
 
 - your devices and every sign-in: every copy of the app signed in as you stops working on that
   relay, and the membership has to be removed from it (the device you deleted from does that
