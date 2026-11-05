@@ -17,6 +17,7 @@ import betaTerms from "../../../../docs/legal/beta-terms.md?raw";
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
 });
 
@@ -123,7 +124,7 @@ describe("the privacy notice covers what the alpha promised", () => {
   });
 
   it("names the sub-processors and the deletion routes", () => {
-    for (const item of ["email provider", "TURN server", "Tencent EdgeOne", "GitHub"]) {
+    for (const item of ["Clerk", "TURN server", "Tencent EdgeOne", "GitHub"]) {
       expect(privacyNotice).toContain(item);
     }
     expect(privacyNotice).toContain("Delete your account");
@@ -169,9 +170,10 @@ describe("the links to the documents", () => {
   });
 
   it("open in a new tab from the register form, so what was typed there survives reading them", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({emailVerificationRequired:false}))));
     window.history.replaceState(null, "", "/register");
     render(<App />);
-    const email = screen.getByLabelText(/email/i) as HTMLInputElement;
+    const email = await screen.findByLabelText(/email/i) as HTMLInputElement;
     await userEvent.type(email, "reader@example.com");
     expect(screen.getByTestId("legal-consent").textContent).toMatch(/open in a new tab/);
     for (const name of ["beta terms", "privacy notice"]) {
@@ -200,10 +202,11 @@ describe("the links to the documents", () => {
     expect(container.innerHTML).toBe("");
   });
 
-  it("are on the register page", () => {
+  it("are on the register page", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({emailVerificationRequired:false}))));
     window.history.replaceState(null, "", "/register");
     render(<App />);
-    expect(screen.getByTestId("legal-consent")).toBeDefined();
+    expect(await screen.findByTestId("legal-consent")).toBeDefined();
   });
 
   it("are on the welcome page", () => {

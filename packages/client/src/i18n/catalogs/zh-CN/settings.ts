@@ -304,6 +304,7 @@ export const settings = {
     signedOut: "你在此服务器上的登录已过期。请重新登录后再下载你的数据。",
   },
   deleteAccount: {
+    openBrowser: "在浏览器中打开账户",
     deleted: "你在 {{host}} 上的账户已删除。",
     open: "删除账户...",
     openAria: "删除账户...",

@@ -35,6 +35,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/altcha"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/secrets"
@@ -222,6 +223,8 @@ const MaxSchemaNameLength = schema.MaxLength
 // Config is the resolved configuration. Every field is valid by construction: Load either
 // returns one of these or an Error listing everything wrong.
 type Config struct {
+	AuthMode string
+	Clerk    *clerk.Config
 	// Addr is the host:port to listen on.
 	Addr string
 	// Issuer is the `iss` stamped into every token. The relay pins the same string through
@@ -271,8 +274,7 @@ type Config struct {
 	// machine key (#995 §2). Separate from RequireKeyProof on purpose: that switch is safe for
 	// every client at or above 0.2.18, and those clients send no enrolment proof.
 	RequireEnrollProof bool
-	// Deployment is DeploymentPrivate or DeploymentPublic. Public changes no behaviour of its
-	// own; it only makes Load refuse a configuration that leaves open registration unguarded.
+	// Deployment selects private, public or official policy. Official requires Clerk-only login.
 	Deployment string
 	// AltchaHMACKey signs the proof-of-work challenges that `GET /auth/altcha/challenge`
 	// issues and `POST /auth/register` verifies.
@@ -770,7 +772,9 @@ func Load(env Env) (*Config, error) {
 	// --- public deployment (#747) ------------------------------------------------------------
 	//
 	// Checked last, so it reads the values every rule above has already parsed.
+	authMode, clerkConfig := loadClerk(read, seed, webBaseURL, fail)
 	deployment := checkDeployment(read(EnvDeployment), publicGuards{
+		clerkOnly:                authMode == AuthClerk,
 		altchaKeySet:             altchaHMACKeyRaw != "",
 		requireEmailVerification: requireEmailVerification,
 		emailTransportSet:        read(EnvEmailTransport) != "",
@@ -784,6 +788,8 @@ func Load(env Env) (*Config, error) {
 		return nil, &Error{Problems: problems}
 	}
 	return &Config{
+		AuthMode:        authMode,
+		Clerk:           clerkConfig,
 		Addr:            addr,
 		Issuer:          issuer,
 		UserAudience:    userAudience,
@@ -1108,7 +1114,7 @@ func validateAddr(addr string) error {
 // registration attempt.
 const minAltchaKeyLen = 32
 
-// The two values of EnvDeployment.
+// Deployment modes; the official relay additionally requires Clerk-only login.
 const (
 	DeploymentPrivate = "private"
 	DeploymentPublic  = "public"
@@ -1116,6 +1122,7 @@ const (
 
 // publicGuards is what checkDeployment needs from the rest of Load.
 type publicGuards struct {
+	clerkOnly                bool
 	altchaKeySet             bool
 	requireEmailVerification bool
 	// emailTransportSet is whether EMAIL_TRANSPORT was stated at all. emailTransport defaults
@@ -1166,18 +1173,20 @@ func checkDeployment(raw string, guards publicGuards, fail func(string, ...any))
 	switch strings.ToLower(raw) {
 	case "", DeploymentPrivate:
 		return DeploymentPrivate
-	case DeploymentPublic:
+	case DeploymentPublic, DeploymentOfficial:
 	default:
-		fail("%s=%q must be %q or %q", EnvDeployment, raw, DeploymentPrivate, DeploymentPublic)
+		fail("%s=%q must be %q, %q or %q", EnvDeployment, raw, DeploymentPrivate, DeploymentPublic, DeploymentOfficial)
 		return DeploymentPrivate
 	}
 	why := fmt.Sprintf("%s=%s: registration is open to anyone who can reach it, so ", EnvDeployment, DeploymentPublic)
-	if !guards.altchaKeySet {
+	if !guards.clerkOnly && !guards.altchaKeySet {
 		fail("%s%s is required: every registration must carry a proof of work "+
 			"(generate one with `openssl rand -hex 32`)", why, EnvAltchaHMACKey)
 	}
 
 	switch {
+	case guards.clerkOnly:
+		// Clerk owns registration and verification in this mode.
 	case guards.emailTransportSet && guards.emailTransport == EmailTransportSMTP:
 		// A mail server: verification is required. SMTP_URL and EMAIL_FROM were checked with the
 		// transport, so a half-configured smtp one has already been refused by name.
@@ -1208,7 +1217,7 @@ func checkDeployment(raw string, guards publicGuards, fail func(string, ...any))
 		fail("%s%s names %q, a placeholder: every link this deployment sends would point there",
 			why, EnvWebBaseURL, host)
 	}
-	return DeploymentPublic
+	return strings.ToLower(raw)
 }
 
 // placeholderHost returns the host of raw when it is one no public deployment can be serving
