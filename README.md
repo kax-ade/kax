@@ -19,6 +19,9 @@ Agents can also see and operate the machine they run on — screenshots, clicks,
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).
 
+Completed local SDK replies can [run a single shell command](docs/user-guide.md#reading-what-the-agent-did)
+with Run, Stop, folded output and a terminal view on macOS and Linux.
+
 > **This is an alpha.** It works, it is rough, and some things are missing. Read
 > [known limitations](./docs/known-limitations.md) before you rely on it. In particular, **a
 > session lives on the machine that runs it, and nowhere else**: if that machine's CADRE data is

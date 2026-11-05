@@ -935,13 +935,13 @@ function AssistantMessage() {
               {/* The calls and the thinking between them, in the order they happened: the header shows
                   the latest thought on one line, and opening the run shows every one in full. */}
               {slot.members.map((index) => (
-                <AssistantPart key={index} part={content[index]} />
+                <AssistantPart key={index} part={content[index]} partIndex={index} />
               ))}
             </ToolRun>
           );
         }
         if (slot.visibility === "intermediate" && !expanded && !closing) return null;
-        return <AssistantPart key={slot.index} part={content[slot.index]} />;
+        return <AssistantPart key={slot.index} part={content[slot.index]} partIndex={slot.index} />;
       })}
       {answers ? (
         <MessageActions messageId={id} side="assistant" text={messageText(content)} details={details} />
@@ -1139,6 +1139,8 @@ function ComposedBy({ plugin, automation }: { plugin?: CadrePluginOrigin; automa
     // A `"plugin"` event whose identity could not be read — an older peer, or a field the daemon
     // dropped. The class still says a machine composed it, which is the honest reading; naming no
     // plugin is better than inventing one.
+    : automation === "reply_command"
+      ? tr("misc.replyCommand.result")
     : automation === "plugin"
       ? tr("session.transcript.composedByPluginUnnamed")
       : automation === "goal_continuation"
