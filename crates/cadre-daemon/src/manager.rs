@@ -110,6 +110,7 @@ pub fn is_relay_connection(connection_id: &str) -> bool {
 #[must_use]
 pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
     match command {
+        ClientCommand::SessionContext(cmd) => cmd.action != cadre_protocol::generated::SessionContextAction::Read,
         ClientCommand::SessionSpawn(_)
         // It starts an agent. Refused at the door with the others below only when `handle` says
         // so; like a spawn it answers its own refusals, carrying the `requestId`.
@@ -164,6 +165,7 @@ fn command_session_id(command: &ClientCommand) -> Option<String> {
         ClientCommand::SessionInterrupt(c) => &c.session_id,
         ClientCommand::SessionSubagentStop(c) => &c.session_id,
         ClientCommand::SessionSubagentBackground(c) => &c.session_id,
+        ClientCommand::SessionContext(c) => &c.session_id,
         ClientCommand::SessionMcpRefresh(c) => &c.session_id,
         ClientCommand::SessionQueueRemove(c) => &c.session_id,
         ClientCommand::SessionQueueClear(c) => &c.session_id,
@@ -1013,6 +1015,25 @@ impl SessionManager {
         {
             let session_id = command_session_id(&command).unwrap_or_default();
             self.inner.with_state(|state| {
+                if let ClientCommand::SessionContext(cmd) = &command {
+                    state.reply(
+                        ctx,
+                        DaemonEvent::SessionContextResult(
+                            cadre_protocol::generated::SessionContextResult {
+                                r#type: cadre_protocol::generated::SessionContextResult::TYPE
+                                    .into(),
+                                request_id: cmd.request_id.clone(),
+                                session_id: cmd.session_id.clone(),
+                                ok: false,
+                                can_compact: false,
+                                can_read_quota: false,
+                                quota: None,
+                                error: Some("this machine is not shared with you".into()),
+                            },
+                        ),
+                    );
+                    return;
+                }
                 state.reply_error(
                     ctx,
                     &session_id,
@@ -1102,6 +1123,7 @@ impl SessionManager {
             ClientCommand::SessionSubagentBackground(cmd) => {
                 self.subagent_background(cmd, ctx).await;
             }
+            ClientCommand::SessionContext(cmd) => self.context_control(cmd, ctx).await,
             ClientCommand::SessionMcpRefresh(cmd) => self.refresh_mcp(cmd, ctx).await,
             ClientCommand::SessionQueueRemove(cmd) => self.queue_remove(cmd, ctx).await,
             ClientCommand::SessionQueueClear(cmd) => self.queue_clear(cmd, ctx).await,

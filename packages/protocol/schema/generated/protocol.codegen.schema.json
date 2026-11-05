@@ -1883,6 +1883,9 @@
           "$ref": "#/$defs/SessionMcpRefresh"
         },
         {
+          "$ref": "#/$defs/SessionContext"
+        },
+        {
           "$ref": "#/$defs/SessionInput"
         },
         {
@@ -2582,6 +2585,9 @@
         },
         {
           "$ref": "#/$defs/SessionInputAccepted"
+        },
+        {
+          "$ref": "#/$defs/SessionContextResult"
         },
         {
           "$ref": "#/$defs/SessionListResult"
@@ -10517,6 +10523,56 @@
       ],
       "additionalProperties": false
     },
+    "ProviderQuota": {
+      "type": "object",
+      "properties": {
+        "measuredAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderQuotaWindow"
+          }
+        }
+      },
+      "required": [
+        "measuredAt",
+        "available",
+        "windows"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderQuotaWindow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "minutes": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "usedPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "resetsAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
     "ProviderReference": {
       "type": "object",
       "properties": {
@@ -12063,6 +12119,79 @@
         "type",
         "sessionId",
         "commands"
+      ],
+      "additionalProperties": false
+    },
+    "SessionContext": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.context"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "compact",
+            "quota"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId",
+        "userId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "SessionContextResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.context.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "canCompact": {
+          "type": "boolean"
+        },
+        "canReadQuota": {
+          "type": "boolean"
+        },
+        "quota": {
+          "$ref": "#/$defs/ProviderQuota"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId",
+        "ok",
+        "canCompact",
+        "canReadQuota"
       ],
       "additionalProperties": false
     },

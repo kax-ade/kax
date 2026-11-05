@@ -27,6 +27,7 @@ import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { LongConversationHint } from "./transcript/LongConversationHint.js";
+import { ContextControls } from "./transcript/ContextControls.js";
 import { ContextMeter } from "./transcript/ContextMeter.js";
 import { useOpenNewChat } from "./newChat.js";
 import {
@@ -1199,7 +1200,13 @@ export function SessionPanel({
    * cannot be true at once: a line beginning with a CADRE command never reaches the send that would
    * have carried an attachment.
    */
-  const [composerProblem, setComposerProblem] = useState<string | undefined>(undefined);
+  const [composerProblem, setComposerProblemState] = useState<string | undefined>(undefined);
+  const composerProblemGeneration = useRef(0);
+  const setComposerProblem = useCallback((problem: string | undefined) => {
+    composerProblemGeneration.current += 1;
+    setComposerProblemState(problem);
+  }, []);
+  useEffect(() => () => { composerProblemGeneration.current += 1; }, [sessionId]);
   /**
    * What this session's `/` menu may offer — the daemon's word, empty until it has given one.
    *
@@ -1285,9 +1292,16 @@ export function SessionPanel({
    */
   const runCommand = useCallback(
     (intent: SlashIntent): void => {
+      const operation = ++composerProblemGeneration.current;
       const refuse = (name: string): void =>
         setComposerProblem(t("session.commands.refusedOnSend", { name }));
       switch (intent.kind) {
+        case "compact":
+          void controller.contextControl(sessionId, "compact").then(
+            () => { if (operation === composerProblemGeneration.current) setComposerProblem(t("session.contextControls.requested")); },
+            (error: unknown) => { if (operation === composerProblemGeneration.current) setComposerProblem(error instanceof Error ? error.message : String(error)); },
+          );
+          return;
         case "model":
           controller.setModel(sessionId, intent.id);
           return;
@@ -1353,7 +1367,7 @@ export function SessionPanel({
     },
     // `localRefusal` carries the pane's own conditions, so `viewKinds` — a fresh array every
     // render — is not a dependency here and cannot rebuild this on every store notification.
-    [controller, sessionId, session?.worktreeId, localRefusal, openView, t],
+    [controller, sessionId, session?.worktreeId, localRefusal, openView, t, setComposerProblem],
   );
 
   const sendInput = useCallback(
@@ -1380,7 +1394,7 @@ export function SessionPanel({
       controller.sendInput(sessionId, text, resolveDraftMentions(text, picked));
       setPicked([]);
     },
-    [controller, sessionId, picked, slashCommands, runCommand],
+    [controller, sessionId, picked, slashCommands, runCommand, setComposerProblem],
   );
 
   const attachMachineId = session?.machineId;
@@ -1413,7 +1427,7 @@ export function SessionPanel({
             writeFile: (id, path, bytes, opts) => controller.writeFile(id, path, bytes, opts),
             onProblem: setComposerProblem,
           }),
-    [attachMachineId, attachCwd, attachPathStyle, controller],
+    [attachMachineId, attachCwd, attachPathStyle, controller, setComposerProblem],
   );
   useEffect(() => {
     if (!known) return;
@@ -2388,6 +2402,7 @@ export function SessionPanel({
               <>
                 {/* How full the context window is, at the start of the model line. */}
                 <ContextMeter events={events} />
+                <ContextControls key={`${sessionId}:${session?.vendor}:${session?.mode}:${session?.model}`} sessionId={sessionId} writable={writable} busy={turnRunning} />
                 {/*
                   Enhance prompt (#1001), beside the model picker where #114's reference puts it.
                   It runs on **this session's machine**, and renders nothing unless that machine

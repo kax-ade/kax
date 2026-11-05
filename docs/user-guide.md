@@ -1227,6 +1227,20 @@ or move focus to it with Tab, for the exact counts. It turns amber at 60% and re
 disappears after you switch model or the conversation is compacted, until the next turn reports
 again.
 
+The gauge button beside that reading opens **Context and provider limits**. **Compact now**
+summarizes the running agent's context while keeping CADRE's transcript. It is available only
+at rest and when the running adapter supports it: Codex uses its thread compaction RPC; Claude
+must advertise its native compact command. Typing `/compact` in the composer uses the same
+control. A request acknowledgement is not a completed compaction; the agent reports the outcome
+in the transcript. Unsupported agents and read-only sessions cannot be compacted here.
+
+**Refresh limits** asks this session's provider for its subscription windows, including 5-hour
+and weekly limits when reported. These are provider measurements, separate from context tokens
+and estimated API costs. Missing usage or reset times are labelled unknown. A reading older than
+one minute, past a reported reset, or retained after a failed refresh is labelled stale; CADRE
+never assumes a reset restored the quota. Some API/proxy sign-ins report no plan limits. No
+account is changed or switched by refreshing.
+
 ### Archiving a session
 
 **Archive** (on a chat's row when you hover it, and in its **⋯** menu) takes a finished chat out of

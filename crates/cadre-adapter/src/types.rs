@@ -424,6 +424,24 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Explicit context operations default to a refusal on unsupported adapters.
+    fn can_compact(&self) -> bool {
+        false
+    }
+    fn can_read_quota(&self) -> bool {
+        false
+    }
+    async fn compact(&self) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "this agent cannot compact context".into(),
+        ))
+    }
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AdapterError> {
+        Err(AdapterError::Other(
+            "this agent cannot report provider quota".into(),
+        ))
+    }
+
     /// Ask the vendor for this session's MCP roster again, republishing it as an `mcp_status`.
     ///
     /// **Defaults to a refusal, and the default is the capability advertisement** — the same shape

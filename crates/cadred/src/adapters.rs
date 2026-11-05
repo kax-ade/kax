@@ -637,6 +637,19 @@ impl dm::AgentSession for BridgedSession {
     /// line would compile and would answer for codex — the one driver that *can* re-query — with
     /// the sentence that says it cannot. That is the flattening the `supports` bridge below warns
     /// about, in the one place where the two defaults happen to agree.
+    fn can_compact(&self) -> bool {
+        self.inner.can_compact()
+    }
+    fn can_read_quota(&self) -> bool {
+        self.inner.can_read_quota()
+    }
+    async fn compact(&self) -> Result<(), dm::AgentError> {
+        self.inner.compact().await.map_err(|e| agent_error(&e))
+    }
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, dm::AgentError> {
+        self.inner.read_quota().await.map_err(|e| agent_error(&e))
+    }
+
     async fn refresh_mcp(&self) -> Result<(), dm::AgentError> {
         self.inner.refresh_mcp().await.map_err(|e| agent_error(&e))
     }
