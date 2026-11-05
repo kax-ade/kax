@@ -1,3 +1,5 @@
+import { ProviderAccounts } from "../components/machine/ProviderAccounts.js";
+import type { MachineProviderAccountsResultMsg } from "@cadre/protocol";
 import { ContextControlsContent } from "../components/transcript/ContextControls.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
@@ -14382,6 +14384,42 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       activateServer(store);
       return renderComponent(store, controller, <PluginStorePage />);
+    },
+  },
+  {
+    id: "machine-provider-accounts",
+    title: "Coding-provider accounts and quota",
+    description: "Private account defaults, explicit alternate selection, stale usage and reported resets. Existing chats retain their login.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      const a = "00000000-0000-4000-8000-000000000001";
+      const b = "00000000-0000-4000-8000-000000000002";
+      let snapshot: MachineProviderAccountsResultMsg = {
+        type: "machine.providerAccounts.result", machineId: "machine-studio", requestId: "fixture", revision: "1",
+        accounts: [
+          { id: a, name: "Work", vendor: "codex", retired: false, sealed: true, loginPending: false,
+            lastQuota: { measuredAt: new Date(Date.now() - 600_000).toISOString(), available: true, windows: [
+              { id: "five-hour", label: "Five hours", usedPercent: 100, resetsAt: "2026-11-06T05:00:00Z" },
+              { id: "weekly", label: "Weekly", usedPercent: 72, resetsAt: "2026-11-09T00:00:00Z" },
+            ] } },
+          { id: b, name: "Personal", vendor: "codex", retired: false, sealed: false, loginPending: false,
+            lastQuota: { measuredAt: new Date(Date.now() - 600_000).toISOString(), available: false, windows: [] } },
+        ], selected: [{ vendor: "codex", accountId: a }],
+      };
+      return renderComponent(store, { ...controller,
+        readMachineProviderAccounts: async () => snapshot,
+        selectMachineProviderAccount: async (_machineId, vendor, accountId) => {
+          snapshot = { ...snapshot, selected: [{ vendor, ...(accountId === undefined ? {} : { accountId }) }] }; return snapshot;
+        },
+        createMachineProviderAccount: async (_machineId, vendor, name) => {
+          snapshot = { ...snapshot, accounts: [...snapshot.accounts, { id: "00000000-0000-4000-8000-000000000003", name, vendor, sealed: false, retired: false, loginPending: false }] }; return snapshot;
+        },
+        retireMachineProviderAccount: async (_machineId, vendor, id) => {
+          snapshot = { ...snapshot, accounts: snapshot.accounts.map((account) => account.id === id ? { ...account, retired: true } : account), selected: snapshot.selected.map((selection) => selection.accountId === id ? { vendor } : selection) }; return snapshot;
+        },
+        refreshMachineProviderAccountQuota: async () => { throw new Error("Quota unavailable: no running CADRE chat for this account"); },
+      }, <div className="mx-auto max-w-3xl p-6"><ProviderAccounts machineId="machine-studio" machineName="Studio" vendor="codex" /></div>);
     },
   },
   {

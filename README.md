@@ -19,8 +19,9 @@ The session composer's gauge button offers supported agents **Compact now** and 
 provider plan limits. See [context and provider limits](docs/user-guide.md#reply-language-and-long-conversations)
 for supported routes and stale or unavailable readings.
 
-The local CLI can keep [separate Claude and Codex login accounts](./docs/user-guide.md#separate-provider-login-accounts).
-Selecting one applies to future new chats; existing chats keep their original account.
+Keep [separate Claude and Codex login accounts](./docs/user-guide.md#separate-provider-login-accounts)
+in private homes. The machine owner can select future-chat accounts and view measured quota in
+Machine settings › Providers. Existing chats keep their original account; switches are explicit.
 
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›

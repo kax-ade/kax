@@ -666,14 +666,14 @@ this machine; CADRE does not copy an existing login or receive its tokens. Your 
 and configuration are left alone. The commands use `CADRE_CONFIG_DIR`, or an explicit
 `provider-accounts --state-dir <path>`, to choose the same CADRE state directory as the engine.
 
-Selection affects **future new local chats in CLI-login auth mode**. Endpoint/API-token profiles
+Selection affects **future new chats in CLI-login auth mode**. Endpoint/API-token profiles
 and settings-file auth modes keep their existing meaning. A running chat, a resumed chat and a
 native fork keep their original account even when you change the default or restart the engine.
 Legacy chats with no account pin keep the ambient CLI home. Select `ambient` to use your usual
-CLI home for future new chats. Managed accounts currently require the trusted local owner
-connection; starting or resuming one over a relay is refused. The owner-only provider **Test**
-action tests the selected login. Prompt enhancement currently refuses a managed selection;
-choose `ambient` or an endpoint profile to use enhancement until its owner routing is available.
+CLI home for future new chats. The trusted local owner and verified machine owner over a relay
+may launch or restart managed accounts. Collaborators keep their existing input rights on live
+shared chats, but cannot start or restart a protected account. The owner-only provider **Test**
+action and owner-started prompt enhancement use the selected login without local plugin tools.
 
 After a managed account has been used, CADRE refuses another manual login into that home; create
 a new account for another identity. If CADRE is interrupted during login, that account stays
@@ -690,9 +690,20 @@ file credential storage. If policy prevents that storage or a pinned home is mis
 reports the failure rather than switching accounts. Keep `provider-accounts/` with your CADRE
 state backups; on macOS Claude may additionally keep its directory-scoped login in Keychain.
 
-Account controls in the desktop Providers page and per-account cached quota readings are a
-follow-up. The current session's [context and provider limits](#reply-language-and-long-conversations)
-remain available where its vendor supports them.
+In **Machine settings › Providers › Claude/Codex › Coding-provider accounts**, the machine owner
+can create, select or retire accounts. Login itself stays in the local vendor-owned CLI flow on
+the named machine; use the displayed command and match the daemon's state directory. Interrupted
+login and first-use seal status appear beside each account. These private controls and readings
+are not shared with collaborators or observers.
+
+Each account can show its last native quota measurement, usage windows and reported reset times.
+Readings older than five minutes are marked stale. **Refresh quota** asks a running CADRE session
+pinned to that account; it never starts a paid turn or reads credentials. If no matching session
+is running or its provider cannot report quota, the controls show the reason and preserve the
+last reading. A reset time is the provider's report, not confirmation of replenished quota.
+Choose an alternate account with **Use for future chats** explicitly. Exhaustion never switches
+accounts or retries work automatically. The current session's
+[context and provider limits](#reply-language-and-long-conversations) remain available too.
 
 ### Enhancing a prompt before you send it
 

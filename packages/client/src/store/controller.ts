@@ -1,5 +1,6 @@
 import type { StoreApi } from "zustand/vanilla";
 import type {
+  MachineProviderAccountsResultMsg,
   SessionContextMsg,
   SessionContextResultMsg,
   MachineProviderCliPlanMsg,
@@ -1060,6 +1061,13 @@ export interface Controller {
    * which instant they describe.
    */
   readMachineProviders(machineId: string): Promise<MachineProvidersSnapshot>;
+  /** Owner-only coding-provider logins; private replies never update the shared roster. */
+  readMachineProviderAccounts?(machineId: string): Promise<MachineProviderAccountsResultMsg>;
+  createMachineProviderAccount?(machineId: string, vendor: Vendor, name: string): Promise<MachineProviderAccountsResultMsg>;
+  selectMachineProviderAccount?(machineId: string, vendor: Vendor, accountId?: string): Promise<MachineProviderAccountsResultMsg>;
+  retireMachineProviderAccount?(machineId: string, vendor: Vendor, accountId: string): Promise<MachineProviderAccountsResultMsg>;
+  refreshMachineProviderAccountQuota?(machineId: string, vendor: Vendor, accountId: string): Promise<MachineProviderAccountsResultMsg>;
+
   /**
    * **Spend a turn per vendor to find out which of them actually work on this machine.**
    *
@@ -3960,6 +3968,31 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * both families carry a model list onto the roster, so a providers read that started before a
    * models write must not be allowed to put the pre-write list back merely because it landed second.
    */
+  const pendingProviderAccounts = new Map<string, Pending<MachineProviderAccountsResultMsg>>();
+  function askProviderAccounts(machineId: string, command: (requestId: string) => ClientCommandMsg) {
+    return new Promise<MachineProviderAccountsResultMsg>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingProviderAccounts.delete(requestId);
+        reject(new Error("coding-provider account request timeout"));
+      }, fsTimeoutMs);
+      pendingProviderAccounts.set(requestId, { resolve, reject, timer, machineId });
+      if (!engine.send(command(requestId))) {
+        pendingProviderAccounts.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error("account request was not sent: no connection to this machine"));
+      }
+    });
+  }
+  function failProviderAccounts(requestId: string, reason: string): boolean {
+    const entry = pendingProviderAccounts.get(requestId);
+    if (!entry) return false;
+    pendingProviderAccounts.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
   const pendingProviders = new Map<string, Pending<MachineProvidersSnapshot> & { seq: number }>();
 
   /** Correlated strictly, with no positional fallback — see {@link settleModels}. */
@@ -5019,6 +5052,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingPromptSettings,
         pendingEnhance,
         pendingProviders,
+        pendingProviderAccounts,
         pendingPlugins,
         pendingPluginConfig,
         pendingCommandLists,
@@ -5443,6 +5477,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         active: event.active,
       });
     }
+    if (event.type === "machine.providerAccounts.result") {
+      const entry = pendingProviderAccounts.get(event.requestId);
+      if (entry?.machineId === event.machineId) {
+        pendingProviderAccounts.delete(event.requestId);
+        clearTimeout(entry.timer);
+        entry.resolve(event);
+      }
+    }
     if (event.type === "machine.providers.result") {
       settleProviders(event.requestId, {
         providers: event.providers,
@@ -5566,6 +5608,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         event.requestId !== undefined
         && (failModels(event.requestId, reason)
           || failProviders(event.requestId, reason)
+          || failProviderAccounts(event.requestId, reason)
           // The machine-name pair rides the same sentinel and needs the same claim: unclaimed, its
           // refusal would be filed as a version-control failure and take every pending folder
           // registration down with it.
@@ -7656,6 +7699,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           requestId,
         }),
       );
+    },
+    readMachineProviderAccounts(machineId) {
+      return askProviderAccounts(machineId, (requestId) => ({ type: "machine.providerAccounts.read", machineId, requestId }));
+    },
+    createMachineProviderAccount(machineId, vendor, name) {
+      return askProviderAccounts(machineId, (requestId) => ({ type: "machine.providerAccounts.create", machineId, requestId, vendor, name }));
+    },
+    selectMachineProviderAccount(machineId, vendor, accountId) {
+      return askProviderAccounts(machineId, (requestId) => ({ type: "machine.providerAccounts.select", machineId, requestId, vendor, ...(accountId === undefined ? {} : { accountId }) }));
+    },
+    retireMachineProviderAccount(machineId, vendor, accountId) {
+      return askProviderAccounts(machineId, (requestId) => ({ type: "machine.providerAccounts.retire", machineId, requestId, vendor, accountId }));
+    },
+    refreshMachineProviderAccountQuota(machineId, vendor, accountId) {
+      return askProviderAccounts(machineId, (requestId) => ({ type: "machine.providerAccounts.quota", machineId, requestId, vendor, accountId }));
     },
     readMachineProviders(machineId) {
       return askProviders(machineId, `machine.providers.read ${machineId}`, (requestId) => ({

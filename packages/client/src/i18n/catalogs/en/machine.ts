@@ -390,6 +390,32 @@ export const machine = {
    * because a model list is now a *part* of a provider rather than a page of its own.
    */
   providers: {
+    accounts: {
+      title: "Coding-provider accounts",
+      hint: "Separate logins for this coding provider, independent of relay accounts. Selection affects future new CLI-auth chats only. Existing chats, resumes and forks keep their account. CADRE never switches accounts or retries automatically.",
+      refresh: "Refresh accounts",
+      ambient: "Use ambient CLI login for future chats",
+      ambientSelected: "Future chats use the ambient CLI login",
+      selected: "Selected for future chats",
+      retired: "Retired",
+      interrupted: "Login interrupted — retire and replace this account",
+      sealed: "First-use seal: login cannot be replaced",
+      login: "Run this command locally on {{machine}}. For a custom daemon state directory, pass the matching --state-dir.",
+      measured: "Measured {{time}}",
+      stale: "Stale",
+      unavailable: "The provider could not report quota.",
+      unknown: "Unknown",
+      used: "{{percent}}% used",
+      resets: "Reset reported for {{time}}",
+      unmeasured: "Quota not measured. Refresh requires a running CADRE chat using this account; it never starts a chat.",
+      select: "Use for future chats",
+      quota: "Refresh quota",
+      retire: "Retire",
+      name: "Account display name",
+      create: "Create account",
+      retireHint: "Retiring an account retains its credentials and chat history, and clears it as the future default.",
+      ownerOnly: "Only this machine’s owner can read or manage these accounts.",
+    },
     /**
      * The in-place update of a vendor's CLI (`claude update`, `codex update`). The confirmation
      * lists every process it will end, CADRE's own and the rest, because ending a terminal's

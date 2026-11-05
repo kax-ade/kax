@@ -35,6 +35,7 @@ export * from "./computer-use.js";
 export * from "./environment.js";
 export * from "./codex-daemon.js";
 export * from "./context-controls.js";
+export * from "./provider-accounts.js";
 export * from "./provider-cli.js";
 export * from "./prompt-enhance.js";
 export * from "./commands.js";
