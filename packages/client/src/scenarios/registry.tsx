@@ -19,7 +19,7 @@ import {
 import type { ArchiveContentsResponse, EnvironmentIssueMsg, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ClientCommandMsg } from "@cadre/protocol";
-import { PROTOCOL_VERSION } from "@cadre/protocol";
+import { PROTOCOL_VERSION, builtinProviderManifest } from "@cadre/protocol";
 import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -14683,6 +14683,28 @@ export const SCENARIOS: Scenario[] = [
         },
         <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
       );
+    },
+  },
+  {
+    id: "session-provider-plugin-disabled",
+    title: "Session - provider plugin disabled",
+    description: "Saved CADRE history stays readable while the provider and composer are disabled.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setMachinePlugins("machine-studio", [{ manifest: builtinProviderManifest("claude"), enabled: false }], true);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "machine-settings-providers-plugin-disabled",
+    title: "Machine settings - disabled provider plugin",
+    description: "A disabled provider offers one status line and an Enable button.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      store.getState().setMachinePlugins("machine-studio", [{ manifest: builtinProviderManifest("claude"), enabled: false }], true);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />);
     },
   },
   {

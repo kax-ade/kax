@@ -1419,6 +1419,12 @@ impl SessionManager {
     }
 
     async fn start_deferred_mirror(&self, session_id: &str) -> Result<(), AgentError> {
+        let vendor = self
+            .inner
+            .with_state(|state| state.summaries.get(session_id).map(|s| s.vendor));
+        if vendor.is_some_and(|vendor| self.provider_refusal(vendor).is_some()) {
+            return Ok(());
+        }
         let plan = self.inner.with_state(|state| {
             let has_summary = state.summaries.contains_key(session_id);
             // The ring is **cloned**, not taken. A factory that fails leaves the mirror deferred so
@@ -1448,10 +1454,15 @@ impl SessionManager {
         // later attach can retry, rather than stranding a listed summary whose every attach answers
         // `unknown session`.
         let started = factory(start_offset).await?;
-        self.inner.with_state(|state| {
+        let refused = self.inner.with_state(|state| {
             let Some(summary) = state.summaries.get(session_id).cloned() else {
-                return;
+                return Some(started);
             };
+            // The factory awaited disk I/O. A disable may already have settled while this mirror
+            // was still deferred, so it must not publish a new live tailer afterwards.
+            if self.provider_refusal(summary.vendor).is_some() {
+                return Some(started);
+            }
             state.deferred_mirrors.remove(session_id);
             state.mirror_tick += 1;
             let tick = state.mirror_tick;
@@ -1474,7 +1485,11 @@ impl SessionManager {
                 binding_id,
                 Some((start_seq, seed)),
             );
+            None
         });
+        if let Some(started) = refused {
+            let _ = started.session.stop().await;
+        }
         Ok(())
     }
 
@@ -1542,6 +1557,46 @@ impl SessionManager {
     /// a cap.
     pub async fn sweep_live_mirrors(&self) {
         self.evict_live_mirrors().await;
+    }
+
+    /// Apply provider plugin changes without retiring conversations or their replay buffers.
+    pub async fn settle_provider_plugins(&self) {
+        let (off, resume) = self.inner.with_state(|state| {
+            let off: Vec<(String, bool)> = state
+                .summaries
+                .values()
+                .filter(|s| self.provider_refusal(s.vendor).is_some())
+                .map(|s| {
+                    (
+                        s.session_id.clone(),
+                        state.live_mirrors.contains_key(&s.session_id),
+                    )
+                })
+                .collect();
+            let resume: Vec<String> = state
+                .deferred_mirrors
+                .keys()
+                .into_iter()
+                .filter(|id| {
+                    state.has_viewers(id)
+                        && state
+                            .summaries
+                            .get(id)
+                            .is_some_and(|s| self.provider_refusal(s.vendor).is_none())
+                })
+                .collect();
+            (off, resume)
+        });
+        for (id, mirror) in off {
+            if mirror {
+                self.evict_mirror(&id).await;
+            } else {
+                self.end_agent(&id).await;
+            }
+        }
+        for id in resume {
+            let _ = self.materialise_mirror(&id).await;
+        }
     }
 
     /// Free live tailers until one more fits under the cap. Only mirrors with zero attached
@@ -1657,12 +1712,16 @@ impl SessionManager {
                     .map(|summary| (summary.vendor, summary.cwd.clone()))
             });
             match key {
-                Some((vendor, cwd)) => self.inner.disk_commands.get(vendor, &cwd).await,
-                None => Vec::new(),
+                Some((vendor, cwd)) if self.provider_refusal(vendor).is_none() => {
+                    self.inner.disk_commands.get(vendor, &cwd).await
+                }
+                _ => Vec::new(),
             }
         };
         self.inner.with_state(|state| {
-            if !state.sessions.contains_key(session_id) {
+            if !state.sessions.contains_key(session_id)
+                && !state.deferred_mirrors.contains_key(session_id)
+            {
                 // Replied to the requester only: a broadcast would tell every client about one
                 // connection's mistake.
                 state.reply_error(
@@ -1698,6 +1757,16 @@ impl SessionManager {
                 .sessions
                 .get(session_id)
                 .map(|s| s.buffered(from_seq))
+                .or_else(|| {
+                    state.deferred_mirrors.get(session_id).map(|mirror| {
+                        mirror
+                            .seed
+                            .iter()
+                            .filter(|entry| entry.event.seq >= from_seq)
+                            .map(|entry| entry.event.clone())
+                            .collect()
+                    })
+                })
                 .unwrap_or_default();
             for event in replay {
                 state.reply(
@@ -3594,6 +3663,12 @@ impl SessionManager {
     /// front of itself. Both re-read under the state lock, so whichever arrives second finds it
     /// empty and returns.
     pub(crate) async fn flush_queue(&self, session_id: &str) {
+        let vendor = self
+            .inner
+            .with_state(|state| state.summaries.get(session_id).map(|s| s.vendor));
+        if vendor.is_some_and(|vendor| self.provider_refusal(vendor).is_some()) {
+            return;
+        }
         if self
             .inner
             .with_state(|state| state.provider_suspended(session_id))

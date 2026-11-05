@@ -146,6 +146,6 @@ test.describe("plugin install dialog, re-raised for a changed declaration", () =
     await page.getByRole("dialog").getByRole("button", { name: "Turn it on" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(store.getByRole("button", { name: "Disable 2D Asset Studio" })).toBeVisible();
-    await expect(store.getByRole("listitem").filter({ hasText: "2D Asset Studio" }).getByText("installed", { exact: false })).toBeVisible();
+    await expect(store.getByRole("listitem").filter({ hasText: "2D Asset Studio" }).getByText("Installed", { exact: true })).toBeVisible();
   });
 });

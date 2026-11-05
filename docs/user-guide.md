@@ -514,6 +514,11 @@ update with CADRE; sideloaded packages stay under your control.
 Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
 uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a
 plugin keeps it installed so you can enable it again, including plugins that open an editor tab.
+Its open frames and widgets stop, services revoke their live capabilities and stop their children,
+and its tools, prompts, extensions and status contributions are withdrawn. New agent starts omit
+its skills; an agent may retain instructions it already read, but cannot call the disabled tools.
+Services blocked by a disabled dependency stop too. Disabling a theme restores an available theme; enabling it again
+restores your saved choice.
 
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
 for the chat in front of you. This is deliberate: the tab stays open when you switch between the
@@ -575,8 +580,12 @@ see them. Each is built into CADRE and turned on for every machine, and each can
 **Disable** like any other plugin. While an agent is off on a machine, its chats cannot be started
 or resumed there: the new-chat pickers show it as unavailable with the reason "Claude is turned off
 in this machine's Plugins", and a start asked for some other way is refused with the same sentence.
-Chats already running keep running, history stays readable, and sessions started in a terminal are
-still listed. Turn the plugin back on with **Enable**; nothing needs restarting. These three cannot be
+CADRE stops its running agents and makes their conversations read-only while keeping their CADRE
+transcripts readable. It pauses that provider's transcript discovery and live mirror tailers, and
+does not offer the provider in model or new-chat selection. Programs started outside CADRE keep
+running independently. The agent's machine-settings page shows one disabled-plugin line and an
+**Enable** button. Turn the plugin back on to resume chats and mirroring; nothing needs restarting.
+These three cannot be
 installed over from a file or the registry, because they update with CADRE itself.
 
 ### Updating Claude or Codex
