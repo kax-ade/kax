@@ -1482,7 +1482,7 @@ fn is_enhance_result(event: &DaemonEvent) -> bool {
 
 fn plan_cmd(draft: &str) -> PromptEnhanceCmd {
     PromptEnhanceCmd {
-        purpose: Some("plan".into()),
+        purpose: Some(PromptEnhanceCmdPurpose::Plan),
         expected_settings_version: Some(settings_version(&settings(Vendor::Claude, "model"))),
         ..enhance_cmd(draft)
     }
@@ -1513,7 +1513,7 @@ async fn plan_review_is_an_isolated_tool_free_claude_turn_with_an_explicit_resul
             .await,
     );
     assert_eq!(result.outcome, PromptEnhanceResultOutcome::Ok, "{result:?}");
-    assert_eq!(result.purpose.as_deref(), Some("plan"));
+    assert_eq!(result.purpose, Some(PromptEnhanceResultPurpose::Plan));
     assert_eq!(result.text.as_deref(), Some("## Steps\n1. Test first."));
     let opts = adapter.opts.lock().unwrap().clone().unwrap();
     assert_eq!(opts.permission_mode.as_deref(), Some("plan"));
@@ -1547,7 +1547,7 @@ async fn plan_review_refuses_other_providers_and_oversized_requests_before_start
         write_settings(dir.path(), settings(vendor, "model"), None).unwrap();
         let result = result_of(enhancer.enhance("local", &plan_cmd(&input), true).await);
         assert_eq!(result.outcome, PromptEnhanceResultOutcome::Error);
-        assert_eq!(result.purpose.as_deref(), Some("plan"));
+        assert_eq!(result.purpose, Some(PromptEnhanceResultPurpose::Plan));
         assert_eq!(adapter.starts.load(Ordering::SeqCst), 0);
     }
 }
@@ -1619,7 +1619,7 @@ async fn cancelling_a_plan_stops_the_isolated_worker_and_echoes_its_purpose() {
     ));
     let result = result_of(running.await.unwrap());
     assert_eq!(result.outcome, PromptEnhanceResultOutcome::Cancelled);
-    assert_eq!(result.purpose.as_deref(), Some("plan"));
+    assert_eq!(result.purpose, Some(PromptEnhanceResultPurpose::Plan));
     settled(&enhancer).await;
     assert!(adapter.stopped.load(Ordering::SeqCst));
 }
@@ -1643,6 +1643,7 @@ fn plan_review_capability_is_explicit_and_only_advertised_for_ready_claude() {
             panic!("settings result");
         };
         assert_eq!(result.plan_review, Some(expected));
+        assert_eq!(result.idea_chat, Some(expected));
     }
 }
 
@@ -1674,4 +1675,109 @@ async fn a_plan_requires_the_exact_settings_version_before_any_vendor_starts() {
     assert_eq!(result.vendor, Some(Vendor::Claude));
     assert_eq!(result.model.as_deref(), Some("new-model"));
     settled(&enhancer).await;
+}
+
+fn idea_cmd(draft: &str) -> PromptEnhanceCmd {
+    PromptEnhanceCmd {
+        purpose: Some(PromptEnhanceCmdPurpose::Idea),
+        ..plan_cmd(draft)
+    }
+}
+
+#[tokio::test]
+async fn idea_assistance_is_separately_tagged_tool_free_and_never_a_plan_or_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(
+        Vendor::Claude,
+        Script::AskThenReply(
+            "<idea_reply>{\"reply\":\"What should the player discover?\"}</idea_reply>".into(),
+        ),
+    );
+    let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Claude]);
+    write_settings(dir.path(), settings(Vendor::Claude, "model"), None).unwrap();
+    let result = result_of(
+        enhancer
+            .enhance("local", &idea_cmd("a rainy garden"), true)
+            .await,
+    );
+    assert_eq!(result.outcome, PromptEnhanceResultOutcome::Ok, "{result:?}");
+    assert_eq!(result.purpose, Some(PromptEnhanceResultPurpose::Idea));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(result.text.as_deref().unwrap()).unwrap()
+            ["reply"],
+        "What should the player discover?"
+    );
+    let opts = adapter.opts.lock().unwrap().clone().unwrap();
+    assert_eq!(opts.args["noTools"], serde_json::json!(true));
+    assert_eq!(
+        opts.args["cliArgs"],
+        serde_json::json!(["--tools", "", "--strict-mcp-config", "--safe-mode"])
+    );
+    assert_eq!(opts.args["persistSession"], serde_json::json!(false));
+    assert_eq!(opts.permission_mode.as_deref(), Some("plan"));
+    assert!(opts.session_id.is_none());
+    assert!(opts.mcp_servers.is_empty());
+    assert!(adapter.denied.load(Ordering::SeqCst) > 0);
+    assert!(adapter.sent_request().contains("captions only"));
+    assert!(adapter.sent_request().contains("a rainy garden"));
+    settled(&enhancer).await;
+    assert!(adapter.stopped.load(Ordering::SeqCst));
+    assert!(!Path::new(&opts.cwd).exists());
+}
+
+#[tokio::test]
+async fn idea_assistance_admits_only_current_ready_claude_settings_and_bounded_authorized_input() {
+    for (vendor, allowed, expected, draft) in [
+        (Vendor::Codex, true, Some("ignored"), "idea".to_owned()),
+        (Vendor::Claude, false, None, "idea".to_owned()),
+        (Vendor::Claude, true, None, "idea".to_owned()),
+        (Vendor::Claude, true, Some("stale"), "idea".to_owned()),
+        (
+            Vendor::Claude,
+            true,
+            Some("current"),
+            "x".repeat(DRAFT_MAX_CHARS + 1),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = FakeAdapter::new(vendor, Script::Hang);
+        let enhancer = enhancer(dir.path(), &adapter, &[vendor]);
+        let chosen = settings(vendor, "model");
+        let version = settings_version(&chosen);
+        write_settings(dir.path(), chosen, None).unwrap();
+        let cmd = PromptEnhanceCmd {
+            expected_settings_version: expected.map(|value| {
+                if value == "current" {
+                    version.clone()
+                } else {
+                    value.to_owned()
+                }
+            }),
+            ..idea_cmd(&draft)
+        };
+        let result = result_of(enhancer.enhance("local", &cmd, allowed).await);
+        assert_eq!(result.outcome, PromptEnhanceResultOutcome::Error);
+        assert_eq!(result.purpose, Some(PromptEnhanceResultPurpose::Idea));
+        assert_eq!(adapter.starts.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn idea_reply_extraction_refuses_other_purposes_incomplete_tags_and_nonobject_json() {
+    for invalid in [
+        "<review_plan>steps</review_plan>",
+        "<enhanced_prompt>text</enhanced_prompt>",
+        "<idea_reply>{\"reply\":\"ok\"}",
+        "<idea_reply>[]</idea_reply>",
+        "<idea_reply>not JSON</idea_reply>",
+        "<idea_reply>{}</idea_reply>",
+        "<idea_reply>{\"reply\":42}</idea_reply>",
+        "<idea_reply>{\"reply\":\" \"}</idea_reply>",
+    ] {
+        assert_eq!(extract_idea(invalid), None);
+    }
+    assert_eq!(
+        extract_idea("<idea_reply>{\"reply\":\"ok\"}</idea_reply>"),
+        Some("{\"reply\":\"ok\"}".into())
+    );
 }
