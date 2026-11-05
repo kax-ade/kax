@@ -66,6 +66,8 @@ import { TranscriptSessionProvider } from "./transcriptSession.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 import { responseIdentities, type ResponseIdentity } from "./responseIdentity.js";
 import { Tooltip } from "../ui/tooltip.js";
+import { isVideoReference } from "./videoReference.js";
+import { VideoReferencePreview } from "./VideoReferencePreview.js";
 
 const ResponseIdentityContext = createContext<{ identities: Map<number, ResponseIdentity>; fallback: ResponseIdentity }>({ identities: new Map(), fallback: {} });
 const EMPTY_IDENTITY: ResponseIdentity = {};
@@ -2537,7 +2539,7 @@ export function TranscriptComposer({
         <div className="flex flex-wrap gap-1 px-3 pt-2 empty:hidden">
           <ComposerPrimitive.Attachments>
             {({ attachment }) => (
-              <AttachmentPrimitive.Root className="flex max-w-[14rem] items-center gap-1 rounded-md bg-accent py-0.5 pl-1.5 pr-0.5 text-xs">
+              <AttachmentPrimitive.Root className={cn("flex flex-wrap items-center gap-1 rounded-md bg-accent py-0.5 pl-1.5 pr-0.5 text-xs", attachment.file && isVideoReference(attachment.file) ? "max-w-[18rem]" : "max-w-[14rem]")}>
                 {attachment.type === "image" ? (
                   <ImageIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                 ) : (
@@ -2545,7 +2547,7 @@ export function TranscriptComposer({
                 )}
                 {/* `AttachmentPrimitive.Name` renders a bare fragment and takes no props, so the
                     truncation has to live on something wrapped around it. */}
-                <span className="truncate">
+                <span className="min-w-0 flex-1 truncate">
                   <AttachmentPrimitive.Name />
                 </span>
                 <AttachmentPrimitive.Remove
@@ -2558,6 +2560,7 @@ export function TranscriptComposer({
                 >
                   <X className="size-3" aria-hidden />
                 </AttachmentPrimitive.Remove>
+                {attachment.file && isVideoReference(attachment.file) ? <VideoReferencePreview file={attachment.file} /> : null}
               </AttachmentPrimitive.Root>
             )}
           </ComposerPrimitive.Attachments>

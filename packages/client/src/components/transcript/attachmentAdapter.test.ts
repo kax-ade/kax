@@ -65,6 +65,28 @@ function staged(attachment: CompleteAttachment): string {
 }
 
 describe("staging an attachment on the session's machine", () => {
+  it("stages video bytes with source provenance and an explicit vendor limitation", async () => {
+    const { adapter, writes } = harness();
+    const file = fake('game\n"capture".MP4', "", "original video");
+    const complete = await adapter.send(await adapter.add({ file }));
+    const text = staged(complete);
+    expect(new TextDecoder().decode(writes[1]?.bytes)).toBe("original video");
+    expect(text.split("\n")).toEqual([
+      `Video reference: ${JSON.stringify(file.name)} (14 bytes; source: user-supplied file).`,
+      writes[1]?.path,
+      "This is a file reference only; no native video input or extracted frames were sent. Video analysis requires tools available to the agent.",
+    ]);
+  });
+
+  it("refuses a video over the size limit before reading or writing its bytes", async () => {
+    const { adapter, writes } = harness({ maxBytes: 8 });
+    const file = fake("large.mp4", "video/mp4", "123456789");
+    const read = vi.spyOn(file, "arrayBuffer");
+    await expect(adapter.add({ file })).rejects.toThrow(/limited/);
+    expect(read).not.toHaveBeenCalled();
+    expect(writes).toHaveLength(0);
+  });
+
   it("calls an image an image and everything else a file", async () => {
     const { adapter } = harness();
     // The distinction is not cosmetic: the composer picks the chip, and the vendor CLI decides

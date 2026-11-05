@@ -6,6 +6,15 @@ It describes the current release. Where a limitation is tracked, the issue is li
 
 If you only read one section, read [Sessions live on one machine](#sessions-live-on-one-machine).
 
+## Video references use file paths
+
+Attached video files are limited to 32 MiB each. The composer previews supported local codecs,
+but forwards the original file through a path in the prompt. CADRE does not send native video
+input to Claude, Codex or other agents, extract frames, or guarantee that an agent can analyze
+the file. The prompt retains the original filename and byte size as source provenance. The
+preview is local to the composer; a sent video is represented in the transcript by its reference
+text and staged path. See [Video references](./user-guide.md#video-references).
+
 ## Sessions live on one machine
 
 **A lost engine is a lost session.** A session's transcript and state are stored only on the
