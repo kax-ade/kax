@@ -224,6 +224,7 @@ pub mod portable_history;
 mod process_versions;
 pub mod projects;
 pub mod prompt_enhance;
+pub mod provider_account_controls;
 pub mod provider_accounts;
 pub mod provider_cli;
 pub mod provider_gate;

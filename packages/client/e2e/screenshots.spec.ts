@@ -576,3 +576,12 @@ for (const width of [390, 1280]) {
     await page.screenshot({ path: `screenshots/provider-resume-${width}.png`, animations: "disabled" });
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`captures provider-accounts-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1100 });
+    await gotoScenario(page, "machine-provider-accounts");
+    await expect(page.getByText("Work", { exact: true })).toBeVisible();
+    await page.screenshot({ path: `screenshots/provider-accounts-${width}.png`, fullPage: true, animations: "disabled" });
+  });
+}

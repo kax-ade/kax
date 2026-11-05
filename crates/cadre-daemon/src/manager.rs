@@ -1659,6 +1659,12 @@ impl SessionManager {
         )
     }
 
+    /// Native coding-provider accounts are the machine owner's capability, independently of
+    /// session ownership or the local-only plugin/computer-use permit.
+    pub(crate) fn native_account_permit(&self, ctx: &ReplyContext) -> bool {
+        ctx.local || self.relay_machine_role(ctx) == Some(Some(Role::Owner))
+    }
+
     /// 3R: this machine's owner, as the relay reports it — the forwarder's `GET
     /// /machines/{id}/owner`, applied on connect and again on every `refresh_grantees`.
     ///

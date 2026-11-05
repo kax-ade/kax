@@ -288,6 +288,11 @@ describe("MultiMachineTransport", () => {
       { type: "machine.node.write", machineId: "b", path: "/usr/bin/node", requestId: "r-6" },
       { type: "machine.node.install", machineId: "b", requestId: "r-7" },
       { type: "machine.codexDaemon.restart", machineId: "b", requestId: "r-7b" },
+      { type: "machine.providerAccounts.read", machineId: "b", requestId: "accounts-read" },
+      { type: "machine.providerAccounts.create", machineId: "b", vendor: "codex", name: "Work", requestId: "accounts-create" },
+      { type: "machine.providerAccounts.select", machineId: "b", vendor: "codex", accountId: "00000000-0000-4000-8000-000000000001", requestId: "accounts-select" },
+      { type: "machine.providerAccounts.retire", machineId: "b", vendor: "codex", accountId: "00000000-0000-4000-8000-000000000001", requestId: "accounts-retire" },
+      { type: "machine.providerAccounts.quota", machineId: "b", vendor: "codex", accountId: "00000000-0000-4000-8000-000000000001", requestId: "accounts-quota" },
       // A CLI update closes processes on one machine and replaces its binary: never a broadcast.
       { type: "machine.providerCli.plan", machineId: "b", vendor: "codex", requestId: "r-7c" },
       { type: "machine.providerCli.update", machineId: "b", vendor: "codex", command: ["codex", "update"], processes: [], sessionIds: [], requestId: "r-7d" },

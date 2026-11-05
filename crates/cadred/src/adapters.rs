@@ -365,7 +365,7 @@ impl dm::AgentAdapter for BridgedAdapter {
         }
         let tool_session = opts.session_id.clone();
         let owner_local = opts.owner_local;
-        let native_account_authorized = owner_local || opts.native_account_authorized;
+        let native_account_authorized = opts.native_account_authorized;
         let mut opts = to_adapter_options(opts);
         let mut account_launch = None;
         if let Some(providers) = &self.providers {
@@ -799,12 +799,12 @@ impl dm::AgentSession for BridgedSession {
             .map_err(|e| agent_error(&e))
     }
 
-    /// Forwarded, so the driver's own refusal text is what the client reads.
-    ///
-    /// **Not defaulted away here.** Both traits default this method to a refusal, so omitting the
-    /// line would compile and would answer for codex — the one driver that *can* re-query — with
-    /// the sentence that says it cannot. That is the flattening the `supports` bridge below warns
-    /// about, in the one place where the two defaults happen to agree.
+    fn requires_native_account_owner(&self) -> bool {
+        self.account_custody
+            .as_ref()
+            .is_some_and(|custody| custody.launch.managed)
+    }
+
     fn can_compact(&self) -> bool {
         self.inner.can_compact()
     }
@@ -815,9 +815,21 @@ impl dm::AgentSession for BridgedSession {
         self.inner.compact().await.map_err(|e| agent_error(&e))
     }
     async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, dm::AgentError> {
-        self.inner.read_quota().await.map_err(|e| agent_error(&e))
+        let quota = self.inner.read_quota().await.map_err(|e| agent_error(&e))?;
+        if let Some(custody) = &self.account_custody {
+            if let Err(error) = custody.store.record_quota(&custody.launch, &quota) {
+                eprintln!("[cadred] could not cache native provider quota: {error}");
+            }
+        }
+        Ok(quota)
     }
 
+    /// Forwarded, so the driver's own refusal text is what the client reads.
+    ///
+    /// **Not defaulted away here.** Both traits default this method to a refusal, so omitting the
+    /// line would compile and would answer for codex — the one driver that *can* re-query — with
+    /// the sentence that says it cannot. That is the flattening the `supports` bridge below warns
+    /// about, in the one place where the two defaults happen to agree.
     async fn refresh_mcp(&self) -> Result<(), dm::AgentError> {
         self.inner.refresh_mcp().await.map_err(|e| agent_error(&e))
     }
@@ -2080,6 +2092,7 @@ mod tests {
             let mut opts = dm::SpawnOptions {
                 session_id: Some(id.into()),
                 owner_local: true,
+                native_account_authorized: true,
                 ..Default::default()
             };
             opts.args.insert(
@@ -2136,12 +2149,82 @@ mod tests {
             .is_err());
         let mut untrusted = request("untrusted", Some("native-first"));
         untrusted.owner_local = false;
+        untrusted.native_account_authorized = false;
         assert!(dm::AgentAdapter::start(&bridged, untrusted).await.is_err());
         assert_eq!(
             inner.starts.lock().unwrap().len(),
             4,
             "refused requests reached the vendor"
         );
+        accounts.select(Vendor::Claude, None).unwrap();
+        dm::AgentAdapter::start(&bridged, request("ambient-new", None))
+            .await
+            .unwrap();
+        accounts.select(Vendor::Claude, Some(&b.id)).unwrap();
+        accounts.retire(Vendor::Claude, &b.id).unwrap();
+        dm::AgentAdapter::start(&bridged, request("after-retire", None))
+            .await
+            .unwrap();
+        dm::AgentAdapter::start(&bridged, request("second", Some("native-second")))
+            .await
+            .unwrap();
+        let seen = inner.starts.lock().unwrap();
+        assert!(!seen[4].isolated_provider_account && !seen[5].isolated_provider_account);
+        assert_ne!(
+            seen[4].env["CLAUDE_CONFIG_DIR"],
+            seen[0].env["CLAUDE_CONFIG_DIR"]
+        );
+        assert_ne!(
+            seen[4].env["CLAUDE_CONFIG_DIR"],
+            seen[1].env["CLAUDE_CONFIG_DIR"]
+        );
+        assert_eq!(
+            seen[4].env["CLAUDE_CONFIG_DIR"],
+            seen[5].env["CLAUDE_CONFIG_DIR"]
+        );
+        assert_eq!(
+            seen[6].env["CLAUDE_CONFIG_DIR"],
+            seen[1].env["CLAUDE_CONFIG_DIR"]
+        );
+    }
+
+    #[tokio::test]
+    async fn quota_bridge_preserves_the_pinned_accounts_cache_after_a_native_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = crate::provider_accounts::ProviderAccounts::new(dir.path().join("state"));
+        let a = accounts.create(Vendor::Codex, "A").unwrap();
+        let b = accounts.create(Vendor::Codex, "B").unwrap();
+        accounts.select(Vendor::Codex, Some(&a.id)).unwrap();
+        let launch = accounts
+            .prepare(Vendor::Codex, "quota-a", None, dir.path(), true, true)
+            .unwrap();
+        accounts.select(Vendor::Codex, Some(&b.id)).unwrap();
+        let quota = serde_json::from_value(serde_json::json!({ "measuredAt": "2026-11-06T00:00:00Z", "available": true, "windows": [{ "id": "weekly", "usedPercent": 95 }] })).unwrap();
+        let inner = Arc::new(RecordingSession::default());
+        *inner.quota.lock().unwrap() = Some(Ok(quota));
+        let session = BridgedSession {
+            inner: inner.clone(),
+            can_set_model: false,
+            tools: None,
+            account_custody: Some(Arc::new(AccountCustody {
+                store: accounts.clone(),
+                launch,
+                native_id: Mutex::new(None),
+            })),
+        };
+        let measured = dm::AgentSession::read_quota(&session).await.unwrap();
+        assert_eq!(
+            accounts.quota(Vendor::Codex, &a.id).unwrap().as_ref(),
+            Some(&measured)
+        );
+        assert!(accounts.quota(Vendor::Codex, &b.id).unwrap().is_none());
+        *inner.quota.lock().unwrap() = Some(Err("native RPC failed".into()));
+        assert!(dm::AgentSession::read_quota(&session).await.is_err());
+        assert_eq!(
+            accounts.quota(Vendor::Codex, &a.id).unwrap().as_ref(),
+            Some(&measured)
+        );
+        assert!(accounts.quota(Vendor::Codex, &b.id).unwrap().is_none());
     }
 
     #[tokio::test]
@@ -2163,6 +2246,7 @@ mod tests {
             dm::SpawnOptions {
                 session_id: Some("late-native-session".into()),
                 owner_local: true,
+                native_account_authorized: true,
                 ..Default::default()
             },
         )
@@ -2483,12 +2567,26 @@ mod tests {
     /// `cadre-daemon`'s does not, which is one more place the two shapes differ.
     #[derive(Debug, Default)]
     struct RecordingSession {
+        quota: Mutex<Option<Result<cadre_protocol::generated::ProviderQuota, String>>>,
         seen: std::sync::Mutex<Vec<String>>,
         native_id: Arc<Mutex<Option<String>>>,
     }
 
     #[async_trait::async_trait]
     impl ad::AgentSession for RecordingSession {
+        fn can_read_quota(&self) -> bool {
+            self.quota.lock().unwrap().is_some()
+        }
+        async fn read_quota(
+            &self,
+        ) -> Result<cadre_protocol::generated::ProviderQuota, ad::AdapterError> {
+            self.quota
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| Err("quota unavailable".into()))
+                .map_err(ad::AdapterError::Other)
+        }
         fn vendor_session_id(&self) -> Option<String> {
             self.native_id.lock().unwrap().clone()
         }

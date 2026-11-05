@@ -395,6 +395,12 @@ export class MultiMachineTransport implements SessionTransport {
       case "machine.codexDaemon.restart":
       // A CLI update closes every process of that CLI on the machine and replaces its binary: a
       // broadcast would do that to every machine in the pool for one button on one machine's page.
+      // Native account metadata and defaults belong to one owner's machine; never broadcast.
+      case "machine.providerAccounts.read":
+      case "machine.providerAccounts.create":
+      case "machine.providerAccounts.select":
+      case "machine.providerAccounts.retire":
+      case "machine.providerAccounts.quota":
       case "machine.providerCli.plan":
       case "machine.providerCli.update":
       // Prompt enhancement (#1001). The settings are one machine's; and `prompt.enhance` **starts a

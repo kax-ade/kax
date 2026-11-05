@@ -9,6 +9,46 @@ use cadre_protocol::generated::{
 use std::sync::Arc;
 
 impl SessionManager {
+    /// A daemon host that has already checked machine-owner authority can refresh an account's
+    /// measurement through a matching live session. No provider session is started here.
+    pub async fn read_provider_quota(
+        &self,
+        session_id: &str,
+    ) -> Result<cadre_protocol::generated::ProviderQuota, String> {
+        let agent = self
+            .inner
+            .with_state(|state| {
+                if state.state_of(session_id) != SessionState::Alive {
+                    return None;
+                }
+                state
+                    .sessions
+                    .get(session_id)
+                    .map(|session| Arc::clone(&session.agent))
+            })
+            .ok_or_else(|| {
+                "quota refresh requires a running session for this account".to_owned()
+            })?;
+        if !agent.can_read_quota() {
+            return Err("this account's running provider cannot report quota".into());
+        }
+        let quota = agent.read_quota().await.map_err(|_| {
+            "the provider quota request failed; try its session quota control for details"
+                .to_owned()
+        })?;
+        let current = self.inner.with_state(|state| {
+            state.state_of(session_id) == SessionState::Alive
+                && state
+                    .sessions
+                    .get(session_id)
+                    .is_some_and(|live| Arc::ptr_eq(&live.agent, &agent))
+        });
+        if !current {
+            return Err("the account's agent changed during quota refresh; try again".into());
+        }
+        Ok(quota)
+    }
+
     pub(crate) async fn context_control(&self, command: SessionContext, ctx: &ReplyContext) {
         let mut result = SessionContextResult {
             r#type: SessionContextResult::TYPE.into(),

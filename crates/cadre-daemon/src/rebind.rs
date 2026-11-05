@@ -346,6 +346,7 @@ impl SessionManager {
         let registry = Arc::clone(&self.inner.deps.registry);
         // Read before the state lock below, which `relay_machine_role` would otherwise re-enter.
         let relay_role = self.relay_machine_role(ctx);
+        let native_account_authorized = self.native_account_permit(ctx);
         let plan = self.inner.with_state(|state| {
             // A rebind queued behind another one can arrive after shutdown began; starting an agent
             // then would outlive the daemon's own teardown.
@@ -550,6 +551,10 @@ impl SessionManager {
             // be a rule about command lines applied where there is no command line. Refused before
             // the running agent is stopped, so the refusal costs the conversation nothing.
             if tier == RebindTier::T1 {
+                if agent.requires_native_account_owner() && !native_account_authorized {
+                    state.reply_error(ctx, session_id, "only this machine's owner may restart a protected coding-provider account", None);
+                    return Plan::Done;
+                }
                 /*
                   **A T1 starts a replacement process, so it takes the spawn rule's machine-role
                   half** (issue #867), as an awakening does: a per-session grant can raise a machine
@@ -1003,7 +1008,7 @@ impl SessionManager {
             .start(crate::adapter::SpawnOptions {
                 session_id: Some(session_id.to_owned()),
                 owner_local,
-                native_account_authorized: false,
+                native_account_authorized: self.native_account_permit(ctx),
                 cwd: plan.cwd.clone(),
                 args,
                 model: plan.next.model.clone(),

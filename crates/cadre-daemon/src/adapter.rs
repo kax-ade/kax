@@ -234,6 +234,12 @@ pub trait AgentSession: Send + Sync {
         ))
     }
 
+    /// A restart would reuse a protected coding-provider account. It requires the machine owner
+    /// even when a collaborator owns or controls this particular session.
+    fn requires_native_account_owner(&self) -> bool {
+        false
+    }
+
     /// Explicit context operations default to a refusal on unsupported adapters.
     fn can_compact(&self) -> bool {
         false
