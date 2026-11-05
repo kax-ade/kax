@@ -101,6 +101,16 @@ show an update-required message before creating a fork.
 
 **Claude Code and Codex** are the supported agents in this alpha.
 
+**Several native provider accounts are currently a local CLI feature.**
+[`cadre provider-accounts`](./user-guide.md#separate-provider-login-accounts) creates isolated
+Claude/Codex login homes and selects one for future new local CLI-auth chats. Managed-account
+starts and resumes over relay connections are refused. Provider **Test** uses the selected login;
+prompt enhancement refuses managed selections for now. The desktop Providers page and per-account
+quota list do not yet expose these accounts. Retirement keeps credentials and existing sessions;
+it does not sign an account out. A login interrupted with CADRE must be retired and replaced,
+so a surviving vendor login cannot change credentials under a session. Codex transcript restoration remains unavailable if the vendor
+has swept the original rollout file.
+
 **Claude needs the Claude host that ships with the app.** Installers 0.2.20 to 0.2.22 were built
 without it (#1366), so on those versions Claude is unavailable and only Codex can start a chat.
 Reinstall from a later installer. When the engine cannot use a vendor, the new-chat provider menu
