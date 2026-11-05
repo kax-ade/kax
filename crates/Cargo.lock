@@ -671,6 +671,7 @@ name = "cadre-process"
 version = "0.2.25"
 dependencies = [
  "libc",
+ "serde_json",
  "tokio",
 ]
 

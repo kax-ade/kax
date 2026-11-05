@@ -65,7 +65,11 @@ impl AgentProcess {
     }
 
     fn spawn(&self) -> Result<Spawned, Error> {
-        let mut command = cadre_process::tokio_command(self.config.command());
+        let mut command = cadre_process::sandbox::tokio_command(
+            self.config.command(),
+            cadre_process::sandbox::Policy::for_cwd(None),
+        )
+        .map_err(Error::into_internal_error)?;
         command
             .args(self.config.arguments())
             .envs(self.config.environment())

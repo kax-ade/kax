@@ -35,6 +35,7 @@
     "resources": {
       "plugin-bundles/": "plugin-bundles/",
       "claude-host/": "claude-host/",
+      "sandbox-runtime/": "sandbox-runtime/",
       "../../../THIRD_PARTY_NOTICES": "THIRD_PARTY_NOTICES"
     },
     "macOS": {

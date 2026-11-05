@@ -576,7 +576,16 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
         .openpty(size)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
-    let mut cmd = CommandBuilder::new(&options.file);
+    let cwd = (!options.cwd.is_empty()).then(|| std::path::Path::new(&options.cwd));
+    let parts = cadre_process::sandbox::command_parts(
+        &options.file,
+        cadre_process::sandbox::Policy::for_cwd(cwd),
+    )
+    .map_err(std::io::Error::other)?;
+    let mut cmd = CommandBuilder::new(&parts.program);
+    for arg in parts.args {
+        cmd.arg(arg);
+    }
     for arg in &options.args {
         cmd.arg(arg);
     }

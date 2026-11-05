@@ -421,7 +421,15 @@ impl WorkerProcess {
             }
         }
         #[allow(unused_mut)]
-        let mut command = cadre_process::tokio_command(&executable);
+        let policy = cadre_process::sandbox::Policy::for_cwd(
+            cwd.filter(|cwd| !cwd.is_empty()).map(std::path::Path::new),
+        );
+        let mut command =
+            cadre_process::sandbox::tokio_command(&executable, policy).map_err(|err| {
+                SpawnError::Launch(format!(
+                    "could not prepare the provider worker sandbox: {err}"
+                ))
+            })?;
         #[cfg(windows)]
         {
             // CREATE_NO_WINDOW, as every long-lived child of a GUI-launched daemon.

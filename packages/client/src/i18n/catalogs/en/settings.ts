@@ -94,6 +94,11 @@ export const settings = {
     stale: "This setup is no longer connected to its machine. Check the connection and try again.",
     workspaceChanged: "The workspace connection changed. Try again.",
     projects: "{{count}} projects",
+    sandbox: "Agent process sandbox",
+    sandboxReady: "The sandbox is ready. Agent processes are isolated from your account and restricted to the project workspace.",
+    sandboxNeedsSetup: "Windows needs one elevated setup step before agent processes can be sandboxed.",
+    sandboxSetup: "Enable sandbox",
+    sandboxSettingUp: "Opening Windows setup…",
   },
   localProfile: {
     heading: "Local workspace",
