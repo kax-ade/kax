@@ -8,6 +8,9 @@ use rustix::fs::{openat, Dir, FileType, Mode, OFlags, CWD};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+mod source;
+pub use source::SourceWatch;
+
 const MAX_FILES: usize = 4096;
 const MAX_ENTRIES: usize = 16_384;
 const MAX_DEPTH: usize = 32;
@@ -42,6 +45,7 @@ pub struct Capture {
     pub(super) assets: BTreeMap<String, Asset>,
     pub(super) root: OwnedFd,
     pub(super) info: CaptureInfo,
+    source: SourceWatch,
     _directory: tempfile::TempDir,
 }
 
@@ -82,6 +86,7 @@ impl Capture {
             assets: BTreeMap::new(),
             bytes: 0,
             entries: 0,
+            sources: BTreeMap::new(),
             cancelled,
         };
         builder.visit(&source, "", 0)?;
@@ -113,17 +118,25 @@ impl Capture {
             files: builder.assets.len(),
             bytes: builder.bytes,
         };
+        let source = SourceWatch::new(workspace, directory, builder.sources)?;
         let assets = builder.assets;
         Ok(Self {
             assets,
             root,
             info,
+            source,
             _directory: temporary,
         })
     }
 
     pub fn info(&self) -> &CaptureInfo {
         &self.info
+    }
+
+    /// Bounded metadata checks for changes to the captured source. This never
+    /// changes served bytes and does not claim an atomic filesystem snapshot.
+    pub fn source_watch(&self) -> SourceWatch {
+        self.source.clone()
     }
 
     pub(super) fn open(&self, asset: &Asset) -> io::Result<File> {
@@ -144,6 +157,7 @@ struct Builder<'a> {
     assets: BTreeMap<String, Asset>,
     bytes: u64,
     entries: usize,
+    sources: BTreeMap<String, source::Stamp>,
     cancelled: &'a AtomicBool,
 }
 
@@ -152,6 +166,8 @@ impl Builder<'_> {
         if depth > MAX_DEPTH {
             return Err(invalid("The built directory is too deeply nested"));
         }
+        self.sources
+            .insert(prefix.into(), source::stamp(&rustix::fs::fstat(directory)?));
         let mut entries = Dir::read_from(directory)?;
         while let Some(entry) = entries.read() {
             check_cancelled(self.cancelled)?;
@@ -189,6 +205,7 @@ impl Builder<'_> {
             match FileType::from_raw_mode(stat.st_mode) {
                 FileType::Directory => self.visit(&fd, &format!("{path}/"), depth + 1)?,
                 FileType::RegularFile => {
+                    self.sources.insert(path.clone(), source::stamp(&stat));
                     if stat.st_nlink != 1 {
                         return Err(invalid("Hard-linked assets are not supported"));
                     }
