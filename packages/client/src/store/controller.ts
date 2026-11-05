@@ -795,11 +795,10 @@ export interface Controller {
    *
    * Beside the two `browse` methods rather than folded into them because it is the first
    * *write* on this surface: browsing needs `observer`, and this needs `collaborator` or
-   * better (`cadre-fs/src/authorizer.rs`). Recursive is not a parameter - every caller so far
-   * wants the mkdir -p semantics, and a non-recursive variant would only be a way to fail
-   * halfway.
+   * better (`cadre-fs/src/authorizer.rs`). The default is mkdir -p semantics. Pass recursive: false when an operation must exclusively create a
+   * fresh destination and refuse existing directories.
    */
-  makeDir(machineId: string, path: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  makeDir(machineId: string, path: string, opts?: { signal?: AbortSignal; recursive?: boolean }): Promise<void>;
   /**
    * Write a whole file to a machine, as bytes.
    *
@@ -976,7 +975,7 @@ export interface Controller {
   enhancePrompt(
     machineId: string,
     draft: string,
-    options?: { context?: string; signal?: AbortSignal; purpose?: "plan"; expectedSettingsVersion?: string },
+    options?: { context?: string; signal?: AbortSignal; purpose?: "plan" | "idea"; expectedSettingsVersion?: string },
   ): Promise<PromptEnhanceResultMsg>;
   /**
    * Ask a machine to harvest its vendors' model lists again, **starting a vendor process to do it**,
@@ -5379,6 +5378,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         version: event.version,
         ready: event.ready,
         ...(event.planReview === undefined ? {} : { planReview: event.planReview }),
+        ...(event.ideaChat === undefined ? {} : { ideaChat: event.ideaChat }),
         ...(event.blocked === undefined ? {} : { blocked: event.blocked }),
       });
     }
@@ -7353,7 +7353,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       return fsClient.listDir(machineId, path, { ...opts, stat: false });
     },
     makeDir(machineId, path, opts = {}) {
-      return fsClient.mkdir(machineId, path, { ...opts, recursive: true });
+      return fsClient.mkdir(machineId, path, { ...opts, recursive: opts.recursive ?? true });
     },
     writeFile(machineId, path, bytes, opts = {}) {
       return fsClient.writeFile(machineId, path, bytes, opts);

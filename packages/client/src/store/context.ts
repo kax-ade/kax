@@ -203,7 +203,7 @@ export type ComputerUseSnapshot = Pick<MachineComputerUseResultMsg, "resolution"
 /** One reading of a machine's prompt-enhancement settings: the result frame minus its envelope. */
 export type PromptEnhancementSnapshot = Pick<
   MachinePromptEnhancementResultMsg,
-  "settings" | "version" | "ready" | "blocked" | "planReview"
+  "settings" | "version" | "ready" | "blocked" | "planReview" | "ideaChat"
 >;
 
 /**

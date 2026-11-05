@@ -53,6 +53,7 @@ import { PANEL_FIXTURE_PLUGIN_ID, panelFixture } from "./pluginPanelFixture.js";
 import { createRegistryClient } from "../plugins/registryClient.js";
 import { pluginDataRegistration, type PluginDataDeps } from "../plugins/pluginDataBridge.js";
 import type { PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
+import { installGameIdeasFixture } from "./gameIdeasFixture.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -4116,6 +4117,7 @@ function workbenchScenario(
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
     gearZeroAssetsEnabled?: boolean;
+    gameIdeasEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -4210,6 +4212,7 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
+        || (options.gameIdeasEnabled === true && plugin.manifest.id === "cadre.game-ideas")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
         || (options.gitPanelEnabled === true && plugin.manifest.id === "cadre.git-panel")
         || (options.perforceEnabled === true && plugin.manifest.id === "cadre.perforce")
@@ -4237,6 +4240,7 @@ function workbenchScenario(
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
+    if (options.gameIdeasEnabled) installGameIdeasFixture(store);
     if (options.perforceEnabled === true) {
       installPerforceFixture();
       // Offered only when installed; `seedPluginRoster` has already written the set on this path.
@@ -5655,6 +5659,7 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
+  "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
   "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
   "cadre.gear-zero-sync": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
@@ -9072,6 +9077,12 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 }
 
 export const SCENARIOS: Scenario[] = [
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-ideas-${themeMode}`, title: `Projectless Game Ideas ${themeMode}`,
+    description: "Product frame, bridge and durable IndexedDB with explicit model and machine-file doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameIdeasEnabled: true,
+      noSession: true, noProject: true, openPlugin: "cadre.game-ideas" }); },
+  })),
   {
     id: "plugin-sidebar-isolation",
     title: "Plugin checkout isolation",

@@ -4,7 +4,12 @@
  * Moved here from `hostInstall.ts`, `main.tsx`, `PluginWidgetLayer.tsx` and `AppShell.tsx` so that
  * a checkout without `plugins/` swaps the whole of it for `host.none.ts` (#740).
  */
-import { selectLocalMachineId } from "../../store/context.js";
+import { selectLocalMachineId, selectViewerUserId } from "../../store/context.js";
+import { pluginTargetWritable } from "../hostInstall.js";
+import { openDraftPane } from "../../workbench/openDraft.js";
+import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
+import { isPluginInstalled } from "../../workbench/pluginScope.js";
+import { onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
 import { addFolder } from "../../components/addFolder.js";
 import { openPlugin } from "../../components/openPlugin.js";
 import { choosePluginTarget } from "../../components/pluginTarget.js";
@@ -20,7 +25,8 @@ import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProje
 import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas }) => {
+  const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
   const unregisterPbr = registerThreeDPreviewerBridge({
@@ -36,6 +42,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     },
   });
   const unregister = () => {
+    unregisterIdeas();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
@@ -67,6 +74,43 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
 };
 
 export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = ({ store, controller }) => ({
+  ideas: {
+    scope: identity => JSON.stringify([identity.contextId, identity.machineId, selectViewerUserId(store.getState())]),
+    current(identity) {
+      const state = store.getState();
+      return identity.contextId === state.active.contextId && state.machines.has(identity.machineId)
+        && state.machines.get(identity.machineId)?.online !== false && pluginTargetWritable(state, identity)
+        && isPluginInstalled(state.installedPlugins, identity.pluginId)
+        && pluginContributionStatus(identity.machineId, identity.pluginId, identity.contributionId) === "enabled";
+    },
+    watch(listener) { const offState = store.subscribe(listener), offPlugins = onMachinePluginsChanged(listener); return () => { offState(); offPlugins(); }; },
+    readSettings: machineId => controller.readPromptEnhancement(machineId),
+    complete: (machineId, draft, options) => controller.enhancePrompt(machineId, draft, options),
+    async chooseParent(identity, signal) {
+      return await choosePluginTarget({ link: "project", pluginTitle: "Create a new game folder inside…", options: [],
+        contextId: identity.contextId ?? "local", directory: { machineId: identity.machineId } }, signal) ?? undefined;
+    },
+    createDirectory: (machineId, path, signal) => controller.makeDir(machineId, path, { signal, recursive: false }),
+    makeDirectory: (machineId, path, signal) => controller.makeDir(machineId, path, { signal }),
+    writeFile: (machineId, path, bytes, signal) => controller.writeFile(machineId, path, bytes, { signal }),
+    draftAvailable(machineId) {
+      const draft = store.getState().drafts[machineId];
+      return !draft?.path && !draft?.text?.trim();
+    },
+    async openDraft(identity, path, prompt, signal) {
+      const owner = selectViewerUserId(store.getState());
+      const current = () => !signal.aborted && owner === selectViewerUserId(store.getState())
+        && identity.contextId === store.getState().active.contextId && pluginTargetWritable(store.getState(), identity)
+        && isPluginInstalled(store.getState().installedPlugins, identity.pluginId)
+        && pluginContributionStatus(identity.machineId, identity.pluginId, identity.contributionId) === "enabled";
+      if (!current()) throw new Error("The game connection changed.");
+      if (store.getState().drafts[identity.machineId]?.path || store.getState().drafts[identity.machineId]?.text?.trim()) throw new Error("An unsent chat already exists.");
+      await controller.addDaemonProject(identity.machineId, path);
+      if (!current() || store.getState().drafts[identity.machineId]?.path || store.getState().drafts[identity.machineId]?.text?.trim()) throw new Error("An unsent chat appeared or the connection changed.");
+      store.getState().setDraft(identity.machineId, { path, text: prompt });
+      await openDraftPane(identity.machineId);
+    },
+  },
     chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
   async chooseSyncFolder(identity, flow, environment, signal) {
     if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");

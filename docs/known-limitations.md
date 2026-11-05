@@ -18,6 +18,12 @@ pending-review persistence across closing, navigation or relaunch. Approval send
 request and reviewed plan through the existing session path and leaves native permission mode
 unchanged.
 
+## Game Ideas
+
+[Game Ideas](./user-guide.md#game-ideas-before-creating-a-project) stores up to 24 ideas, 40 conversation messages per idea and four reference images (4 MiB each, at most 4096 pixels per side / 16 megapixels) in this client's IndexedDB. Clearing site data loses ideas that have not been handed over; there is no cross-device sync. Save brief edits before closing the frame. Unsent message drafts survive switching ideas only while the frame stays open.
+
+Assistance and handover require browser support for Web Locks so live operations coordinate across windows; unsupported hosts refuse these actions visibly. Assistance currently requires the machine's enabled Claude model and updated tool-free idea capability; it is text/caption-only, has no file or image access, and uses that machine's provider credits. Recent conversation context is bounded without truncating the saved archive. Conversation/brief storage has a 256 KiB bound and a separate 128 KiB reserve for the required check, plus 64 KiB for operation status and paths. The design check is model advice, not a playtest. It remains available at the conversation limit, with the result saved separately. Interrupted assistance or folder operations can take up to 150 seconds before a reopened window can recover their saved status. Handover copies selected original images as visual references, creates a minimal starter rather than a finished game, and prepares a chat that starts only on **Send**. Partial folders remain for inspection after interrupted writes; they are never silently removed or reused.
+
 ## Sessions live on one machine
 
 **A lost engine is a lost session.** A session's transcript and state are stored only on the

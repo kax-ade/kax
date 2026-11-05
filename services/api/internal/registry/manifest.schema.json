@@ -6239,6 +6239,12 @@
         "ready": {
           "type": "boolean"
         },
+        "planReview": {
+          "type": "boolean"
+        },
+        "ideaChat": {
+          "type": "boolean"
+        },
         "blocked": {
           "$ref": "#/$defs/PromptEnhanceErrorCode"
         }
@@ -10032,6 +10038,17 @@
           "minLength": 1,
           "maxLength": 200000
         },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "plan",
+            "idea"
+          ]
+        },
+        "expectedSettingsVersion": {
+          "type": "string",
+          "maxLength": 200
+        },
         "context": {
           "type": "string",
           "maxLength": 2000
@@ -10080,6 +10097,13 @@
             "ok",
             "cancelled",
             "error"
+          ]
+        },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "plan",
+            "idea"
           ]
         },
         "text": {

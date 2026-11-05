@@ -1,0 +1,87 @@
+[
+  {
+    "case": "engine-check",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "stale-proposal",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "safe-reference-path",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "response-purpose",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "pending-lease",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "observer-gate",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "exclusive-mkdir",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "ready-scope",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "check-at-cap",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "uncertain-mkdir",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "conflict-reload",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "shared-live-lock",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "reserved-check-budget",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "final-cas-retry",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "operation-metadata-reserve",
+    "exit": 1,
+    "expectedFailure": true
+  },
+  {
+    "case": "idea_assistance_is_separately",
+    "exit": 101,
+    "expectedFailure": true
+  },
+  {
+    "case": "idea_reply_extraction",
+    "exit": 101,
+    "expectedFailure": true
+  }
+]
