@@ -1,3 +1,4 @@
+import { notificationInbox } from "../notifications/inbox.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
@@ -9071,6 +9072,29 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 }
 
 export const SCENARIOS: Scenario[] = [
+  {
+    id: "notification-inbox",
+    title: "Notification inbox",
+    description: "Waiting requests, an unfinished plan, background work and read activity in the workspace rail.",
+    render() {
+      const { store, controller } = createScenarioContext({ localOnly: true });
+      const sessionId = "inbox-garden";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(store, claudeSession(sessionId, "/projects/garden", { name: "Garden workshop", machineId: MACHINES[0].machineId }), { active: false });
+      seedTranscript(store, sessionId, [
+        { kind: "agent_question", data: { requestId: "garden-q", questions: [{ id: "flower", prompt: "Which flowers should grow beside the pond?", kind: "select", options: [], allowOther: true }], allowNotes: true } },
+        { kind: "permission_request", data: { requestId: "garden-p", tool: "Bash" } },
+        { kind: "plan", data: { entries: [{ content: "Add the pond and flower beds", status: "in_progress", priority: "medium" }] } },
+        { kind: "tool_call", data: { toolCallId: "garden-c", name: "mcp__cadre__assets__generate" } },
+        { kind: "tool_result", data: { toolCallId: "garden-c", output: { id: "garden-art", status: "running", label: "Paint the water lilies" } } },
+      ]);
+      const inbox = notificationInbox(store);
+      inbox.activity({ id: "garden-done", kind: "done", title: "Finished: Garden workshop", body: "The paths are ready to explore." }, { contextId: "local", sessionId });
+      inbox.activity({ id: "garden-missing", kind: "error", title: "Stopped: Earlier sketch", body: "This session is no longer available." }, { contextId: "local", sessionId: "missing-session" });
+      installStreamHook(store, sessionId);
+      return renderComponent(store, controller, <div className="flex h-full gap-6 p-3"><WorkspaceRail onOpenSettings={() => {}} /><main className="flex flex-1 flex-col justify-center gap-3 p-8"><h1 className="font-display text-2xl">Garden workshop</h1><p className="text-sm text-muted-foreground">The garden is taking shape. Check notifications for questions and background work.</p></main></div>);
+    },
+  },
   {
     id: "plugin-sidebar-isolation",
     title: "Plugin checkout isolation",

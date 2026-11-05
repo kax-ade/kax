@@ -3,6 +3,9 @@
 **CADRE · Agents · Daemons · Remote Engineers** — a desktop app for running Claude Code and Codex
 sessions across several machines, with several people watching and steering them live.
 
+The workspace rail’s notification bell keeps unanswered requests and recent activity across restarts;
+[the user guide](./docs/user-guide.md#being-told-when-a-session-needs-you) explains read state and app badges.
+
 Think "Claude Desktop for distributed teams". Each machine runs a small background engine that
 starts and supervises agent sessions in your folders. From one window you can see every session
 on every machine you have access to, type into them, and answer their permission prompts. A

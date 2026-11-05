@@ -639,6 +639,16 @@ not opened in this window** therefore does not produce a notification. An @-ment
 the relay sends mention counts for every session. In the local workspace every session on this
 machine can notify, open or not.
 
+The persistent bell inbox follows the same event-delivery boundaries. Existing entries survive
+workspace switches and restarts, but it cannot discover new requests in an unconnected workspace.
+Plan/task state is based on the latest transcript received, not a separate job monitor. A request
+answered while disconnected is reconciled when that session's events arrive again. Read state is
+per device; it is not synchronized between windows or devices. The inbox retains at most 200 rows.
+
+OS app badges use the host's supported badge API: macOS Dock and supporting Linux desktops;
+Tauri does not provide a numeric Windows taskbar badge. Browser badges depend on browser/install
+support. The in-app bell count works on every desktop target, even without OS notification permission.
+
 A few platform limits apply too:
 
 - **macOS:** only the packaged app can post notifications. A development build run from `target/`
