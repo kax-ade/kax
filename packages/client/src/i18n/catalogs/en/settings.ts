@@ -12,6 +12,31 @@
  * which are lowercase in the DOM and capitalised by CSS.
  */
 export const settings = {
+  feedback: {
+    close: "Close",
+    title: "Prepare feedback",
+    hint: "Describe the problem, review the report, then save it to share. Opening the issue tracker sends no report content; attach the saved file yourself.",
+    subject: "Subject",
+    description: "What happened? What did you expect?",
+    diagnostics: "Include redacted diagnostics",
+    picture: "Choose a screenshot (optional)",
+    pictureHint: "PNG, JPEG or WebP, up to 5 MiB and 16 million pixels. Image contents are not redacted: check the preview for private information. Original filenames and image metadata are omitted.",
+    imageLoading: "Preparing screenshot…",
+    imageFailed: "Could not prepare this screenshot. Choose a valid PNG, JPEG or WebP within the size and pixel limits.",
+    picturePreview: "Screenshot included in feedback",
+    removePicture: "Remove screenshot",
+    review: "Review report",
+    preview: "Report text (redacted)",
+    save: "Save report (.json)",
+    saving: "Saving…",
+    saved: "Report saved. Attach it to your feedback when ready.",
+    downloaded: "Report handed to the browser to download. Attach it to your feedback when ready.",
+    cancelled: "Nothing was saved.",
+    saveFailed: "Could not save the report. Your draft is still here.",
+    previewFailed: "Could not prepare diagnostics. Try again or leave diagnostics out.",
+    openIssue: "Open issue tracker",
+    browserFailed: "Could not open the issue tracker. Open {{url}} in your browser.",
+  },
   quickSetup: {
     heading: "Setup this machine",
     appearance: "Appearance",
