@@ -262,7 +262,16 @@ fn claude_block(block: &Value) -> Option<MediaItem> {
 /// `base` is the rollout's directory, against which a relative `saved_path` is resolved.
 #[must_use]
 pub(crate) fn codex(lines: &[WindowLine], base: Option<&Path>) -> Vec<RecordMedia> {
+    codex_authorized(lines, base, None)
+}
+
+pub(crate) fn codex_authorized(
+    lines: &[WindowLine],
+    base: Option<&Path>,
+    authorize: Option<&dyn Fn(&Path) -> bool>,
+) -> Vec<RecordMedia> {
     let mut files = Files::new(base);
+    files.authorize = authorize;
     let mut out = Vec::new();
     for line in lines {
         let text = &line.text;
@@ -620,6 +629,7 @@ pub const MEDIA_FILE_READ_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Each resolved path is read at most once, and every mention of it shares the bytes.
 struct Files<'a> {
     base: Option<&'a Path>,
+    authorize: Option<&'a dyn Fn(&Path) -> bool>,
     seen: HashMap<PathBuf, Result<Arc<Blob>, MissingReason>>,
     spent: u64,
 }
@@ -628,6 +638,7 @@ impl<'a> Files<'a> {
     fn new(base: Option<&'a Path>) -> Self {
         Self {
             base,
+            authorize: None,
             seen: HashMap::new(),
             spent: 0,
         }
@@ -645,7 +656,14 @@ impl<'a> Files<'a> {
         if let Some(done) = self.seen.get(&resolved) {
             return done.clone();
         }
-        let result = self.read_new(&resolved, media_type);
+        let result = if self
+            .authorize
+            .is_some_and(|authorize| !authorize(&resolved))
+        {
+            Err(MissingReason::Unreadable)
+        } else {
+            self.read_new(&resolved, media_type)
+        };
         self.seen.insert(resolved, result.clone());
         result
     }
@@ -845,6 +863,63 @@ mod tests {
             items[2].content,
             Err(MissingReason::Remote),
             "a generation naming the key"
+        );
+    }
+
+    #[test]
+    fn recovery_authorizes_resolved_local_media_before_reading_and_keeps_inline_media() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("allowed.png");
+        std::fs::write(&path, PNG).expect("image");
+        let records = [json!({"type":"event_msg","payload":{"type":"user_message",
+            "message":"look", "local_images":["allowed.png"],
+            "images":[format!("data:image/png;base64,{}", b64(PNG))]}})];
+        let visited = std::cell::RefCell::new(Vec::new());
+        let deny = |candidate: &Path| {
+            visited.borrow_mut().push(candidate.to_owned());
+            false
+        };
+        let denied = codex_authorized(&lines(&records), Some(dir.path()), Some(&deny));
+        assert_eq!(*visited.borrow(), vec![path.clone()]);
+        let items = &denied[0].items;
+        assert_eq!(
+            items.iter().filter(|item| item.content.is_ok()).count(),
+            1,
+            "inline bytes need no local read"
+        );
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item.content == Err(MissingReason::Unreadable))
+                .count(),
+            1
+        );
+        let allowed = codex_authorized(
+            &lines(&records),
+            Some(dir.path()),
+            Some(&|candidate| candidate == path),
+        );
+        assert!(allowed[0]
+            .items
+            .iter()
+            .all(|item| item.content.as_ref().is_ok_and(|blob| blob.bytes == PNG)));
+        let remove_before_read = |candidate: &Path| {
+            std::fs::remove_file(candidate).expect("remove before IO");
+            true
+        };
+        let removed = codex_authorized(
+            &lines(&records),
+            Some(dir.path()),
+            Some(&remove_before_read),
+        );
+        assert_eq!(
+            removed[0]
+                .items
+                .iter()
+                .filter(|item| item.content == Err(MissingReason::Unreadable))
+                .count(),
+            1,
+            "authorization runs before any file bytes are read"
         );
     }
 

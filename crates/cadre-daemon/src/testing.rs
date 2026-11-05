@@ -171,6 +171,10 @@ struct FakeState {
     /// Holds `set_effort` open after it is recorded, so a test can put an agent event inside the
     /// control round trip a delivery makes between its `user_message` and its `send`.
     effort_gate: Option<Arc<tokio::sync::Notify>>,
+    /// Explicit stop failures and stalls let transactional teardown prove it never reports a
+    /// successful stop from an unobserved adapter result.
+    stop_error: Option<String>,
+    stop_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub struct FakeSession {
@@ -327,6 +331,14 @@ impl FakeSession {
         self.state.lock().unwrap().effort_gate = Some(gate);
     }
 
+    pub fn fail_stop(&self, message: &str) {
+        self.state.lock().unwrap().stop_error = Some(message.to_owned());
+    }
+
+    pub fn hold_stop(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().stop_gate = Some(gate);
+    }
+
     /// The per-agent calls made on this session: `stop:<agent id>`, `background:<tool call id>`.
     #[must_use]
     pub fn subagent_calls(&self) -> Vec<String> {
@@ -455,7 +467,17 @@ impl AgentSession for FakeSession {
     }
 
     async fn stop(&self) -> Result<(), AgentError> {
-        self.state.lock().unwrap().stops += 1;
+        let (error, gate) = {
+            let mut state = self.state.lock().unwrap();
+            state.stops += 1;
+            (state.stop_error.clone(), state.stop_gate.clone())
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        if let Some(error) = error {
+            return Err(AgentError::new(error));
+        }
         // Idempotent against the live count: `stop` is called twice on some paths (a rebind that
         // loses the generation race stops the agent `stop_all` already stopped), and a second
         // decrement would make the count read as fewer live agents than there ever were — which is

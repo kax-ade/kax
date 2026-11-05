@@ -317,6 +317,7 @@ export class MultiMachineTransport implements SessionTransport {
       // general, which is why neither may fall to the session-scoped default below.
       case "session.branch":
       case "session.branchExport":
+      case "session.rewind":
         return route(this.clients.get(command.machineId), command);
       case "client.hello":
       case "session.list":

@@ -1,6 +1,6 @@
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
 import { parseQuickSetup, type QuickSetupProgress } from "./quickSetup.js";
-import { loadForkDrafts, type ForkDraft, type ForkDraftMap } from "./forkDrafts.js";
+import { durableForkDrafts, loadForkDrafts, type ForkDraft, type ForkDraftMap } from "./forkDrafts.js";
 import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
 import { carryPromotedName, forgetLocalProjectName, loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -2875,7 +2875,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
       the loss would look like a crash rather than a rule.
     */
     drafts: persistableDrafts(s.drafts),
-    forkDrafts: s.forkDrafts,
+    forkDrafts: durableForkDrafts(s.forkDrafts),
   };
 }
 

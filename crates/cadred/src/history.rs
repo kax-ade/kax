@@ -76,6 +76,7 @@ use crate::task_output;
 /// `cmd.machine_id`, which is what lets one instance serve every relay binding and the local socket
 /// at once.
 pub struct HistoryService {
+    rewind_media_authorizer: std::sync::RwLock<Option<Arc<cadre_fs::FsAuthorizer>>>,
     round_indexes: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, RoundIndexCache>>>,
     manager: SessionManager,
     locate: Arc<dyn LocateTranscript>,
@@ -179,6 +180,13 @@ impl std::fmt::Debug for HistoryService {
 }
 
 impl HistoryService {
+    pub fn set_rewind_media_authorizer(&self, authorizer: Arc<cadre_fs::FsAuthorizer>) {
+        *self
+            .rewind_media_authorizer
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(authorizer);
+    }
+
     #[must_use]
     pub fn new(
         manager: SessionManager,
@@ -198,6 +206,7 @@ impl HistoryService {
         task_output_root: PathBuf,
     ) -> Arc<Self> {
         Arc::new(Self {
+            rewind_media_authorizer: std::sync::RwLock::new(None),
             round_indexes: Arc::default(),
             git: GitView::new(),
             index,
@@ -271,6 +280,7 @@ impl HistoryService {
         git: GitView,
     ) -> Arc<Self> {
         Arc::new(Self {
+            rewind_media_authorizer: std::sync::RwLock::new(None),
             round_indexes: Arc::default(),
             git,
             index,
@@ -686,10 +696,64 @@ impl cadre_daemon::branch::BranchSource for HistoryService {
                 request.target_model.as_deref(),
             ),
         };
+        let attributions = request.recover_inputs.then(|| {
+            self.manager
+                .turn_attributions_for(&request.session_id, vendor)
+        });
+        let media_authorizer = self
+            .rewind_media_authorizer
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let runtime = tokio::runtime::Handle::current();
         let outcome = tokio::task::spawn_blocking(move || {
-            let full =
-                cadre_adapter::history::read_full(&path, vendor).map_err(|err| err.to_string())?;
-            let at = cut::cut(&full.entries, &anchor)?;
+            let (full, at, recovered_inputs) = if request.recover_inputs {
+                let before = mtime_stamp(&path);
+                let authorize = |path: &std::path::Path| {
+                    let (Some(authorizer), Some(caller), Some(path)) = (&media_authorizer, &request.recovery_caller, path.to_str()) else { return false; };
+                    let requester = cadre_fs::FsRequester { connection_id: caller.connection_id.clone(),
+                        identity: caller.identity.as_ref().map(|identity| cadre_fs::CallerIdentity { user_id: identity.user_id.clone(), name: identity.name.clone() }) };
+                    matches!(runtime.block_on(authorizer.authorize(&requester, path, cadre_fs::FsAccess::Read)), cadre_fs::FsDecision::Allowed { .. })
+                };
+                let mut source = cadre_adapter::history::read_portable_source_authorized(&path, vendor, &authorize).map_err(|err| err.to_string())?;
+                let undated = before.into_iter().chain(mtime_stamp(&path)).collect::<Vec<_>>();
+                if let Some(attributions) = &attributions {
+                    let mut consumed = cadre_daemon_support::turn_attribution::Consumed::default();
+                    for entry in &mut source.full.entries {
+                        recover_attribution(attributions, &mut entry.event, &undated, &mut consumed);
+                    }
+                }
+                let (at, recovered) = cadre_adapter::rewind::recover_inputs(&source, &anchor)?;
+                let selected_seq = recovered.inputs[0].event.seq;
+                // The native cut helper predates image-only synthetic turns. Refuse an earlier
+                // such turn until its native identity can be represented, rather than seed away
+                // original context or claim an empty cut while earlier user media exists.
+                for record in &source.media {
+                    if !record.echo && i64::try_from(record.offset).is_ok_and(|offset| offset < selected_seq)
+                        && record.items.iter().any(|item| item.role == cadre_adapter::media::MediaRole::User)
+                        && !source.full.entries.iter().any(|entry| record.holds(entry.event.seq)
+                            && entry.event.event.kind == cadre_protocol::generated::EventKind::UserMessage) {
+                        return Err("an earlier image-only input has no native cut identity; nothing was rewound".to_owned());
+                    }
+                }
+                let inputs = recovered.inputs.into_iter().map(|input| {
+                    let data = input.event.event.data.as_ref().and_then(serde_json::Value::as_object);
+                    let string = |key: &str| data.and_then(|data| data.get(key)).and_then(serde_json::Value::as_str).map(str::to_owned);
+                    cadre_protocol::generated::RewindInput {
+                        text: string("text").unwrap_or_default(), name: string("name"), user_id: string("userId"),
+                        queued_id: None, effort: string("effort"), reply_language: string("replyLanguage"),
+                        metadata: data.map(|data| data.iter().map(|(key, value)| (key.clone(), value.clone())).collect()),
+                        attachments: input.attachments.into_iter().map(|attachment| cadre_protocol::generated::RewindAttachment {
+                            media_type: attachment.media_type, name: attachment.name, base64: attachment.base64,
+                        }).collect(),
+                    }
+                }).collect();
+                (source.full, at, Some((selected_seq, inputs)))
+            } else {
+                let full = cadre_adapter::history::read_full(&path, vendor).map_err(|err| err.to_string())?;
+                let at = cut::cut(&full.entries, &anchor)?;
+                (full, at, None)
+            };
             let seed = cut::render_seed(&full.entries[..at.keep], &options);
             let native_id = match vendor {
                 Vendor::Claude => path
@@ -699,6 +763,7 @@ impl cadre_daemon::branch::BranchSource for HistoryService {
                 _ => full.thread_id.clone(),
             };
             Ok(BranchRead {
+                recovered_inputs,
                 vendor,
                 native_id,
                 turns: at.turns,
@@ -1393,6 +1458,8 @@ mod tests {
                 },
                 source_title: Some("Five".into()),
                 source_model: None,
+                recover_inputs: false,
+                recovery_caller: None,
                 target_vendor: Vendor::Codex,
                 target_model: None,
             })
@@ -1418,11 +1485,136 @@ mod tests {
                 },
                 source_title: None,
                 source_model: None,
+                recover_inputs: false,
+                recovery_caller: None,
                 target_vendor: Vendor::Claude,
                 target_model: None,
             })
             .await;
         assert!(missing.is_err());
+    }
+
+    #[tokio::test]
+    async fn rewind_media_uses_the_callers_existing_grants_and_protected_root_policy() {
+        use cadre_daemon::branch::{
+            Anchor, BranchReadRequest, BranchRecoveryCaller, BranchSource as _, Side,
+        };
+        use cadre_fs::{FsAuthorizer, FsProtectedRoot, FsRootGrant, FsRootKind};
+        let dir = tempdir("rewind-media-policy");
+        let image = dir.join("image.png");
+        let protected = dir.join("state");
+        std::fs::create_dir(&protected).unwrap();
+        let secret = protected.join("secret.png");
+        let png = b"\x89PNG\r\n\x1a\nfixture";
+        std::fs::write(&image, png).unwrap();
+        std::fs::write(&secret, png).unwrap();
+        let transcript = dir.join("rollout.jsonl");
+        let write = |image: &std::path::Path| {
+            let rows = [
+                serde_json::json!({"type":"session_meta","payload":{"id":"native-rewind","cwd":dir}}),
+                serde_json::json!({"type":"event_msg","payload":{"type":"user_message","message":"look","local_images":[image]}}),
+            ];
+            std::fs::write(
+                &transcript,
+                rows.iter()
+                    .map(|row| format!("{row}\n"))
+                    .collect::<String>(),
+            )
+            .unwrap();
+        };
+        write(&image);
+        let index = MirrorIndex::new();
+        let indexed = transcript.clone();
+        index.set(Arc::new(move || {
+            vec![TrackedTranscript {
+                listed: true,
+                modified_ms: 1,
+                path: indexed.clone(),
+                session_id: "rewind-media".into(),
+                vendor: Vendor::Codex,
+            }]
+        }));
+        let service = HistoryService::new(
+            manager(),
+            Arc::new(crate::transcripts::VendorTranscripts),
+            index,
+        );
+        let request = |caller: &str| BranchReadRequest {
+            session_id: "rewind-media".into(),
+            anchor: Anchor::Prompt {
+                text: "look".into(),
+                later_matches: 0,
+                turns_after: Some(0),
+                side: Side::User,
+            },
+            source_title: None,
+            source_model: None,
+            target_vendor: Vendor::Codex,
+            target_model: None,
+            recover_inputs: true,
+            recovery_caller: Some(BranchRecoveryCaller {
+                connection_id: "viewer".into(),
+                identity: Some(cadre_protocol::generated::Viewer {
+                    user_id: caller.into(),
+                    name: caller.into(),
+                    avatar: None,
+                }),
+            }),
+        };
+        assert!(
+            service.read(request("allowed")).await.is_err(),
+            "missing filesystem authority fails closed"
+        );
+        let grant = dir.to_string_lossy().into_owned();
+        service.set_rewind_media_authorizer(Arc::new(
+            FsAuthorizer::new(
+                Arc::new(move || {
+                    vec![FsRootGrant::new(
+                        "project",
+                        FsRootKind::Project,
+                        grant.clone(),
+                    )]
+                }),
+                Arc::new(|request| {
+                    request
+                        .identity
+                        .as_ref()
+                        .filter(|identity| identity.user_id == "allowed")
+                        .map(|_| Role::Collaborator)
+                }),
+            )
+            .with_protected_roots(vec![FsProtectedRoot::new(
+                protected.to_string_lossy().into_owned(),
+            )]),
+        ));
+        let read = service
+            .read(request("allowed"))
+            .await
+            .expect("granted image is recoverable");
+        assert_eq!(read.recovered_inputs.unwrap().1[0].attachments.len(), 1);
+        assert!(
+            service.read(request("stranger")).await.is_err(),
+            "caller identity reaches the existing policy"
+        );
+        let mut no_caller = request("allowed");
+        no_caller.recovery_caller = None;
+        assert!(service.read(no_caller).await.is_err());
+        write(&secret);
+        assert!(
+            service.read(request("allowed")).await.is_err(),
+            "protected subtree beats the encompassing project grant"
+        );
+        #[cfg(unix)]
+        {
+            let alias = dir.join("alias");
+            std::os::unix::fs::symlink(&protected, &alias).unwrap();
+            write(&alias.join("secret.png"));
+            assert!(
+                service.read(request("allowed")).await.is_err(),
+                "an ancestor symlink cannot bypass the protected floor"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /* -------------------------------------------------------------- *
@@ -1578,6 +1770,8 @@ mod tests {
                 anchor: Anchor::Latest,
                 source_title: None,
                 source_model: None,
+                recover_inputs: false,
+                recovery_caller: None,
                 target_vendor: Vendor::Codex,
                 target_model: None,
             })
