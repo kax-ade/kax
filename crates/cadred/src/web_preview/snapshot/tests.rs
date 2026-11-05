@@ -299,3 +299,75 @@ fn many_empty_assets_cannot_evade_the_file_count_limit() {
         "{error}"
     );
 }
+
+#[test]
+fn source_checks_detect_same_size_rewrites_without_changing_served_revision() {
+    let root = fixture();
+    let capture = capture(root.path()).unwrap();
+    let watch = capture.source_watch();
+    let cancelled = AtomicBool::new(false);
+    assert!(!watch.changed(&cancelled).unwrap());
+    let path = root.path().join("dist/game.js");
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::write(&path, "new game").unwrap();
+    // Size and mtime alone are insufficient; changing ctime still marks stale.
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert!(watch.changed(&cancelled).unwrap());
+    assert_eq!(contents(&capture, "game.js"), "old game");
+}
+
+#[test]
+fn source_checks_detect_additions_deletion_and_replaced_built_directories() {
+    for mutation in ["add", "delete", "replace", "symlink"] {
+        let root = fixture();
+        let capture = capture(root.path()).unwrap();
+        let watch = capture.source_watch();
+        match mutation {
+            "add" => std::fs::write(root.path().join("dist/new.js"), "new").unwrap(),
+            "delete" => std::fs::remove_file(root.path().join("dist/game.js")).unwrap(),
+            _ => {
+                std::fs::rename(root.path().join("dist"), root.path().join("previous")).unwrap();
+                if mutation == "symlink" {
+                    symlink("previous", root.path().join("dist")).unwrap();
+                } else {
+                    std::fs::create_dir(root.path().join("dist")).unwrap();
+                    std::fs::write(root.path().join("dist/index.html"), "different root").unwrap();
+                }
+            }
+        }
+        assert!(
+            watch.changed(&AtomicBool::new(false)).unwrap_or(true),
+            "{mutation}"
+        );
+        assert_eq!(contents(&capture, "game.js"), "old game");
+    }
+}
+
+#[test]
+fn source_check_uses_pinned_workspace_and_checks_cancellation_before_io() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("workspace");
+    std::fs::create_dir_all(root.join("dist")).unwrap();
+    std::fs::write(root.join("dist/index.html"), "authorized game").unwrap();
+    let watch = capture(&root).unwrap().source_watch();
+    let moved = parent.path().join("moved");
+    std::fs::rename(&root, &moved).unwrap();
+    std::fs::create_dir_all(root.join("dist")).unwrap();
+    std::fs::write(root.join("dist/index.html"), "different workspace").unwrap();
+    assert!(!watch.changed(&AtomicBool::new(false)).unwrap());
+    for (run, request) in [(true, false), (false, true)] {
+        assert!(watch
+            .changed_for_request(&AtomicBool::new(run), &AtomicBool::new(request))
+            .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted));
+    }
+    std::fs::remove_dir_all(moved.join("dist")).unwrap();
+    assert!(watch
+        .changed(&AtomicBool::new(true))
+        .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted));
+    assert!(watch.changed(&AtomicBool::new(false)).is_err());
+}
