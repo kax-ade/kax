@@ -221,6 +221,7 @@ pub mod paths;
 pub mod peer;
 pub mod plugins;
 pub mod portable_history;
+mod power;
 mod process_versions;
 pub mod projects;
 pub mod prompt_enhance;

@@ -1388,6 +1388,26 @@ impl SessionManager {
         self.inner.with_state(State::publishable_all)
     }
 
+    /// Whether this daemon is currently executing an agent turn. Idle bindings, read-only
+    /// mirrors and turns waiting for a person do not count. Uses the lifecycle reducer, not
+    /// transcript timestamps or whether a window happens to be open.
+    #[must_use]
+    pub fn has_active_work(&self) -> bool {
+        let state = self.inner.state.lock().unwrap();
+        let active = state.sessions.values().any(|session| {
+            state.executes(&session.session_id)
+                && state
+                    .summaries
+                    .get(&session.session_id)
+                    .is_some_and(|summary| {
+                        summary.status == cadre_protocol::generated::SessionStatus::Running
+                    })
+                && *session.lifecycle.state()
+                    == cadre_protocol::generated::SessionActivityState::Running
+        });
+        active
+    }
+
     #[must_use]
     pub fn list_session_summaries_for(&self, binding_id: &str) -> Vec<SessionSummary> {
         self.inner.with_state(|state| {
