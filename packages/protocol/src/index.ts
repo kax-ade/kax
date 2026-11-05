@@ -51,3 +51,5 @@ export * from "./paths.js";
 export * from "./relay.js";
 export * from "./signaling.js";
 export * from "./envelope.js";
+
+export * from "./reply-command.js";

@@ -654,3 +654,25 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 "Tracked follow-ups". The alpha scope decisions are in
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
+
+
+## Commands run from replies
+
+Reply commands currently support macOS and Linux, local owners, live SDK sessions, and one-line
+`sh`, `bash`, `zsh` or `shell` fences in completed assistant replies. Windows, relay connections,
+agent PTYs, mirrors and archives do not provide this execution path. A fence's language labels the
+example; execution uses the host's default shell, so choose commands compatible with that shell.
+
+The daemon retains at most four running commands and 128 run records per lifetime, including
+startup failures. After 128, restart the daemon to clear the history. Each output screen retains
+at most 256 KiB; the result sent to the agent contains at most the last 16,384 characters. These
+are tails, so older output may be missing. Commands and output are not a sandbox: they have the
+same OS access as the daemon's user. Stop signals the command's process group; a process
+that deliberately detaches into another group/session can survive and needs separate cleanup.
+
+Run IDs deduplicate retries while that daemon lives. They are not durable across a daemon restart;
+restarting ends its commands. UI run references survive a connection drop and switching between
+chats, but are lost on a full app reload or a context switch. The daemon still completes and
+submits an already running command's result when its originating UI disconnects. Results use the
+normal session role, lease and queue rules; a refused result is reported as a session error, with
+no automatic retry. A queued result has the same in-memory lifetime as the ordinary input queue.

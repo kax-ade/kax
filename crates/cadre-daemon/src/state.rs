@@ -2657,6 +2657,7 @@ impl State {
                 &part.text,
                 message.plugin_origin.as_ref(),
                 message.client_msg_id.as_deref(),
+                message.reply_command_run_id.as_deref(),
             );
             if let Some(chars) = part.injected_chars() {
                 let reminded = index == last && reminder.is_some();
@@ -2774,6 +2775,7 @@ impl State {
             &message.text,
             message.plugin_origin.as_ref(),
             message.client_msg_id.as_deref(),
+            message.reply_command_run_id.as_deref(),
         );
         if !started_turn {
             data["steer"] = json!(true);
@@ -2858,6 +2860,7 @@ impl State {
                     text: message.text.clone(),
                     at: message.at.clone(),
                     plugin_origin: message.plugin_origin.clone(),
+                    reply_command_run_id: message.reply_command_run_id.clone(),
                     steering: message.steering.then_some(true),
                     client_msg_id: message.client_msg_id.clone(),
                 })

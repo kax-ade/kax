@@ -1015,6 +1015,8 @@ pub enum AutomationOrigin {
     LoopFire,
     /// `plugin`
     Plugin,
+    /// `reply_command`
+    ReplyCommand,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -1027,7 +1029,7 @@ pub enum AutomationOrigin {
 
 impl AutomationOrigin {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["goal_continuation", "loop_fire", "plugin"];
+    pub const KNOWN: &'static [&'static str] = &["goal_continuation", "loop_fire", "plugin", "reply_command"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -1036,6 +1038,7 @@ impl AutomationOrigin {
             Self::GoalContinuation => "goal_continuation",
             Self::LoopFire => "loop_fire",
             Self::Plugin => "plugin",
+            Self::ReplyCommand => "reply_command",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -1053,6 +1056,7 @@ impl From<String> for AutomationOrigin {
             "goal_continuation" => Self::GoalContinuation,
             "loop_fire" => Self::LoopFire,
             "plugin" => Self::Plugin,
+            "reply_command" => Self::ReplyCommand,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -1497,6 +1501,18 @@ pub enum ClientCommand {
     PtyInput(PtyInput),
     /// `type`: `pty.resize`
     PtyResize(PtyResize),
+    /// `type`: `reply.command.input`
+    ReplyCommandInput(ReplyCommandInput),
+    /// `type`: `reply.command.resize`
+    ReplyCommandResize(ReplyCommandResize),
+    /// `type`: `reply.command.run`
+    ReplyCommandRun(ReplyCommandRun),
+    /// `type`: `reply.command.attach`
+    ReplyCommandAttach(ReplyCommandAttach),
+    /// `type`: `reply.command.stop`
+    ReplyCommandStop(ReplyCommandStop),
+    /// `type`: `reply.command.detach`
+    ReplyCommandDetach(ReplyCommandDetach),
     /// `type`: `shell.open`
     ShellOpen(ShellOpen),
     /// `type`: `shell.list`
@@ -1794,6 +1810,24 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("pty.resize") => serde_json::from_value(value)
                 .map(Self::PtyResize)
+                .map_err(D::Error::custom),
+            Some("reply.command.input") => serde_json::from_value(value)
+                .map(Self::ReplyCommandInput)
+                .map_err(D::Error::custom),
+            Some("reply.command.resize") => serde_json::from_value(value)
+                .map(Self::ReplyCommandResize)
+                .map_err(D::Error::custom),
+            Some("reply.command.run") => serde_json::from_value(value)
+                .map(Self::ReplyCommandRun)
+                .map_err(D::Error::custom),
+            Some("reply.command.attach") => serde_json::from_value(value)
+                .map(Self::ReplyCommandAttach)
+                .map_err(D::Error::custom),
+            Some("reply.command.stop") => serde_json::from_value(value)
+                .map(Self::ReplyCommandStop)
+                .map_err(D::Error::custom),
+            Some("reply.command.detach") => serde_json::from_value(value)
+                .map(Self::ReplyCommandDetach)
                 .map_err(D::Error::custom),
             Some("shell.open") => serde_json::from_value(value)
                 .map(Self::ShellOpen)
@@ -2419,6 +2453,10 @@ pub enum DaemonEvent {
     PtyOutput(PtyOutput),
     /// `type`: `pty.activity`
     PtyActivity(PtyActivity),
+    /// `type`: `reply.command.state`
+    ReplyCommandState(ReplyCommandState),
+    /// `type`: `reply.command.error`
+    ReplyCommandError(ReplyCommandError),
     /// `type`: `shell.opened`
     ShellOpened(ShellOpened),
     /// `type`: `shell.list.result`
@@ -2593,6 +2631,12 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("pty.activity") => serde_json::from_value(value)
                 .map(Self::PtyActivity)
+                .map_err(D::Error::custom),
+            Some("reply.command.state") => serde_json::from_value(value)
+                .map(Self::ReplyCommandState)
+                .map_err(D::Error::custom),
+            Some("reply.command.error") => serde_json::from_value(value)
+                .map(Self::ReplyCommandError)
                 .map_err(D::Error::custom),
             Some("shell.opened") => serde_json::from_value(value)
                 .map(Self::ShellOpened)
@@ -10120,6 +10164,8 @@ pub struct QueueEntry {
     pub name: DisplayName,
     #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub plugin_origin: Option<PluginTurnOrigin>,
+    #[serde(rename = "replyCommandRunId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reply_command_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub steering: Option<bool>,
     pub text: String,
@@ -10645,6 +10691,166 @@ pub struct RelayViewerLeft {
 impl RelayViewerLeft {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "relay.viewer.left";
+}
+
+/// `#/$defs/ReplyCommandAttach`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandAttach {
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandAttach {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.attach";
+}
+
+/// `#/$defs/ReplyCommandDetach`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandDetach {
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandDetach {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.detach";
+}
+
+/// `#/$defs/ReplyCommandError`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandError {
+    pub message: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandError {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.error";
+}
+
+/// `#/$defs/ReplyCommandInfo`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandInfo {
+    pub command: String,
+    pub cwd: String,
+    #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub exit_code: Option<i64>,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "sourceId")]
+    pub source_id: String,
+    pub status: ReplyCommandInfoStatus,
+    #[serde(rename = "terminalId")]
+    pub terminal_id: TerminalId,
+}
+
+/// `ReplyCommandInfo.status`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ReplyCommandInfoStatus {
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "exited")]
+    Exited,
+    #[serde(rename = "stopped")]
+    Stopped,
+}
+
+/// `#/$defs/ReplyCommandInput`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandInput {
+    #[serde(rename = "dataB64")]
+    pub data_b64: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandInput {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.input";
+}
+
+/// `#/$defs/ReplyCommandResize`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandResize {
+    pub cols: i64,
+    pub rows: i64,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandResize {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.resize";
+}
+
+/// `#/$defs/ReplyCommandRun`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandRun {
+    pub command: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "sourceId")]
+    pub source_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandRun {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.run";
+}
+
+/// `#/$defs/ReplyCommandState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandState {
+    pub run: ReplyCommandInfo,
+    pub r#type: String,
+}
+
+impl ReplyCommandState {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.state";
+}
+
+/// `#/$defs/ReplyCommandStop`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandStop {
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandStop {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.stop";
 }
 
 /// `#/$defs/RequestCancel`
@@ -13914,6 +14120,8 @@ pub struct UserMessageData {
     pub origin: Option<AutomationOrigin>,
     #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub plugin_origin: Option<PluginTurnOrigin>,
+    #[serde(rename = "replyCommandRunId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reply_command_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub steer: Option<bool>,
     pub text: String,

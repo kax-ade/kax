@@ -708,6 +708,21 @@ clipboard accepts it; if copying fails, select the code and copy it yourself.
 
 ![A code block with its Copy button](images/markdown-code-copy/light.png)
 
+On macOS and Linux, a completed assistant reply's single-line `sh`, `bash`, `zsh` or `shell`
+block also offers **Run** in a live local SDK session. It runs only when you click, in that
+session's folder, using the host's default shell. **Stop** ends the process group, **Run again**
+starts a new run, and **Command output** unfolds the retained output. **Open terminal** opens
+that same command, with keyboard input while it is running; closing the view leaves it running.
+The Copy button still copies the original command.
+
+A command that exits normally (including a nonzero exit code) submits its result once to the
+agent, waiting in the ordinary input queue if the agent is busy. The transcript labels and folds
+that result. Stopped commands do not submit a result. A session that ended or changed bindings
+before completion refuses the result. After a connection drop, **Check status** reattaches the
+existing run; an unacknowledged start cannot be run again until its status is known. See the
+[reply-command limits](known-limitations.md#commands-run-from-replies).
+
+
 Each command, file read, edit or search the agent makes shows up in the chat as one short line, for
 example "Ran cargo test" or "Read src/App.tsx". A spinning icon means the command is still running,
 and a failed one says so in red, with its exit code when the tool reported one. Click a line (or

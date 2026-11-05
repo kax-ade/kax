@@ -1,3 +1,4 @@
+import { ReplyCommandInput, ReplyCommandResize, ReplyCommandRun, ReplyCommandAttach, ReplyCommandStop, ReplyCommandDetach } from "./reply-command.js";
 import { z } from "./zod.js";
 import { PluginTurnOrigin } from "./events.js";
 import { BinaryEnvelope } from "./binary.js";
@@ -1380,6 +1381,12 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // A plain shell terminal: its own family, because a shell is not a session and every one of these
   // is authorized independently. Additive — a daemon that predates them drops what it cannot parse,
   // and a client that gets no answer learns shells are unsupported there.
+  ReplyCommandInput,
+  ReplyCommandResize,
+  ReplyCommandRun,
+  ReplyCommandAttach,
+  ReplyCommandStop,
+  ReplyCommandDetach,
   ShellOpen,
   ShellList,
   ShellAttach,
