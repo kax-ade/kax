@@ -54,6 +54,10 @@ tempfile = "3"
 # One non-blocking `peek` on an accepted debugger socket (`godot_play/runtime.rs`): Windows reports
 # a reset only to a read, and tokio's own reads wait on readiness rather than asking the socket.
 socket2 = "0.6"
+# Bounded HTTP parsing and UTF-8 URL decoding for the static-preview substrate.
+# Both are already resolved by the transport stack in Cargo.lock.
+httparse = "1.10.1"
+percent-encoding = "2.3.2"
 # The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 cadre-adapter = { path = "../cadre-adapter" }
