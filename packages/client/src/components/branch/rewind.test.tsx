@@ -1,10 +1,12 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BranchPoint, SessionRewindResultMsg } from "@cadre/protocol";
 import type { Controller } from "../../store/controller.js";
 import type { ForkDraft } from "../../store/forkDrafts.js";
-import { createSessionStore } from "../../store/store.js";
+import { adoptConfig, createSessionStore, resetConfigLocationForTests, settingsFromDocument } from "../../store/store.js";
+import { createLocalConfigStore } from "../../store/configStore.js";
 import { AppProvider } from "../../react/context.js";
 import { RewindDialog } from "./RewindDialog.js";
 import { ForkDraftPanel } from "./ForkDraftPanel.js";
@@ -30,7 +32,8 @@ function harness() {
   } }) as Controller;
   return { store, controller };
 }
-beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); });
+beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); resetConfigLocationForTests(); });
+afterEach(() => { resetConfigLocationForTests(); vi.restoreAllMocks(); });
 describe("rewind recovery UI", () => {
   it("previews without stopping, then saves an unsent recovery after explicit confirmation", async () => {
     const { store, controller } = harness(); const closed = vi.fn();
@@ -75,7 +78,7 @@ describe("rewind recovery UI", () => {
     const { store, controller } = harness();
     store.getState().setForkDraft("fork:rewind", { contextId: store.getState().active.contextId, source, vendor: "claude", seed: { ...recovery.seed, text: "" },
       text: "my unsent edit", events: [], rewind: { requestId: "operation", at, inputIndex: 0 } });
-    render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:rewind" /></AppProvider>);
+    render(<StrictMode><AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:rewind" /></AppProvider></StrictMode>);
     await waitFor(() => expect(store.getState().forkDrafts["fork:rewind"]?.rewind?.recovery).toEqual(recovery));
     expect(screen.getByRole("textbox")).toHaveProperty("value", "my unsent edit"); expect(controller.writeFile).not.toHaveBeenCalled();
   });
@@ -88,5 +91,80 @@ describe("rewind recovery UI", () => {
     await screen.findByRole("alert");
     expect(Object.values(store.getState().forkDrafts)[0]?.rewind).toMatchObject({ applyPending: true, version: "v1" });
     await act(async () => {});
+  });
+  it("waits for the pending recovery reference to reach desktop storage before stopping", async () => {
+    const { store, controller } = harness(); const closed = vi.fn();
+    let release!: () => void;
+    const saved = new Promise<void>((resolve) => { release = resolve; });
+    const write = vi.fn(async () => saved);
+    adoptConfig({ settings: settingsFromDocument(undefined), external: true, migrated: false }, { ...createLocalConfigStore(), external: true, write });
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={closed} /></AppProvider>);
+    await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    expect(write).toHaveBeenCalledOnce();
+    expect(controller.rewindSession).toHaveBeenCalledTimes(1);
+    expect(Object.values(store.getState().forkDrafts)[0]?.rewind?.applyPending).toBe(true);
+    await act(async () => { release(); });
+    await waitFor(() => expect(closed).toHaveBeenCalled());
+    expect(vi.mocked(controller.rewindSession).mock.calls[1]?.[0].action).toBe("apply");
+  });
+  it("refuses to stop when desktop storage rejects the recovery reference", async () => {
+    const { store, controller } = harness();
+    adoptConfig({ settings: settingsFromDocument(undefined), external: true, migrated: false }, {
+      ...createLocalConfigStore(), external: true, write: vi.fn(async () => { throw new Error("disk full"); }),
+    });
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
+    expect(controller.rewindSession).toHaveBeenCalledTimes(1);
+  });
+  it("refuses to stop when browser storage cannot save the recovery reference", async () => {
+    const { store, controller } = harness();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("quota", "QuotaExceededError"); });
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
+    expect(controller.rewindSession).toHaveBeenCalledTimes(1);
+  });
+  it.each(["disconnect", "workspace change", "discard"])("does not stop after %s while the recovery reference is being saved", async (change) => {
+    const { store, controller } = harness(); let release!: () => void;
+    const saved = new Promise<void>((resolve) => { release = resolve; });
+    adoptConfig({ settings: settingsFromDocument(undefined), external: true, migrated: false }, { ...createLocalConfigStore(), external: true, write: async () => saved });
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await act(async () => {
+      if (change === "disconnect") store.getState().setConnection("disconnected");
+      else if (change === "workspace change") store.setState({ active: { ...store.getState().active, contextId: "another-workspace" } });
+      else store.getState().setForkDraft(Object.keys(store.getState().forkDrafts)[0]!, undefined);
+      release();
+    });
+    await screen.findByRole("alert"); expect(controller.rewindSession).toHaveBeenCalledTimes(1);
+  });
+  it("does not apply a pending recovery from another pane until its reference is saved", async () => {
+    const { store, controller } = harness();
+    store.getState().setForkDraft("fork:rewind", { contextId: store.getState().active.contextId, source, vendor: "claude", text: "my edit", events: [],
+      rewind: { requestId: "operation", at, inputIndex: 0, applyPending: true, version: "v1" } });
+    adoptConfig({ settings: settingsFromDocument(undefined), external: true, migrated: false }, {
+      ...createLocalConfigStore(), external: true, write: vi.fn(async () => { throw new Error("disk full"); }),
+    });
+    render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:rewind" /></AppProvider>);
+    await screen.findByRole("alert"); expect(controller.rewindSession).not.toHaveBeenCalled();
+  });
+  it.each(["confirmation", "restored pane"])("does not stop after the %s unmounts during persistence", async (surface) => {
+    const { store, controller } = harness(); let release!: () => void;
+    const saved = new Promise<void>((resolve) => { release = resolve; });
+    if (surface === "restored pane") store.getState().setForkDraft("fork:rewind", {
+      contextId: store.getState().active.contextId, source, vendor: "claude", text: "my edit", events: [],
+      rewind: { requestId: "operation", at, inputIndex: 0, applyPending: true, version: "v1" },
+    });
+    const write = vi.fn(async () => saved);
+    adoptConfig({ settings: settingsFromDocument(undefined), external: true, migrated: false }, { ...createLocalConfigStore(), external: true, write });
+    const view = render(<AppProvider value={{ store, controller }}>{surface === "confirmation"
+      ? <RewindDialog source={source} at={at} onClose={vi.fn()} /> : <ForkDraftPanel id="fork:rewind" />}</AppProvider>);
+    if (surface === "confirmation") {
+      await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    }
+    expect(write).toHaveBeenCalledOnce();
+    view.unmount(); await act(async () => { release(); });
+    expect(vi.mocked(controller.rewindSession).mock.calls.filter(([request]) => request.action === "apply")).toHaveLength(0);
   });
 });

@@ -944,6 +944,8 @@ Hover an earlier user message in a managed Claude or Codex chat and choose **Rew
 shows the original prompt and the number of recoverable attachments and later inputs. Confirm
 **Stop and recover draft** to stop the original agent and suspend that chat. Its history remains
 available as an audit record. **Project files stay as they are; file restoration is unavailable.**
+If the app cannot save its recovery reference, it refuses to stop the original chat; free storage
+and retry.
 
 The recovery opens as an editable, unsent draft with the original provider, model, folder and
 permissions. No continuation starts and no recovered attachment is written until you choose
