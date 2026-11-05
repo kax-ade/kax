@@ -134,6 +134,7 @@ pub struct DaemonHandle {
     /// What the start-time hardening changed (#755), for the caller's log. See
     /// [`DaemonHandle::hardening_log`].
     hardening_log: Vec<crate::harden::HardenLogLine>,
+    power: Option<crate::power::Monitor>,
 }
 
 impl std::fmt::Debug for DaemonHandle {
@@ -223,6 +224,9 @@ impl DaemonHandle {
         // `Future` here would only add a way for a shutdown path to forget to poll it.
         self.shells.stop_all();
         self.manager.stop_all().await;
+        if let Some(power) = &self.power {
+            power.stop();
+        }
         let _ = self.server.stop().await;
         if let Some(lock) = &self.lock {
             lock.release();
@@ -1417,6 +1421,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         }
     }
 
+    let power = crate::power::Monitor::start(manager.clone(), options.log.clone());
     Ok(DaemonHandle {
         port: server.port(),
         token,
@@ -1431,6 +1436,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         watch,
         lock,
         hardening_log,
+        power,
     })
 }
 
