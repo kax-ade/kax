@@ -154,6 +154,13 @@ timeout or error. The complete Tauri suite and Rust lint passed after the fix.
 The [fresh correction review](native-cancellation.txt) found no concrete defect
 visible in the supplied final helper and regression. No findings were dropped.
 
-The 1,126-case full browser suite is running against the verified fresh CLI;
-its result will be appended when complete. This remains an unregistered prerequisite;
+The complete browser run against the verified fresh CLI passed **1,121 tests,
+5 skipped** across 1,126 cases in 13.4 minutes, using Node 22, three workers and
+zero retries. The dependent timing case passed at **10.6 ms per title frame**
+against its 30 ms ceiling. No browser retries or source changes were needed.
+
+CI limitation: the Windows Tauri job failed before compilation because its
+runner could not find `pwsh`, followed by an invalid Windows PowerShell working
+directory. Local macOS Tauri unit tests and all-feature/example Clippy passed;
+that failed CI job supplies no Windows compilation evidence. This remains an unregistered prerequisite;
 no user-facing game surface or plugin is implemented.
