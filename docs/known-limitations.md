@@ -6,6 +6,13 @@ It describes the current release. Where a limitation is tracked, the issue is li
 
 If you only read one section, read [Sessions live on one machine](#sessions-live-on-one-machine).
 
+## Interface languages
+
+Cadre's catalog is available in English, Simplified Chinese and Japanese. Some account screens,
+the embedded editor, plugin-provided interfaces and daemon/provider messages still use their
+own language. Changing the interface language does not translate existing conversations.
+The separate **Agent reply language** setting controls reminders added to new messages.
+
 ## Sessions live on one machine
 
 **A lost engine is a lost session.** A session's transcript and state are stored only on the

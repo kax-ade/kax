@@ -46,7 +46,8 @@ For a Codex CLI with managed-daemon support, **Settings → This machine → Age
 offers **Restart Codex app-server daemon**. It uses the Codex executable selected for that machine.
 
 On a fresh desktop launch, a full-app tutorial walks through Appearance, Daemon, Node runtime, Agents,
-and Import sessions. Choose language, mode and theme first; other appearance preferences remain in Settings. Daemon and runtime status include version information. Choose an
+and Import sessions. Choose English, Simplified Chinese or Japanese (日本語), or follow your device
+with System. Choose mode and theme on that first page too; other appearance preferences remain in Settings. Daemon and runtime status include version information. Choose an
 agent on the left and configure its connection on the right. Import sessions has an **Auto
 register** switch, on for a new install and off for one upgraded from an earlier version: on, every detected local session folder becomes a project when
 setup closes, and so does any detected later; off, import only the folders you select, or none. Existing resources are recognized.
