@@ -2342,6 +2342,12 @@ export function SessionPanel({
           */}
           <TranscriptComposer
             reason={session?.suspension === undefined ? composerNote : undefined}
+            {...(session?.machineId === undefined ? {} : { planReview: {
+              machineId: session.machineId,
+              identity: JSON.stringify([sessionId, session.cwd, session.vendor, session.model, session.permissionMode]),
+              context: `${vendorName} session in ${session.cwd}`,
+              disabled: !writable || turnRunning,
+            } })}
             fieldOverlay={session?.suspension === undefined ? undefined : <SuspensionNotice sessionId={sessionId}
               disabled={isObserver || (relayOffline && !reachableLocally)} />}
             problem={composerProblem}

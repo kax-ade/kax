@@ -219,6 +219,23 @@ describe("the start frame, through the host and the real SDK, to the process it 
     expect(launch.argv.join(" ")).toContain("probe-server");
   });
 
+  it("keeps the empty tools value and safe planning fences on the actual CLI argv", { timeout: 60_000 }, async () => {
+    const { reply, launch } = await startAgainstFake({
+      permissionMode: "plan",
+      persistSession: false,
+      extraArgs: { tools: "", "strict-mcp-config": null, "safe-mode": null },
+    });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    const tools = launch.argv.indexOf("--tools");
+    expect(tools).toBeGreaterThanOrEqual(0);
+    expect(launch.argv[tools + 1]).toBe("");
+    expect(launch.argv).toContain("--strict-mcp-config");
+    expect(launch.argv).toContain("--safe-mode");
+    expect(launch.argv).toContain("--no-session-persistence");
+    const permission = launch.argv.indexOf("--permission-mode");
+    expect((permission >= 0 && launch.argv[permission + 1] === "plan") || launch.argv.includes("--permission-mode=plan")).toBe(true);
+  });
+
   it("forwards sessionId onto the spawned claude's argv (#1476)", { timeout: 60_000 }, async () => {
     // End to end, because a field dropped between the frame and the SDK is invisible to a unit test
     // of either half -- which is how this one was lost in the port to the SDK.

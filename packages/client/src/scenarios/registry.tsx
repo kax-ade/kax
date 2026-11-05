@@ -2534,6 +2534,7 @@ const ENHANCEMENT_ON = {
   settings: { enabled: true, vendor: "claude" as const, model: "claude-sonnet-5", instruction: "Prefer numbered steps." },
   version: "v1",
   ready: true,
+  planReview: true,
 };
 
 /** The machine this window's scenarios run on, with the model list its provider advertised. */
@@ -2579,7 +2580,7 @@ function scenarioEnhancePrompt(delayMs: number): Controller["enhancePrompt"] {
   return (machineId, _draft, options) =>
     new Promise((resolve) => {
       const timer = setTimeout(() => {
-        resolve({ type: "prompt.enhance.result", machineId, requestId: "scenario", outcome: "ok", text: ENHANCED_PROMPT, vendor: "claude", model: "claude-sonnet-5" });
+        resolve({ type: "prompt.enhance.result", machineId, requestId: "scenario", outcome: "ok", text: options?.purpose === "plan" ? (_draft.includes("Requested revision:") ? "## Revised plan\n\n1. Test the parser.\n2. Implement the fix.\n3. Roll back if validation fails." : "## Proposed plan\n\nAssumption: the written task identifies the parser failure. No files have been inspected.\n\n" + Array.from({ length: 12 }, (_, i) => `${i + 1}. Add a regression case, make the smallest parser change, and verify the affected behavior.`).join("\n") + "\n\n### Validation\nRun focused parser tests and lint.\n\n### Risks\nConfirm ambiguous input formats before implementation.") : ENHANCED_PROMPT, ...(options?.purpose === "plan" ? { purpose: "plan" as const } : {}), vendor: "claude", model: "claude-sonnet-5" });
       }, delayMs);
       options?.signal?.addEventListener("abort", () => {
         clearTimeout(timer);
@@ -9606,6 +9607,28 @@ export const SCENARIOS: Scenario[] = [
           <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />
         </ScenarioTypeaheadMenu>,
       );
+    },
+  },
+  {
+    id: "draft-plan-review",
+    title: "New chat — one-message plan review",
+    description: "A tool-free plan is reviewed before this draft can spawn. Only Approve starts work.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedEnhancementMachine(store);
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default", text: "Fix the parser and add regression coverage.", permissionMode: "plan", runIn: "project" });
+      return renderComponent(store, { ...controller, enhancePrompt: scenarioEnhancePrompt(500) }, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "session-plan-review",
+    title: "Chat — one-message plan review",
+    description: "Claude assists a Codex working chat; the native permission mode is preserved.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedEnhancementMachine(store);
+      seedSession(store, claudeSession("session-plan-review", SIDEBAR_PROJECT.path, { machineId: SIDEBAR_PROJECT.machineId, vendor: "codex", model: "gpt-5.6-luna", status: "running" }), { active: true });
+      return renderComponent(store, { ...controller, enhancePrompt: scenarioEnhancePrompt(500) }, <SessionPanel sessionId="session-plan-review" kind="chat" onOpenView={() => {}} />);
     },
   },
   {
