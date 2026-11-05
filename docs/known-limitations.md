@@ -344,8 +344,9 @@ reading in full rather than skimming:
   its history read to the start in the background — the Summary toggle shows a small pulsing dot
   while that runs — so its Goals list does not depend on how far you scrolled. That history lives in
   memory, so it is capped: **24 MiB of events per chat**, and **96 MiB across all chats in every
-  workspace**. Past the total, a chat you have closed gives its older history back, least recently
-  viewed first (opening it again reads it again); a chat that is still open never does, so with
+  workspace**. Closing the last pane for a chat releases its replay, older history and loaded Review
+  events immediately. Reopening reads the history again; the desktop keeps a small saved preview
+  for the first paint. A chat that is still open keeps its history, so with
   several very long chats open at once the one being read stops short instead. A page read in
   the background while you are scrolled up lands above what you are reading without moving it. A chat larger than the per-chat budget — on one developer's machine, about 1% of
   transcripts — is read in the background only that far: its Goals list says an older plan may
