@@ -89,6 +89,7 @@ pub mod plan;
 pub mod portable;
 pub mod pty;
 pub mod queue;
+pub mod rewind;
 pub mod search;
 pub mod testing;
 pub mod types;
