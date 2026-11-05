@@ -1429,6 +1429,8 @@ pub enum ClientCommand {
     SessionBranch(SessionBranch),
     /// `type`: `session.branchExport`
     SessionBranchExport(SessionBranchExport),
+    /// `type`: `session.rewind`
+    SessionRewind(SessionRewind),
     /// `type`: `session.setModel`
     SessionSetModel(SessionSetModel),
     /// `type`: `session.resume`
@@ -1692,6 +1694,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.branchExport") => serde_json::from_value(value)
                 .map(Self::SessionBranchExport)
+                .map_err(D::Error::custom),
+            Some("session.rewind") => serde_json::from_value(value)
+                .map(Self::SessionRewind)
                 .map_err(D::Error::custom),
             Some("session.setModel") => serde_json::from_value(value)
                 .map(Self::SessionSetModel)
@@ -2471,6 +2476,8 @@ pub enum DaemonEvent {
     SessionRoundsResult(SessionRoundsResult),
     /// `type`: `session.branchExport.result`
     SessionBranchExportResult(SessionBranchExportResult),
+    /// `type`: `session.rewind.result`
+    SessionRewindResult(SessionRewindResult),
     /// `type`: `session.taskOutput.result`
     SessionTaskOutputResult(SessionTaskOutputResult),
     /// `type`: `vcs.summary.result`
@@ -2671,6 +2678,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.branchExport.result") => serde_json::from_value(value)
                 .map(Self::SessionBranchExportResult)
+                .map_err(D::Error::custom),
+            Some("session.rewind.result") => serde_json::from_value(value)
+                .map(Self::SessionRewindResult)
                 .map_err(D::Error::custom),
             Some("session.taskOutput.result") => serde_json::from_value(value)
                 .map(Self::SessionTaskOutputResult)
@@ -10698,6 +10708,59 @@ pub enum RequestCancelledOutcome {
 /// `#/$defs/RequestId`
 pub type RequestId = String;
 
+/// `#/$defs/RewindAttachment`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RewindAttachment {
+    pub base64: String,
+    #[serde(rename = "mediaType")]
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+}
+
+/// `#/$defs/RewindInput`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RewindInput {
+    pub attachments: Vec<RewindAttachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub metadata: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+    #[serde(rename = "queuedId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub queued_id: Option<String>,
+    #[serde(rename = "replyLanguage", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reply_language: Option<String>,
+    pub text: String,
+    #[serde(rename = "userId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub user_id: Option<String>,
+}
+
+/// `#/$defs/RewindRecovery`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RewindRecovery {
+    pub at: BranchPoint,
+    pub files: String,
+    #[serde(rename = "followUps")]
+    pub follow_ups: Vec<RewindInput>,
+    pub prompt: RewindInput,
+    #[serde(rename = "retainedQueueCount")]
+    pub retained_queue_count: i64,
+    pub seed: BranchSeed,
+}
+
+impl RewindRecovery {
+    /// The value the artifact pins `files` to.
+    pub const FILES: &'static str = "unavailable";
+}
+
 /// `#/$defs/Role`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Role {
@@ -11128,6 +11191,8 @@ pub struct SessionBranch {
     pub provider_switch: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
+    #[serde(rename = "rewindRequestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub rewind_request_id: Option<RequestId>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub seed: Option<BranchSeed>,
     #[serde(rename = "sourceMachineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -11832,6 +11897,93 @@ impl SessionResume {
     pub const TYPE: &'static str = "session.resume";
 }
 
+/// `#/$defs/SessionRewind`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionRewind {
+    pub action: SessionRewindAction,
+    pub at: BranchPoint,
+    #[serde(rename = "expectedVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_version: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionRewind {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.rewind";
+}
+
+/// `SessionRewind.action`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionRewindAction {
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(rename = "apply")]
+    Apply,
+    #[serde(rename = "discard")]
+    Discard,
+}
+
+/// `#/$defs/SessionRewindResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionRewindResult {
+    pub action: SessionRewindResultAction,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub outcome: SessionRewindResultOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub recovery: Option<RewindRecovery>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "sourceSuspended", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub source_suspended: Option<bool>,
+    pub r#type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub version: Option<String>,
+}
+
+impl SessionRewindResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.rewind.result";
+}
+
+/// `SessionRewindResult.action`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionRewindResultAction {
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(rename = "apply")]
+    Apply,
+    #[serde(rename = "discard")]
+    Discard,
+}
+
+/// `SessionRewindResult.outcome`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionRewindResultOutcome {
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(rename = "applied")]
+    Applied,
+    #[serde(rename = "discarded")]
+    Discarded,
+    #[serde(rename = "error")]
+    Error,
+}
+
 /// `#/$defs/SessionRotateKeyEvent`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -12355,7 +12507,7 @@ pub struct SessionSummary {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionSummarySuspension {
     pub at: Timestamp,
-    pub reason: String,
+    pub reason: SessionSummarySuspensionReason,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(rename = "targetSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -12364,9 +12516,13 @@ pub struct SessionSummarySuspension {
     pub target_vendor: Vendor,
 }
 
-impl SessionSummarySuspension {
-    /// The value the artifact pins `reason` to.
-    pub const REASON: &'static str = "provider-switched";
+/// `SessionSummary.suspension.reason`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionSummarySuspensionReason {
+    #[serde(rename = "provider-switched")]
+    ProviderSwitched,
+    #[serde(rename = "rewound")]
+    Rewound,
 }
 
 /// `#/$defs/SessionTakeover`

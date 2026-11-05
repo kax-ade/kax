@@ -938,6 +938,31 @@ Branching needs read access to the source chat and permission to start chats on 
 machine. If a machine is shared with you read-only, you can branch its chats onto a machine where
 you can start chats, but not onto that machine itself.
 
+### Rewinding a conversation
+
+Hover an earlier user message in a managed Claude or Codex chat and choose **Rewind**. The preview
+shows the original prompt and the number of recoverable attachments and later inputs. Confirm
+**Stop and recover draft** to stop the original agent and suspend that chat. Its history remains
+available as an audit record. **Project files stay as they are; file restoration is unavailable.**
+
+The recovery opens as an editable, unsent draft with the original provider, model, folder and
+permissions. No continuation starts and no recovered attachment is written until you choose
+**Send**. That action creates a native continuation from before the selected prompt, stages its
+recoverable media, and sends your edited prompt. Each accepted send reveals the next recovered
+input for review; later inputs are never sent automatically. The original attribution is shown
+as context, while a resubmitted message is sent by you. **Finish recovery** discards the saved
+recovery after you have reviewed every input.
+
+Recoveries are saved by the machine and survive reconnecting or restarting the app or engine.
+Retry a lost reply using the saved draft. If a send's outcome is uncertain, inspect the created
+chat before retrying. Discarding a recovery does not resume the original: use **Resume chat** on
+its locked composer when you want to continue it. Resuming never repeats an earlier rewind.
+
+Rewind refuses missing media, an ambiguous or unsupported native cut, oversized recovery, or
+inputs still being steered. Another person's or plugin's waiting input must first be sent or
+withdrawn by its owner. Update an older engine if the preview never answers. See the
+[rewind limits](./known-limitations.md#vendors) for the current bounds.
+
 ### Subagents
 
 When the agent hands part of the work to a **subagent** (Claude's Agent tool, Codex's spawned

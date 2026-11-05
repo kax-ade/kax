@@ -357,7 +357,7 @@ impl SessionManager {
                 state.reply_error(ctx, session_id, "mirrored sessions cannot change model", None);
                 return Plan::Done;
             }
-            if state.stopping_all {
+            if state.stopping_all || state.stopping.contains(session_id) {
                 return Plan::Done;
             }
             // **Not while its CLI is being replaced (#1371).** A resting conversation CADRE
@@ -1068,7 +1068,7 @@ impl SessionManager {
                 .conversation_of
                 .get(session_id)
                 .is_some_and(|live| live.generation == plan.generation);
-            if state.stopping_all || !same {
+            if state.stopping_all || state.stopping.contains(session_id) || !same {
                 state.rebinding.remove(session_id);
                 return Some(started);
             }

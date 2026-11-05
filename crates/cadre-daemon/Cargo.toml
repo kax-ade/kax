@@ -71,6 +71,9 @@ cadre-archive = { path = "../cadre-archive" }
 # this crate moves JSON.
 base64 = { workspace = true }
 serde_json = { workspace = true }
+# Rewind preview versions bind the exact canonical cut, recovered inputs, queue and permission
+# settings without returning that potentially multi-megabyte state as the comparison token.
+sha2 = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }

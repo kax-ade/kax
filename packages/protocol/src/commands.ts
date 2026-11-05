@@ -12,6 +12,7 @@ import { SessionSearchCmd } from "./search.js";
 import { SessionHistoryCmd } from "./history.js";
 import { SessionRoundsCmd } from "./round-history.js";
 import { SessionBranch, SessionBranchExport } from "./branch.js";
+import { SessionRewind } from "./rewind.js";
 import { SessionTaskOutputCmd } from "./task-output.js";
 import { VcsDiffCmd, VcsRemoteCmd, VcsStatusRequest, VcsSummaryCmd } from "./vcs.js";
 // `events.ts` does not import this module, so this direction forms no cycle. The two request enums
@@ -1324,6 +1325,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // this machine cannot branch — the source session is untouched either way.
   SessionBranch,
   SessionBranchExport,
+  SessionRewind,
   SessionSetModel,
   SessionResume,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that never sees

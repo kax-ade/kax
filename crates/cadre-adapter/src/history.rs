@@ -719,6 +719,28 @@ pub struct PortableSource {
 ///
 /// As [`read_full`].
 pub fn read_portable_source(path: &Path, vendor: Vendor) -> Result<PortableSource, HistoryError> {
+    read_portable_source_inner(path, vendor, None)
+}
+
+/// Read local media only after the caller authorizes each resolved path. Missing/refused user
+/// media remains explicit and makes rewind recovery fail rather than silently omitting it.
+///
+/// # Errors
+///
+/// As [`read_portable_source`].
+pub fn read_portable_source_authorized(
+    path: &Path,
+    vendor: Vendor,
+    authorize: &dyn Fn(&Path) -> bool,
+) -> Result<PortableSource, HistoryError> {
+    read_portable_source_inner(path, vendor, Some(authorize))
+}
+
+fn read_portable_source_inner(
+    path: &Path,
+    vendor: Vendor,
+    authorize: Option<&dyn Fn(&Path) -> bool>,
+) -> Result<PortableSource, HistoryError> {
     let (full, lines, meta) = read_full_lines(path, vendor)?;
     let base = path.parent();
     let (media, facts) = match vendor {
@@ -727,7 +749,10 @@ pub fn read_portable_source(path: &Path, vendor: Vendor) -> Result<PortableSourc
             crate::facts::claude(&lines, path),
         ),
         Vendor::Codex => (
-            crate::media::codex(&lines, base),
+            match authorize {
+                Some(authorize) => crate::media::codex_authorized(&lines, base, Some(authorize)),
+                None => crate::media::codex(&lines, base),
+            },
             crate::facts::codex(&lines, meta.as_ref(), path),
         ),
         Vendor::Gemini => (Vec::new(), crate::facts::Facts::default()),

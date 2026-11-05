@@ -114,6 +114,7 @@ pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
         // It starts an agent. Refused at the door with the others below only when `handle` says
         // so; like a spawn it answers its own refusals, carrying the `requestId`.
         | ClientCommand::SessionBranch(_)
+        | ClientCommand::SessionRewind(_)
         | ClientCommand::SessionSetModel(_)
         | ClientCommand::SessionResume(_)
         | ClientCommand::SessionSetPermissionMode(_)
@@ -158,6 +159,7 @@ fn command_session_id(command: &ClientCommand) -> Option<String> {
     let id = match command {
         ClientCommand::SessionSetModel(c) => &c.session_id,
         ClientCommand::SessionResume(c) => &c.session_id,
+        ClientCommand::SessionRewind(c) => &c.session_id,
         ClientCommand::SessionSetPermissionMode(c) => &c.session_id,
         ClientCommand::SessionRebind(c) => &c.session_id,
         ClientCommand::SessionInput(c) => &c.session_id,
@@ -1007,7 +1009,9 @@ impl SessionManager {
         if is_session_write(&command)
             && !matches!(
                 command,
-                ClientCommand::SessionSpawn(_) | ClientCommand::SessionBranch(_)
+                ClientCommand::SessionSpawn(_)
+                    | ClientCommand::SessionBranch(_)
+                    | ClientCommand::SessionRewind(_)
             )
             && matches!(self.relay_machine_role(ctx), Some(None))
         {
@@ -1027,6 +1031,7 @@ impl SessionManager {
             // "Branch in new chat" (#1027). See `crate::branch` for both gates.
             ClientCommand::SessionBranch(cmd) => self.branch(cmd, ctx).await,
             ClientCommand::SessionBranchExport(cmd) => self.branch_export(cmd, ctx).await,
+            ClientCommand::SessionRewind(cmd) => self.rewind(cmd, ctx).await,
             // The narrow T0 front door: same machinery, with the tier ceiling pinned at "no
             // restart". An adapter that cannot change model in place therefore produces a *reported*
             // T1 rather than a silent process restart (§4.2).

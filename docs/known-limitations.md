@@ -99,6 +99,18 @@ restart is uncertain; inspect the created chat before retrying to avoid repeatin
 Provider switching also requires a daemon that advertises deferred-input support; older machines
 show an update-required message before creating a fork.
 
+Rewind requires an updated daemon and a managed Claude or Codex chat on the same machine. It
+keeps the original chat as a suspended audit record and creates a continuation only on explicit
+Send. **File restoration is unavailable:** no project file is reset, restored or cleaned up.
+Missing media, ambiguous message locations, an unsupported native fork point, an earlier
+image-only input without a native cut identity, or recovery exceeding 2 MiB refuses the operation.
+Any steered input or another person's or plugin's waiting input must be settled or withdrawn
+before rewind. The daemon retains at most four recovery payloads and 128 operation records per
+source, within 16 MiB of total rewind history. Discard completed recoveries to release their bytes.
+The original chat stays suspended until explicitly resumed, including after a failed stop.
+An uncertain continuation launch is never repeated automatically; inspect the machine before
+retrying. Recovered sends whose acceptance was lost remain uncertain after a client restart.
+
 **Claude Code and Codex** are the supported agents in this alpha.
 
 **Claude needs the Claude host that ships with the app.** Installers 0.2.20 to 0.2.22 were built
