@@ -161,3 +161,36 @@ The fresh follow-up review of both fixes reported one additional P2: missing mig
 has never shipped, and has no existing user indexes. The compared pre-fix representation existed
 only inside this development/review turn and disposable synthetic test directories. Defaulting an
 unknown reservation to false would weaken fail-closed custody without a compatibility requirement.
+
+## Legacy ambient-state compatibility correction
+
+The browser rerun exposed a real regression in Asset Studio's real-daemon fixture: an existing
+state directory pre-populated with plugin settings has no CADRE ownership notice, so hardening
+refuses it. That refusal has always been advisory for ordinary sessions, but account preparation
+was making every ambient spawn require a protected store. A dedicated real-daemon regression was
+observed failing with that exact refusal. Preparation now allows an unpersisted ambient launch
+only when no account tree exists and the state directory is unclaimed. It validates the ambient
+home first, never creates or changes account metadata in that case, and native aliases stay
+unpersisted too. Creating/selecting managed accounts still refuses that directory; any existing
+account tree continues to require the full protected custody path.
+
+A fresh Codex session reviewed this correction inline (Claude again returned HTTP 503).
+
+1. Broad advisory-refusal predicate: rejected as a managed-account bypass. The branch requires
+   the account tree to be absent, validates the ambient home before entering it and writes
+   nothing. Applying the same ambient compatibility to a mistyped home/root state path does not
+   authorize any protected account or claim that directory. Protected account management keeps
+   the existing hardening refusal.
+2. Concurrent account creation: rejected as stated. CADRE account-store creation refuses this
+   unclaimed directory; it cannot concurrently create a managed selection under the same state.
+   Changing the directory's ownership state is a separate owner action, and native resumes/forks
+   without a known managed pin already deliberately resolve to ambient, irrespective of a newly
+   selected default. New CADRE launches receive fresh custody identities.
+3. Removing the entire account tree and the state ownership evidence: rejected as an external
+   metadata-deletion scenario outside the custody guarantee. Erasing all pins is indistinguishable
+   from a legacy installation even without this correction. A present tree with corrupted pins,
+   missing managed homes or missing account entries still fails closed; the compatibility branch
+   cannot run while that tree is present.
+4. One-shot session assertion could race the fake start observation: confirmed, fixed before
+   receiving the finding by waiting for the actual session count. The observation is only a
+   settlement hint; the assertion independently waits for the session and reports daemon events.

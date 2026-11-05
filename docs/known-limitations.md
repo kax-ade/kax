@@ -110,6 +110,8 @@ quota list do not yet expose these accounts. Retirement keeps credentials and ex
 it does not sign an account out. A login interrupted with CADRE must be retired and replaced,
 so a surviving vendor login cannot change credentials under a session. Codex transcript restoration remains unavailable if the vendor
 has swept the original rollout file.
+Managed profiles require a CADRE-owned state directory. An unclaimed directory can continue
+running ambient sessions, but refuses account management and does not store account pins.
 
 **Claude needs the Claude host that ships with the app.** Installers 0.2.20 to 0.2.22 were built
 without it (#1366), so on those versions Claude is unavailable and only Codex can start a chat.
