@@ -406,7 +406,7 @@ describe("WorkspaceRail", () => {
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
-    expect(screen.queryByRole("button", { name: "hide chat list" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "hide sidebar" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "auto-hide workspace rail" }));
     expect(store.getState().workspaceRailAutoHide).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "keep workspace rail open" }));
