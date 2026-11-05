@@ -6,6 +6,18 @@ It describes the current release. Where a limitation is tracked, the issue is li
 
 If you only read one section, read [Sessions live on one machine](#sessions-live-on-one-machine).
 
+## Composer plan review
+
+The [one-message plan review](./user-guide.md#reviewing-a-plan-before-starting) uses only Claude
+configured in the target machine's Prompt enhancement settings; Codex/Gemini assistance is
+unavailable, although either can execute an approved message. It requires an updated daemon and
+a Claude CLI that accepts `--safe-mode`; older CLIs fail visibly. Generation has no tools or
+repository/media access, is bounded to 120 seconds and 20,000 characters per request/revision,
+and spends that machine's provider credits. The plan is local to the mounted composer, with no
+pending-review persistence across closing, navigation or relaunch. Approval sends the original
+request and reviewed plan through the existing session path and leaves native permission mode
+unchanged.
+
 ## Sessions live on one machine
 
 **A lost engine is a lost session.** A session's transcript and state are stored only on the

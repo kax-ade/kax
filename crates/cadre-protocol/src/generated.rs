@@ -5796,6 +5796,8 @@ pub struct MachinePromptEnhancementResult {
     pub blocked: Option<PromptEnhanceErrorCode>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(rename = "planReview", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plan_review: Option<bool>,
     pub ready: bool,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
@@ -9012,14 +9014,20 @@ pub struct PromptEnhanceCmd {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub context: Option<String>,
     pub draft: String,
+    #[serde(rename = "expectedSettingsVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_settings_version: Option<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub purpose: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     pub r#type: String,
 }
 
 impl PromptEnhanceCmd {
+    /// The value the artifact pins `purpose` to.
+    pub const PURPOSE: &'static str = "plan";
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "prompt.enhance";
 }
@@ -9152,6 +9160,8 @@ pub struct PromptEnhanceResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
     pub outcome: PromptEnhanceResultOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub purpose: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -9164,6 +9174,8 @@ pub struct PromptEnhanceResult {
 }
 
 impl PromptEnhanceResult {
+    /// The value the artifact pins `purpose` to.
+    pub const PURPOSE: &'static str = "plan";
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "prompt.enhance.result";
 }

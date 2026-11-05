@@ -526,6 +526,7 @@ fn start_frame(
         "env": opts.env,
         "model": opts.model,
         "permissionMode": launch_permission_mode(opts),
+        "persistSession": opts.args.get("persistSession").and_then(serde_json::Value::as_bool),
         // Absent rather than empty: the SDK's `mcpServers` is optional and an empty object is
         // a different instruction from "use the defaults".
         "mcpServers": if mcp_servers.is_empty() {
@@ -594,6 +595,10 @@ const CLAUDE_EVALUATED_AGAINST: &str = "claude 2.1.x";
 /// rather than by the CLI, since `settingSources: []` stops the CLI reading the very settings files
 /// that would carry it.
 fn merge_mcp(opts: &SpawnOptions) -> serde_json::Map<String, serde_json::Value> {
+    // Internal text-only planning must not start ambient MCP processes, even ones that only read.
+    if opts.args.get("noTools") == Some(&json!(true)) {
+        return serde_json::Map::new();
+    }
     use crate::claude::ambient_mcp;
 
     let ambient = {
@@ -828,6 +833,19 @@ mod tests {
             "the caller's servers must survive the ambient merge, got {:?}",
             merged.keys().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_tool_free_internal_turn_has_no_explicit_or_ambient_mcp_servers() {
+        let mut opts = opts_with_mcp(&["weather", "docs"]);
+        opts.args.insert("noTools".into(), serde_json::json!(true));
+        assert!(merge_mcp(&opts).is_empty());
+        let frame = start_frame(&opts, "claude", merge_mcp(&opts), None);
+        assert!(frame["mcpServers"].is_null());
+        opts.args
+            .insert("persistSession".into(), serde_json::json!(false));
+        let frame = start_frame(&opts, "claude", merge_mcp(&opts), None);
+        assert_eq!(frame["persistSession"], false);
     }
 
     /// The session's entry wins a name whole — `claude_options` records the measurement, and this
