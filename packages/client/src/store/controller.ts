@@ -1881,6 +1881,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   /** One pending transcript write per session; see {@link scheduleTranscriptWrite}. */
   const transcriptTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const transcriptViews = new Map<string, { view: CachedTranscript; revision: SessionEventMsg | undefined }>();
+  // Small lifetime tokens fence late replies without retaining the closed transcript itself.
+  const transcriptLifetimes = new Map<string, { closed: boolean }>();
+  const transcriptKey = (contextId: ContextId, sessionId: string) => JSON.stringify([contextId, sessionId]);
+  function reopenTranscript(sessionId: string): void {
+    const key = transcriptKey(store.getState().active.contextId, sessionId);
+    if (transcriptLifetimes.get(key)?.closed !== false) transcriptLifetimes.set(key, { closed: false });
+  }
+  function transcriptClosed(sessionId: string, contextId = store.getState().active.contextId): boolean {
+    return transcriptLifetimes.get(transcriptKey(contextId, sessionId))?.closed === true;
+  }
   const transcriptRevision = (events: readonly SessionEventMsg[]) => {
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i]!;
@@ -1909,6 +1919,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * out of the reconnect replay.
    */
   const attachCounts = new Map<string, number>();
+  const attachContexts = new Map<string, ContextId>();
 
   /**
    * The same bookkeeping for the **terminal** channel, and kept apart from {@link attachCounts} on
@@ -2758,6 +2769,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * spawn was in flight would have raised "No session was started" over a spawn that was fine.
      */
     if (draftPaneMachineId(sessionId) !== undefined) return;
+    reopenTranscript(sessionId);
     // The click is the signal that somebody is waiting for an answer now.
     redialSooner();
     store.getState().setActiveSession(sessionId);
@@ -4794,46 +4806,44 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (!transcriptWorthSaving(state.contexts.get(contextId))) return;
     transcriptTimers.set(timerKey, setTimeout(() => {
       transcriptTimers.delete(timerKey);
-      const ctx = store.getState().contexts.get(contextId);
-      if (ctx === undefined || !transcriptWorthSaving(ctx)) return;
-      // Bounded before the join, so a session whose history was read deep costs the same as one
-      // that was not: only the newest stretch can survive the store's own cap anyway.
-      const pages = ctx.history.get(sessionId)?.events ?? [];
-      const machineId = ctx.sessions.get(sessionId)?.machineId;
-      const viewKey = `${timerKey}\u0000${machineId}`;
-      const retained = transcriptViews.get(viewKey);
-      const replay = ctx.transcripts.get(sessionId) ?? [];
-      const view = retained?.revision === transcriptRevision(replay) ? retained?.view : undefined;
-      if (view === undefined) transcriptViews.delete(viewKey);
-      const events = view?.events ?? joinHistory(
-        pages.length > TRANSCRIPT_MAX_EVENTS ? pages.slice(-TRANSCRIPT_MAX_EVENTS) : pages,
-        ctx.transcripts.get(sessionId) ?? [],
-      );
-      if (events.length === 0 || machineId === undefined) return;
-      void snapshots.saveTranscript(ctx.contextId, machineId, sessionId, {
-        takenAt: Date.now(),
-        ...(view?.rounds === undefined ? {} : { rounds: view.rounds }),
-        // The newest stretch only, and sliced *before* the store serialises it: a session whose history
-        // was read deep holds far more than the document can carry, and stringifying all of it on the
-        // UI thread to throw most of it away would be the cost this cache exists to remove.
-        events: events.length > TRANSCRIPT_MAX_EVENTS ? events.slice(-TRANSCRIPT_MAX_EVENTS) : [...events],
-      }).then(() => {
-        /*
-          A local context has no roster to prune against (`scheduleSnapshotWrite` prunes a relay's), so
-          its family is bounded by recency instead. Rarely, because listing the family reads every
-          document in it: once on the first write of a run, then once per
-          `LOCAL_TRANSCRIPT_PRUNE_EVERY` sessions written since - so the family never holds more than
-          the bound plus that many, and a long chat in one conversation never lists anything.
-        */
-        if (ctx.kind !== "local" || disposed) return;
-        if (localWrittenSincePrune !== undefined) {
-          localWrittenSincePrune.add(sessionId);
-          if (localWrittenSincePrune.size < LOCAL_TRANSCRIPT_PRUNE_EVERY) return;
-        }
-        localWrittenSincePrune = new Set();
-        void snapshots.pruneOldest(ctx.contextId, SNAPSHOT_MAX_SESSIONS);
-      });
+      writeTranscript(sessionId, contextId);
     }, TRANSCRIPT_WRITE_DEBOUNCE_MS));
+  }
+
+  function writeTranscript(sessionId: string, contextId: ContextId): void {
+    if (snapshots === undefined || disposed) return;
+    const ctx = store.getState().contexts.get(contextId);
+    if (ctx === undefined || !transcriptWorthSaving(ctx)) return;
+    // Bounded before the join, so a session whose history was read deep costs the same as one
+    // that was not: only the newest stretch can survive the store's own cap anyway.
+    const pages = ctx.history.get(sessionId)?.events ?? [];
+    const machineId = ctx.sessions.get(sessionId)?.machineId;
+    const viewKey = `${contextId}\u0000${sessionId}\u0000${machineId}`;
+    const retained = transcriptViews.get(viewKey);
+    const replay = ctx.transcripts.get(sessionId) ?? [];
+    const view = retained?.revision === transcriptRevision(replay) ? retained?.view : undefined;
+    if (view === undefined) transcriptViews.delete(viewKey);
+    const events = view?.events ?? joinHistory(
+      pages.length > TRANSCRIPT_MAX_EVENTS ? pages.slice(-TRANSCRIPT_MAX_EVENTS) : pages, replay,
+    );
+    if (events.length === 0 || machineId === undefined) return;
+    // The completion callback must not retain the whole context while a disk write is pending.
+    const local = ctx.kind === "local";
+    void snapshots.saveTranscript(contextId, machineId, sessionId, {
+      takenAt: Date.now(),
+      ...(view?.rounds === undefined ? {} : { rounds: view.rounds }),
+      // Slice before serialising: deeply read history need not be copied into the saved preview.
+      events: events.length > TRANSCRIPT_MAX_EVENTS ? events.slice(-TRANSCRIPT_MAX_EVENTS) : [...events],
+    }).then(() => {
+      // A local context has no roster to prune against. Bound its saved previews by write recency.
+      if (!local || disposed) return;
+      if (localWrittenSincePrune !== undefined) {
+        localWrittenSincePrune.add(sessionId);
+        if (localWrittenSincePrune.size < LOCAL_TRANSCRIPT_PRUNE_EVERY) return;
+      }
+      localWrittenSincePrune = new Set();
+      void snapshots.pruneOldest(contextId, SNAPSHOT_MAX_SESSIONS);
+    });
   }
 
   /** Whether a conversation held in this context is the daemon's own account, and so worth keeping. */
@@ -4888,8 +4898,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const machineId = context?.sessions.get(sessionId)?.machineId;
     if (context === undefined || machineId === undefined) return;
     const serverId = context.contextId;
+    const key = transcriptKey(serverId, sessionId);
+    const lifetime = transcriptLifetimes.get(key);
     void snapshots.loadTranscript(serverId, machineId, sessionId).then((held) => {
-      if (held === undefined) return;
+      if (held === undefined || transcriptLifetimes.get(key) !== lifetime || transcriptClosed(sessionId, serverId)) return;
       store.getState().seedTranscript(serverId, sessionId, held.events);
     });
   }
@@ -5153,6 +5165,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * flushed at the boundary instead of being merged across it.
    */
   function bufferSessionEvent(event: SessionEventMsg): void {
+    if (transcriptClosed(event.sessionId)) return;
     const contextId = store.getState().active.contextId;
     if (pendingSessionEvents.length > 0 && pendingSessionContext !== contextId) flushSessionEvents();
     pendingSessionContext = contextId;
@@ -5244,7 +5257,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // re-attaches a terminal and re-reads its size, an `error` may be a refusal to route to a
     // terminal or a banner, and a correlated one settles a pending spawn. Returning early here
     // skipped all of that - it cost four PTY rebind tests, which is what caught it.
-    if (!deferred) store.getState().applyEvent(event);
+    if (!deferred && !(event.type === "session.event" && transcriptClosed(event.sessionId))) store.getState().applyEvent(event);
     settleTakeoverStops(event);
     store.getState().setTransportMode(engine.transportInfo());
     // Keep late creation answers after the branch promise times out. A retry must never spawn
@@ -6965,6 +6978,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     setGoalStatus: goalSetStatus,
     setLoop: loopSet,
     attach(sessionId) {
+      reopenTranscript(sessionId);
+      attachContexts.set(sessionId, store.getState().active.contextId);
       attachCounts.set(sessionId, (attachCounts.get(sessionId) ?? 0) + 1);
       // Opened now: most recently viewed for the history budget, and its history read in the
       // background so the Summary's plan does not depend on the reader scrolling to the top.
@@ -6993,6 +7008,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         return;
       }
       attachCounts.delete(sessionId);
+      // Drain the final burst and start the saved preview write before releasing its source arrays.
+      flushSessionEvents();
+      const contextId = attachContexts.get(sessionId) ?? store.getState().active.contextId;
+      attachContexts.delete(sessionId);
+      writeTranscript(sessionId, contextId);
+      const timerKey = `${contextId}\u0000${sessionId}`;
+      const timer = transcriptTimers.get(timerKey);
+      if (timer !== undefined) clearTimeout(timer);
+      transcriptTimers.delete(timerKey);
+      const machineId = store.getState().contexts.get(contextId)?.sessions.get(sessionId)?.machineId;
+      transcriptViews.delete(`${timerKey}\u0000${machineId}`);
+      transcriptLifetimes.set(transcriptKey(contextId, sessionId), { closed: true });
+      historyInFlight.delete(sessionId);
+      store.getState().releaseTranscript(sessionId, contextId);
       pendingResume.delete(sessionId);
       dropHistory(sessionId);
       store.getState().setHistoryOpen(sessionId, false);
@@ -7814,7 +7843,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       */
       const running = historyInFlight.get(sessionId);
       if (running !== undefined) return running;
-      const request = requestOlderHistory().finally(() => historyInFlight.delete(sessionId));
+      const request = requestOlderHistory().finally(() => {
+        if (historyInFlight.get(sessionId) === request) historyInFlight.delete(sessionId);
+      });
       historyInFlight.set(sessionId, request);
       return request;
 
@@ -7842,6 +7873,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // The context and the cursor this page is asked for in: a reply is applied to *them*, not
         // to whichever context is active when it lands. See `applyHistoryPage`'s `before`.
         const contextId = store.getState().active.contextId;
+        const key = transcriptKey(contextId, sessionId);
+        const lifetime = transcriptLifetimes.get(key);
         const before = held?.cursor;
         if (machineId === undefined) {
           return Promise.reject(new Error(`session.history: no machine is known for ${sessionId}`));
@@ -7858,6 +7891,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
             reject,
             machineId,
             resolve: (result) => {
+              if (transcriptLifetimes.get(key) !== lifetime || transcriptClosed(sessionId, contextId)) {
+                resolve({ fetched: 0, hasMore: true });
+                return;
+              }
               /*
                 Converted to `session.event` frames on the way in, so everything downstream of the
                 store -- the transcript converter, the tool pairing, the announcer -- reads one shape.
@@ -7881,7 +7918,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
               }, contextId);
               // History is most of what a mirrored conversation's pane shows, so it is what the copy
               // kept for the next first open has to hold. Debounced per session, like every other write.
-              scheduleTranscriptWrite(sessionId);
+              scheduleTranscriptWrite(sessionId, contextId);
               resolve({ fetched: events.length, hasMore: result.hasMore });
             },
           });
@@ -7994,7 +8031,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     cacheTranscriptView(sessionId, contextId, view) {
       const ctx = store.getState().contexts.get(contextId);
       const machineId = ctx?.sessions.get(sessionId)?.machineId;
-      if (disposed || machineId === undefined) return;
+      if (disposed || machineId === undefined || transcriptClosed(sessionId, contextId)) return;
       const key = `${contextId}\u0000${sessionId}\u0000${machineId}`;
       transcriptViews.delete(key);
       transcriptViews.set(key, { view, revision: transcriptRevision(ctx?.transcripts.get(sessionId) ?? []) });
@@ -8171,6 +8208,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       for (const timer of transcriptTimers.values()) clearTimeout(timer);
       transcriptTimers.clear();
       transcriptViews.clear();
+      transcriptLifetimes.clear();
+      attachContexts.clear();
       if (historyTimer !== undefined) clearTimeout(historyTimer);
       historyTimer = undefined;
       historyQueue.length = 0;

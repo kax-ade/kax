@@ -1474,6 +1474,8 @@ export interface SessionState {
   setHistoryReading(sessionId: string, reading: boolean): void;
   /** Record whether a panel has this session open, for the history budget's eviction. */
   setHistoryOpen(sessionId: string, open: boolean): void;
+  /** Release a closed pane's payloads; the roster, drafts and send state remain available. */
+  releaseTranscript(sessionId: string, contextId: ContextId): void;
 
   setKeybindings(bindings: KeyBindings): void;
   /** Push a query onto the recent list, newest first, de-duplicated. Empty text is ignored. */
@@ -5146,6 +5148,19 @@ export function createSessionStore(options: {
       if (reading) next.add(sessionId);
       else next.delete(sessionId);
       set({ historyReading: next });
+    },
+    releaseTranscript: (sessionId, contextId) => {
+      get().patchContext(contextId, (ctx) => {
+        const transcript = ctx.transcripts.delete(sessionId);
+        const history = ctx.history.delete(sessionId);
+        return transcript || history ? undefined : UNCHANGED;
+      });
+      const key = JSON.stringify([contextId, sessionId]);
+      if (get().roundHistoryViews.has(key)) {
+        const views = new Map(get().roundHistoryViews);
+        views.delete(key);
+        set({ roundHistoryViews: views });
+      }
     },
     setHistoryOpen: (sessionId, open) => {
       const current = get().historyOpen;
