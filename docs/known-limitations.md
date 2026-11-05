@@ -609,8 +609,12 @@ without `app-server daemon restart` report an error when this action is requeste
 A project folder is a place CADRE's file tools may write anywhere inside, so the engine refuses to
 add a drive or file-system root, your home folder, a folder above it, or a system folder as a
 project. Pick the project's own folder instead. A chat started in one of those folders still runs,
-but CADRE's file tools will not write there, and the chat shows a notice saying so. The agent
-itself is not affected: it runs as you and writes wherever you can.
+but CADRE's file tools will not write there, and the chat shows a notice saying so. Desktop agent
+launches also run under the process sandbox, so their child processes receive the sandbox's
+workspace and temporary-directory grants rather than unrestricted access to your account. The
+daemon, browser clients, relay peers and plugins still use the separate `fs.*` authorizer, which is
+why that API protection remains in place. A process started directly from a terminal is outside
+this default unless its caller sets `CADRE_SANDBOX=on` and supplies the sandbox runtime.
 
 ## The window has no title bar
 

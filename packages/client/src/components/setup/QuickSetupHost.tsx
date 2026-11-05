@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, ArrowRight, CircleAlert, Check, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CircleAlert, Check, ShieldCheck, X } from "lucide-react";
 import type { Vendor } from "@cadre/protocol";
 import { AppProvider, useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
@@ -23,6 +23,8 @@ import { VENDOR_LABELS } from "../machine/sections.js";
 import { MachineProviderIcon, ProviderLabel } from "../ProviderIcon.js";
 import { PAGE_TITLE } from "../ui/typography.js";
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
+import { usePlatform } from "../../platform/context.js";
+import type { SandboxStatus } from "../../platform/localDaemon.js";
 
 const TITLES: Record<QuickSetupPage, MessageKey> = {
   appearance: "settings.quickSetup.appearance",
@@ -57,6 +59,7 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
+  const platform = usePlatform();
   const state = useSetupMachine(true, { node: target !== "import", providers: target === "full" || target === "agent" });
   const progress = useSessionState((s) => s.quickSetup);
   const existingDraft = useSessionState((s) => state.machineId !== undefined && s.drafts[state.machineId] !== undefined);
@@ -73,6 +76,9 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
   const [error, setError] = useState<string>();
   const importer = useLocalImport();
   const [importVisited, setImportVisited] = useState(false);
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus>();
+  const [sandboxBusy, setSandboxBusy] = useState(false);
+  const [sandboxError, setSandboxError] = useState<string>();
   const [probing, setProbing] = useState(false);
   const probed = useRef(new Set<Vendor>());
   const agent = agentStatus(vendor, state.machine, state.providers);
@@ -90,6 +96,36 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
   const missingPrerequisite = pages.slice(0, index).find((p) => !done[p]);
   const runtimeError = page === "node" && state.node !== undefined && !done.node
     ? state.node.configured?.error || state.node.systemError || t("settings.connection.nodeNotFound") : undefined;
+  const windows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+  const refreshSandbox = useCallback(async () => {
+    const daemon = platform.localDaemon;
+    if (!windows || daemon?.sandbox === undefined) return;
+    try {
+      setSandboxError(undefined);
+      setSandboxStatus(await daemon.sandbox());
+    } catch (cause) {
+      setSandboxError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [platform.localDaemon, windows]);
+
+  useEffect(() => {
+    if (page === "engine") void refreshSandbox();
+  }, [page, refreshSandbox]);
+
+  const setupSandbox = async () => {
+    const daemon = platform.localDaemon;
+    if (daemon?.setupSandbox === undefined) return;
+    setSandboxBusy(true);
+    setSandboxError(undefined);
+    try {
+      await daemon.setupSandbox();
+      await refreshSandbox();
+    } catch (cause) {
+      setSandboxError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSandboxBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!ready) return;
@@ -226,7 +262,18 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
           {state.error || error ? <div role="alert" className="space-y-2 text-sm text-destructive [overflow-wrap:anywhere]"><p>{error ?? state.error}</p><Button variant="outline" onClick={state.refresh} disabled={closing}>{t("settings.quickSetup.refresh")}</Button></div> : null}
           <fieldset disabled={!ready || closing || missingPrerequisite !== undefined} className="min-w-0 space-y-4">
             {page === "appearance" ? <AppearanceSettings setupOnly /> : null}
-            {page === "engine" ? <EngineSettings setup /> : null}
+            {page === "engine" ? <>
+              <EngineSettings setup />
+              {windows && platform.localDaemon?.sandbox !== undefined ? <div className="flex flex-wrap items-center gap-3 border border-divider p-4 text-sm">
+                <ShieldCheck className="size-5 shrink-0 text-muted-foreground" aria-hidden />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">{t("settings.quickSetup.sandbox")}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{sandboxStatus?.ready ? t("settings.quickSetup.sandboxReady") : t("settings.quickSetup.sandboxNeedsSetup")}</p>
+                  {sandboxStatus?.reason || sandboxError ? <p role="alert" className="mt-1 break-words text-xs text-destructive">{sandboxError ?? sandboxStatus?.reason}</p> : null}
+                </div>
+                {!sandboxStatus?.ready ? <Button variant="outline" disabled={sandboxBusy} onClick={() => void setupSandbox()}>{sandboxBusy ? t("settings.quickSetup.sandboxSettingUp") : t("settings.quickSetup.sandboxSetup")}</Button> : null}
+              </div> : null}
+            </> : null}
             {page === "node" && state.machineId && state.connected ? <NodeRuntimeSettings machineId={state.machineId} standalone /> : null}
             {page === "agent" ? <div className="grid min-w-0 gap-4 md:grid-cols-[176px_minmax(0,1fr)]"><div className="space-y-1"><ItemGroup role="radiogroup" aria-label={t(TITLES.agent)} className="gap-1">{SETUP_VENDORS.map((candidate) => {
               const available = state.machine?.capabilities?.includes(candidate);

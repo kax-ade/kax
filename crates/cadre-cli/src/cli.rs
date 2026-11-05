@@ -28,6 +28,7 @@
 //! turns a flag with no meaning into an error rather than a no-op.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 
@@ -151,6 +152,25 @@ pub enum Command {
     Uninstall(UninstallArgs),
     /// Pack a plugin package, publish one to a registry, install one, or list what is installed.
     Plugin(PluginArgs),
+    /// Inspect or provision the process sandbox used for agent children.
+    Sandbox(SandboxArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SandboxArgs {
+    #[command(subcommand)]
+    pub verb: SandboxVerb,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum SandboxVerb {
+    /// Print sandbox readiness as JSON.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Provision the Windows sandbox account and network fence through one UAC prompt.
+    Setup,
 }
 
 /// `cadre plugin <verb>` — see [`crate::verbs::plugin_verb`] and
@@ -683,7 +703,8 @@ impl Command {
             // `pack` touches no state dir at all, and `install`/`list` reach a daemon by socket
             // (`--url`) rather than by state directory — the same reason the relay verbs above take
             // none. `CADRE_CONFIG_DIR` remains the channel for anything that has to move.
-            | Self::Plugin(_) => None,
+            | Self::Plugin(_)
+            | Self::Sandbox(_) => None,
             Self::Stop(args) => args.state_dir.as_ref(),
             Self::Uninstall(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
@@ -775,7 +796,62 @@ pub async fn run(command: Command) -> u8 {
             PluginVerb::Install(install) => crate::verbs::plugin_verb::run_install(install).await,
             PluginVerb::List(list) => crate::verbs::plugin_verb::run_list(list).await,
         },
+        Command::Sandbox(args) => run_sandbox(&args),
         Command::Uninstall(args) => crate::uninstall::run_uninstall(&args).await,
+    }
+}
+
+fn run_sandbox(args: &SandboxArgs) -> u8 {
+    configure_sandbox_node();
+    match &args.verb {
+        SandboxVerb::Status { json } => {
+            let status = cadre_process::sandbox::status();
+            if *json {
+                println!("{}", status.as_json());
+            } else {
+                println!(
+                    "sandbox: {} ({})",
+                    if status.ready {
+                        "ready"
+                    } else {
+                        "setup required"
+                    },
+                    if status.enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                );
+                if let Some(reason) = status.reason {
+                    println!("{reason}");
+                }
+            }
+            EXIT_OK
+        }
+        SandboxVerb::Setup => match cadre_process::sandbox::install_windows() {
+            Ok(()) => EXIT_OK,
+            Err(reason) => {
+                eprintln!("error: {reason}");
+                crate::errors::EXIT_OTHER
+            }
+        },
+    }
+}
+
+/// The daemon keeps its Node selection in memory, but sandbox setup/status runs in a fresh CLI
+/// process. Resolve the same configured/system/managed runtime before calling the sandbox helper so
+/// a desktop install that selected a non-PATH Node does not fall back to an unrelated `node.exe`.
+fn configure_sandbox_node() {
+    if std::env::var_os(cadre_process::sandbox::NODE_ENV).is_some() {
+        return;
+    }
+    let state_dir = cadred::paths::default_config_dir();
+    let store = cadred::node_runtime::NodeRuntimeStore::new(
+        &state_dir,
+        Arc::new(cadred::http::DaemonHttpTransport::new()),
+    );
+    if let Some(node) = store.resolve().node {
+        std::env::set_var(cadre_process::sandbox::NODE_ENV, node.path);
     }
 }
 

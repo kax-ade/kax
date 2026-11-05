@@ -48,6 +48,8 @@
 
 use std::ffi::OsStr;
 
+pub mod sandbox;
+
 /// `std::process::Command::new(program)`, plus the hook described in the [crate docs](crate).
 #[must_use]
 // The one sanctioned call: this function is what `crates/clippy.toml` points everyone else at.

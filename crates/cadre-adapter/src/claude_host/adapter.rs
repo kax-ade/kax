@@ -144,7 +144,12 @@ impl ClaudeHostAdapter {
     /// resolver's refusal can be reported from.
     fn spawn_host(&self, opts: &SpawnOptions) -> Result<tokio::process::Child, AdapterError> {
         let node = (self.node)().map_err(AdapterError::Unavailable)?;
-        let mut command = cadre_process::tokio_command(&node);
+        let cwd = (!opts.cwd.is_empty()).then(|| std::path::Path::new(&opts.cwd));
+        let mut command = cadre_process::sandbox::tokio_command(
+            &node,
+            cadre_process::sandbox::Policy::for_cwd(cwd),
+        )
+        .map_err(AdapterError::Io)?;
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         /*

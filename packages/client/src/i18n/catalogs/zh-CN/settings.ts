@@ -80,6 +80,11 @@ export const settings = {
     stale: "此设置已断开与本机的连接。请检查连接后重试。",
     workspaceChanged: "工作区连接已变更。请重试。",
     projects: "{{count}} 个项目",
+    sandbox: "智能体进程沙盒",
+    sandboxReady: "沙盒已就绪。智能体进程与您的账户隔离，并限制在项目工作区内。",
+    sandboxNeedsSetup: "Windows 需要一次提升权限的设置，之后才能隔离智能体进程。",
+    sandboxSetup: "启用沙盒",
+    sandboxSettingUp: "正在打开 Windows 设置…",
   },
   localProfile: {
     heading: "本地工作区",

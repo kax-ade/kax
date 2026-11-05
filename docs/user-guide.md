@@ -122,6 +122,25 @@ Finishing the full tutorial records completion. Reopening rechecks the actual ma
 it does not reinstall resources or create duplicate projects. A configured agent whose test
 fails keeps its warning, and remains unavailable for New chat until the test succeeds.
 
+### Agent process sandbox
+
+Desktop launches run agent-originated child processes inside CADRE's OS process sandbox by default.
+The sandbox gives the agent's working folder and a temporary directory write access, blocks common
+credential locations such as `.ssh`, `.aws` and `.git-credentials`, and limits network access to
+the provider and package hosts CADRE needs. The restriction follows the whole child process tree,
+so a shell command that starts another program keeps the same boundary.
+
+On Windows, the first run needs one elevated setup step to provision the sandbox account and its
+network filter. The **Enable sandbox** button on the Windows **Daemon** page of Quick Setup opens
+the UAC prompt and checks the result when it completes. The button is shown again whenever setup
+is missing. A failed or missing setup is reported instead of silently launching an unsandboxed
+agent. `CADRE_SANDBOX=off` is reserved for local diagnostics and test doubles.
+
+The process sandbox and CADRE's `fs.*` authorization serve different callers. `fs.*` remains
+enabled because the desktop webview, browser clients, relay peers and plugins access files through
+the daemon, outside the agent child process. The daemon still checks every request against project
+roots, roles and protected roots; the OS sandbox adds a boundary around the agent itself.
+
 Daemon shows state, version, process and storage details; its small connection
 settings button opens the WebSocket address. Node runtime shows status, version and executable.
 Agents selection and connection settings share
