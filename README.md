@@ -98,7 +98,8 @@ row, for the machine picked in the switcher).
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Building, testing and sending a change |
 
 Found a bug? [Open an issue](https://github.com/AlayaGear/gear-cadre/issues). Include the version
-from **Settings → About**. Everyone taking part is expected to follow the
+from **Settings → About**. You can also prepare a redacted feedback report there,
+choose its screenshot and diagnostics, and save it locally before sharing. Everyone taking part is expected to follow the
 [Code of Conduct](./CODE_OF_CONDUCT.md).
 
 ## Security
