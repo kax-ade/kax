@@ -81,6 +81,8 @@ struct Pin {
 pub struct AccountLaunch {
     pub home: PathBuf,
     pub managed: bool,
+    /// Unclaimed legacy state cannot hold custody metadata. Only ambient launches may omit it.
+    persistent: bool,
     vendor: Vendor,
     account: AccountRef,
 }
@@ -313,6 +315,25 @@ impl ProviderAccounts {
         if !ambient_home.is_absolute() {
             return Err(invalid("vendor home must be absolute"));
         }
+        reject_link(&self.root())?;
+        if !self.root().try_exists()?
+            && self.state_dir.try_exists()?
+            && crate::harden::refused(&self.state_dir, &cadre_daemon_support::home::home_dir())
+                .is_some()
+        {
+            // Hardening is advisory for existing ambient sessions. Do not claim a foreign state
+            // directory merely because a session starts there. There is no account store to select
+            // or resume from; account management itself still refuses this directory in lock().
+            return Ok(AccountLaunch {
+                home: ambient_home.to_owned(),
+                managed: false,
+                persistent: false,
+                vendor,
+                account: AccountRef::Ambient {
+                    home: ambient_home.to_owned(),
+                },
+            });
+        }
         let _lock = self.lock()?;
         let mut index = self.read()?;
         let existing = self.read_pin("cadre", vendor, session_id)?;
@@ -363,12 +384,16 @@ impl ProviderAccounts {
         Ok(AccountLaunch {
             home,
             managed: matches!(account, AccountRef::Managed { .. }),
+            persistent: true,
             vendor,
             account,
         })
     }
 
     pub fn bind_native(&self, launch: &AccountLaunch, native_id: &str) -> io::Result<()> {
+        if !launch.persistent {
+            return Ok(());
+        }
         let _lock = self.lock()?;
         self.write_pin("native", launch.vendor, native_id, &launch.account)
     }
@@ -682,6 +707,40 @@ mod tests {
         let ambient = dir.path().join("ambient");
         std::fs::create_dir(&ambient).expect("ambient");
         (dir, store, ambient)
+    }
+
+    #[test]
+    fn unclaimed_state_allows_ambient_sessions_but_never_account_management() {
+        let (dir, store, ambient) = fixture();
+        std::fs::create_dir(&store.state_dir).unwrap();
+        let foreign = store.state_dir.join("unrelated-file");
+        std::fs::write(&foreign, "leave unchanged").unwrap();
+        for vendor in [Vendor::Claude, Vendor::Codex] {
+            let launch = store
+                .prepare(vendor, "chat", Some("legacy-native"), &ambient, true, true)
+                .expect("ambient compatibility");
+            assert!(!launch.managed && !launch.persistent);
+            assert_eq!(launch.home, ambient);
+            store.bind_native(&launch, "native").unwrap();
+            assert!(store.create(vendor, "Account").is_err());
+            assert!(store.select(vendor, None).is_err());
+        }
+        assert!(!store.root().exists());
+        assert_eq!(std::fs::read_to_string(foreign).unwrap(), "leave unchanged");
+        assert!(store
+            .prepare(
+                Vendor::Codex,
+                "bad-home",
+                None,
+                &dir.path().join("cadre/provider-accounts/codex/missing"),
+                true,
+                true,
+            )
+            .is_err());
+        std::fs::create_dir(store.root()).unwrap();
+        assert!(store
+            .prepare(Vendor::Codex, "fail-closed", None, &ambient, true, true)
+            .is_err());
     }
 
     #[test]
