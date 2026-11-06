@@ -430,6 +430,8 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * defaulting would assert `sdk` for a mirror, which is the one value it is certainly not.
    */
   mode: SessionMode.optional(),
+  /** The selected CADRE provider instance, when the daemon knows one. */
+  profileId: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   /**
    * A model somebody chose **while a turn was running**, waiting for that turn to settle (#1418).

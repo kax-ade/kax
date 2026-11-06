@@ -683,6 +683,8 @@ export interface Controller {
    * reason the transcript shows.
    */
   restartAgent(sessionId: string): void;
+  /** Restart a session on another configured provider instance of the same base vendor. */
+  switchProvider?(sessionId: string, profileId: string): void;
   /**
    * Change the model a live conversation uses, in place — the composer's model picker.
    *
@@ -7158,6 +7160,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           acceptTier: "T1",
           // See the interface: a rebind requires idle, and interrupting a turn is a second
           // destructive act with its own consent. The daemon's refusal reaches the transcript.
+          interrupt: false,
+        },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.restart") }) },
+      );
+    },
+    switchProvider(sessionId, profileId) {
+      send(
+        {
+          type: "session.rebind",
+          sessionId,
+          to: { profileId },
+          acceptTier: "T1",
           interrupt: false,
         },
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.restart") }) },

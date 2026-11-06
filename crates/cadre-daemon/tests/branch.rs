@@ -177,6 +177,7 @@ async fn spawn_at(b: &Built, vendor: Vendor, expected_id: &str) {
                 vendor,
                 cwd: Some("/repo".into()),
                 args: SpawnArgs {
+                    profile_id: None,
                     adapter_id: None,
                     cols: None,
                     endpoint: None,
@@ -946,6 +947,7 @@ async fn a_rebind_resumes_the_branch_rather_than_forking_its_source_again() {
                     vendor: None,
                     mode: None,
                     model: Some("another".into()),
+                    profile_id: None,
                     endpoint: None,
                     mcp_servers: None,
                     cols: None,
@@ -986,6 +988,7 @@ async fn a_spawn_naming_a_fork_key_is_refused() {
                 vendor: Vendor::Codex,
                 cwd: Some("/repo".into()),
                 args: SpawnArgs {
+                    profile_id: None,
                     adapter_id: None,
                     cols: None,
                     endpoint: None,

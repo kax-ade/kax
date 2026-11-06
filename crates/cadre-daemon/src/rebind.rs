@@ -121,6 +121,7 @@ fn model_only(to: &RebindTarget) -> bool {
         && to.vendor.is_none()
         && to.mode.is_none()
         && to.endpoint.is_none()
+        && to.profile_id.is_none()
         && to.mcp_servers.is_none()
         && to.cols.is_none()
         && to.rows.is_none()
@@ -251,6 +252,7 @@ impl SessionManager {
                 model: Some(pending.model.clone()),
                 vendor: None,
                 mode: None,
+                profile_id: None,
                 permission_mode: None,
                 endpoint: None,
                 mcp_servers: None,
@@ -724,6 +726,14 @@ impl SessionManager {
                 env.extend(endpoint_env(next.vendor, endpoint));
             }
             let mut args = live.args.clone();
+            match &next.profile_id {
+                Some(profile_id) => {
+                    args.insert("profileId".to_string(), Value::String(profile_id.clone()));
+                }
+                None => {
+                    args.remove("profileId");
+                }
+            }
             let resume_key = if next.vendor == Vendor::Claude {
                 "resume"
             } else {
@@ -1255,9 +1265,17 @@ impl Drop for RebindTicket {
 /// The binding a target produces from the live one — every field carried unless the target names it.
 fn next_binding(from: &BindingSpec, to: &RebindTarget) -> BindingSpec {
     let mode = to.mode.unwrap_or(from.mode);
+    let profile_id = if to.vendor.is_some() && to.vendor != Some(from.vendor) {
+        // Provider profiles belong to one base vendor. A cross-vendor rebind must not carry the
+        // old vendor's profile id into the new binding.
+        None
+    } else {
+        to.profile_id.clone().or_else(|| from.profile_id.clone())
+    };
     BindingSpec {
         vendor: to.vendor.unwrap_or(from.vendor),
         mode,
+        profile_id,
         model: to.model.clone().or_else(|| from.model.clone()),
         permission_mode: to
             .permission_mode
