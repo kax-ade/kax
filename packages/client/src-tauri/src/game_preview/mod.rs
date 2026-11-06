@@ -40,6 +40,16 @@ mod unavailable {
         let _ = run_id;
         Err("Native game preview is unavailable".into())
     }
+    #[tauri::command]
+    pub async fn game_preview_controls(run_id: String) -> Result<Value, String> {
+        let _ = run_id;
+        Err("Native Live controls are unavailable".into())
+    }
+    #[tauri::command]
+    pub async fn game_preview_control(run_id: String, command: Value) -> Result<Value, String> {
+        let _ = (run_id, command);
+        Err("Native Live controls are unavailable".into())
+    }
     pub fn window_closed(_: &str) {}
 }
 #[cfg(not(target_os = "macos"))]

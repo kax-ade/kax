@@ -1446,6 +1446,28 @@ axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
 The optional contract also accepts validated key, normalized pointer and reset
 actions through its fixed input method; it receives no arbitrary script API.
 
+After the native game attaches, **Read controls** inspects the optional
+`window.cadreGame.controls` v1 descriptor. Supported games expose simulation
+pause/resume, 1×/2×/4× speed, named seeded starts and typed value edits. These
+affect only the cooperative simulation; arbitrary timers, audio, network and
+other game code may continue. The plugin bundles an original runtime and small
+static sample in its `live-controls` agent skill for games that opt in. The skill
+does not authorize installation, builds or automatic game-source changes.
+
+Values are temporary until reload. Each explicit command binds the captured run
+and current schema, and the panel refreshes the game's reported state. An
+acknowledgment alone does not prove the command's effect. Stale/invalid controls
+become unavailable without stopping ordinary play; an ambiguous command is never
+retried automatically. Read again before choosing another action.
+
+**Reset, keep runtime saves** preserves the runtime's temporary save map.
+**Reset and clear runtime saves** additionally requires explicit confirmation
+naming this run and the exact declared save scope. It clears only that runtime's
+bounded in-memory namespace, never browser-wide storage or game files. Reload
+starts a fresh nonpersistent player. Seeded replay also requires matching initial
+values, saves, callbacks, inputs and step sequence. Authored moment targets and
+game-reported observations are shown separately; they are not playtest scores.
+
 Only public static exports are supported. Keep credentials and private material
 out of the output folder. This player uses fresh temporary WebKit storage,
 restricted navigation, CSP and denied OS permissions; it has no OS network sandbox
