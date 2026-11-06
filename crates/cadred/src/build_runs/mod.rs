@@ -75,12 +75,29 @@ impl Limits {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Admission {
+    #[serde(default, skip_serializing_if = "Purpose::is_build")]
+    pub purpose: Purpose,
     pub operation_id: Uuid,
     pub owner: String,
     pub conversation_session_id: String,
     pub project_root: String,
     pub snapshot_sha256: String,
     pub limits: Limits,
+}
+
+/// Shared project custody can protect an explicit coordinator without activating a timed build.
+/// Omitted on older documents means a timed build; older readers refuse the new field safely.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Purpose {
+    #[default]
+    Build,
+    Coordinator,
+}
+impl Purpose {
+    fn is_build(&self) -> bool {
+        *self == Self::Build
+    }
 }
 
 impl Admission {
@@ -174,6 +191,7 @@ pub enum EventKind {
     RecoveryRequired,
     Closed,
     PausedAdopted,
+    CoordinatorReconciled,
 }
 
 /// Provider facts are explicit; an unknown reset or unresolved prerequisite cannot ordinary-resume.
@@ -309,6 +327,16 @@ impl Run {
 
     fn validate(&self) -> Result<()> {
         self.admission.validate()?;
+        if self.admission.purpose == Purpose::Coordinator
+            && (!matches!(
+                self.phase,
+                Phase::Reserved | Phase::RecoveryRequired | Phase::Closed
+            ) || self.clock != ClockState::default())
+        {
+            return Err(invalid(
+                "explicit coordinator custody cannot activate a timed clock",
+            ));
+        }
         bounded(&self.canonical_root, 8192)?;
         let root = std::path::Path::new(&self.canonical_root);
         // Do not touch the project here: an exact admission retry must survive its disappearance.
@@ -597,7 +625,7 @@ fn validate_event(event: &JournalEvent, run: &Run) -> Result<()> {
         EventKind::WrapRequested => state.phase == Phase::WrappingUp && state.wrap_requested,
         EventKind::SessionReceipt => matches!(state.phase, Phase::Reserved | Phase::Active),
         EventKind::RecoveryRequired => state.phase == Phase::RecoveryRequired,
-        EventKind::Closed => state.phase == Phase::Closed,
+        EventKind::Closed | EventKind::CoordinatorReconciled => state.phase == Phase::Closed,
     };
     if !phase_ok
         || state.canonical_root != run.canonical_root
@@ -620,7 +648,14 @@ fn validate_event(event: &JournalEvent, run: &Run) -> Result<()> {
         || (state.clock.uncertain
             && !matches!(state.phase, Phase::RecoveryRequired | Phase::Closed))
         || (event.kind == EventKind::SessionReceipt) != event.session_receipt.is_some()
-        || (event.kind == EventKind::Closed) != event.settled_sessions.is_some()
+        || matches!(
+            event.kind,
+            EventKind::Closed | EventKind::CoordinatorReconciled
+        ) != event.settled_sessions.is_some()
+        || (event.kind == EventKind::CoordinatorReconciled
+            && (run.admission.purpose != Purpose::Coordinator
+                || state.outcome != Some(Outcome::Abandoned)
+                || state.clock != ClockState::default()))
     {
         return Err(invalid("inconsistent journal event facts"));
     }
@@ -646,7 +681,10 @@ fn validate_progress(prior: &JournalEvent, next: &JournalEvent) -> Result<()> {
     let after = &next.state;
     let generation_change = matches!(
         next.kind,
-        EventKind::Resumed | EventKind::RecoveryRequired | EventKind::PausedAdopted
+        EventKind::Resumed
+            | EventKind::RecoveryRequired
+            | EventKind::PausedAdopted
+            | EventKind::CoordinatorReconciled
     );
     let from_ok = match next.kind {
         EventKind::Reserved => false,
@@ -665,6 +703,7 @@ fn validate_progress(prior: &JournalEvent, next: &JournalEvent) -> Result<()> {
         ),
         EventKind::PausedAdopted => before.phase == Phase::Paused,
         EventKind::Closed => !matches!(before.phase, Phase::Closed | Phase::RecoveryRequired),
+        EventKind::CoordinatorReconciled => before.phase != Phase::Closed,
     };
     let charged = matches!(before.phase, Phase::Active | Phase::WrappingUp)
         && matches!(
@@ -690,7 +729,9 @@ fn validate_progress(prior: &JournalEvent, next: &JournalEvent) -> Result<()> {
                     before.clock.active_sample_ms
                 }
     };
-    let owner_ok = if next.kind == EventKind::PausedAdopted {
+    let owner_ok = if next.kind == EventKind::CoordinatorReconciled {
+        true // An explicit owner assertion may settle this runtime or a prior runtime.
+    } else if next.kind == EventKind::PausedAdopted {
         before.runtime_owner != after.runtime_owner
     } else {
         before.runtime_owner == after.runtime_owner

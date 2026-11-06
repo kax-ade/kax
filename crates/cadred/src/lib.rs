@@ -193,6 +193,7 @@ pub mod boot;
 pub mod build_runs;
 pub mod codex_daemon;
 pub mod computer_use;
+pub mod coordinator;
 pub mod daemon;
 pub mod discovery;
 pub mod environment;

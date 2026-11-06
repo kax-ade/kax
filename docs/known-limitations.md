@@ -698,3 +698,5 @@ restarting the daemon is not proof that a writer stopped and does not authorize 
 uncertain coordinator operation. These in-memory fences cover one daemon's managed writers;
 external editors, other daemons and arbitrary tool/background descendants remain outside this
 coordination boundary. Protected workspace isolation (G09) remains deferred.
+
+- Project Coordinator currently requires a local owner on macOS/Linux. Nested repositories and gitlinks are refused and retained; explicit adoption/landing of nested repositories remains pending for G10. No timed scheduler or automatic process recovery is provided. Deleted threads preserve their worktrees and Git refs and consume disk until explicitly cleaned up outside the coordinator.

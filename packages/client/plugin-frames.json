@@ -85,5 +85,10 @@
     "plugin": "cadre.unreal-datatable",
     "entry": "unreal-datatable.html",
     "package": "@cadre/unreal-datatable-plugin"
+  },
+  "cadre.project-coordinator.editor": {
+    "plugin": "cadre.project-coordinator",
+    "entry": "project-coordinator.html",
+    "package": "@cadre/project-coordinator-plugin"
   }
 }
