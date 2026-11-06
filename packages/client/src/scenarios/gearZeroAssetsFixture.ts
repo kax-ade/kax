@@ -46,7 +46,7 @@ export function installGearZeroAssetsFixture() {
     ["genasset_missing", "3d_model", "gltf", "model/gltf+json", "缺少外部资源的模型"],
   ];
   const assets: Asset[] = rows.map(([assetId,assetType,format,mime,prompt]) => ({assetId,assetType,format,mime,prompt,filename:`${assetId}.${format}`,
-    tags:["forest", "game-ready"],provider:"tripo",gameRole:"prop",sizeBytes:files[assetId].length,sha256:"a".repeat(64),createdAt:"2026-09-13T08:30:00Z",animated:assetId === "genasset_model",clipCount:assetId === "genasset_model" ? 2 : 0,rigType:null,hasThumbnail:assetType === "2d_image" || assetType === "pbr_material",hasPreview:assetType === "2d_image" || assetType === "pbr_material"}));
+    downloadCoinCost:0,ownedAs:"made",tags:["forest", "game-ready"],provider:"tripo",gameRole:"prop",sizeBytes:files[assetId].length,sha256:"a".repeat(64),createdAt:"2026-09-13T08:30:00Z",animated:assetId === "genasset_model",clipCount:assetId === "genasset_model" ? 2 : 0,rigType:null,hasThumbnail:assetType === "2d_image" || assetType === "pbr_material",hasPreview:assetType === "2d_image" || assetType === "pbr_material"}));
   let nextView = 0;
   const views = new Map<string, number>();
   const tokens = new Map<string, { bytes: Uint8Array; mime: string; filename: string; owner: string }>();
@@ -63,7 +63,7 @@ export function installGearZeroAssetsFixture() {
       if (fixture.mode === "view-lost") { views.delete(owner); fixture.mode = "normal"; }
       if (params.viewGeneration !== views.get(owner)) return {ok:false,error:{code:"REQUEST_CHANGED",message:"View is closed."}};
       if (method === "status" && ["status-error","revoked"].includes(fixture.mode)) return {ok:false,error:{code:fixture.mode === "revoked" ? "desktop_login_required" : "NETWORK",message:"Test: connection temporarily interrupted"}};
-      if (method === "status") return ok({connected:fixture.mode !== "logged-out",accountId:"admin",name:"Staging Admin",server:params.environment || "https://zero-staging.alayalab.ai",canBrowseGeneratedAssets:fixture.mode !== "denied",capabilities:fixture.mode === "old-server" ? {} : {generatedAssets:1}});
+      if (method === "status") return ok({connected:fixture.mode !== "logged-out",accountId:"admin",name:"Staging Admin",server:params.environment || "https://zero-staging.alayalab.ai",canBrowseGeneratedAssets:!["denied", "generator"].includes(fixture.mode),canGenerateAssets:fixture.mode === "generator",capabilities:fixture.mode === "old-server" ? {} : {generatedAssets:1}});
       if (method === "auth.start") return ok({userCode:"GEAR-ZERO",expiresIn:600});
       if (method === "auth.poll") { fixture.mode = "normal"; return ok({status:"approved"}); }
       if (method === "auth.logout") { fixture.mode = "logged-out"; return ok({connected:false}); }
@@ -82,7 +82,8 @@ export function installGearZeroAssetsFixture() {
       const asset = assets.find(a => a.assetId === params.assetId)!;
       if (method === "assets.detail") {
         if (fixture.holdDetail) await new Promise<void>(resolve => {fixture.releaseDetail = resolve;});
-        return ok({...asset,reuseEnabled:fixture.mode !== "paused"});
+        if (!asset) return {ok:false,error:{code:"NOT_FOUND",message:"Asset is not accessible to this account."}};
+        return ok({...asset,ownedAs:fixture.mode === "paid" ? null : asset.ownedAs,downloadCoinCost:fixture.mode === "paid" ? 6 : fixture.mode === "unknown-price" ? null : 0,reuseEnabled:fixture.mode === "unknown-reuse" ? undefined : fixture.mode !== "paused"});
       }
       if (method === "assets.read") {
         if (fixture.mode === "read-error" && asset.assetId === "genasset_model" && !params.thumbnail) return {ok:false,error:{code:"NETWORK",message:"Connection interrupted."}};
