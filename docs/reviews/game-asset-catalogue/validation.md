@@ -36,17 +36,22 @@ exact idle harness recheck exited normally. The warmed full rerun again complete
 attempts were stopped with exit 130; remaining targets are unverified. This is explicitly partial
 workspace evidence, not a full Rust pass. Both exact Clippy checks and formatting passed between
 the two workspace attempts. The final freshly built CLI copy also timed out during a bounded
-20-second `--version` probe in the same loader failure; that probe was stopped and reaped.
+20-second `--version` probe in the same loader failure; that probe was stopped and reaped. After
+startup recovered, the same worktree-built copy passed a bounded 15-second version probe immediately.
 
-Earlier focused browser checks passed all four catalogue and all four Game Design cases, and
-dark/light/requirements/narrow/conflict screenshots were inspected. Those runs predate the final
-folder-retention, rebase and preview guard corrections, and the final unused-label wording. The
-final corrections pass 16 DOM tests, all 87 plugin tests and the full client suite, including real
-daemon integration, but have not been rendered in a final browser run. Root's final browser
-attempt stalled before any product assertion; bounded preflights of installed Chrome, full cached
-Chromium 1248 and headless builds 1248/1243/1234 all timed out before startup. Only owned test
-processes were stopped. No usable browser was available, so broad browser retries were not run.
-The stacked PRs are drafts pending final rendered verification and the remaining native targets.
+An earlier final browser attempt stalled before any product assertion; bounded preflights of
+installed Chrome, full cached Chromium 1248 and headless builds 1248/1243/1234 also timed out before
+startup. Only owned test processes were stopped. After macOS startup recovered and the browser
+slot was released to G22, the final-source focused run passed **all eight catalogue and Game Design
+cases in 10.4 seconds**, exit 0, with two workers on isolated port 3184. It covers unsent composer
+insertion, Final exclusion, dark/light requirements and files, narrow Details button widths,
+retained conflict drafts, and existing Game Design save/reference behavior. Fresh dark/light,
+requirements, files, narrow and conflict catalogue screenshots plus Design metadata/reference
+screenshots were inspected; final labels and layout rendered correctly. The folder-retention,
+game-rebase and preview-integrity corrections additionally pass 16 DOM tests, all 87 plugin tests
+and the full client suite including real daemon integration. No broad browser suite was rerun for
+G22. The stacked PRs remain drafts pending the remaining native targets. The owned browser/server
+exited, port 3184 was free, and the browser slot was explicitly released afterwards.
 
 ## Regression evidence
 
