@@ -57,7 +57,7 @@ export function ForkDraftPanel({ id }: { id: string }) {
         throw new Error(t("session.rewind.unavailable"));
       }
       return controller.rewindSession({ sessionId: draft.source.sessionId, machineId: draft.source.machineId,
-        requestId: frozen.requestId, action: "apply", at: frozen.at, expectedVersion: frozen.version });
+        requestId: frozen.requestId, action: "apply", at: frozen.at, expectedVersion: frozen.version, fileSelection: frozen.fileSelection });
     })() };
     setBusy(true);
     void restoring.current.promise.then((result) => {
@@ -171,7 +171,7 @@ export function ForkDraftPanel({ id }: { id: string }) {
       <TranscriptThread />
     </TranscriptRuntimeProvider>}
     <div className="shrink-0 px-4 pb-3">
-      <p role="note" className="mb-2 text-xs text-muted-foreground">{t(draft.rewind ? "session.rewind.filesUnavailable" : draft.sessionId === undefined ? "session.providerFork.virtual" : "session.providerFork.created")}</p>
+      <p role="note" className="mb-2 text-xs text-muted-foreground">{draft.rewind ? (draft.rewind.recovery?.restoredFiles?.length ? t("session.rewind.filesRestored", { count: draft.rewind.recovery.restoredFiles.length }) : t("session.rewind.filesKept")) : t(draft.sessionId === undefined ? "session.providerFork.virtual" : "session.providerFork.created")}</p>
       {draft.rewind && <p role="note" className="mb-2 text-xs text-muted-foreground">{t(completed ? "session.rewind.completed" : "session.rewind.unsent")}</p>}
       {recoveredInput && <div className="mb-2 text-xs text-muted-foreground">
         <p>{t("session.rewind.attribution", { name: recoveredInput.name ?? recoveredInput.userId ?? "", media: recoveredInput.attachments.length })}</p>

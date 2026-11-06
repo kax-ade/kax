@@ -904,6 +904,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     history.set_rewind_media_authorizer(crate::fs::create_fs_authorizer(
         &projects, &manager, &state_dir,
     ));
+    manager.set_file_checkpoints(crate::rewind_files::Checkpoints::new(
+        state_dir.join("rewind-files"),
+        crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+    ));
     // `session.branch` reads its source through the same lookup (#1027).
     manager.set_branch_source(Arc::clone(&history) as Arc<dyn cadre_daemon::branch::BranchSource>);
 

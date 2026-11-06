@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BranchPoint, SessionRewindResultMsg, SessionSummary } from "@cadre/protocol";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
-import { durableForkDrafts } from "./forkDrafts.js";
+import { durableForkDrafts, loadForkDrafts } from "./forkDrafts.js";
 
 const source: SessionSummary = { sessionId: "source", machineId: "m", vendor: "claude", cwd: "/repo", name: "Original",
   tracked: true, state: "alive", status: "running", lastSeq: 1, startedAt: "2026-11-06T00:00:00Z" };
@@ -68,9 +68,10 @@ describe("durable rewind correlation", () => {
   it("persists the operation and edits without copying media/history into settings", () => {
     const { store } = harness();
     const draft = { contextId: store.getState().active.contextId, source, vendor: source.vendor, seed: recovery.seed, text: "edited prompt", events: [],
-      rewind: { requestId: "operation", at, inputIndex: 0, recovery } };
+      rewind: { requestId: "operation", at, inputIndex: 0, fileSelection: ["src/selected.ts"], recovery } };
     const saved = durableForkDrafts({ "fork:rewind": draft });
-    expect(saved["fork:rewind"]?.rewind).toMatchObject({ requestId: "operation", inputIndex: 0 });
+    expect(saved["fork:rewind"]?.rewind).toMatchObject({ requestId: "operation", inputIndex: 0, fileSelection: ["src/selected.ts"] });
+    expect(loadForkDrafts(JSON.parse(JSON.stringify(saved)))["fork:rewind"]?.rewind?.fileSelection).toEqual(["src/selected.ts"]);
     expect(saved["fork:rewind"]?.rewind?.recovery).toBeUndefined(); expect(saved["fork:rewind"]?.text).toBe("edited prompt");
     expect(JSON.stringify(saved)).not.toContain("aGVsbG8="); expect(saved["fork:rewind"]?.seed?.text).toBe("");
   });

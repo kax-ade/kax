@@ -761,6 +761,7 @@ pub(crate) struct State {
     pub provider_switches: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     /// Input and queue admissions settle before a rewind captures its durable delivery barrier.
     pub rewind_deliveries: HashMap<String, Arc<tokio::sync::RwLock<()>>>,
+    pub file_restore_roots: HashSet<String>,
     /// Sessions whose occupying process a take-over is stopping right now. One stop per session at
     /// a time: a second `session.takeover` while the first is still waiting on the process is
     /// refused with `stopInProgress` rather than signalling it again - a second graceful request
@@ -934,6 +935,7 @@ impl State {
             awakening: HashMap::new(),
             provider_switches: HashMap::new(),
             rewind_deliveries: HashMap::new(),
+            file_restore_roots: HashSet::new(),
             stopping: HashSet::new(),
             turns: HashMap::new(),
             last_broadcast_state: HashMap::new(),
@@ -1327,11 +1329,21 @@ impl State {
             || self
                 .summaries
                 .get(session_id)
+                .is_some_and(|summary| self.file_restore_busy(&summary.cwd))
+            || self
+                .summaries
+                .get(session_id)
                 .is_some_and(|s| s.suspension.is_some())
             || self
                 .session_meta
                 .get(session_id)
                 .is_some_and(|r| r.suspension.is_some())
+    }
+
+    pub(crate) fn file_restore_busy(&self, cwd: &str) -> bool {
+        self.file_restore_roots
+            .iter()
+            .any(|root| crate::rewind_files::folders_overlap(root, cwd))
     }
 
     pub(crate) fn is_tracked(&self, session_id: &str) -> bool {
@@ -1976,6 +1988,13 @@ impl State {
                                 inner: Arc::clone(&inner),
                             };
                             tokio::spawn(async move { manager.stop(&bogus).await });
+                        }
+                        if settled {
+                            crate::manager::SessionManager {
+                                inner: Arc::clone(&inner),
+                            }
+                            .checkpoint_after(&session_id)
+                            .await;
                         }
                         // Awaited, not spawned: two flushes of one session must not overlap, and
                         // the next event of the stream can wait for a send this stream's own
