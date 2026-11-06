@@ -38,8 +38,8 @@ export function MachineSectionBody({
   machineId: string;
   machineName: string;
   section: MachineSettingsSection;
-  /** Which agent's page is open under Providers. Meaningless for the other sections. */
-  vendor: Vendor;
+  /** An optional legacy deep link into one provider; the normal Providers route shows the list. */
+  vendor?: Vendor;
   /** A test seam, forwarded to the one section that talks to the relay over REST. */
   fetchImpl?: typeof fetch;
 }) {
@@ -58,7 +58,7 @@ export function MachineSectionBody({
       ) : null}
       {section === "view" ? <ViewSection machineId={machineId} machineName={machineName} /> : null}
       {section === "providers" ? (
-        <ProvidersSection machineId={machineId} machineName={machineName} vendor={vendor} />
+        <ProvidersSection machineId={machineId} machineName={machineName} {...(vendor ? { vendor } : {})} />
       ) : null}
       {section === "promptEnhancement" ? (
         <PromptEnhancementSection machineId={machineId} machineName={machineName} />

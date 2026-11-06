@@ -369,6 +369,12 @@ impl dm::AgentAdapter for BridgedAdapter {
         let owner_local = opts.owner_local;
         let mut opts = to_adapter_options(opts);
         if let Some(providers) = &self.providers {
+            // `profileId` is a CADRE binding key. It is kept in the stored launch recipe so a
+            // restart can select the same instance, then removed before vendor args are built.
+            let profile_id = opts
+                .args
+                .remove("profileId")
+                .and_then(|value| value.as_str().map(str::to_owned));
             /*
               **The machine default, and only when the spawn named no model at all.**
 
@@ -401,7 +407,9 @@ impl dm::AgentAdapter for BridgedAdapter {
             }
             // Read per spawn rather than cached: a profile edited in the settings page has to
             // apply to the next session without a daemon restart, and this is one small JSON file.
-            let mut env = providers.session_env(self.inner.vendor());
+            let mut env = providers
+                .session_env_for(self.inner.vendor(), profile_id.as_deref())
+                .map_err(dm::AgentError::new)?;
             if displaces_profile(&env, &opts.env) {
                 env.clear();
             }

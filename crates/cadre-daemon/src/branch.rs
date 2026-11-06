@@ -469,6 +469,7 @@ impl SessionManager {
         let relay_role = self.relay_machine_role(ctx);
         let args = SpawnArgs {
             adapter_id: None,
+            profile_id: None,
             cols: None,
             endpoint: None,
             env: None,

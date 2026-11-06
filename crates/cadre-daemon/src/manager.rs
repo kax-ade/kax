@@ -1059,6 +1059,7 @@ impl SessionManager {
                     model: Some(cmd.model.clone()),
                     vendor: None,
                     mode: None,
+                    profile_id: None,
                     permission_mode: None,
                     endpoint: None,
                     mcp_servers: None,

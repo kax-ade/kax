@@ -977,6 +977,7 @@ impl ConversationStore for SqliteConversationStore {
                     spec: BindingSpec {
                         vendor: parse_vendor(&row.1)?,
                         mode: parse_mode(&row.2)?,
+                        profile_id: None,
                         model: row.3,
                         /*
                           **Deliberately not a column, and `None` is the point rather than a gap.**

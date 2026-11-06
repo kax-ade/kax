@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 import { ProviderLabel } from "../ProviderIcon.js";
 import { providerCan, type Vendor } from "@cadre/protocol";
-import { useSessionState, useStoreApi } from "../../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
 import { FORK_DRAFT_PREFIX } from "../../store/forkDrafts.js";
@@ -18,7 +18,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 export interface ProviderForkControls {
   available: boolean;
   options: readonly { vendor: Vendor; disabled: boolean }[];
+  profiles?: readonly { id: string; name: string }[];
+  selectedProfileId?: string;
   select: (vendor: Vendor, model?: string) => void;
+  selectProfile?: (profileId: string) => void;
 }
 
 export function ProviderForkPicker({ sessionId, writable = true, children }: {
@@ -29,6 +32,7 @@ export function ProviderForkPicker({ sessionId, writable = true, children }: {
   const t = useT();
 
   const store = useStoreApi();
+  const controller = useController();
   const source = useSessionState((s) => s.sessions.get(sessionId));
 
   const machine = useSessionState((s) => source === undefined ? undefined : s.machines.get(source.machineId));
@@ -71,15 +75,37 @@ export function ProviderForkPicker({ sessionId, writable = true, children }: {
   const options = DRAFT_VENDORS.map((vendor) => ({ vendor,
     disabled: vendor !== source?.vendor && (!available || !vendorSelectable(machine, providers, vendor).selectable),
   }));
+  const configured = providers?.find((provider) => provider.vendor === source?.vendor)?.profiles ?? [];
+  const selectedValue = source?.profileId === undefined ? source?.vendor ?? "" : `profile:${source.profileId}`;
+  const selectValue = (value: string) => {
+    if (value.startsWith("profile:")) {
+      const profileId = value.slice("profile:".length);
+      if (source?.vendor !== undefined && profileId !== source.profileId && available) {
+        // Same base vendor: ask the daemon to restart this session in place. No fork is created.
+        controller.switchProvider?.(sessionId, profileId);
+      }
+      return;
+    }
+    select(value as Vendor);
+  };
+  const selectProfile = (profileId: string) => {
+    if (source?.vendor !== undefined && profileId !== source.profileId && available) {
+      // Same base vendor: ask the daemon to restart this session in place. No fork is created.
+      controller.switchProvider?.(sessionId, profileId);
+    }
+  };
 
   return <>
-    {children ? children({ available, options, select }) : <Select dropUp value={source?.vendor ?? ""} disabled={!available}
-      onValueChange={(next) => select(next as Vendor)}>
+    {children ? children({ available, options, profiles: configured, selectedProfileId: source?.profileId, select, selectProfile }) : <Select dropUp value={selectedValue} disabled={!available}
+      onValueChange={selectValue}>
       <SelectTrigger data-testid="composer-provider" aria-label={t("session.transcript.providerAria")} className={COMPOSER_PILL}>
         <span className="truncate"><SelectValue placeholder={t("session.transcript.providerPlaceholder")} /></span>
       </SelectTrigger>
-      <SelectContent>{DRAFT_VENDORS.map((vendor) => <SelectItem key={vendor} value={vendor}
-        disabled={vendor !== source?.vendor && !vendorSelectable(machine, providers, vendor).selectable}><ProviderLabel machineId={source?.machineId ?? ""} vendor={vendor} label={vendor} /></SelectItem>)}</SelectContent>
+      <SelectContent>
+        {configured.map((profile) => <SelectItem key={profile.id} value={`profile:${profile.id}`}>{profile.name}</SelectItem>)}
+        {DRAFT_VENDORS.map((vendor) => <SelectItem key={vendor} value={vendor}
+          disabled={vendor !== source?.vendor && !vendorSelectable(machine, providers, vendor).selectable}><ProviderLabel machineId={source?.machineId ?? ""} vendor={vendor} label={vendor} /></SelectItem>)}
+      </SelectContent>
     </Select>}
     <Dialog open={target !== undefined} onOpenChange={(open) => { if (!open && !busy) setTarget(undefined); }}>
       <DialogContent>
