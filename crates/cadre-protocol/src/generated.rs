@@ -5549,6 +5549,8 @@ pub struct MachinePluginBroken {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachinePluginState {
+    #[serde(rename = "agentSkills", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub agent_skills: Option<Vec<PluginAgentSkillState>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub blocked: Option<Vec<String>>,
     pub enabled: bool,
@@ -5741,6 +5743,8 @@ pub struct MachinePluginsSetEnabledCmd {
     pub plugin_id: PluginId,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub skill: Option<PluginAgentName>,
     pub r#type: String,
 }
 
@@ -7526,6 +7530,15 @@ pub struct PluginAgentPrompt {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PluginAgentSkill {
+    pub name: PluginAgentName,
+}
+
+/// `#/$defs/PluginAgentSkillState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginAgentSkillState {
+    pub enabled: bool,
     pub name: PluginAgentName,
 }
 

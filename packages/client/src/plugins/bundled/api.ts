@@ -37,6 +37,7 @@ export interface BundledBridgeDeps {
   fileSystemFor: PluginHostDeps["fileSystemFor"];
   pluginWorkspace: PluginWorkspaceOf;
   ideas?: GameIdeasSupport;
+  build?: GameBuildSupport;
 }
 
 /** Host decisions for a projectless idea; the plugin never supplies a credential or destination. */
@@ -54,8 +55,16 @@ export interface GameIdeasSupport {
   openDraft(identity: PluginMachineBridgeIdentity, path: string, prompt: string, signal: AbortSignal): Promise<void>;
 }
 
+/** Narrow host decisions for the build library. Custom skill content is frozen per prepared run. */
+export interface GameBuildSupport extends Pick<GameIdeasSupport, "scope" | "current" | "watch" | "draftAvailable" | "openDraft"> {
+  chooseProject(identity: PluginMachineBridgeIdentity, signal: AbortSignal): Promise<string | undefined>;
+  packaged(identity: PluginMachineBridgeIdentity): Promise<{ pluginId: string; pluginName: string; version: string; name: string; enabled: boolean; available: boolean }[]>;
+  readPackaged(identity: PluginMachineBridgeIdentity, pluginId: string, name: string): Promise<string>;
+  togglePackaged(identity: PluginMachineBridgeIdentity, pluginId: string, name: string, enabled: boolean): Promise<void>;
+}
+
 /** The host callbacks only bundled plugins call, built from the boot path's store and controller. */
-export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas">;
+export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "build">;
 
 /** `#bundled-plugins/host`. */
 export interface BundledPluginHost {
