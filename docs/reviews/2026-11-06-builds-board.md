@@ -36,7 +36,8 @@ Validation on the completed behavior:
 
 - 20 plugin tests and 18 focused host/actual-selector tests pass. Removing parse eligibility,
   selected-chat retention, weakest-first minimum or draft-freshness callback makes the corresponding
-  regression fail. Each mutation was restored and the tests rerun green.
+  regression fail. Each mutation was restored and the tests rerun green. A second fresh inline
+  Codex review of the fixes found no specific remaining defect in the supplied material.
 - Full client typecheck (`node scripts/tsc.mjs --noEmit`) and full ESLint pass. Plugin package build
   passes; doc-link checker reports 317 Markdown files with no broken links before this record.
 - Four focused Playwright Chromium cases pass after the review fixes. The new flow uses seeded
@@ -52,7 +53,18 @@ Validation on the completed behavior:
   unchanged native base `d553e2800`; no Rust/Go files change in G16. This failure remains unresolved;
   neither run is claimed green. Logs: `/tmp/cadre-g16-full-client.log` and
   `/tmp/cadre-g16-wire-rerun.log` on the implementation machine.
-- Full Playwright run with two workers is pending; its result will be recorded before handoff.
+- Full Playwright with two workers: 1,073 passing, 23 failed, 4 skipped, 37 not run. Production-entry
+  failures exposed an implementation-worktree setup gap: its client `dist/` had not been built.
+  Built the final production client with `node node_modules/vite/bin/vite.js build` (10.46 seconds),
+  then reran every failed file, including their blocked serial cases: 67 passing, 1 skipped,
+  zero failed. Scenario failures also passed on this rerun. The separate timing project passed
+  (11.1 ms/title frame versus 30 ms ceiling). This is a broad run plus corrected reruns, not a
+  claim that the initial full command was green. Logs: `/tmp/cadre-g16-full-browser.log`,
+  `/tmp/cadre-g16-browser-rerun.log`, `/tmp/cadre-g16-browser-timing.log`.
+- Local-only runner configs disabled repeated global setup after the worktree's own binary and
+  plugin packages were built, and allowed the external dependency symlink for the Vite server.
+  They are removed before handoff. The native binary recency comparison printed no stale Rust
+  source. Browser reruns used the final built app; no production services were contacted.
 
 The parent session independently recorded broad native/Go/TS/lint success on the exact G15 base.
 Those baseline checks do not prove the final G16 host tree. No production endpoint or credentials
