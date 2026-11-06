@@ -36,6 +36,22 @@ The service refuses linked paths, special files and hardlinked write targets, bo
 
 A stopped writer can leave `.cadre-design.lock`. An error offers **Recover stopped owner lock**, which only removes a verified stopped local host/PID after rechecking the lock. Unknown, remote or live owners remain for manual inspection; PID reuse safely refuses recovery. Refresh and retry explicitly after recovery.
 
+## Matching-rig model actions
+
+[Model actions](./user-guide.md#matching-rig-model-actions) transfers local clips only between
+self-contained GLBs with explicitly mapped skin joints and matching rest transforms/hierarchy.
+It does not create rigs, retarget arbitrary rest poses, tune poses or bundle licensed motions.
+The game root must be the viewer's workspace; nested-game redirection is unavailable here.
+Only one non-Final thing's file binding changes; code references and runtime integration remain
+for the author to update and verify. The original model and every retained output stay on disk.
+
+Individual hash/inode checks and the Game Design cooperative lock do not make output, receipt
+and catalogue writes transactional or isolate them from malicious concurrent processes. Prepared
+receipts require manual inspection. An interrupted rollback can be explicitly reconciled when the
+thing already wears the verified original model. Retained receipts stop at 64; manage files outside
+the editor when full. Files are capped at 4 MiB, selected clips at 24, result clips at 64 and the
+inspection reply at 48 KiB. This is partial Gear Zero model-action parity.
+
 ## Game Ideas
 
 [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project) stores up to 24 ideas, 40 conversation messages per idea and four reference images (4 MiB each, at most 4096 pixels per side / 16 megapixels) in this client's IndexedDB. Clearing site data loses ideas that have not been handed over; there is no cross-device sync. Save brief edits before closing the frame. Unsent message drafts survive switching ideas only while the frame stays open.
