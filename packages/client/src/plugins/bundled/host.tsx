@@ -4,6 +4,9 @@
  * Moved here from `hostInstall.ts`, `main.tsx`, `PluginWidgetLayer.tsx` and `AppShell.tsx` so that
  * a checkout without `plugins/` swaps the whole of it for `host.none.ts` (#740).
  */
+import { registerImageEvidenceHost } from "../imageEvidenceHost.js";
+import { LocalEvidenceCustody } from "../../evidence/localCustody.js";
+import { selectViewerUserId } from "../../store/context.js";
 import { selectLocalMachineId } from "../../store/context.js";
 import { addFolder } from "../../components/addFolder.js";
 import { openPlugin } from "../../components/openPlugin.js";
@@ -21,13 +24,9 @@ import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProje
 import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, makeDir, writeFile }) => {
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
-  const unregisterPbr = registerThreeDPreviewerBridge({
-    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
-    fileSystemFor,
-  });
   const unregisterGodotPlay = registerGodotPlayBridge({
     workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
     isLocal(identity) {
@@ -37,6 +36,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     },
   });
   const unregister = () => {
+    unregisterImageEvidence();
     unregisterGamePreview();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
@@ -45,7 +45,26 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterPbr();
     unregisterGodotPlay();
   };
+  let localCustody: LocalEvidenceCustody | undefined;
+  const scopeFor = (identity: import("../../workbench/pluginBridge.js").PluginMachineBridgeIdentity) => {
+      const state = store.getState();
+      const workspace = pluginWorkspace(state, identity);
+      if (state.active.contextId !== "local" || selectLocalMachineId(state) !== identity.machineId || !workspace) return undefined;
+      localCustody ??= new LocalEvidenceCustody(window.localStorage);
+      return localCustody.scope(selectViewerUserId(state), identity.machineId, workspace);
+  };
+  const prepare = async (identity: import("../../workbench/pluginBridge.js").PluginMachineBridgeIdentity, draft: import("../../evidence/controller.js").EvidenceDraft, sourceCurrent: () => boolean) => {
+    const { prepareEvidenceDelivery } = await import("../evidenceDelivery.js");
+    return prepareEvidenceDelivery({ store, scopeFor, sourceCurrent, ...(makeDir ? { makeDir } : {}), ...(writeFile ? { writeFile } : {}) }, identity, draft);
+  };
+  const unregisterPbr = registerThreeDPreviewerBridge({
+    evidence: { store, scopeFor, prepare },
+    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
+    fileSystemFor,
+  });
+  const unregisterImageEvidence = registerImageEvidenceHost({ store, scopeFor, prepare });
   const unregisterGamePreview = registerGamePreviewBridge({
+    evidenceScope: scopeFor, prepareEvidence: prepare,
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId

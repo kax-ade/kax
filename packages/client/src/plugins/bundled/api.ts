@@ -35,6 +35,8 @@ export interface BundledBridgeDeps {
   store: { getState(): PluginWriteState };
   fileSystemFor: PluginHostDeps["fileSystemFor"];
   pluginWorkspace: PluginWorkspaceOf;
+  makeDir?: PluginHostDeps["makeDir"];
+  writeFile?: PluginHostDeps["writeFile"];
 }
 
 /** The host callbacks only bundled plugins call, built from the boot path's store and controller. */
