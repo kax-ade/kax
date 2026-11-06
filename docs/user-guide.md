@@ -2645,3 +2645,16 @@ Enable **Phone Check** in the Plugin Store and open it from a workspace or chat.
 The saved report shows the exact revision, animation callback cadence, longest gap, main-thread busy share, JS heap peak and bounded errors. Unavailable readings stay unmeasured. These are desktop proxies: they do not establish physical phone performance, heat, battery use, GPU presentation rate or crash safety. The fixed input path can miss difficult scenes. Reports persist in `.cadre/phone-check/last.json`; stopping or failing a check preserves the previous report. A closed panel may leave its bounded check running; reopen it to stop it.
 
 Inside a chat, **Ask agent to fix** re-reads that saved report and uses the normal confirmed delegation flow for the same chat. In a project, **Copy fix request** gives you text to paste into a chat. Review the changes, repeat the same check, then test on actual phones before making phone claims. See the [plugin README](../plugins/phone-check/README.md) for limits.
+
+## Runtime leaderboard setup
+
+In **Game Design → Runtime boards**, edit the Gear Zero declaration separately from the plans in
+**Name & direction**. Choose `gear-zero-leaderboards.json` at the game root (Godot/static pages)
+or `public/gear-zero-leaderboards.json` for a web build that serves `public/`. If both exist, the
+root file takes precedence. Validation shows schema problems, localized board names and local
+score checks. **Save runtime board file** changes only the selected project file; it does not
+publish the game or submit scores. The game's code and exported build must still use the file.
+
+Valid declarations fit within 16 KiB and contain 1–5 boards. Refresh keeps unsaved text and its
+original game identity and both file versions. If another process changes either path, compare
+the latest files and explicitly keep the draft against that baseline before saving.
