@@ -545,3 +545,8 @@ more depth, including why a relay you hand keys out for needs TLS.
 When something breaks, start at [troubleshooting.md](./troubleshooting.md). When you are done with
 it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login auto-start entry,
 `~/.cadre` and what stays on the relay.
+
+For Asset Studio's native subscription image option on macOS/Linux, install a current Codex CLI
+and sign in to it with ChatGPT. **Check native Codex** verifies sign-in and image capability;
+an API-key Codex account is refused by this route. Gear Zero sign-in is separate. See the
+[image workflow](./user-guide.md#draw-with-the-native-codex-chatgpt-sign-in) for usage and limits.

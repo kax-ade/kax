@@ -422,7 +422,7 @@ impl Supervisor {
         now_ms().saturating_sub(self.state.last_used_ms.load(Ordering::SeqCst)) >= IDLE_SHUTDOWN_MS
     }
 
-    fn admits(&self, generation: u64) -> bool {
+    pub(super) fn admits(&self, generation: u64) -> bool {
         self.state.enabled.load(Ordering::SeqCst)
             && self.state.generation.load(Ordering::SeqCst) == generation
     }
