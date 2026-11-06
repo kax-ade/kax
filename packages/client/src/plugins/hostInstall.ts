@@ -42,7 +42,7 @@ import { registerBundledBridges } from "#bundled-plugins/host";
 export type PluginWriteState = Pick<
   SessionState,
   "active" | "contexts" | "servers" | "userId" | "presence" | "sessions"
-> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus" | "installedPlugins" | "pluginWidgets" | "setPluginWidgets" | "pluginConfirmationsOff">>;
+> & Partial<Pick<SessionState, "projects" | "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus" | "installedPlugins" | "pluginWidgets" | "setPluginWidgets" | "pluginConfirmationsOff">>;
 
 /** The absolute workspace owned by this exact machine/session pair, if it is still live. */
 export function pluginSessionWorkspace(
@@ -664,7 +664,7 @@ function hostConfirmNonce(): string {
   // -- and where each widget sits, which lives in the GUI document rather than a localStorage key.
   const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
-  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace });
+  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, ...(makeDir ? { makeDir } : {}), ...(writeFile ? { writeFile } : {}) });
   let disposed = false;
 
   return {

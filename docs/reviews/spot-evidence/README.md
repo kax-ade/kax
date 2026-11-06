@@ -94,3 +94,36 @@ starting daemon/plugin global setup while another workstream holds the native
 and browser slots. Full native/browser/client integration suites remain due
 after wiring. G19 remains open; runtime integration waits for G17's published,
 reviewed head.
+
+## Final integration addendum (2026-11-06)
+
+The implementation is now wired through the host, composer, image pane, game
+preview and model preview surfaces. The historical statements above describe the
+pre-integration checkpoint; the current validation supersedes the earlier
+"unwired" and red-typecheck status.
+
+A fresh independent Codex fallback review (Claude was unavailable) inspected the
+complete integration diff inline. It found two lifecycle defects: a surviving
+split-pane composer was not restored after its duplicate disposed, and a disposed
+retained draft guard could not be released after a context rebind. Both were
+confirmed against the source, fixed, and covered by regressions. A later focused
+review found no additional concrete defects. The ordinary-draft guard was also
+corrected after the full client suite exposed that it incorrectly blocked sends
+when no retained evidence operation existed and local evidence custody was
+unavailable. Findings and triage are preserved in `/tmp/cadre-g19-final-independent-review.txt`
+and `/tmp/cadre-g19-independent-followup.txt` for the review session.
+
+Final evidence checks include 124 focused tests in 14 files, 14 external plugin
+tests, 569 client test files (8,207 passed, 33 skipped), uncached client
+TypeScript typecheck, and 11 Chromium integration cases (G19 plus existing game
+and model plugin cases). The browser cases exercise real browser codecs and
+IndexedDB with explicit daemon/native/staging doubles; they do not certify a
+live Rust daemon, WebKit, or continuous video capture. The full non-client TS
+workspace suites, PostgreSQL-backed Go suite, Go lint, repository ESLint, and
+322-file Markdown link check also passed. No G19 Rust or Go source changed.
+
+The client typecheck needed a private ignored `@types/react` symlink repair in
+this worktree: the dependency fallback was React 18 while the workspace uses
+React 19. Reproducing the unchanged G17 baseline in a separate worktree showed
+the same two original `ComposerInput.tsx` errors before that local artifact was
+repaired; no source or lockfile change was made for it.

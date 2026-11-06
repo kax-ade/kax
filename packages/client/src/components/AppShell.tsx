@@ -1,6 +1,7 @@
 import { BundledPluginNotices } from "#bundled-plugins/host";
 import { RelayOfflineBar } from "./RelayOfflineBar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
+import { EvidenceReviewDialog } from "./EvidenceReviewDialog.js";
 import { PluginConfirmDialog } from "./PluginConfirmDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
@@ -902,6 +903,7 @@ export function AppShell() {
           <PluginAgentTargetDialog />
           {/* The delegation rule's gesture (D4). Host-rendered, mounted once, beside the target picker. */}
           <PluginConfirmDialog />
+          <EvidenceReviewDialog />
           <PluginTargetDialog />
           {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures
               with no surface are the ones nobody diagnoses. This one (#451) is an engine older

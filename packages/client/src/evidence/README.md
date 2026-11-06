@@ -1,11 +1,12 @@
 # Spot evidence core
 
-This host-internal module is the independent first part of G19. It is not wired
-to preview plugins, native IPC, the composer or any agent transport yet. The
+This host-internal module powers G19 spot comments in Game Preview, file-image
+panes and the model viewer. It seals and saves evidence, reviews exact payloads,
+and prepares durable unsent composer drafts. It has no agent dispatch API. The
 [design](../../../../docs/superpowers/specs/2026-11-06-spot-comments-evidence.md)
-defines the remaining capture, confirmation, rendering and unsent delivery flows.
+describes capture, confirmation, rendering and unsent delivery flows.
 
-The host supplies an authorized stable viewer/machine/workspace scope, frame
+The host supplies an authorized local profile/viewer/machine/workspace scope, frame
 generation and capture binding. Schema validation does not establish authority.
 `SealedEvidence.seal` copies inputs, admits bounded image headers, requires the
 host decoder to verify dimensions, then hashes immutable pixels. A decoder that
@@ -26,8 +27,7 @@ protection against another program controlling the host origin or local profile.
 commit and rechecks authorization after asynchronous operations. Recovery needs
 host review; identity changes cannot be approved into another scope. The host
 must notify or query the controller on lifecycle/authorization changes so its
-in-memory draft is cleared. UI confirmations before stop, discard or delete
-remain integration work. The controller has no send/spawn/composer method.
+in-memory draft is cleared. Host dialogs review stop, recovery, deletion and exact staging/delivery payloads. The controller has no send/spawn/composer method.
 
 `EvidenceHistory` retains actual labelled native thumbnails, bounded by age,
 count, encoded bytes, surface count and pin count. Pins outlive ring eviction;
@@ -41,5 +41,9 @@ cannot itself preempt a native call or prove that the game stopped.
 Colocated tests use real IndexedDB semantics through `fake-indexeddb` and a
 controlled unit decoder. They cover quota/abort rollback, CAS writers, scope and
 generation changes, immutable images, bounded frame history and native-call
-arbitration. They do not certify WebKit persistence, real image decoding, native
-pixels or plugin/composer integration; those need the full G19 integration tests.
+arbitration. Playwright additionally exercises real browser codecs, IDB, model rendering,
+file-image recovery, history, comparisons and ordinary composer Send. Its native
+and daemon seams are explicit doubles, so it does not certify actual native
+pixels or WebKit persistence. Local custody is not relay verified. Ordinary
+composer clears are ambiguous with upload starts in assistant-ui's public API;
+the outgoing candidate remains fenced until exact onNew or reviewed discard.

@@ -52,12 +52,30 @@ export class EvidenceController {
     this.#draft = { document, evidence: [...evidence], revision: 0, saved: false }; this.#edit++; this.#draftSession++;
   }
 
+  /** Historical receipts can seed a new comparison only after explicit host review. */
+  async beginReviewed(input: unknown, evidence: readonly SealedEvidence[], review: (evidence: LoadedEvidence) => Promise<boolean>): Promise<boolean> {
+    const lease = this.lease(), edit = this.#edit;
+    const document = EvidenceDocumentSchema.parse(input);
+    if (evidenceScopeKey(document.scope) !== evidenceScopeKey(lease.scope)
+      || evidence.length !== document.attachments.length || document.attachments.some((receipt, index) => JSON.stringify(receipt) !== JSON.stringify(evidence[index]?.receipt))) throw new EvidenceError("revoked", "Evidence does not match this authorized scope");
+    if (this.#draft && !this.#draft.saved) throw new EvidenceError("conflict", "Save or discard the current evidence draft first");
+    if (document.attachments.some(receipt => receipt.frameGeneration !== lease.generation)) {
+      if (!await review({ document: structuredClone(document), evidence: [...evidence], revision: 0 })) return false;
+      this.assertLease(lease);
+      if (this.#edit !== edit) throw new EvidenceError("conflict", "Evidence draft changed during historical review");
+    }
+    this.#draft = { document, evidence: [...evidence], revision: 0, saved: false }; this.#edit++; this.#draftSession++;
+    return true;
+  }
+
   edit(text: string, mark: EvidenceDocument["mark"], updatedAt: number): void {
     this.lease();
     if (!this.#draft) throw new EvidenceError("invalid", "There is no evidence draft");
     const document = EvidenceDocumentSchema.parse({ ...this.#draft.document, text, mark, updatedAt });
     this.#draft = { ...this.#draft, document, saved: false }; this.#edit++;
   }
+
+  clear(): void { this.#draft = undefined; this.#edit++; this.#draftSession++; }
 
   discard(): void { this.lease(); this.#draft = undefined; this.#edit++; this.#draftSession++; }
 

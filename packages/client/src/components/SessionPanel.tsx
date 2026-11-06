@@ -65,6 +65,9 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { cn } from "../lib/utils.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { t as translate, useT, type MessageKey } from "../i18n/index.js";
+import { localEvidenceScope } from "../evidence/localCustody.js";
+import { evidenceScopeKey } from "../evidence/schema.js";
+import { pluginSessionWritable } from "../plugins/hostInstall.js";
 import { selectBoundLocalMachineId, selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import { useRelayOffline } from "./relayOffline.js";
 import { sessionTitle } from "./session-list.js";
@@ -1457,6 +1460,19 @@ export function SessionPanel({
   }, [composerSeed, panelElement, writable, readOnlyChild, sessionId, storeApi]);
   /** The transcript's scrollbar, which the dock gives up on the right so the two columns end together (#1085). */
   const transcriptGutter = useTranscriptGutter(panelElement);
+  const evidenceBinding = useMemo(() => {
+    const machineId = session?.machineId, cwd = session?.cwd;
+    if (!localContext || !machineId || !cwd || !writable) return undefined;
+    try {
+      const scope = localEvidenceScope(userId, machineId, cwd);
+      return { scope, current: () => {
+        const state = storeApi.getState(), live = state.sessions.get(sessionId);
+        if (state.active.contextId !== "local" || selectLocalMachineId(state) !== machineId || live?.machineId !== machineId || live.cwd !== cwd || !pluginSessionWritable(state, sessionId)) return false;
+        try { return evidenceScopeKey(localEvidenceScope(selectViewerUserId(state), machineId, cwd)) === evidenceScopeKey(scope); } catch { return false; }
+      } };
+    } catch { return undefined; }
+  }, [localContext, session?.machineId, session?.cwd, sessionId, userId, writable, storeApi]);
+
   const summaryContent = useSummaryContent(sessionId, events);
   const summary = useSummaryCard(kind === "chat" ? panelElement : null);
   const summaryToggle = useRef<HTMLButtonElement>(null);
@@ -1946,6 +1962,7 @@ export function SessionPanel({
         events={roundHistory?.events ?? drawn}
         roundHistory={roundHistory}
         sessionId={sessionId}
+        evidenceBinding={evidenceBinding}
         onSend={sendInput}
         /*
           **Derived, never latched, and that is what keeps a failed answer from wedging the pane.**

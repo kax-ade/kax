@@ -236,3 +236,19 @@ handled by its existing cleanup rules.
    Update current user docs only when behavior exists. Report unsupported engine,
    platform and routing gaps explicitly; keep G19 open until all required flows
    have implementation and evidence.
+
+## Implementation custody addendum — 2026-11-06
+
+The reviewed integration uses explicitly labelled local profile custody, scoped
+to the authenticated local viewer, local machine identifier and exact workspace.
+It does not implement relay identity verification or machine public-key pinning.
+A localStorage UUID is retained and checked; blocked/corrupt storage is unavailable,
+and profile loss/change fences old records instead of rebinding them. This is the
+bounded first implementation approved for G19; the stronger custody described
+above remains a future extension.
+
+The assistant-ui public composer state does not expose upload lifetime. A text
+clear conservatively retains an immutable outgoing candidate; only its exact
+onNew callback or explicit reviewed discard releases the fence. Identical text
+restoration is not treated as proof that an upload failed. Recovery is inspection,
+copy/download and explicit discard, never automatic reinsertion.

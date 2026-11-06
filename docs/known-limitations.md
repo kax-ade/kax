@@ -669,6 +669,22 @@ temporary storage, CSP and the initialization guard are browser boundaries;
 Game Preview is not an OS network sandbox. An engine/browser exploit is outside
 those guarantees. Keep secrets out of any public build folder.
 
+Spot evidence currently uses local profile custody, not relay-verified identity or
+machine public-key pins. Relay accounts and shared-machine viewers cannot capture
+or prepare these drafts. Clearing the local profile identity does not migrate old
+records. IndexedDB storage is not encrypted; quotas are logical application
+budgets, not guarantees of browser disk availability. Nothing is automatically
+reinserted or sent after a crash. Staged attachment files may remain after a
+cancelled review and can change independently of the retained operation.
+
+Model-view pixels and settings come from the sandboxed viewer; the host hashes
+resource reads but cannot prove the rendered pixels depict those resources. Spot
+marks are image coordinates, not mesh/world positions. Comparisons neither align
+different cameras nor judge an improvement. History contains bounded sampled
+thumbnails, not a video recording or a paused game state. Browser scenarios use
+explicit daemon/native doubles; they do not establish real macOS native capture
+or WebKit persistence behavior.
+
 ## Where these come from
 
 The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-build-plan) under
