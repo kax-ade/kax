@@ -664,6 +664,15 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         ),
         state_dir.clone(),
     );
+    plugins_shared.set_service(
+        crate::game_export::PLUGIN_ID,
+        Arc::new(crate::game_export::Router::new(
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ),
+        )),
+    );
     let gear_zero_sync = crate::gear_zero_sync::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),

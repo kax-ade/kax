@@ -1878,3 +1878,25 @@ home directory at all, so read it and remove anything you would rather not share
 crash reports of its own. From the command line, `cadre --version` and
 `cadre daemon logs --lines 50` cover most of the same ground.
 Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
+
+### Game Export
+
+Enable **Game Export** in the Plugin Store and open it for a local project or chat on macOS.
+Enter the existing public Web output directory relative to the workspace (`dist`, or `.` for
+an intentionally prepared static root). It must contain `index.html`; build the game first
+using its normal build workflow.
+
+Choose **Review output**, inspect every included file and the held-back entries, acknowledge
+the review, then choose **Save reviewed ZIP**. The host save dialog chooses the destination;
+a cancelled dialog is reported as cancelled. The ZIP contains the exact captured review bytes,
+so later project edits need another review. Raw and ZIP byte counts are measured, and the ZIP
+has a SHA-256 digest. Reviews expire after ten minutes, on disconnect or when disabled.
+
+Limits are 64 MiB per file, 128 MiB included content, 136 MiB ZIP, 4096 included files,
+8192 inspected entries, 32 directory levels, 512-byte paths and 1 MiB of reviewed path names.
+Symlinks, hard links, special files, case collisions and names incompatible with Windows are
+refused. Hidden entries and recognized source/reference/development filenames are held back;
+excluded directories are named without inspecting their contents or claiming their size.
+Files outside the chosen output are not inspected. Filename rules are not general secret
+detection: inspect the complete included list, and avoid source/reference directory names
+for runtime assets. See the [export limits](known-limitations.md#game-export).

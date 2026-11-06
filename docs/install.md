@@ -547,3 +547,5 @@ Mac desktop, then open it from a project or chat. It needs an existing static
 HTML export; no extra engine, build tool or development server is installed.
 Browser, relay, Windows and Linux connections show an unavailable state. See
 [the player guide](user-guide.md#game-preview) for controls and limits.
+
+**Game Export** needs a local macOS daemon and an existing static Web output with `index.html`. Enable its plugin, then follow the [export workflow](user-guide.md#game-export); no account or additional build tool is needed to package an already built output.
