@@ -44,6 +44,7 @@
     "@cadre/godot-play-plugin": "workspace:*",
     "@cadre/game-preview-plugin": "workspace:*",
     "@cadre/perforce-plugin": "workspace:*",
+    "@cadre/phone-check-plugin": "workspace:*",
     "@cadre/plugin-frame-runtime": "workspace:*",
     "@cadre/protocol": "workspace:*",
     "@cadre/transport": "workspace:*",

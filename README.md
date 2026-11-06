@@ -168,3 +168,5 @@ OpenAI.
 The optional **Game Preview** plugin plays an existing public HTML export inside
 the local Mac desktop, with explicit revision reload, game state observations
 and game-only snapshots. See [Game Preview](docs/user-guide.md#game-preview).
+
+Phone Check adds an optional plugin for a bounded desktop Chrome performance simulation of a public game export. It reports measured callback cadence, errors, JS heap and workload proxies with explicit limits; it is not real-phone or temperature evidence. See [the user guide](docs/user-guide.md#phone-check-desktop-simulation).

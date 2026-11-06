@@ -1839,3 +1839,11 @@ home directory at all, so read it and remove anything you would rather not share
 crash reports of its own. From the command line, `cadre --version` and
 `cadre daemon logs --lines 50` cover most of the same ground.
 Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
+
+## Phone Check (desktop simulation)
+
+Enable **Phone Check** in the Plugin Store and open it from a workspace or chat. Build the game first, select its public output folder/HTML entry, and choose a 15-second, 60-second or 3-minute run. Installed Google Chrome on the connected machine is required. The plugin runs a separate hidden Chrome process at 844 × 390 and 4× CPU slowdown, using a frozen copy of the chosen export and a fixed input sequence. It runs no build commands and exposes no LAN address.
+
+The saved report shows the exact revision, animation callback cadence, longest gap, main-thread busy share, JS heap peak and bounded errors. Unavailable readings stay unmeasured. These are desktop proxies: they do not establish physical phone performance, heat, battery use, GPU presentation rate or crash safety. The fixed input path can miss difficult scenes. Reports persist in `.cadre/phone-check/last.json`; stopping or failing a check preserves the previous report. A closed panel may leave its bounded check running; reopen it to stop it.
+
+Inside a chat, **Ask agent to fix** re-reads that saved report and uses the normal confirmed delegation flow for the same chat. In a project, **Copy fix request** gives you text to paste into a chat. Review the changes, repeat the same check, then test on actual phones before making phone claims. See the [plugin README](../plugins/phone-check/README.md) for limits.
