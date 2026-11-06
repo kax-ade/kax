@@ -590,6 +590,12 @@ impl SessionManager {
         // associated with the request is precisely the unattributable answer `requestId` exists to
         // end.
         let session_id = (self.inner.deps.new_id)();
+        let checkpoint_fresh = branch.is_none()
+            && command
+                .args
+                .extra
+                .keys()
+                .all(|key| matches!(key.as_str(), "checkoutId" | "orgProjectId"));
         if let Some(request_id) = command.request_id.clone() {
             self.inner.with_state(|state| {
                 state.spawn_requests.insert(session_id.clone(), request_id);
@@ -987,6 +993,11 @@ impl SessionManager {
             self.persist_session_meta(&session_id).await;
             return None;
         }
+        if checkpoint_fresh {
+            if let Some(files) = self.file_checkpoints() {
+                files.fresh(&session_id);
+            }
+        }
         if let Some(branch) = branch {
             self.follow_through_branch(&session_id, &first_message, branch, ctx)
                 .await;
@@ -1000,6 +1011,21 @@ impl SessionManager {
         adapter: &dyn AgentAdapter,
         p: StartParams,
     ) {
+        // A restore drains in-flight launches before checking the running roster.
+        let _file_launch = self.inner.file_launch_gate.read().await;
+        if self
+            .inner
+            .with_state(|state| state.file_restore_busy(&p.cwd))
+        {
+            self.inner.with_state(|state| {
+                state.emit_error(
+                    session_id,
+                    "file restoration holds this folder; retry after it finishes",
+                    None,
+                )
+            });
+            return;
+        }
         let mut split = binding_from(
             p.vendor,
             &p.args,
@@ -2535,6 +2561,8 @@ impl SessionManager {
                     // two, also logged** — see the `Err` arm: those refuse before anything is
                     // written, while this one refuses after a `user_message` is already in the
                     // numbered stream.
+                    self.checkpoint_before(&session_id, started_the_turn, &to_send)
+                        .await;
                     let effort_turn = self
                         .apply_effort(&session_id, &agent, turn_effort.clone())
                         .await;
@@ -3763,6 +3791,8 @@ impl SessionManager {
         let Some((agent, to_send, started_the_turn, effort, remember)) = next else {
             return;
         };
+        self.checkpoint_before(session_id, started_the_turn, &to_send)
+            .await;
         let effort_turn = self.apply_effort(session_id, &agent, effort).await;
         let delivered = if self
             .inner

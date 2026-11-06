@@ -35,6 +35,60 @@ function harness() {
 beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); resetConfigLocationForTests(); });
 afterEach(() => { resetConfigLocationForTests(); vi.restoreAllMocks(); });
 describe("rewind recovery UI", () => {
+  it("offers explicit unchecked file selection and keeps conflicts disabled", async () => {
+    const { store, controller } = harness();
+    const real = vi.mocked(controller.rewindSession).getMockImplementation()!;
+    vi.mocked(controller.rewindSession).mockImplementation(async (request) => ({ ...await real(request), recovery: { ...recovery,
+      filePreview: { state: "available", files: [
+        { path: "src/changed.ts", change: "restore", bytes: 20 },
+        { path: "added.txt", change: "remove", bytes: 0 },
+        { path: "person.txt", change: "restore", bytes: 10, conflict: "Changed outside a recorded answer" },
+      ], omitted: 2 }, restoredFiles: request.action === "apply" ? request.fileSelection : undefined } }));
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    const selected = await screen.findByRole("checkbox", { name: /src\/changed.ts/ });
+    const added = screen.getByRole("checkbox", { name: /added.txt/ });
+    expect(selected).toHaveProperty("checked", false); expect(added).toHaveProperty("checked", false);
+    expect(screen.getByRole("checkbox", { name: /person.txt/ })).toHaveProperty("disabled", true);
+    await userEvent.click(selected);
+    await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await waitFor(() => expect(controller.rewindSession).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(controller.rewindSession).mock.calls[1]?.[0].fileSelection).toEqual(["src/changed.ts"]);
+    await waitFor(() => expect(Object.values(store.getState().forkDrafts)[0]?.rewind?.recovery?.restoredFiles).toEqual(["src/changed.ts"]));
+    expect(controller.writeFile).not.toHaveBeenCalled(); expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+  it("clears selection when reconnecting fetches a new checkpoint preview", async () => {
+    const { store, controller } = harness(); const real = vi.mocked(controller.rewindSession).getMockImplementation()!;
+    vi.mocked(controller.rewindSession).mockImplementation(async (request) => ({ ...await real(request), recovery: { ...recovery,
+      filePreview: { state: "available", files: [{ path: "selected.txt", change: "restore", bytes: 20 }], omitted: 0 } } }));
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    const file = await screen.findByRole("checkbox", { name: /selected.txt/ }); await userEvent.click(file);
+    expect(file).toHaveProperty("checked", true);
+    await act(async () => store.getState().setConnection("disconnected"));
+    await act(async () => store.getState().setConnection("connected"));
+    await waitFor(() => expect(controller.rewindSession).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: /selected.txt/ })).toHaveProperty("checked", false));
+  });
+  it("retains the exact selected paths in a durable pending reference after a lost apply reply", async () => {
+    const { store, controller } = harness(); const real = vi.mocked(controller.rewindSession).getMockImplementation()!;
+    vi.mocked(controller.rewindSession).mockImplementation(async (request) => {
+      if (request.action === "apply") throw new Error("connection lost");
+      return { ...await real(request), recovery: { ...recovery, filePreview: { state: "available", files: [{ path: "src/changed.ts", change: "restore", bytes: 20 }], omitted: 0 } } };
+    });
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    await userEvent.click(await screen.findByRole("checkbox", { name: /src\/changed.ts/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await screen.findByRole("alert");
+    expect(Object.values(store.getState().forkDrafts)[0]?.rewind).toMatchObject({ applyPending: true, fileSelection: ["src/changed.ts"] });
+  });
+  it("retries a reloaded pending operation with its frozen file selection", async () => {
+    const { store, controller } = harness();
+    store.getState().setForkDraft("fork:rewind", { contextId: store.getState().active.contextId, source, vendor: "claude", text: "my edit", events: [],
+      rewind: { requestId: "operation", at, inputIndex: 0, applyPending: true, version: "v1", fileSelection: ["selected.txt"] } });
+    render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:rewind" /></AppProvider>);
+    await waitFor(() => expect(controller.rewindSession).toHaveBeenCalledWith(expect.objectContaining({ action: "apply", fileSelection: ["selected.txt"] })));
+    expect(controller.writeFile).not.toHaveBeenCalled(); expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
   it("previews without stopping, then saves an unsent recovery after explicit confirmation", async () => {
     const { store, controller } = harness(); const closed = vi.fn();
     render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={closed} /></AppProvider>);
@@ -55,7 +109,7 @@ describe("rewind recovery UI", () => {
       text: "edited prompt", events: [], rewind: { requestId: "operation", at, inputIndex: 0, recovery } });
     render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:rewind" /></AppProvider>);
     expect(screen.getByText("diagram.png")).toBeTruthy(); expect(controller.writeFile).not.toHaveBeenCalled();
-    expect(screen.getByText("File restore is unavailable. Rewind leaves project files as they are.")).toBeTruthy();
+    expect(screen.getByText("Project files were kept. No file restoration was selected.")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(controller.sendInput).toHaveBeenCalled());
     expect(controller.branchSession).toHaveBeenCalledWith(expect.objectContaining({ rewindRequestId: "operation", deferInput: true }));

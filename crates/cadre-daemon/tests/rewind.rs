@@ -40,11 +40,15 @@ struct Source {
     read: Mutex<BranchRead>,
     asked: Mutex<Vec<BranchReadRequest>>,
     fail_read_at: AtomicUsize,
+    hold_read: AtomicBool,
 }
 #[async_trait::async_trait]
 impl BranchSource for Source {
     async fn read(&self, request: BranchReadRequest) -> Result<BranchRead, String> {
         self.asked.lock().unwrap().push(request);
+        if self.hold_read.load(Ordering::SeqCst) {
+            return std::future::pending().await;
+        }
         if self.asked.lock().unwrap().len() == self.fail_read_at.load(Ordering::SeqCst) {
             return Err("final transcript unavailable".into());
         }
@@ -100,6 +104,7 @@ fn build(store: Arc<Store>, restored: bool) -> Built {
         }),
         asked: Mutex::new(Vec::new()),
         fail_read_at: AtomicUsize::new(usize::MAX),
+        hold_read: AtomicBool::new(false),
     });
     manager.set_branch_source(source.clone());
     let out = Sink::new();
@@ -796,4 +801,284 @@ async fn continuation_keeps_the_sources_native_plan_permission_mode() {
     );
     assert!(!b.adapter.starts()[1].bypass_approvals);
     assert!(b.adapter.last_session().unwrap().sent().is_empty());
+}
+
+#[derive(Default)]
+struct Files {
+    private_revision: AtomicUsize,
+    fail_restore: AtomicBool,
+    restores: Mutex<Vec<(String, Value, Vec<String>)>>,
+    captures: Mutex<Vec<String>>,
+}
+#[async_trait::async_trait]
+impl cadre_daemon::rewind_files::FileCheckpoints for Files {
+    fn fresh(&self, session: &str) {
+        self.captures
+            .lock()
+            .unwrap()
+            .push(format!("fresh:{session}"));
+    }
+    async fn before(
+        &self,
+        session: &str,
+        _: &str,
+        _: Option<cadre_daemon::rewind_files::FileCut>,
+        text: &str,
+    ) -> Result<(), String> {
+        self.captures
+            .lock()
+            .unwrap()
+            .push(format!("before:{session}:{text}"));
+        Ok(())
+    }
+    async fn after(
+        &self,
+        session: &str,
+        _: &str,
+        _: cadre_daemon::rewind_files::FileAnchor,
+    ) -> Result<(), String> {
+        self.captures
+            .lock()
+            .unwrap()
+            .push(format!("after:{session}"));
+        Ok(())
+    }
+    async fn preview(
+        &self,
+        _: &str,
+        _: &str,
+        anchor: cadre_daemon::rewind_files::FileAnchor,
+        _: &ReplyContext,
+    ) -> Result<cadre_daemon::rewind_files::FilePlan, String> {
+        assert_eq!(anchor.native_id, "native-source");
+        assert_eq!(anchor.seq, 42);
+        assert_eq!(anchor.text, "original prompt");
+        Ok(cadre_daemon::rewind_files::FilePlan {
+            view: json!({"state":"available","files":[{"path":"safe.txt","change":"restore","bytes":3},{"path":"conflict.txt","change":"restore","bytes":3,"conflict":"changed outside answer"}],"omitted":1}),
+            private: json!({"hash": self.private_revision.load(Ordering::SeqCst)}),
+        })
+    }
+    async fn restore(
+        &self,
+        operation: &str,
+        plan: &cadre_daemon::rewind_files::FilePlan,
+        selected: &[String],
+        _: &ReplyContext,
+        permit: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<(), String> {
+        assert!(permit());
+        self.restores.lock().unwrap().push((
+            operation.into(),
+            plan.private.clone(),
+            selected.to_vec(),
+        ));
+        if self.fail_restore.load(Ordering::SeqCst) {
+            Err("partial restoration; completed paths and backups retained".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+async fn selected_apply(b: &Built, version: Option<&str>, paths: &[&str]) -> SessionRewindResult {
+    let mut command = json!({"type":"session.rewind","machineId":"m","sessionId":"source","requestId":"rewind-1","action":"apply","at":at(),"fileSelection":paths});
+    if let Some(version) = version {
+        command["expectedVersion"] = version.into();
+    }
+    send(b, command).await;
+    b.out
+        .events()
+        .into_iter()
+        .rev()
+        .find_map(|event| match event {
+            DaemonEvent::SessionRewindResult(result) => Some(result),
+            _ => None,
+        })
+        .unwrap()
+}
+#[tokio::test]
+async fn private_file_fingerprint_changes_invalidate_the_preview_before_stopping() {
+    let b = build(Arc::default(), false);
+    let files = Arc::new(Files::default());
+    b.manager.set_file_checkpoints(files.clone());
+    spawn(&b).await;
+    let preview = rewind(&b, "preview", None).await;
+    files.private_revision.store(1, Ordering::SeqCst);
+    let result = selected_apply(&b, preview.version.as_deref(), &["safe.txt"]).await;
+    assert_eq!(outcome(&result), "error");
+    assert_eq!(b.adapter.last_session().unwrap().stops(), 0);
+    assert!(files.restores.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn file_selection_rejects_conflicts_duplicates_and_unknown_paths_before_stop() {
+    for selected in [
+        vec!["conflict.txt"],
+        vec!["missing"],
+        vec!["safe.txt", "safe.txt"],
+    ] {
+        let b = build(Arc::default(), false);
+        let files = Arc::new(Files::default());
+        b.manager.set_file_checkpoints(files.clone());
+        spawn(&b).await;
+        let preview = rewind(&b, "preview", None).await;
+        assert_eq!(
+            outcome(&selected_apply(&b, preview.version.as_deref(), &selected).await),
+            "error"
+        );
+        assert_eq!(b.adapter.last_session().unwrap().stops(), 0);
+        assert!(files.restores.lock().unwrap().is_empty());
+    }
+}
+#[tokio::test]
+async fn selected_restore_failure_retains_suspension_and_retries_the_frozen_selection() {
+    let b = build(Arc::default(), false);
+    let files = Arc::new(Files::default());
+    b.manager.set_file_checkpoints(files.clone());
+    spawn(&b).await;
+    let preview = rewind(&b, "preview", None).await;
+    files.fail_restore.store(true, Ordering::SeqCst);
+    let first = selected_apply(&b, preview.version.as_deref(), &["safe.txt"]).await;
+    assert_eq!(outcome(&first), "error");
+    assert_eq!(first.source_suspended, Some(true));
+    files.fail_restore.store(false, Ordering::SeqCst);
+    let retry = selected_apply(&b, None, &[]).await;
+    assert_eq!(outcome(&retry), "applied");
+    assert_eq!(
+        retry.recovery.unwrap().restored_files,
+        Some(vec!["safe.txt".into()])
+    );
+    assert_eq!(files.restores.lock().unwrap().len(), 2);
+    assert!(files
+        .restores
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(_, _, selected)| selected == &["safe.txt"]));
+    assert_eq!(
+        outcome(&selected_apply(&b, None, &["missing"]).await),
+        "applied"
+    );
+    assert_eq!(files.restores.lock().unwrap().len(), 2);
+}
+#[tokio::test]
+async fn explicit_resume_cancels_further_file_restoration() {
+    let b = build(Arc::default(), false);
+    let files = Arc::new(Files::default());
+    b.manager.set_file_checkpoints(files.clone());
+    spawn(&b).await;
+    let preview = rewind(&b, "preview", None).await;
+    files.fail_restore.store(true, Ordering::SeqCst);
+    assert_eq!(
+        outcome(&selected_apply(&b, preview.version.as_deref(), &["safe.txt"]).await),
+        "error"
+    );
+    send(
+        &b,
+        json!({"type":"session.resume","sessionId":"source","clientMsgId":"resume-files"}),
+    )
+    .await;
+    files.fail_restore.store(false, Ordering::SeqCst);
+    let retry = selected_apply(&b, None, &["safe.txt"]).await;
+    assert_eq!(outcome(&retry), "error");
+    assert!(retry.error.unwrap().contains("explicitly resumed"));
+    assert_eq!(files.restores.lock().unwrap().len(), 1);
+}
+#[tokio::test]
+async fn an_unselected_restore_never_calls_the_filesystem_backend() {
+    let b = build(Arc::default(), false);
+    let files = Arc::new(Files::default());
+    b.manager.set_file_checkpoints(files.clone());
+    spawn(&b).await;
+    assert_eq!(outcome(&apply(&b).await), "applied");
+    assert!(files.restores.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_optional_checkpoint_transcript_read_does_not_block_input_delivery() {
+    let b = build(Arc::default(), false);
+    let files = Arc::new(Files::default());
+    b.manager.set_file_checkpoints(files.clone());
+    spawn(&b).await;
+    b.source.hold_read.store(true, Ordering::SeqCst);
+    let delivered = tokio::time::timeout(std::time::Duration::from_secs(3), send(&b, json!({
+        "type":"session.input","sessionId":"source","userId":"owner","clientMsgId":"slow-checkpoint",
+        "text":"deliver despite the optional reader","attachments":[],"queueWhenBusy":false
+    }))).await;
+    assert!(
+        delivered.is_ok(),
+        "an optional transcript lookup blocked sending"
+    );
+    assert_eq!(
+        b.adapter.last_session().unwrap().sent(),
+        vec!["deliver despite the optional reader"]
+    );
+    assert!(files
+        .captures
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|capture| capture == "before:source:deliver despite the optional reader"));
+}
+
+#[tokio::test]
+async fn passive_capture_runs_before_delivery_and_after_the_observed_native_settle() {
+    use cadre_daemon::adapter::NormalizedEvent;
+    use cadre_protocol::generated::EventKind;
+    let b = build(Arc::default(), false);
+    let files = Arc::new(Files::default());
+    b.manager.set_file_checkpoints(files.clone());
+    spawn(&b).await;
+    assert_eq!(files.captures.lock().unwrap().as_slice(), &["fresh:source"]);
+    {
+        let mut read = b.source.read.lock().unwrap();
+        read.recovered_inputs.as_mut().unwrap().1.truncate(1);
+    }
+    send(&b, json!({"type":"session.input","sessionId":"source","userId":"owner","name":"Owner","clientMsgId":"captured","text":"original prompt","attachments":[],"queueWhenBusy":false})).await;
+    let agent = b.adapter.last_session().unwrap();
+    assert_eq!(agent.sent(), vec!["original prompt"]);
+    assert!(files
+        .captures
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|capture| capture == "before:source:original prompt"));
+    assert!(!files
+        .captures
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|capture| capture == "after:source"));
+    agent.queue().push(NormalizedEvent::new(
+        EventKind::Status,
+        json!({"phase":"result"}),
+    ));
+    for _ in 0..1000 {
+        if files
+            .captures
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|capture| capture == "after:source")
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        files.captures.lock().unwrap().last().unwrap(),
+        "after:source"
+    );
+}
+#[tokio::test]
+async fn a_running_agent_in_a_nested_folder_prevents_selected_restoration() {
+    let b = build(Arc::default(), false);
+    let files = Arc::new(Files::default());
+    b.manager.set_file_checkpoints(files.clone());
+    spawn(&b).await;
+    send(&b, json!({"type":"session.spawn","machineId":"m","vendor":"claude","cwd":"/repo/nested","args":{}})).await;
+    send(&b, json!({"type":"session.input","sessionId":"continuation","userId":"owner","name":"Owner","clientMsgId":"other-work","text":"work","attachments":[],"queueWhenBusy":false})).await;
+    let preview = rewind(&b, "preview", None).await;
+    let result = selected_apply(&b, preview.version.as_deref(), &["safe.txt"]).await;
+    assert_eq!(outcome(&result), "error");
+    assert!(result.error.unwrap().contains("another managed agent"));
+    assert!(files.restores.lock().unwrap().is_empty());
 }

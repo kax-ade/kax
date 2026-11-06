@@ -943,7 +943,17 @@ you can start chats, but not onto that machine itself.
 Hover an earlier user message in a managed Claude or Codex chat and choose **Rewind**. The preview
 shows the original prompt and the number of recoverable attachments and later inputs. Confirm
 **Stop and recover draft** to stop the original agent and suspend that chat. Its history remains
-available as an audit record. **Project files stay as they are; file restoration is unavailable.**
+available as an audit record. **Project files stay as they are unless you select files in the preview.**
+On macOS/Linux, new managed turns capture bounded before/after checkpoints. The preview offers
+eligible paths individually, unchecked by default. Paths changed outside recorded answers are
+disabled; excluded paths are kept. Selecting an added file removes it, while selecting a modified
+or deleted file restores its earlier bytes.
+Unselected paths and unrelated files are kept. Stop other agents and editors before restoring:
+changes made by an editor during an answer cannot be distinguished from that answer's changes.
+Missing checkpoints and Windows leave file restoration unavailable without blocking conversation
+recovery.
+Each file scan has a two-second work budget. A scan that exceeds it leaves an incomplete
+checkpoint, so affected rewind previews keep files and explain that a completed checkpoint is missing.
 If the app cannot save its recovery reference, it refuses to stop the original chat; free storage
 and retry.
 
@@ -958,7 +968,13 @@ recovery after you have reviewed every input.
 Recoveries are saved by the machine and survive reconnecting or restarting the app or engine.
 Retry a lost reply using the saved draft. If a send's outcome is uncertain, inspect the created
 chat before retrying. Discarding a recovery does not resume the original: use **Resume chat** on
-its locked composer when you want to continue it. Resuming never repeats an earlier rewind.
+its locked composer when you want to continue it. Resuming never repeats an earlier rewind or
+continues a partial file restore. A failed file restore may already have completed some selected
+paths. Retrying its saved operation resumes the same selection, preserving completed paths even
+if you subsequently edit them. Displaced originals remain beside their files as hidden
+`.cadre-rewind-*` backups; interrupted staging files use the same prefix. They are never automatically
+removed, including when a conversation recovery is discarded. Keep these backups until you have
+verified the result; removing them can make an unfinished restore impossible to retry.
 
 Rewind refuses missing media, an ambiguous or unsupported native cut, oversized recovery, or
 inputs still being steered. Another person's or plugin's waiting input must first be sent or

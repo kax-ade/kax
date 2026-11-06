@@ -2,6 +2,37 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
 for (const width of [390, 1280]) {
+  test(`rewind restores only explicitly selected safe checkpoint paths at ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "branch-message-actions");
+    await page.locator("[data-message-actions='user']").first().getByTestId("message-rewind").click();
+    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.rewind").length)).toBe(1);
+    await page.evaluate(() => {
+      const handle = window.__cadreScenario!; const request = handle.sent.find((command) => command.type === "session.rewind")!;
+      if (request.type !== "session.rewind") throw new Error("missing preview");
+      handle.emit({ ...request, type: "session.rewind.result", outcome: "preview", version: "files-v1", recovery: {
+        at: request.at, seed: { text: "Earlier context", turns: 1, omittedTurns: 0, truncated: false, sourceVendor: "claude" },
+        prompt: { text: "Review the sidebar layout.", attachments: [] }, followUps: [], files: "unavailable", retainedQueueCount: 0,
+        filePreview: { state: "available", checkpoint: "verified-cut", omitted: 5, files: [
+          { path: "src/sidebar.tsx", change: "restore", bytes: 42 }, { path: "draft.txt", change: "remove", bytes: 0 },
+          { path: "src/person-edit.ts", change: "restore", bytes: 20, conflict: "Changed outside a recorded answer; keep this file." },
+        ] },
+      } });
+    });
+    const dialog = page.getByTestId("rewind-dialog");
+    const selected = dialog.getByRole("checkbox", { name: /src\/sidebar.tsx/ });
+    await expect(selected).not.toBeChecked(); await expect(dialog.getByRole("checkbox", { name: /draft.txt/ })).not.toBeChecked();
+    await expect(dialog.getByRole("checkbox", { name: /person-edit.ts/ })).toBeDisabled();
+    await selected.check();
+    await page.screenshot({ path: `screenshots/rewind-files-selected-${width}.png` });
+    expect(await dialog.evaluate((node) => node.scrollWidth > node.clientWidth + 1)).toBe(false);
+    await dialog.getByRole("button", { name: "Stop and recover draft" }).click();
+    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.rewind" && command.action === "apply").length)).toBe(1);
+    const apply = await page.evaluate(() => window.__cadreScenario!.sent.find((command) => command.type === "session.rewind" && command.action === "apply"));
+    expect(apply).toMatchObject({ fileSelection: ["src/sidebar.tsx"], expectedVersion: "files-v1" });
+    expect(await page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.input" || command.type === "session.branch" || command.type === "fs.writeFile"))).toHaveLength(0);
+  });
+
   test(`rewind refuses to stop when its recovery reference cannot be saved at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "branch-message-actions");
@@ -28,7 +59,7 @@ for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, `rewind-draft-${width === 390 ? "narrow" : "wide"}`);
     const draft = page.getByTestId("provider-fork-draft");
-    await expect(draft).toContainText("File restore is unavailable");
+    await expect(draft).toContainText("Project files were kept");
     await expect(draft.getByRole("textbox")).toHaveValue("Revise the migration plan to keep old asset IDs.");
     await page.screenshot({ path: `screenshots/rewind-draft-${width}.png` });
     expect(await page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.branch" || command.type === "session.input"))).toHaveLength(0);
