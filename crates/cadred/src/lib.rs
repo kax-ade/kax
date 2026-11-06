@@ -190,6 +190,7 @@ pub mod asset_studio;
 pub mod attribution;
 pub mod bindings;
 pub mod boot;
+pub mod build_runs;
 pub mod codex_daemon;
 pub mod computer_use;
 pub mod daemon;
