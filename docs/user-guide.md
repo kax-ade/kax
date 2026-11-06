@@ -1810,3 +1810,19 @@ home directory at all, so read it and remove anything you would rather not share
 crash reports of its own. From the command line, `cadre --version` and
 `cadre daemon logs --lines 50` cover most of the same ground.
 Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
+
+## Gear Zero account and asset access
+
+The Gear Zero plugins offer Production (`https://gearzero.ai`), Legacy production
+(`https://zero.alayalab.ai`), Staging and local development. Credentials stay separate for each
+origin; switching to Production does not reuse a legacy token.
+
+From a local macOS connection, open **Asset Library** on the machine to browse, or on a project
+to import. Gear Zero decides whether the account may browse/search the shared library. An account
+with generation access can also enter a known **Asset ID** and open its own generated assets;
+the server checks access to each ID. This does not enable generation in this panel.
+
+Details show the current download cost and ownership. Previewing does not purchase an asset.
+Import is enabled only when Gear Zero explicitly reports a zero cost and allows reuse. Positive,
+missing or invalid prices disable import. Original bytes are checked for size and SHA-256, and
+existing project files are never overwritten. Purchases are not available in this panel.

@@ -653,3 +653,16 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 "Tracked follow-ups". The alpha scope decisions are in
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
+
+## Gear Zero API parity
+
+Gear Zero Asset Library supports server-granted browsing and known-ID access for generation-enabled
+accounts. It does not advertise purchase support or make purchases. Non-admin library expansion
+requiring `libraryPurchases=1` is deferred with expected-price consent. Servers omitting
+`downloadCoinCost` remain preview-only, even when older clients treat omitted prices as free.
+OAuth sign-in is handled separately.
+
+Current Gear Zero source-update parity is incomplete: Cadre Sync retains its existing explicit
+managed-file overwrite workflow and head/version conflict checks; it does not provide the newer
+line/value merge editor or durable mine/cloud conflict resolution. The account/asset update does
+not change source download, upload or recovery semantics.

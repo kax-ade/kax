@@ -146,7 +146,7 @@ impl Router {
         }
         Ok(())
     }
-    async fn admin(&self, server: &str) -> Result<Value> {
+    async fn access(&self, server: &str, browse: bool) -> Result<Value> {
         let account = self.0.client.api(server, "GET", "/me", None, true).await?;
         if account["capabilities"]["generatedAssets"]
             .as_u64()
@@ -158,13 +158,35 @@ impl Router {
                 "This Gear Zero environment does not support the asset library yet. Update the server.",
             ));
         }
-        if account["canBrowseGeneratedAssets"] != true {
+        if account["canBrowseGeneratedAssets"] != true
+            && (browse || account["canGenerateAssets"] != true)
+        {
             return Err(fail(
-                "ADMIN_REQUIRED",
-                "The asset library is currently available to site administrators only.",
+                "ASSET_ACCESS_REQUIRED",
+                "This account does not have access to the requested asset operation.",
             ));
         }
         Ok(account)
+    }
+    async fn detail(&self, server: &str, id: &str) -> Result<Value> {
+        let detail = self
+            .0
+            .client
+            .api(
+                server,
+                "GET",
+                &format!("/generated-assets/{id}"),
+                None,
+                true,
+            )
+            .await?;
+        if detail["assetId"].as_str() != Some(id) {
+            return Err(fail(
+                "SERVER_RESPONSE",
+                "Gear Zero returned a different asset. Please retry.",
+            ));
+        }
+        Ok(detail)
     }
     fn same_credential(&self, server: &str, credential: &str) -> Result<()> {
         if self.0.client.secret(server, "token").as_deref() != Some(credential) {
@@ -261,7 +283,7 @@ impl Router {
             };
             self.check(generation, &owner, view)?;
             return Ok(
-                json!({"server":server,"connected":!account.is_null(),"accountId":account["id"],"name":account["name"],"canBrowseGeneratedAssets":account["canBrowseGeneratedAssets"],"capabilities":account["capabilities"]}),
+                json!({"server":server,"connected":!account.is_null(),"accountId":account["id"],"name":account["name"],"canBrowseGeneratedAssets":account["canBrowseGeneratedAssets"],"canGenerateAssets":account["canGenerateAssets"],"capabilities":account["capabilities"]}),
             );
         }
         if call.method.starts_with("auth.") {
@@ -310,7 +332,11 @@ impl Router {
             .client
             .secret(&server, "token")
             .ok_or_else(|| fail("LOGIN_REQUIRED", "Connect to Gear Zero first."))?;
-        self.admin(&server).await?;
+        self.access(
+            &server,
+            matches!(call.method.as_str(), "assets.list" | "assets.search"),
+        )
+        .await?;
         self.check(generation, &owner, view)?;
         let prefix = "/generated-assets";
         let value = match call.method.as_str() {
@@ -320,10 +346,7 @@ impl Router {
             }
             "assets.detail" => {
                 let id = asset_id(&params)?;
-                self.0
-                    .client
-                    .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
-                    .await?
+                self.detail(&server, id).await?
             }
             "assets.read" => {
                 let id = asset_id(&params)?;
@@ -331,10 +354,7 @@ impl Router {
                 let meta = if thumbnail {
                     Value::Null
                 } else {
-                    self.0
-                        .client
-                        .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
-                        .await?
+                    self.detail(&server, id).await?
                 };
                 if !thumbnail && meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) > MAX_BYTES as u64 {
                     return Err(fail("TOO_LARGE", "Asset exceeds the 32 MiB limit."));
@@ -436,11 +456,8 @@ impl Router {
                 let id = asset_id(&params)?;
                 let path = string(&params, "path")?;
                 validate_path(path)?;
-                let meta = self
-                    .0
-                    .client
-                    .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
-                    .await?;
+                let meta = self.detail(&server, id).await?;
+                require_free_import(&meta)?;
                 if meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) > MAX_BYTES as u64 {
                     return Err(fail("TOO_LARGE", "Asset exceeds the 32 MiB limit."));
                 }
@@ -457,15 +474,9 @@ impl Router {
                     )
                     .await?;
                 verify(&meta, &bytes)?;
-                self.admin(&server).await?;
-                let latest = self
-                    .0
-                    .client
-                    .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
-                    .await?;
-                if latest["reuseEnabled"] != true {
-                    return Err(fail("REUSE_PAUSED", "Asset reuse is paused."));
-                }
+                self.access(&server, false).await?;
+                let latest = self.detail(&server, id).await?;
+                require_free_import(&latest)?;
                 let current = self
                     .0
                     .authorizer
@@ -529,7 +540,7 @@ impl Router {
             }
             map.remove(token).unwrap()
         };
-        self.admin(&pending.server).await?;
+        self.access(&pending.server, false).await?;
         self.check(generation, owner, pending.view)?;
         self.same_credential(&pending.server, &pending.credential)?;
         let mut stream = DownloadStream::new(ctx, call);
@@ -591,6 +602,23 @@ fn list_path(params: &Value, search: bool) -> Result<String> {
         if search { "/search" } else { "" },
         parts.join("&")
     ))
+}
+// No purchase request is implemented here. Refuse absent/malformed prices as well as paid assets.
+fn require_free_import(meta: &Value) -> Result<()> {
+    if meta["reuseEnabled"] != true {
+        return Err(fail("REUSE_PAUSED", "Asset reuse is paused."));
+    }
+    match meta["downloadCoinCost"].as_u64() {
+        Some(0) => Ok(()),
+        Some(_) => Err(fail(
+            "PURCHASE_REQUIRED",
+            "This asset costs coins. Purchases are not supported here yet.",
+        )),
+        None => Err(fail(
+            "PRICE_UNAVAILABLE",
+            "Gear Zero did not provide a valid download price. Import is unavailable.",
+        )),
+    }
 }
 fn verify(meta: &Value, bytes: &[u8]) -> Result<()> {
     if bytes.len() > MAX_BYTES

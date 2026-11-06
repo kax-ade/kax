@@ -24,6 +24,9 @@ Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-scree
 > session lives on the machine that runs it, and nowhere else**: if that machine's CADRE data is
 > lost, so is the session's history.
 
+Gear Zero plugins support the current Production origin and account-scoped asset access; see
+[account and asset access](./docs/user-guide.md#gear-zero-account-and-asset-access).
+
 ## Download
 
 **[Download the latest release](https://github.com/AlayaGear/gear-cadre-releases/releases/latest)**
