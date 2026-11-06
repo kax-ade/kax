@@ -5,13 +5,15 @@ import type { GodotNativeApi } from "./godotPlayNative.js";
 
 type Options = { isLocal(identity: PluginMachineBridgeIdentity): boolean; native?: GodotNativeApi;
   observe?(runId: string): Promise<unknown>; capture?(runId: string): Promise<unknown>;
+  controls?(runId: string): Promise<unknown>; control?(runId: string, command: Record<string, unknown>): Promise<unknown>;
   input?(runId: string, actions: unknown[]): Promise<unknown> };
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 4096 && !value.includes("\0");
 function paramsFor(method: string, value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || !value || Array.isArray(value)) throw new Error("Invalid game preview parameters");
   const params = value as Record<string, unknown>;
-  const keys = ["inspect", "run.start"].includes(method) ? ["directory", "entry"] : method === "host.capabilities" ? [] : method === "game.input" ? ["runId", "actions"] : ["runId"];
-  if (Object.keys(params).some(key => !keys.includes(key)) || keys.some(key => key !== "actions" && !text(params[key]))) throw new Error("Invalid game preview parameters");
+  const keys = ["inspect", "run.start"].includes(method) ? ["directory", "entry"] : method === "host.capabilities" ? [] : method === "game.input" ? ["runId", "actions"] : method === "game.control" ? ["runId", "command"] : ["runId"];
+  if (Object.keys(params).some(key => !keys.includes(key)) || keys.some(key => !["actions", "command"].includes(key) && !text(params[key]))) throw new Error("Invalid game preview parameters");
+  if (method === "game.control") validateControl(params.command);
   if (method === "game.input") {
     if (!Array.isArray(params.actions) || params.actions.length < 1 || params.actions.length > 32) throw new Error("Invalid game input");
     for (const action of params.actions) {
@@ -29,6 +31,36 @@ function paramsFor(method: string, value: unknown): Record<string, unknown> {
   return params;
 }
 
+function validateControl(command: unknown): asserts command is Record<string, unknown> {
+  const invalid = () => { throw new Error("Invalid Live control"); };
+  const id = (value: unknown) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value);
+  if (!command || typeof command !== "object" || Array.isArray(command)) return invalid();
+  const value = command as Record<string, unknown>;
+  const fields: Record<string, string[]> = {pause:["paused"],rate:["rate"],start:["startId","seed"],reset:["seed","clearRuntimeSaves","saveScope"],setValues:["changes"]};
+  if (typeof value.kind !== "string" || !Object.hasOwn(fields, value.kind) || !id(value.schemaRevision)) return invalid();
+  const allowed = ["kind","schemaRevision",...fields[value.kind]!];
+  if (Object.keys(value).some(key => !allowed.includes(key)) || allowed.some(key => key !== "saveScope" && !Object.hasOwn(value,key))) return invalid();
+  if (value.kind === "pause" && typeof value.paused !== "boolean" || value.kind === "rate" && ![1,2,4].includes(value.rate as number)) return invalid();
+  if (["start","reset"].includes(value.kind) && !(typeof value.seed === "number" && Number.isInteger(value.seed) && value.seed >= 0 && value.seed <= 0xffffffff)) return invalid();
+  if (value.kind === "start" && !id(value.startId)) return invalid();
+  if (value.kind === "reset") {
+    if (typeof value.clearRuntimeSaves !== "boolean" || value.clearRuntimeSaves !== (value.saveScope !== undefined)) return invalid();
+    if (value.clearRuntimeSaves) {
+      const scope = value.saveScope as Record<string, unknown>;
+      if (!scope || typeof scope !== "object" || Array.isArray(scope) || Object.keys(scope).sort().join() !== "id,revision" || !id(scope.id) || !id(scope.revision)) return invalid();
+    }
+  }
+  if (value.kind === "setValues") {
+    if (!Array.isArray(value.changes) || !value.changes.length || value.changes.length > 32) return invalid();
+    const ids = new Set();
+    for (const item of value.changes) {
+      if (!item || typeof item !== "object" || Array.isArray(item) || Object.keys(item).sort().join() !== "id,value" || !id(item.id) || ids.has(item.id)
+        || !(typeof item.value === "boolean" || typeof item.value === "number" && Number.isFinite(item.value) && Math.abs(item.value) <= 1e9 || typeof item.value === "string" && item.value.length > 0 && item.value.length <= 160 && !item.value.includes("\0"))) return invalid();
+      ids.add(item.id);
+    }
+  }
+}
+
 /** The frame receives public status only; native address and attachment are host-owned. */
 export function registerGamePreviewBridge(options: Options): () => void {
   const native = options.native ?? gamePreviewNative;
@@ -42,7 +74,7 @@ export function registerGamePreviewBridge(options: Options): () => void {
         reason: !supported(identity) ? "Game Preview requires a direct connection to this Mac's desktop." : !context.canWrite ? "Only the local machine owner can play a build." : undefined };
     },
   }));
-  for (const method of ["inspect", "run.start", "run.poll", "run.stop", "game.observe", "game.capture", "game.input"]) {
+  for (const method of ["inspect", "run.start", "run.poll", "run.stop", "game.observe", "game.capture", "game.input", "game.controls", "game.control"]) {
     disposers.push(registerMachinePluginBridgeMethod(GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, method, {
       requiresWrite: true,
       handler: async (params, identity, context) => {
@@ -66,6 +98,12 @@ export function registerGamePreviewBridge(options: Options): () => void {
           } else if (method === "game.capture") {
             const capture = options.capture ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_capture", { runId: id }); });
             answer = await capture(runId);
+          } else if (method === "game.controls") {
+            const controls = options.controls ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_controls", { runId: id }); });
+            answer = await controls(runId);
+          } else if (method === "game.control") {
+            const control = options.control ?? (async (id: string, command: Record<string, unknown>) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_control", { runId: id, command }); });
+            answer = await control(runId, payload.command as Record<string, unknown>);
           } else {
             const input = options.input ?? (async (id: string, actions: unknown[]) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_input", { runId: id, actions }); });
             answer = await input(runId, payload.actions as unknown[]);

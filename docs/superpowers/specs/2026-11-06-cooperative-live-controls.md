@@ -75,6 +75,12 @@ reset(seed,clearRuntimeSaves) and setValues(schemaRevision,changes). No arbitrar
 method call or expression is accepted. At most 32 distinct changes per request.
 Seeds are unsigned 32-bit integers. Each command carries a unique bounded ASCII
 identifier; no implicit retries occur after timeout or ambiguous completion.
+Each also carries a positive increasing sequence (at most 2^31-1); the runtime
+rejects any sequence at or below its last attempt, including attempts whose game
+callback failed. The native host allocates sequences under the existing per-run
+operation guard, above its own and the descriptor's last sequence. A frame cannot
+choose one. Exhaustion requires an explicit fresh Play. This gives bounded
+replay protection without an expiring set of remembered identifiers.
 Destructive reset additionally carries the expected save scope identifier and
 scope revision shown in its confirmation. The fixed script rechecks both against
 the current descriptor before dispatch; mismatches invalidate the confirmation.
@@ -120,6 +126,10 @@ replay covers only the runtime's clock/random stream and the sample's explicit
 state. A user game using Date.now, Math.random, external input or nondeterministic
 callbacks is not thereby deterministic. Version the random algorithm and test
 fixed golden vectors rather than only comparing the implementation with itself.
+Reset preserves values, pause/rate and saves unless the person explicitly clears
+the scoped saves. Replay equivalence additionally requires the same initial
+values/saves, callbacks and input/step sequence; seed and start alone are not a
+complete recording. Keep these initial conditions with any later replay evidence.
 
 Live values have a frozen schema and explicit application callback. Validation of
 the complete change set precedes any callback. Application failure is surfaced;
@@ -130,6 +140,12 @@ save storage.
 An application/reset callback failure marks the reference runtime faulted and
 blocks further progression until an explicit successful reset. Pending schema or
 run changes invalidate any destructive-reset confirmation.
+Known asynchronous/generator callbacks are refused at registration. A synchronous
+callback returning a thenable faults the runtime and its rejection is consumed.
+This does not cancel asynchronous work the game has already scheduled; callbacks
+must not launch work outside the cooperative simulation when relying on its
+pause/reset guarantees. The runtime cannot enforce that restriction on arbitrary
+game code.
 
 Moment targets carry a declared simulation origin and target time. Observations
 carry run/start/seed, simulation time, a bounded label and `source: game-reported`.

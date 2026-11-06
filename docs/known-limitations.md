@@ -669,6 +669,23 @@ temporary storage, CSP and the initialization guard are browser boundaries;
 Game Preview is not an OS network sandbox. An engine/browser exploit is outside
 those guarantees. Keep secrets out of any public build folder.
 
+Live controls require explicit game integration. Pause and 1×/2×/4× apply to the
+bundled cooperative fixed-step simulation, not arbitrary timers, audio, network,
+third-party scripts or a generic engine. Its catch-up budget reports dropped
+simulation debt. Callbacks must be synchronous and must not schedule work outside
+that simulation; already-scheduled arbitrary work cannot be canceled. A callback
+failure faults progression until explicit reset; arbitrary callback rollback is
+not promised. Command failures may have partially changed an untrusted game.
+
+Live value edits do not persist back to source. Runtime saves are bounded memory
+for one player; ordinary reset preserves them, scoped clearing requires a fresh
+explicit confirmation and reload discards the whole temporary player. The seeded
+random algorithm is versioned, but seed/start alone are not a replay recording:
+initial values, saves, callbacks, input and step sequence also matter. Moment
+observations and control receipts are game-reported, not independently verified
+success, phone performance or automated pacing evidence. Engine adapters,
+persistent source tuning and automatic pacing playtests remain separate work.
+
 ## Where these come from
 
 The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-build-plan) under
