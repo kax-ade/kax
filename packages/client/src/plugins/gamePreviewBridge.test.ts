@@ -1,0 +1,104 @@
+import {afterEach, describe, expect, it, vi} from "vitest";
+import {PluginBridgeSession, resetPluginBridgeMethods, type PluginBridgeCallRequest, type PluginBridgeIdentity} from "../workbench/pluginBridge.js";
+import {resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime} from "./hostRuntime.js";
+import {registerGamePreviewBridge} from "./gamePreviewBridge.js";
+import {gamePreviewFrame, registerGamePreviewFrame, resetGamePreviewFrames} from "./gamePreviewNative.js";
+import type {GodotNativeApi} from "./godotPlayNative.js";
+const identity = {pluginId:"cadre.game-preview",contributionId:"cadre.game-preview.editor",instanceId:"tab-1",machineId:"mac-1",sessionId:"session-1",contextId:"local"};
+let counter=0;
+const request=(method:string,params:unknown={},scope:PluginBridgeIdentity=identity):PluginBridgeCallRequest=>({type:"cadre-plugin-bridge.call",nonce:`game-${++counter}`,ts:Date.now(),...scope,method,params});
+const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done});return {resolve,promise}};
+const reply=(state="running",id="run-1")=>({ok:true,value:{run:{id,state,capture:{revision:"a".repeat(64),directory:"dist",entry:"index.html",files:1,bytes:120},stale:false}}});
+function shown(element:HTMLElement){const rect={x:100,y:50,width:600,height:500,top:50,left:100,right:700,bottom:550,toJSON:()=>({})} as DOMRect;vi.spyOn(element,"getBoundingClientRect").mockReturnValue(rect);vi.spyOn(element,"getClientRects").mockReturnValue([rect] as unknown as DOMRectList)}
+function setup(options:{scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>}={}){
+  const scope=options.scope??identity;
+  const call=vi.fn(async(_scope:unknown,method:string,_params:unknown)=>reply(method==="run.stop"?"stopped":"running"));
+  const runtime:PluginHostRuntime={call,canWrite:options.write??(()=>true),upload:async()=>null,download:async()=>({filename:"",mime:"",bytes:new Uint8Array()}),sendInput:()=>false};
+  setPluginHostRuntime(runtime);
+  const native:GodotNativeApi={supported:()=>true,attach:vi.fn(async()=>{}),detach:vi.fn(async()=>{}),viewport:vi.fn(async()=>{}),onError:vi.fn(async()=>()=>{}),...options.native};
+  const observe=options.observe??vi.fn(async()=>({source:"untrusted-game",state:{score:2}}));
+  const capture=vi.fn(async()=>({source:"untrusted-game",mime:"image/png",width:32,height:32,base64:"iVBORw0KGgo="}));
+  const input=vi.fn(async()=>({supported:true,delivered:1,trusted:false}));
+  const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);shown(pane);shown(iframe);
+  const frame=registerGamePreviewFrame(iframe,pane,scope)!;
+  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,capture,input});
+  const session=new PluginBridgeSession(scope,options.write??(()=>true));
+  const handle=(method:string,params:unknown={})=>session.handle(request(method,params,scope));
+  frame.setHint({x:0,y:100,width:600,height:350,visible:true});
+  return {frame,session,handle,native,observe,capture,input,call,runtime,dispose};
+}
+afterEach(()=>{resetGamePreviewFrames();resetPluginBridgeMethods();resetPluginHostRuntime();document.body.replaceChildren();vi.restoreAllMocks()});
+describe("Game Preview host custody",()=>{
+  it("starts only the verified context and clips the native viewport to its own stage",async()=>{
+    const {handle,native,call}=setup();
+    const answer=await handle("run.start",{directory:"dist",entry:"index.html"});
+    expect(answer).toMatchObject({result:{ok:true,value:{native:"attaching"}}});
+    expect(call).toHaveBeenCalledWith(identity,"run.start",{directory:"dist",entry:"index.html"});
+    await vi.waitFor(()=>expect(native.attach).toHaveBeenCalledWith({machineId:"mac-1",sessionId:"session-1",instanceId:"tab-1",runId:"run-1"}));
+    await handle("host.viewport",{runId:"run-1",viewport:{x:-100,y:-100,width:10000,height:10000,visible:true}});
+    await vi.waitFor(()=>expect(native.viewport).toHaveBeenLastCalledWith("run-1",{x:100,y:50,width:600,height:500,visible:true}));
+    expect(await handle("run.poll",{runId:"another"})).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+  it("rejects frame-chosen scope, raw native APIs, and invalid input before dispatch",async()=>{
+    const {handle,call,input}=setup();
+    for(const [method,params] of [
+      ["run.start",{directory:"dist",entry:"index.html",url:"http://attacker"}],
+      ["run.attach",{runId:"run-1"}], ["run.renew",{runId:"run-1"}], ["game.eval",{script:"secret()"}],
+      ["game.input",{runId:"run-1",actions:[{kind:"key",key:"x');secret()",pressed:true}]}],
+      ["host.viewport",{viewport:{x:0,y:0,width:-1,height:30,visible:true}}],
+    ] as const) expect(await handle(method,params)).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(call).not.toHaveBeenCalled();expect(input).not.toHaveBeenCalled();
+  });
+  it.each([{local:false},{write:()=>false}])("refuses a remote or read-only start: %j",async options=>{
+    const {handle,call,native}=setup(options);await handle("run.start",{directory:"dist",entry:"index.html"});expect(call).not.toHaveBeenCalled();expect(native.attach).not.toHaveBeenCalled();
+  });
+  it("rejects concurrent starts and stops the delayed result when ownership is lost",async()=>{
+    let allowed=true;const {handle,call,native}=setup({write:()=>allowed});const pending=deferred<ReturnType<typeof reply>>();call.mockImplementationOnce(()=>pending.promise);
+    const first=handle("run.start",{directory:"dist",entry:"index.html"});
+    expect(await handle("run.start",{directory:"other",entry:"index.html"})).toMatchObject({type:"cadre-plugin-bridge.error"});
+    allowed=false;pending.resolve(reply());await first;
+    expect(native.attach).not.toHaveBeenCalled();expect(call).toHaveBeenLastCalledWith(identity,"run.stop",{runId:"run-1"});
+  });
+  it("stops delayed starts after bridge teardown or runtime replacement",async()=>{
+    const {handle,call,native,runtime}=setup();const pending=deferred<ReturnType<typeof reply>>();call.mockImplementationOnce(()=>pending.promise);
+    const first=handle("run.start",{directory:"dist",entry:"index.html"});setPluginHostRuntime({...runtime});pending.resolve(reply());await first;
+    expect(native.attach).not.toHaveBeenCalled();expect(call).toHaveBeenLastCalledWith(identity,"run.stop",{runId:"run-1"});
+  });
+  it.each(["tab", "tab-return", "document", "document-return", "pagehide"])("stops delayed starts after visibility changes: %s",async change=>{
+    const {handle,call,native,frame}=setup();const pending=deferred<ReturnType<typeof reply>>();call.mockImplementationOnce(()=>pending.promise);
+    const first=handle("run.start",{directory:"dist",entry:"index.html"});
+    if(change.startsWith("tab")){frame.setVisible(false);if(change.endsWith("return"))frame.setVisible(true);}
+    else if(change.startsWith("document")){
+      const visibility=vi.spyOn(document,"visibilityState","get").mockReturnValue("hidden");document.dispatchEvent(new Event("visibilitychange"));
+      if(change.endsWith("return")){visibility.mockReturnValue("visible");document.dispatchEvent(new Event("visibilitychange"));}
+    } else window.dispatchEvent(new Event("pagehide"));
+    pending.resolve(reply());expect(await first).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(native.attach).not.toHaveBeenCalled();expect(call).toHaveBeenLastCalledWith(identity,"run.stop",{runId:"run-1"});
+  });
+  it("stops unobserved tabs and detaches an attachment that finishes after tab close",async()=>{
+    const pending=deferred<void>();const {handle,native,frame,call}=setup({native:{attach:vi.fn(()=>pending.promise)}});
+    await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(native.attach).toHaveBeenCalled());
+    frame.setVisible(false);pending.resolve();await vi.waitFor(()=>expect(native.detach).toHaveBeenCalledTimes(2));
+    expect(call).toHaveBeenLastCalledWith(identity,"run.stop",{runId:"run-1"});expect(native.viewport).not.toHaveBeenCalled();
+  });
+  it("binds observations, snapshot and validated contract input to the attached run",async()=>{
+    const {handle,frame,observe,capture,input}=setup();await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+    await handle("game.observe",{runId:"run-1"});
+    const shot = await handle("game.capture",{runId:"run-1"});
+    expect(shot).toMatchObject({result:{mime:"image/png",source:"untrusted-game",width:32,height:32}});
+    expect((shot as {result:{bytes:ArrayBuffer}}).result.bytes.byteLength).toBe(8);
+    const actions=[{kind:"pointer",phase:"down",x:0.2,y:0.8,button:0}];await handle("game.input",{runId:"run-1",actions});
+    expect(observe).toHaveBeenCalledWith("run-1");expect(capture).toHaveBeenCalledWith("run-1");expect(input).toHaveBeenCalledWith("run-1",actions);
+    expect(await handle("game.capture",{runId:"another"})).toMatchObject({type:"cadre-plugin-bridge.error"});expect(capture).toHaveBeenCalledTimes(1);
+  });
+  it("rejects a delayed game result after permission loss",async()=>{
+    let allowed=true;const pending=deferred<unknown>();const {handle,frame}=setup({write:()=>allowed,observe:()=>pending.promise});await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+    const observation=handle("game.observe",{runId:"run-1"});allowed=false;pending.resolve({state:"private old run"});
+    expect(await observation).toMatchObject({type:"cadre-plugin-bridge.error"});
+  });
+  it("does not resolve the same tab identifier through another machine, project or connection",()=>{
+    const scope={...identity,sessionId:undefined,workspacePath:"/games/forest"};const {frame}=setup({scope});expect(gamePreviewFrame(scope)).toBe(frame);
+    for(const changed of [{machineId:"other"},{workspacePath:"/games/other"},{contextId:"other"}])expect(gamePreviewFrame({...scope,...changed})).toBeUndefined();
+  });
+});
