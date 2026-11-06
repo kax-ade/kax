@@ -192,6 +192,7 @@ impl Router {
         state.server_job = None;
         state.local_apply_status = None;
         state.cover = Default::default();
+        state.cloud_merge = None;
         state.error = None;
         phase(
             dir,

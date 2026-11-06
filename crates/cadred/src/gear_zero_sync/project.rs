@@ -205,6 +205,28 @@ pub fn scan_scoped(
     source_paths: &BTreeSet<String>,
     rules: &super::ignore::Rules,
 ) -> Result<Vec<File>> {
+    scan_scoped_inner(root, build, playable, source_paths, rules, false)
+}
+
+/// Reviewed merges must refuse over-limit source instead of silently omitting new files.
+pub fn scan_scoped_strict(
+    root: &Path,
+    build: &Build,
+    playable: bool,
+    source_paths: &BTreeSet<String>,
+    rules: &super::ignore::Rules,
+) -> Result<Vec<File>> {
+    scan_scoped_inner(root, build, playable, source_paths, rules, true)
+}
+
+fn scan_scoped_inner(
+    root: &Path,
+    build: &Build,
+    playable: bool,
+    source_paths: &BTreeSet<String>,
+    rules: &super::ignore::Rules,
+    strict: bool,
+) -> Result<Vec<File>> {
     check_build(build)?;
     let mut ignored = if playable {
         None
@@ -269,7 +291,7 @@ pub fn scan_scoped(
             }
             let size = entry.metadata().map_err(io)?.len();
             if size > MAX_FILE {
-                if !playable && !source_paths.contains(&rel) {
+                if !strict && !playable && !source_paths.contains(&rel) {
                     continue;
                 }
                 return Err(fail(
@@ -281,7 +303,7 @@ pub fn scan_scoped(
                 ));
             }
             if total > MAX_TOTAL - size {
-                if !playable && !source_paths.contains(&rel) {
+                if !strict && !playable && !source_paths.contains(&rel) {
                     continue;
                 }
                 return Err(fail("PROJECT_TOTAL_TOO_LARGE", &format!("总大小超限：扫描至 {rel} 时累计超过 512 MiB。请在 .gitignore 中排除验收产物。")));
