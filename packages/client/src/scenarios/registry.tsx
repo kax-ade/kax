@@ -7160,6 +7160,8 @@ function homeScenario(
     /** `missing`: no Node runs on this machine, so the Node step is the one offered. Located by default. */
     node?: "located" | "missing";
     tutorial?: QuickSetupTarget;
+    /** Windows sandbox management without touching this machine's runtime. */
+    sandbox?: boolean;
     /** UI Studio enabled with no Godot path set, and what the daemon's Godot search found (#1384). */
     godotDetected?: string[];
     /** What `machine.environment.check` finds (#1380). A fix removes its issue, as a re-check would. */
@@ -7268,12 +7270,19 @@ function homeScenario(
       return runtime;
     },
   };
+  let sandboxReady = true;
   const daemon = scenarioDaemon(
     setup.daemonState === "running"
       ? daemonRunning("app", true)
       : { state: "stopped", url: DAEMON_URL, canStart: true },
+    setup.sandbox ? {
+      sandbox: async () => ({ enabled: true, ready: sandboxReady, runtime: "C:/Program Files/Cadre/runtime/cli.js" }),
+      setupSandbox: async () => { recordDaemonCall("sandbox.setup"); sandboxReady = true; },
+      uninstallSandbox: async () => { recordDaemonCall("sandbox.uninstall"); sandboxReady = false; },
+    } : {},
   );
-  return renderComponent(store, scenarioController, setup.tutorial ? <QuickSetupHost target={setup.tutorial} onExit={async () => {}} /> : <LocalHomePage />, daemon);
+  const content = setup.tutorial ? <QuickSetupHost target={setup.tutorial} onExit={async () => {}} /> : <LocalHomePage />;
+  return renderComponent(store, scenarioController, setup.sandbox ? <PlatformProvider value={{ ...scenarioPlatform(), localDaemon: daemon }}>{content}</PlatformProvider> : content, daemon);
 }
 
 function recoveryDeviceOptions(prefix: string, count: number): RecoveryDeviceOption[] {
@@ -19463,6 +19472,16 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       return homeScenario(store, controller, { daemonState: "stopped", capabilities: [], tutorial: "full" });
+    },
+  },
+  {
+    id: "quick-setup-sandbox",
+    title: "Quick setup - Windows sandbox",
+    description: "Manage the shared Windows sandbox with a removal confirmation.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      store.getState().setQuickSetup({ version: 1, state: "pending", lastPage: "engine" });
+      return homeScenario(store, controller, { daemonState: "stopped", capabilities: [], tutorial: "full", sandbox: true });
     },
   },
   {

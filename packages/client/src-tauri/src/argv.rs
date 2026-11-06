@@ -126,7 +126,10 @@ pub fn validate_engine_args(args: &[String]) -> Result<Vec<String>, String> {
 }
 
 fn validate_sandbox_args(args: &[String]) -> Result<Vec<String>, String> {
-    let verb = args.get(1).map(String::as_str).ok_or("`sandbox` needs a subcommand")?;
+    let verb = args
+        .get(1)
+        .map(String::as_str)
+        .ok_or("`sandbox` needs a subcommand")?;
     match verb {
         "status" => {
             if args[2..].iter().all(|arg| arg == "--json") && args[2..].len() <= 1 {
@@ -135,9 +138,11 @@ fn validate_sandbox_args(args: &[String]) -> Result<Vec<String>, String> {
                 Err("`sandbox status` accepts only --json".into())
             }
         }
-        "setup" if args.len() == 2 => Ok(args.to_vec()),
-        "setup" => Err("`sandbox setup` takes no arguments".into()),
-        _ => Err(format!("`sandbox {verb}` is not allowed; expected status or setup")),
+        "setup" | "uninstall" if args.len() == 2 => Ok(args.to_vec()),
+        "setup" | "uninstall" => Err(format!("`sandbox {verb}` takes no arguments")),
+        _ => Err(format!(
+            "`sandbox {verb}` is not allowed; expected status, setup or uninstall"
+        )),
     }
 }
 
@@ -183,6 +188,21 @@ mod tests {
         accepts(&["sandbox", "status"]);
         accepts(&["sandbox", "status", "--json"]);
         accepts(&["sandbox", "setup"]);
+    }
+
+    #[test]
+    fn sandbox_uninstall_accepts_no_flags_paths_or_commands() {
+        accepts(&["sandbox", "uninstall"]);
+        for arg in [
+            "--force",
+            "--json",
+            "--",
+            "C:\\evil.exe",
+            "../evil",
+            "; whoami",
+        ] {
+            rejects(&["sandbox", "uninstall", arg]);
+        }
     }
 
     /// The mirror switch: the one verb in this allowlist that takes a **positional**, and the words

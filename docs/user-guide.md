@@ -136,6 +136,14 @@ the UAC prompt and checks the result when it completes. The button is shown agai
 is missing. A failed or missing setup is reported instead of silently launching an unsandboxed
 agent. `CADRE_SANDBOX=off` is reserved for local diagnostics and test doubles.
 
+To remove the Windows sandbox, use **Uninstall sandbox** on the same Quick Setup page or run
+`cadre sandbox uninstall`. Stop running agents first. Removal opens a UAC prompt and removes the
+shared sandbox account, its profile, group, registry setup, and network filters. This also affects
+Gear Zero and other apps using the same runtime. Runtime CA files in `%ProgramData%\sandbox-runtime`
+and `%LOCALAPPDATA%\sandbox-runtime` remain. Cadre keeps requiring the sandbox after removal;
+use **Enable sandbox** before starting agents again. macOS and Linux have no provisioned sandbox
+account to uninstall.
+
 The process sandbox and CADRE's `fs.*` authorization serve different callers. `fs.*` remains
 enabled because the desktop webview, browser clients, relay peers and plugins access files through
 the daemon, outside the agent child process. The daemon still checks every request against project

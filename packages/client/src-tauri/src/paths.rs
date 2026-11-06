@@ -257,15 +257,32 @@ pub fn resolve_claude_host_bundle(is_dev: bool, resource_dir: Option<&Path>) -> 
 /// The bundled sandbox runtime entry point. Its sibling `vendor/` directory is copied with it,
 /// which is how the runtime finds the Windows `srt-win.exe` helper.
 #[must_use]
-pub fn resolve_sandbox_runtime(is_dev: bool, resource_dir: Option<&Path>, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+pub fn resolve_sandbox_runtime(
+    is_dev: bool,
+    resource_dir: Option<&Path>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let root = if is_dev {
-        let relative = Path::new("packages").join("claude-host").join("node_modules").join("@anthropic-ai").join("sandbox-runtime").join("dist").join("cli.js");
-        std::env::current_exe().ok().and_then(|exe| exe.ancestors().find_map(|ancestor| {
-            let candidate = ancestor.join(&relative);
-            exists(&candidate).then_some(candidate)
-        }))
+        let relative = Path::new("packages")
+            .join("claude-host")
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("sandbox-runtime")
+            .join("dist")
+            .join("cli.js");
+        std::env::current_exe().ok().and_then(|exe| {
+            exe.ancestors().find_map(|ancestor| {
+                let candidate = ancestor.join(&relative);
+                exists(&candidate).then_some(candidate)
+            })
+        })
     } else {
-        resource_dir.map(|resource| without_verbatim_prefix(resource).join(SANDBOX_RUNTIME_DIR).join("dist").join("cli.js"))
+        resource_dir.map(|resource| {
+            without_verbatim_prefix(resource)
+                .join(SANDBOX_RUNTIME_DIR)
+                .join("dist")
+                .join("cli.js")
+        })
     }?;
     exists(&root).then_some(root)
 }
@@ -377,9 +394,8 @@ fn unrepresentable_in_win32(component: &std::path::Component<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        any_child_has_manifest, resolve_native_cli, resolve_plugin_bundle,
-        resolve_sandbox_runtime, state_dir_from,
-        DEV_NATIVE_CLI_DIRS, NATIVE_CLI_STEM,
+        any_child_has_manifest, resolve_native_cli, resolve_plugin_bundle, resolve_sandbox_runtime,
+        state_dir_from, DEV_NATIVE_CLI_DIRS, NATIVE_CLI_STEM,
     };
     // Only the `cfg(windows)` tests below call it: `\\?\` is a prefix on Windows alone.
     #[cfg(windows)]

@@ -616,6 +616,10 @@ daemon, browser clients, relay peers and plugins still use the separate `fs.*` a
 why that API protection remains in place. A process started directly from a terminal is outside
 this default unless its caller sets `CADRE_SANDBOX=on` and supplies the sandbox runtime.
 
+On Windows, **Uninstall sandbox** in Quick Setup (or `cadre sandbox uninstall`) removes the
+shared account and network filters, so it also affects Gear Zero and other apps using the runtime.
+Stop agents first. Runtime CA files remain, and agents require **Enable sandbox** again afterward.
+
 ## The window has no title bar
 
 The desktop app draws its own window buttons on Windows and Linux. Two things the system's own title

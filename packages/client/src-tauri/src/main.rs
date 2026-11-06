@@ -140,11 +140,8 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     // build packed with `CADRE_BUNDLE_CLAUDE_HOST=0`, and `None` is the honest answer there: the
     // daemon then reports a missing host rather than a host that is silently absent.
     let claude_host = paths::resolve_claude_host_bundle(is_dev, resource_dir.as_deref());
-    let sandbox_runtime = paths::resolve_sandbox_runtime(
-        is_dev,
-        resource_dir.as_deref(),
-        &|path| path.is_file(),
-    );
+    let sandbox_runtime =
+        paths::resolve_sandbox_runtime(is_dev, resource_dir.as_deref(), &|path| path.is_file());
 
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
