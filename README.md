@@ -167,3 +167,5 @@ The full design, including the prior art it borrows from and the phased build hi
 Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is
 an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or
 OpenAI.
+
+The **Gear Zero Arcade** editor in Gear Zero Sync reviews explicit public publication of an uploaded playable version and owner-controlled remix permission. Every change asks for a host confirmation and fresh account/game/version checks; private uploads remain explicit and separate. See the [user guide](docs/user-guide.md#publish-an-uploaded-game-and-review-remix-permission).

@@ -5,6 +5,7 @@ import { requirePluginHostRuntime } from "./hostRuntime.js";
 import { GearZeroSyncTasks, ackSyncFocus, focusSyncEnvironment, syncEnvironment } from "./gearZeroSyncTasks.js";
 import type { State } from "@cadre/gear-zero-sync-plugin/contract";
 import { encodeBase64 } from "../components/terminal/ptyStream.js";
+import { registerGearZeroArcadeBridge } from "./gearZeroArcadeBridge.js";
 import { saveStudioExport } from "../platform/studio-export.js";
 
 const binary = (response: unknown) => {
@@ -18,7 +19,7 @@ export function registerGearZeroSyncBridge(options: { isLocal(identity: PluginMa
     return options.isLocal(identity as PluginMachineBridgeIdentity) && runtime.isPluginInstalled?.(identity.pluginId) !== false
       && runtime.canWrite(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId);
   });
-  const disposers: (() => void)[] = [];
+  const disposers: (() => void)[] = [registerGearZeroArcadeBridge(options)];
   let savingAttachment = false;
   for (const [pluginId, editorId, methods] of [[PLUGIN_ID, EDITOR_ID, [...METHODS, "open.help", "workspace.choose", "flow.ack"]], [HELP_PLUGIN_ID, DELIVERY_EDITOR_ID, [...DELIVERY_METHODS, "help.lobby", "flow.ack"]]] as const) {
     for (const method of methods) disposers.push(registerMachinePluginBridgeMethod(pluginId, editorId, method, {

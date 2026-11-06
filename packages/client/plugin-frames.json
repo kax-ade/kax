@@ -81,5 +81,9 @@
     "plugin": "cadre.unreal-datatable",
     "entry": "unreal-datatable.html",
     "package": "@cadre/unreal-datatable-plugin"
+  },
+  "cadre.gear-zero-sync.arcade": {
+    "plugin": "cadre.gear-zero-sync",
+    "entry": "gear-zero-arcade.html"
   }
 }

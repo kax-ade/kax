@@ -5657,6 +5657,7 @@ const PLUGIN_OPEN_TARGETS = {
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
   "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
   "cadre.gear-zero-sync": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
+  "gear-zero-arcade": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.arcade", title: "Gear Zero Arcade", openTitle: "Gear Zero Arcade" },
   "cadre.gear-zero-help": { action: "cadre.gear-zero-help:cadre.gear-zero-help.editor", title: "Gear Zero Assistant" },
   "gear-zero-delivery": { action: "cadre.gear-zero-help:cadre.gear-zero-help.delivery", title: "Gear Zero Assistant · Delivery" },
   "cadre.asset-studio": { action: "cadre.asset-studio:cadre.asset-studio.editor", title: "2D Asset Studio" },
@@ -17683,6 +17684,12 @@ export const SCENARIOS: Scenario[] = [
     title: "Gear Zero Sync - private staged version",
     description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-sync" }); },
+  },
+  {
+    id: "gear-zero-arcade",
+    title: "Gear Zero Sync - private staged version",
+    description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
+    render() { return workbenchScenario({ themeMode: new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "gear-zero-arcade" }); },
   },
   {
     id: "buddy-godot-play",

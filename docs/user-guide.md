@@ -1826,3 +1826,13 @@ Details show the current download cost and ownership. Previewing does not purcha
 Import is enabled only when Gear Zero explicitly reports a zero cost and allows reuse. Positive,
 missing or invalid prices disable import. Original bytes are checked for size and SHA-256, and
 existing project files are never overwritten. Purchases are not available in this panel.
+
+### Publish an uploaded game and review remix permission
+
+Open **Gear Zero Arcade** from the Gear Zero Sync plugin's Store entry. Select the game folder within your current project and refresh. Connect your account and upload a private playable version in Sync first; Arcade displays the checked account, environment, game, uploaded version, public version and remix setting.
+
+Choose **Review public publication** to publish the current uploaded playable version. Gear Cadre asks for confirmation in its own dialog, naming the game, version, environment and account. Player notifications stay off. Uploading in Sync never starts this action automatically.
+
+Choose **Review enabling remix** or **Review disabling remix** to change whether other players may remix the game. The server must advertise remix support and expose that game's setting, and your account must own the game. Help delivery cannot publish or change remix settings.
+
+Each review expires after two minutes and can be used once. If the account, binding, game version, permissions or remix setting changes, refresh and review again. If Gear Zero does not confirm a write, Cadre reports uncertainty; refresh to inspect the actual state before deciding to try again. No public action is automatically retried. OAuth setup remains a separate concern.

@@ -64,6 +64,7 @@ export function PluginConfirmDialog() {
     request.effectLabel === "plugin.confirm.effectSendInput" ? "workspace.pluginConfirm.effectSendInput"
       : request.effectLabel === "plugin.confirm.effectWriteFile" ? "workspace.pluginConfirm.effectWriteFile"
       : request.effectLabel === "plugin.confirm.effectOpenUrl" ? "workspace.pluginConfirm.effectOpenUrl"
+      : request.effectLabel === "plugin.confirm.effectArcade" ? "workspace.pluginConfirm.effectArcade"
       : "workspace.pluginConfirm.effectOffMachine",
     { machine: machineName(state, request.machineId), chat: session?.name ?? request.sessionId ?? "" },
   );
@@ -88,7 +89,7 @@ export function PluginConfirmDialog() {
         )}
         {/* The limit, stated where the decision is made rather than only in the docs: this answer is
             about this call, and turning it down is always available. */}
-        <p role="note" className="text-2xs text-muted-foreground">{t(request?.effect === "gesture" ? "workspace.pluginConfirm.limitEveryTime" : "workspace.pluginConfirm.limit")}</p>
+        <p role="note" className="text-2xs text-muted-foreground">{t(request?.effect === "gesture" ? request.effectLabel === "plugin.confirm.effectArcade" ? "workspace.pluginConfirm.limitEveryArcade" : "workspace.pluginConfirm.limitEveryTime" : "workspace.pluginConfirm.limit")}</p>
         <DialogFooter>
           <Button variant="ghost" onClick={() => request?.finish(false)}>{t("workspace.pluginConfirm.deny")}</Button>
           {/*

@@ -1573,7 +1573,9 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     && plugin.manifest.contributions.some((contribution) => contribution.kind === "service" && (contribution.runtime ?? "node") === "node");
 
   const actionButtons = (plugin: PluginState) => {
-    const editors = plugin.manifest.contributions.filter(isTabContribution);
+    const editors = plugin.manifest.contributions.filter(isTabContribution)
+      // Help delivery opens from an accepted task, so it does not need a Store button.
+      .filter(entry => plugin.manifest.id !== "cadre.gear-zero-help" || entry.id !== "cadre.gear-zero-help.delivery");
     const editor = editors[0];
     const zeroPlugin = ["cadre.gear-zero-sync", "cadre.gear-zero-help"].includes(plugin.manifest.id);
     /*
@@ -1607,8 +1609,6 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     // Opening goes over the active context, so it needs that context's row for this machine, up.
     const canOpen = openable && !offline && !busy;
     const openButtons = editors.map((entry) => {
-      // Help delivery is opened from the accepted task's local project.
-      if (plugin.manifest.id === "cadre.gear-zero-help" && entry.id === "cadre.gear-zero-help.delivery") return null;
       const action = { pluginId: plugin.manifest.id, contributionId: entry.id, title: entry.title };
       const offered = (level: "machine" | "project" | "session") => contributionOffered(plugin, entry.id, level, state.installedPlugins);
       const withChat = machineId !== undefined && sessionMatches && offered("session")
@@ -1619,9 +1619,9 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
         && contributionAvailability(state, action, { machineId }) === undefined;
       if (!canOpen || !(withChat || forProject || forMachine)) return null;
       return <Button key={entry.id} size="sm" variant="default" className="h-7 rounded-full px-3 text-xs"
-        aria-label={zeroPlugin ? `Open ${plugin.manifest.name}` : t("workspace.pluginStore.openAria", { plugin: editors.length > 1 ? entry.title : plugin.manifest.name })}
+        aria-label={zeroPlugin ? `Open ${editors.length > 1 ? entry.title : plugin.manifest.name}` : t("workspace.pluginStore.openAria", { plugin: editors.length > 1 ? entry.title : plugin.manifest.name })}
         onClick={() => void openEditor(plugin, entry)}>
-        {zeroPlugin ? "Open" : editors.length > 1 ? entry.title : t("workspace.pluginStore.open")}
+        {editors.length > 1 ? entry.title : zeroPlugin ? "Open" : t("workspace.pluginStore.open")}
       </Button>;
     });
     /*

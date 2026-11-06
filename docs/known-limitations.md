@@ -666,3 +666,7 @@ Current Gear Zero source-update parity is incomplete: Cadre Sync retains its exi
 managed-file overwrite workflow and head/version conflict checks; it does not provide the newer
 line/value merge editor or durable mine/cloud conflict resolution. The account/asset update does
 not change source download, upload or recovery semantics.
+
+Gear Zero Arcade publication and remix controls currently require the local macOS owner, an existing personal Sync binding and fresh server owner/capability checks. They run in a separate editor; Help delivery and private Sync do not gain public-write methods. Publication targets the currently uploaded playable version with player notifications disabled. No automatic upload-to-publication flow is provided.
+
+A review is single-use and expires after two minutes. The daemon rechecks account, credentials, binding, owner role, versions and remix permissions before writing. Gear Zero's API does not expose a compare-and-swap field for published version or remix permission, so another client's change after the final read can still race this request. A missing write response is uncertain and requires refresh rather than an automatic retry. Tests use fake HTTP and host/scenario substitutes; they make no real public-content writes. OAuth is excluded.

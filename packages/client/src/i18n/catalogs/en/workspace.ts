@@ -70,6 +70,8 @@ export const workspace = {
    because the alternative is an exemption nobody can find.
   */
   pluginConfirm: {
+    effectArcade: "Publish a playable version or change remix permission on Gear Zero.",
+    limitEveryArcade: "CADRE asks for each public change, whatever your settings. Check the game, account, environment and effect before allowing it.",
     title: "{{plugin}} wants to act",
     effectSendInput: "Send this into the chat \u2039{{chat}}\u203a on \u2039{{machine}}\u203a.",
     effectWriteFile: "Write files on \u2039{{machine}}\u203a.",
