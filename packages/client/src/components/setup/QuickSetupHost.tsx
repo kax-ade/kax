@@ -23,6 +23,9 @@ import { VENDOR_LABELS } from "../machine/sections.js";
 import { MachineProviderIcon, ProviderLabel } from "../ProviderIcon.js";
 import { PAGE_TITLE } from "../ui/typography.js";
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
+import { LeftControlsHost } from "../chrome/LeftControlsHost.js";
+import { WindowControls } from "../chrome/WindowControls.js";
+import { useWindowChrome } from "../../platform/windowChrome.js";
 
 const TITLES: Record<QuickSetupPage, MessageKey> = {
   appearance: "settings.quickSetup.appearance",
@@ -56,6 +59,7 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
 }) {
   const t = useT();
   const controller = useController();
+  const chrome = useWindowChrome();
   const store = useStoreApi();
   const state = useSetupMachine(true, { node: target !== "import", providers: target === "full" || target === "agent" });
   const progress = useSessionState((s) => s.quickSetup);
@@ -206,8 +210,9 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
       onKeyDown={(event) => { if (event.ctrlKey || event.metaKey || event.altKey || /^F\d+$/.test(event.key)) event.stopPropagation(); }}
       className="quick-setup-shell inset-0 left-0 top-0 z-50 flex h-[100dvh] max-h-none w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none bg-background p-0 shadow-none sm:rounded-none animate-none">
       <DialogTitle className="sr-only">{t("settings.quickSetup.full")}</DialogTitle>
-      <div data-tauri-drag-region className="setup-toolbar flex shrink-0 items-center gap-4 border-b border-divider bg-card px-6 py-3 sm:px-10">
-        <span className="shrink-0 whitespace-nowrap text-sm font-semibold" data-tauri-drag-region>{t("settings.quickSetup.heading")}</span>
+      <div data-tauri-drag-region className="setup-toolbar flex shrink-0 items-center border-b border-divider bg-card">
+        <div className={`flex h-10 shrink-0 items-stretch ${chrome.native ? "" : "self-start"}`}><LeftControlsHost /></div>
+        <span className="mx-10 hidden shrink-0 whitespace-nowrap text-sm font-semibold sm:block" data-tauri-drag-region>{t("settings.quickSetup.heading")}</span>
         <Stepper value={index + 1} onValueChange={(value) => { const next = pages[value - 1]; if (next) navigate(next); }} className="min-w-0 flex-1">
         <StepperNav className="setup-steps scrollbar-monaco overflow-x-auto" aria-label={t("settings.quickSetup.title")}>
         {pages.map((p, i) => <StepperItem key={p} step={i + 1} completed={done[p]} disabled={closing || pages.slice(0, i).some((before) => !done[before])} className="shrink-0">
@@ -217,7 +222,8 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
           <span>{t(TITLES[p])}</span>
         </StepperTrigger></StepperItem>)}
         </StepperNav></Stepper>
-        <Button variant="ghost" size="icon" className="shrink-0" aria-label={t("settings.quickSetup.later")} disabled={closing} onClick={() => void exit()}><X aria-hidden /></Button>
+        <Button variant="ghost" size="icon" className="mx-4 my-3 shrink-0" aria-label={t("settings.quickSetup.later")} disabled={closing} onClick={() => void exit()}><X aria-hidden /></Button>
+        <div className="flex h-10 shrink-0 items-stretch self-start"><WindowControls side="right" /></div>
       </div>
       <main className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto">
         <div className="setup-page-content mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 py-8 sm:px-10 sm:py-10">
