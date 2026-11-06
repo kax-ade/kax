@@ -162,7 +162,9 @@ either axis and 512 KiB; an over-budget or failed frame is skipped with its gap
 recorded. The host enforces a 32 MiB global in-memory
 history budget across all surfaces, including pinned copies. It never evicts an
 image currently referenced by an unsaved annotation; if pins consume the budget,
-new capture refuses visibly. History retains only the sealed downsampled frame,
+new capture refuses visibly. At most 32 recording surfaces and 128 outstanding
+pins bound bookkeeping even when encoded frames are tiny. History retains only
+the sealed downsampled frame,
 its derivative hash and the original capture hash; original full-resolution
 history pixels are discarded. Selecting an earlier frame pins and sends those
 actual thumbnail bytes with its resolution label, never a reconstructed original.
