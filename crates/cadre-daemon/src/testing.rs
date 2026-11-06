@@ -95,6 +95,19 @@ impl EventQueue {
         self.closed.send_replace(true);
     }
 
+    /// The fake process's exit receipt. Only scripted agents use queue closure as process exit;
+    /// production adapters must observe their independent native child reaper.
+    pub async fn wait_for_exit(&self) -> Result<(), AgentError> {
+        let mut closed = self.closed.subscribe();
+        while !*closed.borrow_and_update() {
+            closed
+                .changed()
+                .await
+                .map_err(|_| AgentError::new("fake reaper lost"))?;
+        }
+        Ok(())
+    }
+
     /// Take the stream half. Only the first caller gets it, which is the property the manager relies
     /// on — exactly one pump per registration.
     #[must_use]
@@ -459,14 +472,7 @@ impl AgentSession for FakeSession {
     }
 
     async fn wait_for_exit(&self) -> Result<(), AgentError> {
-        let mut closed = self.queue.closed.subscribe();
-        while !*closed.borrow_and_update() {
-            closed
-                .changed()
-                .await
-                .map_err(|_| AgentError::new("fake reaper lost"))?;
-        }
-        Ok(())
+        self.queue.wait_for_exit().await
     }
 
     async fn stop(&self) -> Result<(), AgentError> {

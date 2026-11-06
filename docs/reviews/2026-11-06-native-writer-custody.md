@@ -50,3 +50,20 @@ The fallback was fresh ephemeral Codex sessions receiving inline artifacts, with
 
 The final independent fix review reported no specific defects. That result is limited to the
 pasted material; it does not establish behavior outside the tests and scope above.
+
+## Assembled workspace follow-up
+
+The coordinator's assembled workspace run found eight failures in the older shared fake PTY:
+its default `wait_for_exit` correctly failed closed, so simulated stops and rebinds retained
+custody. Added an explicit fake exit receipt through `EventQueue::wait_for_exit` and forwarded
+it from the fake PTY session. Queue closure represents process exit only for these doubles;
+production still requires its independent native reaper. The affected durability (23) and
+PTY (50) cases pass in `/tmp/cadre-g10-native-fix-tests.log`.
+
+Moved the two Unix-only child-lifetime tests to `child_lifetime_tests.rs`, so the existing
+Windows console source scan recognizes them as test code. The shipped module spawns no child.
+Self-review and a fresh ephemeral Codex inline review found no specific defects; Claude's
+previously attempted route was unavailable. Review output:
+`/tmp/cadre-g10-doubles-review.log`.
+The two moved child-lifetime regressions and both console-scan cases pass on the assembled
+coordinator stack (`/tmp/cadre-g10-child-exit-final.log`, `/tmp/cadre-g10-console-final.log`).
