@@ -38,6 +38,7 @@ export interface BundledBridgeDeps {
   pluginWorkspace: PluginWorkspaceOf;
   ideas?: GameIdeasSupport;
   library?: GameLibrarySupport;
+  catalogue?: GameCatalogueSupport;
 }
 
 /** Host decisions for a projectless idea; the plugin never supplies a credential or destination. */
@@ -62,8 +63,15 @@ export interface GameLibrarySupport extends Pick<GameIdeasSupport, "scope" | "cu
   openReviewedDraft(identity: PluginMachineBridgeIdentity, path: string, registrationRoot: string, prompt: string, signal: AbortSignal): Promise<void>;
 }
 
+export interface GameCatalogueSupport {
+ scope(identity: PluginMachineBridgeIdentity): string;
+ current(identity: PluginMachineBridgeIdentity): boolean;
+ prepare(identity: PluginMachineBridgeIdentity, text: string): boolean;
+ open(identity: PluginMachineBridgeIdentity, target: import("../gameCatalogueBridge.js").CatalogueTarget): Promise<boolean>;
+}
+
 /** The host callbacks only bundled plugins call, built from the boot path's store and controller. */
-export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "library">;
+export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "library" | "catalogue">;
 
 /** `#bundled-plugins/host`. */
 export interface BundledPluginHost {
