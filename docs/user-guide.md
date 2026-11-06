@@ -1446,6 +1446,24 @@ axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
 The optional contract also accepts validated key, normalized pointer and reset
 actions through its fixed input method; it receives no arbitrary script API.
 
+**Play on your phone** serves the same frozen capture. Enter this Mac's private
+LAN IPv4 address and click **Start LAN playtest**. A host confirmation identifies
+the captured revision and address before opening a listener. Scan the QR code on
+a phone on the same LAN, or copy the expiring bearer link. There is no automatic
+LAN exposure, port forwarding or tunnel. Stop the phone link when finished;
+stopping or losing the parent preview also ends access, with a 30-minute maximum.
+The phone must be able to reach the Mac through its firewall and Wi-Fi network.
+
+The phone page reports browser animation callbacks after load and runtime errors,
+with up to four browser identities per link. These measurements and identities
+are unverified. A backgrounded or disconnected browser becomes **lost**, which
+does not prove a crash. LAN HTTP cannot provide secure-context browser APIs.
+**Save report** retains the last report in this local profile without its bearer
+link or QR. **Open last report** restores it without reopening a listener.
+**Ask agent to fix** selects an exact chat, asks for host review, and prepares an
+unsent draft in its empty composer. Review that draft and use ordinary Send.
+An interrupted insertion can be inspected through Evidence's Pending drafts.
+
 **Comment on a spot** asks before capturing and stopping the game. Once both
 stop and native detach are confirmed, click a point or drag a rectangle on the
 retained still and add your own comment. A failed capture leaves the game alive;

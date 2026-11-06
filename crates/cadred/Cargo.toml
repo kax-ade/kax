@@ -144,6 +144,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # daemon's version is a semver, and the comparison is the one thing standing between a package
 # built for a later protocol and a roster that offers it as if it worked. Already in the lockfile.
 semver = "1"
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Keep the exited Godot leader unreaped until its process group is killed. This

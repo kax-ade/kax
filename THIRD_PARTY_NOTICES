@@ -868,7 +868,7 @@ that crate's copyright notice in place of the template's.
 - **rustls-webpki 0.103.16** — `ISC`; in `cadre`; in the desktop app — Copyright 2015 Brian Smith.
 - **untrusted 0.9.0** — `ISC`; in `cadre`; in the desktop app — Copyright 2015-2016 Brian Smith.
 
-### Under MIT (708 crates)
+### Under MIT (709 crates)
 
 - **adler2 2.0.1** — `0BSD OR MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
 - **aead 0.5.2** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2019 The RustCrypto Project Developers; Copyright (c) 2019 MobileCoin, LLC
@@ -1255,6 +1255,7 @@ that crate's copyright notice in place of the template's.
 - **proc-macro2 1.0.107** — `MIT OR Apache-2.0`; build-time only for `cadre` — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>, Alex Crichton <alex@alexcrichton.com>)
 - **ptr_meta 0.3.2** — `MIT`; in `cadre` — Copyright 2021 David Koloski
 - **ptr_meta_derive 0.3.2** — `MIT`; build-time only for `cadre` — Copyright 2021 David Koloski
+- **qrcode 0.14.1** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2016 kennytm
 - **quick-xml 0.42.0** — `MIT`; in the desktop app — Copyright (c) 2016 Johann Tuffe
 - **quote 1.0.45** — `MIT OR Apache-2.0`; in the desktop app — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)
 - **quote 1.0.47** — `MIT OR Apache-2.0`; build-time only for `cadre` — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)

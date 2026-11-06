@@ -1,0 +1,38 @@
+import {test, expect} from "./_fixtures.js";
+import {gotoScenario} from "./_ready.js";
+
+test("phone playtest needs host confirmation, saves a report and prepares only an unsent draft", async ({page}) => {
+  await gotoScenario(page, "buddy-spot-evidence");
+  const frame = page.locator('iframe[title="Game Preview"]').contentFrame();
+  await frame.getByRole("button", {name:"Play", exact:true}).click();
+  await expect(frame.locator(".preview-status")).toHaveText("Playing the captured build");
+  const phone = frame.getByRole("region", {name:"Real phone playtest"});
+  expect(await page.evaluate(() => window.__cadreGamePreviewFixture!.calls.some(call => call.method.startsWith("phone.")))).toBe(false);
+  await phone.getByRole("textbox", {name:"This machine's LAN IPv4 address"}).fill("192.168.1.2");
+  await phone.getByRole("button", {name:"Start LAN playtest", exact:true}).click();
+  const start = page.getByRole("dialog", {name:"Start a phone playtest on your LAN?"});
+  await expect(start).toContainText("111111111111");
+  expect(await page.evaluate(() => window.__cadreGamePreviewFixture!.calls.some(call => call.method === "phone.start"))).toBe(false);
+  await start.getByRole("button", {name:"Start LAN playtest", exact:true}).click();
+  await expect(phone.getByRole("textbox", {name:"Phone link", exact:true})).toHaveValue(/^http:/);
+  await phone.getByRole("button", {name:"Save report", exact:true}).click();
+  await expect(phone.getByLabel("Saved phone report")).toContainText("Explicit phone fixture");
+  await expect(phone.getByLabel("Saved phone report")).not.toContainText("__cadre_phone");
+  await expect(phone.locator("pre img")).toHaveCount(0);
+  await page.setViewportSize({width:1600,height:2000});
+  await phone.locator(".phone-link").scrollIntoViewIfNeeded();
+  await page.screenshot({path:"screenshots/phone-playtest-link.png", animations:"disabled"});
+  await phone.getByLabel("Saved phone report").scrollIntoViewIfNeeded();
+  await page.screenshot({path:"screenshots/phone-playtest-report.png", animations:"disabled"});
+  await page.setViewportSize({width:1280,height:800});
+  await phone.getByRole("button", {name:"Ask agent to fix", exact:true}).click();
+  await page.getByRole("dialog").getByRole("button").filter({hasText:"session-editor"}).first().click();
+  const prepare = page.getByRole("dialog", {name:"Prepare phone playtest fix request?"});
+  await expect(prepare).toContainText("untrusted browser reports");
+  await prepare.getByRole("button", {name:"Prepare unsent draft", exact:true}).click();
+  await expect(page.locator("[data-cadre-composer-root] textarea")).toHaveValue(/Quoted report data/);
+  expect(await page.evaluate(() => window.__cadreScenario!.sent.filter(command => ["session.input", "session.spawn"].includes(command.type)))).toEqual([]);
+  await phone.getByRole("button", {name:"Stop phone link", exact:true}).click();
+  await expect(phone.getByRole("textbox", {name:"Phone link", exact:true})).toBeHidden();
+  await expect(phone.locator(".phone-status")).toContainText("stopped");
+});

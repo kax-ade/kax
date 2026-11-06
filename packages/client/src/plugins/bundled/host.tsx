@@ -64,6 +64,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   });
   const unregisterImageEvidence = registerImageEvidenceHost({ store, scopeFor, prepare });
   const unregisterGamePreview = registerGamePreviewBridge({
+    phone: {store,scopeFor},
     evidenceScope: scopeFor, prepareEvidence: prepare,
     isLocal(identity) {
       const state = store.getState();

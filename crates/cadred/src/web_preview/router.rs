@@ -14,6 +14,7 @@ use cadre_protocol::generated::{PluginCall, PluginContextRef, Role};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
+use super::phone::PhoneLink;
 use super::{Capture, CaptureInfo, SourceWatch, StaticPreview};
 use crate::asset_studio::{StudioAuthorizer, StudioError, StudioResult, Workspace};
 
@@ -26,6 +27,9 @@ const METHODS: &[&str] = &[
     "run.attach",
     "run.renew",
     "run.detach",
+    "phone.start",
+    "phone.poll",
+    "phone.stop",
 ];
 const NATIVE_ID: &str = "cadre-game-preview-native";
 const IO_DEADLINE: Duration = Duration::from_secs(15);
@@ -108,6 +112,14 @@ struct Run {
     cancelled: Arc<AtomicBool>,
     stale: AtomicBool,
     last_check: Mutex<Option<Instant>>,
+    phone: Mutex<Option<PhoneLink>>,
+    phone_starting: AtomicBool,
+}
+struct PhoneStartGuard(Arc<Run>);
+impl Drop for PhoneStartGuard {
+    fn drop(&mut self) {
+        self.0.phone_starting.store(false, Ordering::SeqCst);
+    }
 }
 impl Run {
     fn active(&self) -> bool {
@@ -123,9 +135,14 @@ impl Run {
         self.cancelled.store(true, Ordering::SeqCst);
         // Drop signals the HTTP task and active streams immediately.
         self.preview.lock().unwrap().take();
+        self.phone.lock().unwrap().take();
     }
     async fn stop(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        let phone = self.phone.lock().unwrap().take();
+        if let Some(mut phone) = phone {
+            phone.stop().await;
+        }
         let preview = self.preview.lock().unwrap().take();
         if let Some(mut preview) = preview {
             preview.stop().await;
@@ -360,6 +377,8 @@ impl Router {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 stale: AtomicBool::new(false),
                 last_check: Mutex::new(None),
+                phone: Mutex::new(None),
+                phone_starting: AtomicBool::new(false),
             });
             let result = json!({"run":run.snapshot()});
             runs.insert(run.id.clone(), run);
@@ -425,7 +444,91 @@ impl Router {
         }
         admission.check()?;
         self.admitted(generation)?;
+        // Serialize both lifecycle operations across shutdown and reauthorization;
+        // an older Stop must never restore its report over a newer Start.
+        let _phone_guard = if matches!(call.method.as_str(), "phone.start" | "phone.stop") {
+            if run.phone_starting.swap(true, Ordering::SeqCst) {
+                return Err(busy());
+            }
+            Some(PhoneStartGuard(run.clone()))
+        } else {
+            None
+        };
         match call.method.as_str() {
+            "phone.start" => {
+                if params.as_object().is_none_or(|object| object.len() != 2) {
+                    return Err(bad_params());
+                }
+                let address = text(&params, "address")?
+                    .parse()
+                    .map_err(|_| bad_params())?;
+                if run
+                    .phone
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|phone| !phone.finished())
+                {
+                    return Err(StudioError::recoverable(
+                        "ALREADY_RUNNING",
+                        "Stop the current phone link first.",
+                    ));
+                }
+                if !run.active() {
+                    return Err(unavailable());
+                }
+                let capture = run
+                    .preview
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(StaticPreview::capture)
+                    .ok_or_else(unavailable)?;
+                let weak = Arc::downgrade(&run);
+                let phone = PhoneLink::start(capture, address, move || {
+                    weak.upgrade().is_some_and(|run| run.active())
+                })
+                .await
+                .map_err(|_| {
+                    StudioError::recoverable(
+                        "LAN_UNAVAILABLE",
+                        "Could not bind this machine's private LAN address.",
+                    )
+                })?;
+                self.authorize(&run.context, requester_of(ctx), Some(run.root.clone()))
+                    .await?;
+                let _runs = self.0.runs.lock().unwrap();
+                admission.check()?;
+                self.admitted(generation)?;
+                if !run.active() {
+                    return Err(unavailable());
+                }
+                let result = phone.snapshot();
+                *run.phone.lock().unwrap() = Some(phone);
+                Ok(json!({"phone":result,"capture":run.info}))
+            }
+            "phone.poll" => {
+                if !run.active() {
+                    run.phone.lock().unwrap().take();
+                    return Err(unavailable());
+                }
+                let phone = run.phone.lock().unwrap();
+                Ok(json!({"phone":phone.as_ref().map(PhoneLink::snapshot),"capture":run.info}))
+            }
+            "phone.stop" => {
+                let phone = run.phone.lock().unwrap().take();
+                let mut phone = phone.ok_or_else(unavailable)?;
+                phone.stop().await;
+                let result = phone.snapshot();
+                self.authorize(&run.context, requester_of(ctx), Some(run.root.clone()))
+                    .await?;
+                admission.check()?;
+                self.admitted(generation)?;
+                if run.active() {
+                    *run.phone.lock().unwrap() = Some(phone);
+                }
+                Ok(json!({"phone":result,"capture":run.info}))
+            }
             "run.poll" => {
                 let (changed, timed_out) = self.check_source(&run, admission).await?;
                 #[cfg(test)]
