@@ -281,10 +281,10 @@ Double-click the edge to put it back at its default width. Once you have clicked
 tabbed to it, the arrow keys move it, by a larger step with Shift held, and Home and End take it
 to either limit.
 
-To hide the list, use the panel button in the list's top row, left of the Gear Cadre logo, or
-press **Cmd+B** on macOS / **Ctrl+B** elsewhere. While the list is hidden, the same button sits at the
-start of the editor's top row (left of the chat title in buddy mode, left of the first tab
-otherwise), and pressing it brings the list back. The chord works while you are typing in the
+To hide the sidebar, press **Cmd+B** on macOS / **Ctrl+B** elsewhere, or use the sidebar button.
+On macOS it stays in the window bar beside the close, minimize and zoom buttons. On Windows and
+Linux it is in the list's top row while the list is visible, and at the start of the editor's top
+row while the list is hidden. Press it again to bring the sidebar back. The chord works while you are typing in the
 composer. Inside a terminal it is left to the shell, since Ctrl+B is a common shell and tmux key
 there. You can rebind it under **Settings › Keybindings**. The app remembers the width and whether
 the list is hidden.
@@ -294,10 +294,9 @@ immediately; you can still move into the details to select text, or keep them op
 
 ### The top of the list
 
-The list's first row holds the button that hides it and the Gear Cadre logo (on macOS, after the
-window's own close, minimize and zoom buttons). The machine selector is the second row, with a
-search button on its right that opens **Search all chats** (also **Cmd+Shift+F** on macOS /
-**Ctrl+Shift+F** elsewhere).
+The list's first row holds the Gear Cadre logo and, on Windows and Linux, the button that hides the
+sidebar. The machine selector is the second row, with a search button on its right that opens **Search all chats** (also
+**Cmd+Shift+F** on macOS / **Ctrl+Shift+F** elsewhere).
 
 Search, the **Plugin Store** and **Archived** open as dialogs over whatever you were looking at.
 Press **Esc** or the **×** to close one, and you are back where you were.
@@ -316,17 +315,20 @@ be rebound under **Settings › Keybindings**, and the app remembers the choice.
 
 ### The window's top edge
 
-The desktop app has no title bar. Its own top rows do that job instead:
+On macOS, the title bar shows the current chat's title, with the native close, minimize and zoom
+buttons and the sidebar toggle on the left. Drag the bar to move the window, or double-click it to perform the
+action selected in **System Settings › Desktop & Dock › Double-click a window's title bar**. The
+buttons stay at the window's edge whether the workspace rail and chat list are shown or hidden.
+
+On Windows and Linux, the desktop app's own top rows serve as the title bar:
 
 - **The window buttons** sit where your system puts them. On Windows they are at the top right,
-  after the editor's own buttons. On macOS the traffic lights are at the top left of the chat list,
-  or at the start of the editor's top row when the list is hidden. On Linux they follow your
+  after the editor's own buttons. On Linux they follow your
   desktop's button layout (`gtk-decoration-layout`), on the left, the right or both, and only the
   buttons it asks for: GNOME's default is just Close.
 - **To move the window**, drag the empty stretch of any top row: after the tabs, after the chat's
-  title in buddy mode, or beside the traffic lights. There is always at least a little of it, even
-  with many tabs open or a very long title. Double-click it to maximize or restore the window (on
-  macOS, to do what **System Settings › Desktop & Dock › Double-click a window's title bar** says).
+  title in buddy mode, or beside the window buttons. There is always at least a little of it, even
+  with many tabs open or a very long title. Double-click it to maximize or restore the window.
 - The chat's title is only as wide as its name, so a short title leaves plenty to drag. A long one
   is cut off with an ellipsis while you are not editing it.
 

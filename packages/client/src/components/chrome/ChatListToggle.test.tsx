@@ -19,9 +19,9 @@ describe("ChatListToggle", () => {
   it("hides and shows the chat list, saying which it will do", () => {
     const store = createSessionStore();
     render(<AppProvider value={{ store, controller }}><ChatListToggle placement="sidebar" /></AppProvider>);
-    fireEvent.click(screen.getByRole("button", { name: "hide chat list" }));
+    fireEvent.click(screen.getByRole("button", { name: "hide sidebar" }));
     expect(store.getState().sessionSidebarHidden).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "show chat list" }));
+    fireEvent.click(screen.getByRole("button", { name: "show sidebar" }));
     expect(store.getState().sessionSidebarHidden).toBe(false);
   });
 
@@ -45,7 +45,7 @@ describe("ChatListToggle", () => {
     }
     render(<AppProvider value={{ store, controller }}><Shell /></AppProvider>);
     screen.getByRole("textbox", { name: "inside the column" }).focus();
-    const [sidebar, strip] = screen.getAllByRole("button", { name: "hide chat list" });
+    const [sidebar, strip] = screen.getAllByRole("button", { name: "hide sidebar" });
     fireEvent.click(sidebar!);
     expect(store.getState().sessionSidebarHidden).toBe(true);
     await frames();
@@ -68,9 +68,21 @@ describe("ChatListToggle", () => {
     );
     const elsewhere = screen.getByRole("textbox", { name: "elsewhere" });
     elsewhere.focus();
-    fireEvent.click(screen.getAllByRole("button", { name: "hide chat list" })[0]!);
+    fireEvent.click(screen.getAllByRole("button", { name: "hide sidebar" })[0]!);
     await frames();
     expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it("moves focus from a hidden sidebar to the persistent title-bar toggle", async () => {
+    const store = createSessionStore();
+    render(<AppProvider value={{ store, controller }}>
+      <div data-session-sidebar-frame><input aria-label="inside the column" /></div>
+      <ChatListToggle placement="titlebar" />
+    </AppProvider>);
+    screen.getByRole("textbox", { name: "inside the column" }).focus();
+    fireEvent.click(screen.getByRole("button", { name: "hide sidebar" }));
+    await frames();
+    expect(screen.getByRole("button", { name: "show sidebar" })).toBe(document.activeElement);
   });
 
   it("shows its chord in the tooltip", async () => {
@@ -78,8 +90,8 @@ describe("ChatListToggle", () => {
     const store = createSessionStore();
     store.getState().setKeybindings({ ...store.getState().keybindings, toggleSidebar: "Alt+s" });
     render(<AppProvider value={{ store, controller }}><ChatListToggle placement="sidebar" /></AppProvider>);
-    screen.getByRole("button", { name: "hide chat list" }).focus();
-    expect((await screen.findByRole("tooltip")).textContent).toBe("Hide chat list (Alt+S)");
+    screen.getByRole("button", { name: "hide sidebar" }).focus();
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Hide sidebar (Alt+S)");
     vi.useRealTimers();
   });
 });

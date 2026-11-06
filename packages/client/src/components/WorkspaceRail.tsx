@@ -82,7 +82,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   return (
     <nav
       aria-label={t("project.workspaceRail.navAria")}
-      className="flex w-[60px] shrink-0 flex-col items-center bg-card py-2 text-xs"
+      className="flex w-[60px] shrink-0 flex-col items-center bg-transparent py-2 text-xs"
       // Its empty space moves the window (owner, 2026-10-28); a press on any control is left alone.
       data-rail-drag={chrome.active ? "" : undefined}
       onMouseDown={chrome.active ? (event) => onRailMouseDown(event, chrome.doubleClick) : undefined}

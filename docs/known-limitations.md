@@ -612,7 +612,7 @@ project. Pick the project's own folder instead. A chat started in one of those f
 but CADRE's file tools will not write there, and the chat shows a notice saying so. The agent
 itself is not affected: it runs as you and writes wherever you can.
 
-## The window has no title bar
+## Windows and Linux window controls
 
 The desktop app draws its own window buttons on Windows and Linux. Two things the system's own title
 bar did are missing:
