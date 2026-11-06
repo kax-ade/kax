@@ -691,3 +691,20 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 "Tracked follow-ups". The alpha scope decisions are in
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
+
+### Game Export
+
+Game Export currently supports the local macOS owner. It packages an existing static Web
+output without running commands or modifying the source. No upload, authentication or publish
+step runs. It preserves admitted runtime bytes without reachability pruning, GLB texture or
+font optimization. Source/reference exclusions use filenames; they can hold back runtime
+assets stored under names reserved for source/reference content. Excluded directory contents
+and files outside the selected output are not inspected. Included files are not scanned for
+arbitrary secrets. A capture identifies its exact bytes, but concurrent source edits can make
+those bytes come from different moments rather than an atomic project snapshot.
+
+The review lists measured raw and ZIP bytes, with no network download estimate. It does not
+validate external URLs, server requirements, references to excluded files, touch layouts,
+mobile tap/frame budgets or save durability. A ZIP is not evidence of physical-phone testing.
+After extraction, games that require HTTP must be served by a static server. Keep the original
+project: an export deliberately holds back development/source/reference entries.

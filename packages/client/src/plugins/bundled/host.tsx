@@ -16,6 +16,7 @@ import { registerThreeDPreviewerBridge } from "../threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "../uiStudioBridge.js";
 import { registerGodotPlayBridge } from "../godotPlayBridge.js";
 import { registerGamePreviewBridge } from "../gamePreviewBridge.js";
+import { registerGameExportBridge } from "../gameExportBridge.js";
 import { registerGearZeroSyncBridge } from "../gearZeroSyncBridge.js";
 import { registerGearZeroAssetsBridge } from "../gearZeroAssetsBridge.js";
 import { registerDesktopPetBridge } from "../desktopPetBridge.js";
@@ -35,7 +36,16 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
         && pluginWorkspace(state, identity) !== undefined;
     },
   });
+  const unregisterGameExport = registerGameExportBridge({
+    isLocal(identity) {
+      const state = store.getState();
+      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
+        && (identity.contextId === undefined || identity.contextId === "local")
+        && pluginWorkspace(state, identity) !== undefined;
+    },
+  });
   const unregister = () => {
+    unregisterGameExport();
     unregisterImageEvidence();
     unregisterGamePreview();
     unregisterGearZeroAssets();
