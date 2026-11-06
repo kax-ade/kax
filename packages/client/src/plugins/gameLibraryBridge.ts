@@ -1,7 +1,7 @@
-import { EDITOR_ID, MAX_COVER_BYTES, MAX_GAMES, PLUGIN_ID, engine, folderName, inspectionKey, join, parseManifest, record, starter, starterFiles, text, type GameManifestV1, type Review, type Inspection } from "@cadre/game-library-plugin/model";
+import { EDITOR_ID, MAX_COVER_BYTES, MAX_GAMES, PLUGIN_ID, engine, folderName, inspectionKey, join, parseManifest, record, starter, starterFiles, text, type Game, type Library, type GameManifestV1, type Review, type Inspection } from "@cadre/game-library-plugin/model";
 import type { GameLibrarySupport } from "./bundled/api.js";
 import type { FileSystem } from "../fs/types.js";
-import { IndexedLibraryRepository, type LibraryRepository } from "./gameLibraryStore.js";
+import { IndexedLibraryRepository, type LibraryRepository, type LibraryDocument } from "./gameLibraryStore.js";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginBridgeCallContext, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { inspectReferenceImage } from "./gameIdeasBridge.js";
 
@@ -23,6 +23,32 @@ export class GameLibraryActions {
   private async exists(identity: PluginMachineBridgeIdentity, path: string): Promise<boolean> {
     try { await this.fs(identity).stat(path); return true; } catch (error) { if (missing(error)) return false; throw error; }
   }
+  private async project(identity: PluginMachineBridgeIdentity, game: Game): Promise<GameManifestV1 | undefined> {
+    try {
+      const path = join(game.path, ".cadre-game.json"), stat = await this.fs(identity).stat(path);
+      if (stat.isDir || stat.size > 128 * 1024) return undefined;
+      const manifest = parseManifest(await this.fs(identity).readFile(path));
+      if (manifest.id !== game.id) return undefined;
+      return manifest;
+    } catch { return undefined; } // Retain library metadata when the project is unavailable or invalid.
+  }
+  private projectCover(manifest: GameManifestV1 | undefined): GameManifestV1["cover"] {
+    const cover = manifest?.cover;
+    if (!cover || typeof cover.id !== "string" || !cover.id || typeof cover.path !== "string"
+      || !cover.path || /[\\:\0]/.test(cover.path) || cover.path.startsWith("/")
+      || cover.path.split("/").some(part => !part || part === "." || part === "..")
+      || !["image/png", "image/jpeg", "image/webp"].includes(cover.mime)) return undefined;
+    return cover;
+  }
+  private async present(identity: PluginMachineBridgeIdentity, document: LibraryDocument): Promise<Library> {
+    const games = await Promise.all(document.library.games.map(async game => {
+      const manifest = await this.project(identity, game), projectCover = this.projectCover(manifest);
+      const local = Object.hasOwn(document.covers, game.id) ? document.covers[game.id] : undefined;
+      const localWins = !!local && (!manifest || (local.projectCoverId ?? null) === (projectCover?.id ?? null));
+      return { ...game, ...(game.titleOverride === false && manifest ? { title: manifest.title } : {}), cover: localWins || !!projectCover ? true : undefined };
+    }));
+    return { ...document.library, games };
+  }
   private revision(raw: unknown): number { if (!Number.isSafeInteger(raw) || (raw as number) < 0) throw new Error("Reload the library before editing."); return raw as number; }
   async run(method: typeof METHODS[number], identity: PluginMachineBridgeIdentity, raw: unknown, context: PluginBridgeCallContext): Promise<unknown> {
     const scope = this.support.scope(identity), input = record(raw ?? {}), controller = new AbortController();
@@ -32,12 +58,22 @@ export class GameLibraryActions {
     const offFrame = context.registerCleanup(() => controller.abort()); this.operations.add(controller);
     try {
       assert();
-      if (method === "list") { const document = await this.repository.read(scope); assert(); return document.library; }
+      if (method === "list") { const document = await this.repository.read(scope); assert(); const library = await this.present(identity, document); assert(); return library; }
       if (method === "choose") { const path = await this.support.chooseFolder(identity, controller.signal, typeof input.initialPath === "string" ? input.initialPath : undefined); assert(); return { path }; }
       if (method === "cover.get") {
         const document = await this.repository.read(scope); assert(); const id = text(input.id);
-        const cover = Object.hasOwn(document.covers, id) ? document.covers[id] : undefined;
-        return cover ? pluginBridgeBinaryResult(cover.bytes, { mime: cover.mime }) : null;
+        const game = document.library.games.find(game => game.id === id); if (!game) return null;
+        const manifest = await this.project(identity, game), project = this.projectCover(manifest); assert();
+        const local = Object.hasOwn(document.covers, id) ? document.covers[id] : undefined;
+        if (local && (!manifest || (local.projectCoverId ?? null) === (project?.id ?? null))) return pluginBridgeBinaryResult(local.bytes, { mime: local.mime });
+        if (!project) return null;
+        try {
+          const fs = this.fs(identity), path = join(game.path, project.path), stat = await fs.stat(path); assert();
+          if (stat.isDir || stat.size > 4 * 1024 * 1024 || !fs.readFileBytes) throw new Error("The project cover is unavailable.");
+          const bytes = await fs.readFileBytes(path); assert();
+          if (bytes.byteLength > 4 * 1024 * 1024) throw new Error("The project cover exceeds its image limit.");
+          const mime = await this.imageInfo(bytes); assert(); return pluginBridgeBinaryResult(bytes, { mime });
+        } catch { assert(); return null; }
       }
       if (method === "preview") {
         if (input.kind !== "starter" && input.kind !== "open" && input.kind !== "adopt") throw new Error("Choose a valid library operation kind.");
@@ -60,7 +96,7 @@ export class GameLibraryActions {
           if (existing) { gameId = existing.id; title = existing.title; selectedEngine = existing.engine; dimension = existing.dimension; }
           const held = document.library.games.find(game => game.path === path);
           if (held && !existing) throw new Error("This listed folder no longer has its game manifest. Its identity cannot be verified; files and the retained library entry were kept.");
-          if (held) { gameId = held.id; title = held.title; }
+          if (held) { gameId = held.id; if (held.titleOverride !== false || !existing) title = held.title; }
           if (existing && document.library.games.some(game => game.id === existing!.id && game.path !== path)) throw new Error("Another folder has this game ID. Choose the original folder; copied manifests cannot share a library identity.");
           if (existing?.origin.kind === "starter") {
             for (const name of Object.keys(starterFiles(existing.origin.starter, existing))) {
@@ -83,7 +119,7 @@ export class GameLibraryActions {
         if (!lock) throw new Error("The library is being edited in another window. Reload after it finishes."); assert();
         const original = await this.repository.read(scope); assert();
         if (original.library.revision !== this.revision(input.revision)) throw new Error("The library changed. Reload before editing.");
-        const update = async (mutate: Parameters<LibraryRepository["update"]>[2]) => { assert(); const result = await this.repository.update(scope, original.library.revision, mutate); assert(); return result.library; };
+        const update = async (mutate: Parameters<LibraryRepository["update"]>[2]) => { assert(); const result = await this.repository.update(scope, original.library.revision, mutate); assert(); const library = await this.present(identity, result); assert(); return library; };
         if (method === "recovery.dismiss") {
           const id = text(input.operationId), path = text(input.path, 32768);
           if (original.library.operation?.id !== id || original.library.operation.path !== path) throw new Error("The retained-folder notice changed. Reload before dismissing it.");
@@ -97,11 +133,13 @@ export class GameLibraryActions {
             if (input.remove === true) return update(document => { delete document.covers[id]; delete document.library.games.find(game => game.id === id)!.cover; });
             const bytes = context.bytes; if (!bytes || bytes.byteLength > MAX_COVER_BYTES) throw new Error("Choose a PNG, JPEG or WebP cover up to 512 KiB.");
             const info = await this.imageInfo(bytes); assert();
-            return update(document => { document.covers = { ...document.covers, [id]: { mime: info, bytes: new Uint8Array(bytes) } }; document.library.games.find(game => game.id === id)!.cover = true; });
+            const project = await this.project(identity, selected); assert(); const projectCoverId = this.projectCover(project)?.id ?? null;
+            return update(document => { document.covers = { ...document.covers, [id]: { mime: info, bytes: new Uint8Array(bytes), projectCoverId } }; document.library.games.find(game => game.id === id)!.cover = true; });
           }
           return update(document => {
             const game = document.library.games.find(game => game.id === id)!;
-            if (input.action === "rename") game.title = text(input.title);
+            if (input.action === "rename") { game.title = text(input.title); game.titleOverride = true; }
+            else if (input.action === "use-game-name") game.titleOverride = false;
             else if (input.action === "pin") game.pinned = !game.pinned;
             else if (input.action === "unlist") game.unlisted = true;
             else if (input.action === "restore") game.unlisted = false;
@@ -143,10 +181,10 @@ export class GameLibraryActions {
             if (held) held.unlisted = false;
             else {
               if (document.library.games.some(game => game.id === pending.gameId && game.path !== review.path)) throw new Error("Another folder has this game ID. Its files were retained; choose the original folder.");
-              document.library.games.push({ id: pending.gameId, path: review.path, title: review.title, engine: review.engine, ...(review.dimension ? { dimension: review.dimension } : {}), pinned: false, unlisted: false });
+              document.library.games.push({ id: pending.gameId, path: review.path, title: review.title, titleOverride: false, engine: review.engine, ...(review.dimension ? { dimension: review.dimension } : {}), pinned: false, unlisted: false });
             }
             if (document.library.operation?.path === review.path) delete document.library.operation;
-          }); assert(); this.reviews.delete(review.token); return saved.library;
+          }); assert(); this.reviews.delete(review.token); const library = await this.present(identity, saved); assert(); return library;
         } catch (error) {
           // Record file or final metadata failure only for this operation, at its latest revision.
           // If storage remains unavailable, its existing writing record still retains the path.

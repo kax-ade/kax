@@ -91,5 +91,10 @@
     "plugin": "cadre.game-library",
     "entry": "game-library.html",
     "package": "@cadre/game-library-plugin"
+  },
+  "cadre.game-design.editor": {
+    "plugin": "cadre.game-design",
+    "entry": "game-design.html",
+    "package": "@cadre/game-design-plugin"
   }
 }
