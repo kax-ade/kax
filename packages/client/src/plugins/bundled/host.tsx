@@ -8,6 +8,7 @@ import { selectLocalMachineId, selectViewerUserId } from "../../store/context.js
 import { pluginTargetWritable } from "../hostInstall.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
 import { registerGameBuildBridge } from "../gameBuildBridge.js";
+import { observeBuildProject } from "../gameBuildObservations.js";
 import { readPluginAssetText } from "../../workbench/pluginAssets.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
@@ -102,13 +103,14 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
       const draft = store.getState().drafts[machineId];
       return !draft?.path && !draft?.text?.trim();
     },
-    async openDraft(identity, path, prompt, signal) {
+    async openDraft(identity, path, prompt, signal, beforeCommit) {
       const owner = selectViewerUserId(store.getState());
       const current = () => !signal.aborted && owner === selectViewerUserId(store.getState())
         && runtime.ideas!.current(identity);
       if (!current()) throw new Error("The game connection changed.");
       if (store.getState().drafts[identity.machineId]?.path || store.getState().drafts[identity.machineId]?.text?.trim()) throw new Error("An unsent chat already exists.");
       await controller.addDaemonProject(identity.machineId, path);
+      await beforeCommit?.();
       if (!current() || store.getState().drafts[identity.machineId]?.path || store.getState().drafts[identity.machineId]?.text?.trim()) throw new Error("An unsent chat appeared or the connection changed.");
       store.getState().setDraft(identity.machineId, { path, text: prompt });
       await openDraftPane(identity.machineId);
@@ -161,6 +163,7 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
  };
  const ideas = runtime.ideas!;
  runtime.build = {
+   observe: (identity, project, selectedSessionId) => observeBuildProject({ getState: store.getState, readVcsSummary: sessionId => controller.readVcsSummary(sessionId) }, identity, project, selectedSessionId),
    scope: ideas.scope, current: ideas.current, watch: ideas.watch, draftAvailable: ideas.draftAvailable, openDraft: ideas.openDraft,
    async chooseProject(identity, signal) {
      return await choosePluginTarget({ link: "project", pluginTitle: "Choose a game project for this prepared work", options: [],

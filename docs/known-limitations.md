@@ -26,6 +26,12 @@ switches affect only prompts prepared in this plugin. Packaged skill switches af
 chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
 prepared instructions, not an execution engine or a promise that checks have run. Recipes need an
 explicit reported failure. Automatic learning and outcome statistics are disabled.
+Builds reads actual project sessions/children, held turns and selected-chat repository commits.
+G14 coordinated execution/judge/evidence readers and native playable-version handoff remain
+unavailable, so G16 acceptance is partial. Supplemental imported score/result/merge/capture claims
+are always unverified; hashes check bytes, not capture custody. No live worker screens, automatic
+judging, play launch, phone verification or current preview identity is inferred. See the
+[Builds guide](./user-guide.md#builds-board-and-external-reports).
 Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
 project registration already sent while authorized may still finish; it is not rolled back.
 

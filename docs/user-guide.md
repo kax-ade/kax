@@ -541,6 +541,37 @@ closing. **Export backup** downloads your library and frozen prompts; keep a bac
 site data. On a revision conflict, **Reload library** shows the saved version and keeps this tab's
 edits available under **Restore my unsaved edits for review**. Libraries do not sync across clients.
 
+### Builds board and external reports
+
+After freezing prepared work, open **Builds**. Select an observed project chat to read its actual
+child sessions and held live turns; **Versions** reads commits through the selected chat's repository
+reader. Refresh explicitly. Bounded or unread history is labeled. A completed session or Git commit
+does not establish a delivered game, current playable version, merge outcome or passing check.
+
+The coordinated build journal, trusted judge/capture reader and native preview handoff are not
+available yet. Until those readers exist, scores, reported steps and result cards appear only after
+an explicit external JSON import tied to the saved snapshot. Every report is labeled **origin
+unverified**. This is partial Builds support, not the Gear Zero execution workflow.
+
+Version-1 reports preserve exact full heads, reading revisions, round times and judge call ids,
+requested/served provider and model, fallback/parse status and prompt/response hashes. The current
+score requires the latest round to match the current reading, have a valid parse and explicitly say
+its build loaded. Frame/action group averages have equal weight; every item must also meet the
+reported bar minus two. Missing scores count zero within a group, while an invalid/stale round has
+no current score. Play measurements stay separate and unmeasured checks remain labeled.
+
+**Evidence** compares chosen embedded PNG/JPEG/WebP stills and WebM/MP4 clips. Imports check declared
+SHA-256 bytes and media headers and never fetch a URL/path. Browser decoding may still fail; hashes
+do not authenticate capture origin. Evidence references must match their round's exact head and
+reading. Optimization details preserve units, environment and limitations; desktop measurements do
+not certify phone performance. The plugin's report-format documentation describes the JSON contract.
+
+**Open weakest-first follow-up draft** requires confirmation and opens an unsent chat anchored to
+the exact report revision, head, reading and judge call. It sends nothing. Reports never authorize
+execution, spending, merging or preview selection. Up to 16 reports fit within the existing 4 MiB
+library limit; each import is at most 3 MiB. Backups include reports/media and remap snapshot ids
+atomically on import. Deleting a snapshot deletes its report.
+
 ### Opening a plugin from the Plugin Store
 
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not

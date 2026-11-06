@@ -52,11 +52,13 @@ export interface GameIdeasSupport {
   makeDirectory(machineId: string, path: string, signal: AbortSignal): Promise<void>;
   writeFile(machineId: string, path: string, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
   draftAvailable(machineId: string): boolean;
-  openDraft(identity: PluginMachineBridgeIdentity, path: string, prompt: string, signal: AbortSignal): Promise<void>;
+  openDraft(identity: PluginMachineBridgeIdentity, path: string, prompt: string, signal: AbortSignal, beforeCommit?: () => Promise<void>): Promise<void>;
 }
 
 /** Narrow host decisions for the build library. Custom skill content is frozen per prepared run. */
 export interface GameBuildSupport extends Pick<GameIdeasSupport, "scope" | "current" | "watch" | "draftAvailable" | "openDraft"> {
+  /** Actual session/child/held-turn/repository observations only. Absent on older hosts. */
+  observe?(identity: PluginMachineBridgeIdentity, project: string, selectedSessionId?: string): Promise<unknown>;
   chooseProject(identity: PluginMachineBridgeIdentity, signal: AbortSignal): Promise<string | undefined>;
   packaged(identity: PluginMachineBridgeIdentity): Promise<{ pluginId: string; pluginName: string; version: string; name: string; enabled: boolean; available: boolean }[]>;
   readPackaged(identity: PluginMachineBridgeIdentity, pluginId: string, name: string): Promise<string>;
