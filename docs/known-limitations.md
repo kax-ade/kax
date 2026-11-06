@@ -651,7 +651,9 @@ A few platform limits apply too:
 
 The optional player currently requires the local Mac desktop and machine owner.
 It plays an already built public static HTML export; it does not install packages,
-run build hooks, start Vite, publish to the LAN, or run hidden automated playtests.
+run build hooks, start Vite, or run hidden automated playtests. Only an explicit
+LAN playtest confirmation publishes the captured public build to a private IPv4
+interface for up to 30 minutes.
 Windows, Linux, browser and relay connections explicitly report unavailable.
 
 Game output is frozen until explicit reload. A tab/document becoming hidden stops
@@ -684,6 +686,16 @@ different cameras nor judge an improvement. History contains bounded sampled
 thumbnails, not a video recording or a paused game state. Browser scenarios use
 explicit daemon/native doubles; they do not establish real macOS native capture
 or WebKit persistence behavior.
+
+Phone links use LAN HTTP and an unguessable bearer path, without TLS, physical
+device attestation or an authenticated phone identity. Anyone holding a reachable
+link can read the public capture and submit untrusted reports; keep secrets out
+of the build and keep the link private. The same-origin game can influence those
+reports. Only private/link-local IPv4 addresses are supported; firewall rules,
+Wi-Fi isolation and secure-context API requirements can prevent use. Measurements
+cover callbacks and errors after load, not presented frames, temperature, battery,
+load-time errors or proven crashes. Saving retains one last report per local
+profile/workspace and does not keep an active listener or its credentials alive.
 
 ## Where these come from
 

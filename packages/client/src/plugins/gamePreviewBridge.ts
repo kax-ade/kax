@@ -1,4 +1,5 @@
 import { registerGamePreviewEvidenceBridge } from "./gamePreviewEvidenceBridge.js";
+import { registerGamePhoneBridge, type GamePhoneOptions } from "./gamePhoneBridge.js";
 import type { EvidenceScope } from "../evidence/schema.js";
 import type { EvidenceDraft } from "../evidence/controller.js";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
@@ -7,6 +8,7 @@ import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNati
 import type { GodotNativeApi } from "./godotPlayNative.js";
 
 type Options = { isLocal(identity: PluginMachineBridgeIdentity): boolean; native?: GodotNativeApi;
+  phone?: Omit<GamePhoneOptions,"supported">;
   evidenceScope?(identity: PluginMachineBridgeIdentity): EvidenceScope | undefined;
   prepareEvidence?(identity: PluginMachineBridgeIdentity, draft: EvidenceDraft, current: () => boolean): Promise<unknown>;
   observe?(runId: string): Promise<unknown>; capture?(runId: string): Promise<unknown>;
@@ -40,6 +42,7 @@ export function registerGamePreviewBridge(options: Options): () => void {
   const supported = (identity: PluginMachineBridgeIdentity) => native.supported() && options.isLocal(identity);
   const starts = new WeakSet<GamePreviewFrame>();
   const disposers: (() => void)[] = [];
+  if (options.phone) disposers.push(registerGamePhoneBridge({...options.phone,supported}));
   if (options.evidenceScope) disposers.push(registerGamePreviewEvidenceBridge({
     scopeFor: identity => supported(identity) ? options.evidenceScope!(identity) : undefined, native,
     capture: options.capture ?? (async runId => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_capture", { runId }); }),
@@ -50,7 +53,7 @@ export function registerGamePreviewBridge(options: Options): () => void {
       paramsFor("host.capabilities", params);
       let evidence = false;
       try { evidence = supported(identity) && context.canWrite && !!options.evidenceScope && options.evidenceScope(identity) !== undefined; } catch { /* Storage unavailable is a capability, not a silent identity reset. */ }
-      return { native: supported(identity), canWrite: context.canWrite, evidence,
+      return { native: supported(identity), canWrite: context.canWrite, evidence, phone: supported(identity) && context.canWrite && !!options.phone,
         evidenceReason: evidence ? undefined : "Local evidence custody or storage is unavailable in this profile.",
         reason: !supported(identity) ? "Game Preview requires a direct connection to this Mac's desktop." : !context.canWrite ? "Only the local machine owner can play a build." : undefined };
     },
