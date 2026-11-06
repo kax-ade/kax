@@ -11,7 +11,7 @@ import { registerGameCatalogueBridge, CATALOGUE_TARGETS } from "../gameCatalogue
 import { registerGameLibraryBridge } from "../gameLibraryBridge.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
-import { onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
+import { onMachinePluginsChanged, pluginContributionStatus, machinePlugins } from "../../workbench/pluginRegistry.js";
 import { addFolder } from "../../components/addFolder.js";
 import { openPlugin } from "../../components/openPlugin.js";
 import { choosePluginTarget } from "../../components/pluginTarget.js";
@@ -164,6 +164,20 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
   },
  };
  runtime.catalogue = {
+  services(identity){
+   const state=store.getState();
+   if(identity.contextId!==state.active.contextId||state.machines.get(identity.machineId)?.online!==true||pluginWorkspace(state,identity)===undefined)throw new Error('The bound game connection is unavailable.');
+   const roster=machinePlugins(identity.machineId);
+   return ([
+    {id:'image',target:'image',title:'2D Asset Studio',description:'Image generation/editing and local grid/video extraction. Review provider readiness, current model and quote in the studio.'},
+    {id:'model',target:'model',title:'3D Asset Studio',description:'Inspect existing models. This tool does not advertise model generation.'},
+    {id:'assets',target:'catalogue',title:'Game Assets',description:'Actual requirements, local assets and explicit imports. Declared file bindings require runtime verification.'},
+   ] as const).map(service=>{
+    const target=CATALOGUE_TARGETS[service.target],plugin=roster.find(row=>row.manifest.id===target.pluginId),installed=isPluginInstalled(state.installedPlugins,target.pluginId);
+    const status=!plugin?'unknown':!installed?'not-installed':plugin.blocked?.length?'blocked':pluginContributionStatus(identity.machineId,target.pluginId,target.contributionId)==='enabled'?'available':'disabled';
+    return {...service,status,message:status==='available'?'Installed surface available; provider readiness and cost are checked there.':status==='blocked'?plugin!.blocked!.join(' '):status==='unknown'?'No bound-machine roster entry.':'Enable or install this tool on the bound machine.'};
+   });
+  },
   scope: identity => JSON.stringify([identity.contextId, identity.machineId, selectViewerUserId(store.getState()), pluginWorkspace(store.getState(), identity)]),
   current(identity) {
    const state = store.getState();

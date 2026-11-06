@@ -582,6 +582,20 @@ project's chats. If the project has several folders on the machine, CADRE asks w
 The Store has no "for this chat" option. A plugin opens for the current chat only when it cannot
 open for a project, or when the selected project has no folder on this machine.
 
+### Toolbox drafts and local result versions
+
+Enable **Game Design**, then open **Toolbox** from its project/chat plugin picker or **Game Assets → Open Toolbox**. Select an adopted game subfolder and choose **Load game**. Actions use the displayed loaded game; loading a different game clears unsaved forms after confirmation.
+
+**Available tools** reads the bound machine's live plugin roster. An available studio means its surface is installed and enabled; open that studio to check provider readiness, model, quote and spending consent. 3D Asset Studio currently provides model inspection. Toolbox adds no video, audio or model generation provider.
+
+Choose a request operation, write the request, and explicitly choose **Reference only** or an actual **Game thing**. Input media must be inspected before saving; changed inputs and thing declarations require refresh. Final things are excluded from generation drafts. **Save request draft** persists the request without starting work. **Retry as new draft** copies the full saved request and links the new draft to its predecessor; inspect input files again. **Review request in chat** revalidates sources and appends unsent text to the original writable chat. Review it and press Send yourself. Existing studios own execution, current quotes, spending consent and job histories.
+
+To keep a result, enter its workspace-relative media path, inspect the file, choose a result identity and optionally link a previous version or saved request. **Record immutable result snapshot** asks before copying exact bytes into the game's `.cadre/toolbox/results/`; it preserves the source and records SHA-256. Reference snapshots stay outside shipping assets. Supported extensions are PNG/JPEG/WebP, self-contained GLB, MP4/WebM and MP3/WAV/OGG/M4A. GLTF/FBX and GLB external sidecars are refused; snapshots do not convert or prove media/runtime validity. Each snapshot is at most 4 MiB; a game holds at most 64 requests, 64 results and 64 MiB of snapshots. Saved entries display eight at a time; target labels shorten long names and retain exact IDs. Copy retained recovery paths shown after a late conflict before leaving the tab.
+
+The shelf shows snapshot availability separately from original-source changes. **Import this version** confirms before creating a new unique `assets/imported/` file. Optionally choose a compatible thing; replacing a Final declaration requires acknowledgement and the whole things file must still match the loaded fingerprint. Old versions and originals remain intact. Import updates file declarations only: verify the engine actually consumes them. The agent's `read_toolbox` and `read_toolbox_request` tools read saved metadata/full drafts without executing work.
+
+This is a supported part of G23. Automatic result callbacks, shared global shelves, provider job orchestration and direct subscription-image execution remain separate work; Toolbox currently records selected local files explicitly.
+
 ### Sprite actions in 2D Asset Studio
 
 Open **2D Asset Studio → Sprite actions** to turn a local frame grid or a local action video into an animation. For a grid, choose its columns, rows and frame count. For a video, choose a start/end interval of up to ten seconds and 2–48 samples. Changes to source grid/count/interval clear the old output; extract again before export or import. Pixel cleanup runs locally in cancellable workers. Choose **Extract source frames**, then preview background colour removal, edge erosion, bottom-floor trimming and either a common crop that preserves motion or individual ground alignment. Set FPS and loop explicitly. **Drop final sampled frame** removes one endpoint; it does not synthesize a seamless loop.

@@ -1,3 +1,4 @@
+import {installToolboxFixture} from "./toolboxFixture.js";
 import { installGameAssetsFixture } from "./gameAssetsFixture.js";
 import { installGameDesignFixture } from "./gameDesignFixture.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
@@ -3447,9 +3448,9 @@ function WorkbenchBoot({
       }
       if (openPlugin) {
         const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "cadre.asset-studio" : openPlugin];
-        if (openPlugin === "cadre.game-design.assets" && store.getState().sessions.has("session-editor")) {
+        if ((openPlugin === "cadre.game-design.assets" || openPlugin === "cadre.game-design.toolbox") && store.getState().sessions.has("session-editor")) {
           const { openPlugin: openCatalogue } = await import("../components/openPlugin.js");
-          await openCatalogue({store},{pluginId:"cadre.game-design",contributionId:"cadre.game-design.assets",title:"Game Assets"},
+          await openCatalogue({store},{pluginId:"cadre.game-design",contributionId:openPlugin,title:target.title},
             {machineId:WORKBENCH_PROJECT.machineId,workspacePath:WORKBENCH_PROJECT.path,sessionId:"session-editor"},{contextId:store.getState().active.contextId});
         } else if (openPlugin === "cadre.gear-zero-assets") {
           const { openPlugin: openAssets } = await import("../components/openPlugin.js");
@@ -4127,6 +4128,7 @@ function workbenchScenario(
     gameIdeasEnabled?: boolean;
     gameLibraryEnabled?: boolean;
     gameDesignEnabled?: boolean;
+    toolboxEnabled?: boolean;
     gameAssetsEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
@@ -4222,7 +4224,7 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
-        || ((options.gameDesignEnabled === true || options.gameAssetsEnabled === true) && plugin.manifest.id === "cadre.game-design")
+        || ((options.gameDesignEnabled === true || options.gameAssetsEnabled === true || options.toolboxEnabled === true) && plugin.manifest.id === "cadre.game-design")
         || (options.gameLibraryEnabled === true && plugin.manifest.id === "cadre.game-library")
         || (options.gameIdeasEnabled === true && plugin.manifest.id === "cadre.game-ideas")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
@@ -4254,6 +4256,7 @@ function workbenchScenario(
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
     if (options.gameDesignEnabled) installGameDesignFixture();
     if (options.gameAssetsEnabled) installGameAssetsFixture(store, controller);
+    if (options.toolboxEnabled) installToolboxFixture(store,controller);
     if (options.gameLibraryEnabled) installGameLibraryFixture(store);
     if (options.gameIdeasEnabled) installGameIdeasFixture(store);
     if (options.perforceEnabled === true) {
@@ -5674,6 +5677,7 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
+ "cadre.game-design.toolbox": { action:"cadre.game-design:cadre.game-design.toolbox",title:"Toolbox",openTitle:"Toolbox" },
   "cadre.game-design.assets": { action: "cadre.game-design:cadre.game-design.assets", title: "Game Assets", openTitle: "Game Assets" },
   "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
   "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
@@ -9095,6 +9099,7 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 }
 
 export const SCENARIOS: Scenario[] = [
+ {id:"toolbox-chat",title:"Toolbox",description:"Bound service discovery, durable drafts and immutable result versions.",render(){return workbenchScenario({themeMode:"light",layoutMode:"buddy",pluginEnabled:true,toolboxEnabled:true,openPlugin:"cadre.game-design.toolbox"});}},
   {id:"game-assets-chat",title:"Game Assets in a chat",description:"Bound unsent composer insertion through the product host bridge.",render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.game-design.assets"});}},
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-assets-${themeMode}`, title: `Game Assets ${themeMode}`,

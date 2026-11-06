@@ -101,5 +101,10 @@
     "plugin": "cadre.game-design",
     "entry": "game-assets.html",
     "package": "@cadre/game-design-plugin"
+  },
+  "cadre.game-design.toolbox": {
+    "plugin": "cadre.game-design",
+    "entry": "toolbox.html",
+    "package": "@cadre/game-design-plugin"
   }
 }

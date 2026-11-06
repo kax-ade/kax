@@ -718,3 +718,9 @@ owner swapping components between final checks and mutations. Links/hardlinks ar
 ### Sprite actions
 
 Sprite Actions samples local video and splits local/generated image grids; it does not generate action videos or synthesize missing frames. Codec support and finite duration depend on the browser. Floor/edge/background cleanup and endpoint trimming are visual controls, not physical or seamless-loop guarantees. Imported sheets and timing metadata update supported `data/things.json` declarations; runtime integration still needs verification. Late source conflicts retain newly imported files for recovery. See [the workflow and bounds](./user-guide.md#sprite-actions-in-2d-asset-studio).
+
+## Toolbox supported scope
+
+[Toolbox](./user-guide.md#toolbox-drafts-and-local-result-versions) implements part of G23: bound-machine studio discovery, durable validated request drafts/retries, unsent chat handoff and game-scoped immutable local result snapshots. Studio availability does not establish provider readiness or cost. Saving or retrying a draft does not execute a job. Actual quotes, consent and job histories remain in existing studios. Model/video/audio generation, automatic result callbacks, provider orchestration, direct subscription execution and global shelves are not implemented here.
+
+Snapshots are explicit copies of selected local bytes, bounded to 4 MiB each, 64 entries and 64 MiB per game. They are not media conversion or runtime integration proof. Models must be self-contained GLB; sidecar-based GLTF/FBX and GLB external references are refused. Reference recording stays outside assets; importing a version is a separate confirmation and creates a unique asset file. Thing changes use whole-file fingerprints; late conflicts retain copied files and return recovery paths. There is no shelf deletion/garbage-collection UI yet; keep external backups and inspect `.cadre/toolbox/` recovery files before manual cleanup.
