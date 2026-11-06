@@ -2242,3 +2242,77 @@ async fn mark_modified_is_silent_and_monotonic() {
         "a stat racing a newer one cannot walk it backwards"
     );
 }
+
+#[tokio::test]
+async fn checked_stop_reports_native_failure_and_never_relabels_it_as_settled() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        stop_error: Some("process still running".into()),
+        ..HarnessOptions::default()
+    });
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    assert!(h
+        .manager
+        .stop_checked("s-1")
+        .await
+        .unwrap_err()
+        .contains("process still running"));
+    assert_eq!(h.adapter.live_agents().now, 1);
+    // Even a later roster/pump cleanup cannot convert this uncertain native stop into success.
+    assert!(h.manager.stop_checked("s-1").await.is_err());
+}
+
+#[tokio::test]
+async fn correlated_spawn_uses_the_normal_gates_and_checked_stop_observes_exit() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
+    let ClientCommand::SessionSpawn(command) = spawn_command() else {
+        unreachable!()
+    };
+    let receipt = h
+        .manager
+        .spawn_correlated(command, &quiet_ctx("test", None))
+        .await
+        .unwrap();
+    assert_eq!(receipt, "s-1");
+    assert_eq!(h.adapter.live_agents().now, 1);
+    h.manager.stop_checked(&receipt).await.unwrap();
+    assert_eq!(h.adapter.live_agents().now, 0);
+    assert!(h.manager.list_session_summaries().is_empty());
+}
+
+#[tokio::test]
+async fn pre_recorded_native_identity_is_single_use_and_reaches_the_ordinary_adapter() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
+    let ClientCommand::SessionSpawn(command) = spawn_command() else {
+        unreachable!()
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    assert_eq!(
+        h.manager
+            .spawn_correlated_reserved(command.clone(), &quiet_ctx("test", None), id.clone())
+            .await,
+        Some(id.clone())
+    );
+    assert_eq!(h.manager.list_session_summaries()[0].session_id, id);
+    assert!(h
+        .manager
+        .spawn_correlated_reserved(command.clone(), &quiet_ctx("test", None), id.clone())
+        .await
+        .is_none());
+    assert_eq!(h.adapter.starts().len(), 1);
+    h.manager.stop_checked(&id).await.unwrap();
+    assert!(h
+        .manager
+        .spawn_correlated_reserved(command, &quiet_ctx("test", None), id)
+        .await
+        .is_none());
+    assert_eq!(h.adapter.starts().len(), 1);
+}

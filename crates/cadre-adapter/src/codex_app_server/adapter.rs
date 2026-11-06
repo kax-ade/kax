@@ -2019,6 +2019,13 @@ impl AgentSession for CodexAppServerSession {
         ))?
     }
 
+    async fn wait_for_exit(&self) -> Result<(), AdapterError> {
+        self.client
+            .wait_for_exit()
+            .await
+            .map_err(AdapterError::Other)
+    }
+
     async fn stop(&self) -> Result<(), AdapterError> {
         self.client.close();
         // And end the stream now rather than when the killed host's pipe reaches EOF, which a
@@ -2280,7 +2287,7 @@ fn codex_spawn_error(
 struct ChildTransport {
     outbound: tokio::sync::mpsc::UnboundedSender<Value>,
     inbound: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Value>>,
-    killer: Mutex<Option<tokio::process::Child>>,
+    lifetime: crate::child_lifetime::ChildLifetime,
 }
 
 impl ChildTransport {
@@ -2324,7 +2331,7 @@ impl ChildTransport {
         Self {
             outbound: outbound_tx,
             inbound: tokio::sync::Mutex::new(inbound_rx),
-            killer: Mutex::new(Some(child)),
+            lifetime: crate::child_lifetime::ChildLifetime::new(child),
         }
     }
 }
@@ -2339,17 +2346,12 @@ impl Transport for ChildTransport {
         self.inbound.lock().await.recv().await
     }
 
+    async fn wait_for_exit(&self) -> Result<(), String> {
+        self.lifetime.wait().await
+    }
+
     fn close(&self) {
-        if let Some(mut child) = self
-            .killer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            // `start_kill` rather than `kill().await`: `close` is called from a synchronous
-            // teardown path, and a child that has already exited makes this a no-op.
-            let _ = child.start_kill();
-        }
+        self.lifetime.close();
     }
 }
 

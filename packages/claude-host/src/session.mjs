@@ -32,6 +32,7 @@
  */
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { WriterExitTracker } from "./writer-exit.mjs";
 import { METHOD, notification, request } from "./frames.mjs";
 
 /**
@@ -164,6 +165,8 @@ class TurnQueue {
 export class Session {
   #emit;
   #queryFn;
+  #writers = new WriterExitTracker();
+  #exitPublication;
   #turns = new TurnQueue();
   #pending = new Map();
   #nextRequestId = 1;
@@ -288,6 +291,7 @@ export class Session {
     this.permissionMode = launchMode;
     const options = {
       pathToClaudeCodeExecutable: executable,
+      spawnClaudeCodeProcess: this.#writers.spawn,
       // The security boundary. See the module header.
       settingSources: [],
       /*
@@ -401,6 +405,7 @@ export class Session {
       // the CLI's configured mode), which is what an unreachable approver means.
       for (const { resolve } of this.#pending.values()) resolve(null);
       this.#pending.clear();
+      await this.#publishWriterExit();
     }
   }
 
@@ -595,8 +600,19 @@ export class Session {
     return Array.isArray(list) ? list : [];
   }
 
+  async #publishWriterExit() {
+    // Called only after iteration ended or return() completed: no new managed writer can launch.
+    this.#exitPublication ??= this.#writers.observed().then((observed) => {
+      if (observed) this.#emit(notification("writer_exit", { observed: true }));
+    });
+    await this.#exitPublication;
+  }
+
   async close() {
-    if (this.#closed) return;
+    if (this.#closed) {
+      await this.#publishWriterExit();
+      return;
+    }
     this.#closed = true;
     this.#turns.end();
     try {
@@ -604,5 +620,6 @@ export class Session {
     } catch {
       // A query already finished has nothing to return; the caller asked to close either way.
     }
+    await this.#publishWriterExit();
   }
 }

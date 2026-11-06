@@ -172,3 +172,5 @@ The full design, including the prior art it borrows from and the phased build hi
 Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is
 an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or
 OpenAI.
+
+Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).

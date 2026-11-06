@@ -561,6 +561,10 @@ pub(crate) struct State {
     /// that emits the ended lifecycle runs against a `Session` the map no longer holds — it works
     /// because the closure captured the object. This is that capture, made explicit.
     pub closing: HashMap<String, Session>,
+    /// A failed adapter stop cannot become positive settlement merely because its pump vanished.
+    /// Once-only identities pre-recorded by internal durable callers.
+    pub reserved_spawn_ids: std::collections::HashSet<String>,
+    pub uncertain_stops: std::collections::HashSet<String>,
     /// **The seq a session id's next registration must start at, at the least.**
     ///
     /// A client keys a transcript on the session id and de-duplicates it on `seq`, so within one
@@ -894,6 +898,8 @@ impl State {
             me,
             sessions: OrderedMap::default(),
             closing: HashMap::new(),
+            reserved_spawn_ids: std::collections::HashSet::new(),
+            uncertain_stops: std::collections::HashSet::new(),
             seq_floor: HashMap::new(),
             summaries: OrderedMap::default(),
             deferred_mirrors: OrderedMap::default(),

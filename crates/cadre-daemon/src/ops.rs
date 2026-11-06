@@ -570,6 +570,51 @@ impl SessionManager {
         self.spawn_inner(command, ctx, None).await;
     }
 
+    /// Spawn through the ordinary role, workspace and adapter gates, returning its native receipt.
+    /// Internal services must retain an uncertain dispatch before calling and must never replay it
+    /// when this future or its reply is lost. This grants no additional launch permissions.
+    pub async fn spawn_correlated(
+        &self,
+        command: SessionSpawn,
+        ctx: &ReplyContext,
+    ) -> Option<String> {
+        self.spawn_inner(command, ctx, None).await
+    }
+
+    /// Admit one coordinator writer atomically against every overlapping ordinary writer.
+    /// The UUID must have been journaled before this call; refused/uncertain launches are never
+    /// replayed with a new UUID. The unique admission lasts through observed native writer exit.
+    pub async fn spawn_correlated_reserved_unique(
+        &self,
+        command: SessionSpawn,
+        ctx: &ReplyContext,
+        session_id: String,
+    ) -> Option<String> {
+        self.reserve_unique_writer(&session_id);
+        self.spawn_correlated_reserved(command, ctx, session_id)
+            .await
+    }
+
+    /// Internal services may durably record this UUID before any process can launch.
+    /// This uses every ordinary spawn gate and does not replace an existing native session.
+    pub async fn spawn_correlated_reserved(
+        &self,
+        command: SessionSpawn,
+        ctx: &ReplyContext,
+        session_id: String,
+    ) -> Option<String> {
+        if uuid::Uuid::parse_str(&session_id).is_err()
+            || !self.inner.with_state(|state| {
+                !state.summaries.contains_key(&session_id)
+                    && state.reserved_spawn_ids.insert(session_id.clone())
+            })
+        {
+            return None;
+        }
+        self.spawn_inner_with_identity(command, ctx, None, Some(session_id))
+            .await
+    }
+
     /// `session.spawn`, and the spawn a `session.branch` runs through (#1027).
     ///
     /// A branch is a spawn in every respect the caller controls — the same role table, the same
@@ -583,13 +628,24 @@ impl SessionManager {
         ctx: &ReplyContext,
         branch: Option<crate::branch::BranchLaunch>,
     ) -> Option<String> {
+        self.spawn_inner_with_identity(command, ctx, branch, None)
+            .await
+    }
+
+    async fn spawn_inner_with_identity(
+        &self,
+        command: SessionSpawn,
+        ctx: &ReplyContext,
+        branch: Option<crate::branch::BranchLaunch>,
+        reserved: Option<String>,
+    ) -> Option<String> {
         let adapter_id = command.args.adapter_id.clone();
         let mode = command.args.mode;
         // Minted before the first refusal, not after the last one. Every answer this method can give
         // has to be able to carry the correlation, and a refusal stamped with an id that was never
         // associated with the request is precisely the unattributable answer `requestId` exists to
         // end.
-        let session_id = (self.inner.deps.new_id)();
+        let session_id = reserved.unwrap_or_else(|| (self.inner.deps.new_id)());
         if let Some(request_id) = command.request_id.clone() {
             self.inner.with_state(|state| {
                 state.spawn_requests.insert(session_id.clone(), request_id);
@@ -995,6 +1051,14 @@ impl SessionManager {
             args.insert(key.clone(), value.clone());
         }
         self.with_transcript_path(&split.binding, &mut args, p.vendor, session_id, &p.cwd);
+        let writer = match self.admit_native_writer(&p.cwd, session_id) {
+            Ok(writer) => writer,
+            Err(error) => {
+                self.inner
+                    .with_state(|state| state.emit_error(session_id, &error, None));
+                return;
+            }
+        };
         let started = adapter
             .start(SpawnOptions {
                 cwd: p.cwd.clone(),
@@ -1025,12 +1089,14 @@ impl SessionManager {
         let started = match started {
             Ok(started) => started,
             Err(err) => {
+                self.native_launch_failed(writer, &err.to_string());
                 let message = launch_failure_message(&err.to_string(), &p.cwd);
                 self.inner
                     .with_state(|state| state.emit_error(session_id, &message, None));
                 return;
             }
         };
+        self.observe_native_writer(writer, Arc::clone(&started.session));
         // The size the PTY actually allocated, not the one that was asked for. Recording the request
         // would let a later rebind that names the *running* size compute a restart, and the point of
         // recording a binding is that it describes the process.
@@ -4001,7 +4067,11 @@ impl SessionManager {
                 plan.conversation_id.clone(),
             )
             .await;
-        self.stop(session_id).await;
+        if let Err(error) = self.stop_checked(session_id).await {
+            self.inner
+                .with_state(|state| state.reply_error(ctx, session_id, &error, None));
+            return;
+        }
         let mut args = bare_spawn_args();
         args.mode = Some(mode);
         // #149 C6. The rest of what was asked for, carried rather than dropped. `binding_from` is
@@ -5198,6 +5268,20 @@ impl SessionManager {
 
     /// Retire a session: stop its agent, then drop everything derived from it.
     pub async fn stop(&self, session_id: &str) {
+        let _ = self.stop_checked(session_id).await;
+    }
+
+    /// Retire only after the adapter confirms shutdown. On failure custody remains in `closing`
+    /// and repeated calls refuse settlement; a missing roster row is never shutdown evidence.
+    ///
+    /// # Errors
+    /// A failed native stop or another stop whose settlement is still uncertain.
+    pub async fn stop_checked(&self, session_id: &str) -> Result<(), String> {
+        if self.inner.with_state(|state| {
+            state.closing.contains_key(session_id) || state.uncertain_stops.contains(session_id)
+        }) {
+            return Err("Native stop is already pending or its completion is uncertain.".into());
+        }
         // A rebind in flight owns this session's agent; retiring it underneath would leave the
         // replacement running with no summary. It aborts itself once this returns — the generation
         // check in `rebind_t1` is what notices. Skipped when *this* call came from inside the
@@ -5250,10 +5334,24 @@ impl SessionManager {
             }
             Some(None)
         });
-        let Some(handle) = taken else { return };
+        let Some(handle) = taken else {
+            return self
+                .unconfirmed_native_writer(session_id)
+                .map_or(Ok(()), Err);
+        };
         if let Some((agent, epoch)) = handle {
-            let _ = agent.stop().await;
+            self.inner.with_state(|state| {
+                state.uncertain_stops.insert(session_id.into());
+            });
+            agent
+                .stop()
+                .await
+                .map_err(|error| format!("Native stop failed; custody was retained: {error}"))?;
+            self.confirm_native_exit(&agent).await?;
             self.inner.await_pump(session_id, epoch).await;
+            self.inner.with_state(|state| {
+                state.uncertain_stops.remove(session_id);
+            });
         } else {
             // A never-materialised mirror has no agent to stop, but its summary must still be
             // retired — otherwise the roster keeps a phantom.
@@ -5331,6 +5429,7 @@ impl SessionManager {
                 (lease.cancel)();
             }
         });
+        Ok(())
     }
 
     /// The sessions this daemon is **executing** for `vendor` right now: running, and a binding of
@@ -5413,7 +5512,12 @@ impl SessionManager {
             Some(handle)
         });
         let Some((agent, epoch)) = handle else { return };
-        let _ = agent.stop().await;
+        if agent.stop().await.is_err() || self.confirm_native_exit(&agent).await.is_err() {
+            self.inner.with_state(|state| {
+                state.uncertain_stops.insert(session_id.into());
+            });
+            return;
+        }
         // The pump's `finish_session` marks the summary ended, withdraws the questions the agent
         // held, records a late native id (Codex) and retires the terminal row. Awaited, so the
         // caller's next step -- the update command replacing the binary -- finds the process gone.
