@@ -34,6 +34,10 @@ fn main() -> ExitCode {
         cadre_adapter::pty::run_approval_shim();
     }
 
+    if let Some(code) = cadre_cli::plugin_job::dispatch(std::env::args_os()) {
+        return code;
+    }
+
     // Every panic from here on prints a request to report it rather than Rust's raw message.
     cadre_cli::panic_hook::install();
 

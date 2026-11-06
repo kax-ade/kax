@@ -1421,7 +1421,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         }
     }
 
-    let power = crate::power::Monitor::start(manager.clone(), options.log.clone());
+    let power = crate::power::Monitor::start(
+        manager.clone(),
+        Arc::clone(&plugins_shared),
+        options.log.clone(),
+    );
     Ok(DaemonHandle {
         port: server.port(),
         token,

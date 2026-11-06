@@ -1,3 +1,4 @@
+import { PluginSleepPreventionScenario } from "./pluginSleepPrevention.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
@@ -20133,6 +20134,13 @@ export const SCENARIOS: Scenario[] = [
     },
   },
 ];
+
+SCENARIOS.push({
+  id: "plugin-sleep-prevention",
+  title: "Unreal Build - sleep prevention unavailable",
+  description: "An active build warns that the machine may sleep; cancellation settles the existing run.",
+  render: () => <PluginSleepPreventionScenario />,
+});
 
 export const SCENARIO_IDS = SCENARIOS.map((scenario) => scenario.id);
 

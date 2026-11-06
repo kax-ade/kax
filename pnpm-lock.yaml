@@ -767,8 +767,8 @@ importers:
         specifier: ^18.3.0
         version: 18.3.1(react@18.3.1)
       ui-studio:
-        specifier: file:vendor/ui-studio-0.6.0-cadre.9.tgz
-        version: file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.9.tgz(react@18.3.1)
+        specifier: file:vendor/ui-studio-0.6.0-cadre.10.tgz
+        version: file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.10.tgz(react@18.3.1)
     devDependencies:
       '@types/react':
         specifier: ^18.3.0
@@ -5009,9 +5009,9 @@ packages:
   ufo@1.6.4:
     resolution: {integrity: sha512-JFNbkD1Svwe0KvGi8GOeLcP4kAWQ609twvCdcHxq1oSL8svv39ZuSvajcD8B+5D0eL4+s1Is2D/O6KN3qcTeRA==}
 
-  ui-studio@file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.9.tgz:
-    resolution: {integrity: sha512-89GAk6HhcPIal+FUZrB9rY5fTqYRqd+Fmia0ZJMVUDUd8WP2NWFmmP24lomItzVzEKAHaoRUnkP5ro/xaOMnNQ==, tarball: file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.9.tgz}
-    version: 0.6.0-cadre.9
+  ui-studio@file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.10.tgz:
+    resolution: {integrity: sha512-tmP/YpiDWB7HguCum66fEx8KTl2PmQYrfQD9+gCJMwVqFanBAsXTjsHvV5ieOMPNV2OSYJW8hLVPh9P+nz4Whw==, tarball: file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.10.tgz}
+    version: 0.6.0-cadre.10
     engines: {node: '>=22'}
     peerDependencies:
       react: ^18.2.0
@@ -9664,7 +9664,7 @@ snapshots:
 
   ufo@1.6.4: {}
 
-  ui-studio@file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.9.tgz(react@18.3.1):
+  ui-studio@file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.10.tgz(react@18.3.1):
     dependencies:
       pngjs: 7.0.0
     optionalDependencies:
