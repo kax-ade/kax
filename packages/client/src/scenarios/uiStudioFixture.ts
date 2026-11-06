@@ -29,9 +29,8 @@ import { registerUiStudioBridge } from "../plugins/uiStudioBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { PluginIdentity } from "../plugins/pluginClient.js";
 
-/** The project the scenario opens on. Exported so a spec asserts the name rather than retyping it. */
-export const UI_STUDIO_FIXTURE_PROJECT_NAME = "Hollow Depths";
-export const UI_STUDIO_FIXTURE_PROJECT_ID = "3f4c1a2e-7d8b-4c9e-a1b2-c3d4e5f60718";
+import { UI_STUDIO_FIXTURE_PROJECT_NAME, UI_STUDIO_FIXTURE_PROJECT_ID } from "./studioFixtureIds.js";
+export { UI_STUDIO_FIXTURE_PROJECT_NAME, UI_STUDIO_FIXTURE_PROJECT_ID } from "./studioFixtureIds.js";
 
 /** A fixed instant, so the catalog's `scannedAt` and every timestamp render the same twice. */
 const FIXTURE_SCANNED_AT = "2026-01-15T09:00:00.000Z";
