@@ -18,6 +18,17 @@ pending-review persistence across closing, navigation or relaunch. Approval send
 request and reviewed plan through the existing session path and leaves native permission mode
 unchanged.
 
+## Game Build
+
+[Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
+IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
+switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
+chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
+prepared instructions, not an execution engine or a promise that checks have run. Recipes need an
+explicit reported failure. Automatic learning and outcome statistics are disabled.
+Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
+project registration already sent while authorized may still finish; it is not rolled back.
+
 ## Game Ideas
 
 [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project) stores up to 24 ideas, 40 conversation messages per idea and four reference images (4 MiB each, at most 4096 pixels per side / 16 megapixels) in this client's IndexedDB. Clearing site data loses ideas that have not been handed over; there is no cross-device sync. Save brief edits before closing the frame. Unsent message drafts survive switching ideas only while the frame stays open.
