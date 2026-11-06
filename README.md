@@ -21,6 +21,8 @@ configured in the target machine's Prompt enhancement settings, including when t
 
 **Game Library** organizes games with covers, pins and search, creates original Godot/Web 2D/3D starters, and [reviews existing folders](./docs/user-guide.md#game-library-starters-and-existing-folders) before adoption. Rename and unlist retain game files and history.
 
+**Game Design** edits project-backed notes, names, art direction, values, leaderboard plans and reference images. [Open a game design](./docs/user-guide.md#game-design-in-project-files) to save files that people and agents share.
+
 **Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
