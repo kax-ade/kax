@@ -582,6 +582,18 @@ project's chats. If the project has several folders on the machine, CADRE asks w
 The Store has no "for this chat" option. A plugin opens for the current chat only when it cannot
 open for a project, or when the selected project has no folder on this machine.
 
+### Sprite actions in 2D Asset Studio
+
+Open **2D Asset Studio → Sprite actions** to turn a local frame grid or a local action video into an animation. For a grid, choose its columns, rows and frame count. For a video, choose a start/end interval of up to ten seconds and 2–48 samples. Changes to source grid/count/interval clear the old output; extract again before export or import. Pixel cleanup runs locally in cancellable workers. Choose **Extract source frames**, then preview background colour removal, edge erosion, bottom-floor trimming and either a common crop that preserves motion or individual ground alignment. Set FPS and loop explicitly. **Drop final sampled frame** removes one endpoint; it does not synthesize a seamless loop.
+
+To generate a grid, use **AI & versions → Generate animation**, review the existing model/cost confirmation, then choose **Prepare sprite action** on the candidate. Action-video generation is unavailable. Local extraction spends nothing and sends no source media to a provider.
+
+**Open as new editable animation** creates a new Aseprite draft for the existing layer/frame editor. **Export sheet and descriptor** downloads the exact preview pixels and timing/layout metadata. To associate a sheet with a game, enter its subfolder (empty for the workspace root), choose **Load game things**, select an image thing and choose **Import new sheet and update thing declaration**. Review the confirmation. A Final thing retains its Final state and requires acknowledgement.
+
+Import creates a new PNG and version-1 JSON descriptor under `assets/imported/`, preserving previous files. It updates the actual `data/things.json` file/animation declarations only when the source fingerprint and game identity still match. A late conflict retains output and reports recovery paths; refresh things and review before retrying. The declaration records the sheet, exact frame rectangles, FPS, loop and descriptor path. Verify runtime wiring separately: a declared sprite does not prove that the game plays it.
+
+Images must be no larger than 20 MiB or 4096 pixels per side; videos no larger than 64 MiB or 4096 pixels per side. The browser must support the codec and report a finite duration. Video frames are sampled locally at up to 512 pixels per side; source frames share a 16 million pixel budget. Output frames are at most 256 pixels per side; imported sheets at most 4 MiB. Aseprite timing rounds to milliseconds. Cleanup is a visual aid; inspect small details and the loop seam before importing.
+
 ### Generating images in 2D Asset Studio
 
 2D Asset Studio's **Image provider** sends your request to an image service such as OpenAI, which

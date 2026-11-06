@@ -14,15 +14,26 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
   const staged = new Map<string, Uint8Array>(), tokens = new Map<string, Uint8Array>(), revisions = new Map<string, StudioRevision[]>(), revisionBytes = new Map<string, Uint8Array>();
   const unlisted = new Set<string>();
   const generations: { method: string; model?: string }[] = [];
+  const spriteImports: {path:string;metadataPath:string;descriptor:unknown;thingId:string}[] = [];
+  let spriteVersion = 'things-v1';
   let id = 2000, writes = 0, resourceCalls = 0; const ok = (value: unknown) => ({ ok: true, value });
   const token = (bytes: Uint8Array, mime: string, filename: string) => { const key = (++id).toString(16).padStart(32, '0'); tokens.set(key, bytes); return { token: key, filename, mime, byteLength: bytes.length, expiresAt: new Date(Date.now() + 300000).toISOString() }; };
-  window.__cadre2dFixture = { files, revisions, unlisted, generations, scanError: '', get resourceCalls() { return resourceCalls; }, get writes() { return writes; }, change: path => { const file = files.get(path)!; file.bytes = png('#ff7100'); file.mtime++; } };
+  window.__cadre2dFixture = { files, revisions, unlisted, generations, spriteImports, changeThings: () => { spriteVersion += '-changed'; }, scanError: '', get resourceCalls() { return resourceCalls; }, get writes() { return writes; }, change: path => { const file = files.get(path)!; file.bytes = png('#ff7100'); file.mtime++; } };
   return { ...runtime,
     stage: async (_identity, bytes) => { const path = `/workspace/.cadre/asset-studio/.import-tmp/${++id}`; staged.set(path, new Uint8Array(bytes)); return path; },
     download: async (identity, t) => tokens.has(t.token) ? { filename: t.filename, mime: t.mime, bytes: new Uint8Array(tokens.get(t.token)!) } : runtime.download(identity, t),
     call: async (identity, method, raw) => {
       window.__cadre2dFixture!.identity = identity;
       const p = (raw ?? {}) as StudioParams, file = files.get(p.path);
+      if (method === 'sprite.targets') return ok({game:'',gameId:'fixture-game',title:'Sprite demo',version:spriteVersion,things:[{id:'hero',name:'Hero',file:'art/hero.png',final:false}]});
+      if (method === 'sprite.import') {
+        const input = raw as {expectedVersion:string;stagedPath:string;descriptor:unknown;thingId:string};
+        if (input.expectedVersion !== spriteVersion) return {ok:false,error:{code:'CONFLICT',message:'Things changed on disk. Refresh before importing.'}};
+        const path = `assets/imported/sprite-${spriteImports.length}.png`, metadataPath = path + '.sprite.json';
+        files.set(path,{bytes:staged.get(input.stagedPath)!,mime:'image/png',mtime:1});staged.delete(input.stagedPath);
+        spriteImports.push({path,metadataPath,descriptor:input.descriptor,thingId:input.thingId});spriteVersion += '-imported';
+        return ok({attached:true,path,metadataPath});
+      }
       if (method === 'resource.list' || method === 'resource.state') resourceCalls++;
       if (method === 'resource.list') {
         if (window.__cadre2dFixture!.scanError) return { ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: window.__cadre2dFixture!.scanError } };
@@ -69,4 +80,4 @@ const PAID_MODELS = [
   { id: 'gpt-image-2.5-sunburst', name: 'GPT Image 2.5 Sunburst', version: '2.5', positioning: 'Newest, highest quality.', usd: { low: 0.0059, medium: 0.0132, high: 0.0527 } },
   { id: 'gpt-image-2', name: 'GPT Image 2', version: '2', positioning: 'Previous generation.', usd: { low: 0.006, medium: 0.053, high: 0.211 } },
 ];
-declare global { interface Window { __cadre2dPaid?: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }; __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, StudioRevision[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; scanError: string; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
+declare global { interface Window { __cadre2dPaid?: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }; __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, StudioRevision[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; spriteImports:{path:string;metadataPath:string;descriptor:unknown;thingId:string}[]; changeThings():void; scanError: string; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
