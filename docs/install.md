@@ -545,3 +545,5 @@ it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login
 `~/.cadre` and what stays on the relay.
 
 Updated build coordinators require a matching daemon and bundled Claude host for [native writer custody](./known-limitations.md#native-writer-custody). An older host cannot confirm managed Claude shutdown, so custody remains fenced.
+
+The optional Project Coordinator plugin uses the installed Cadre daemon and Git. Native worker access uses the same Claude/Codex installation and approvals as ordinary chats; no separate OAuth registration is needed.

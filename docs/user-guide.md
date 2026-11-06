@@ -1884,3 +1884,13 @@ A native build coordinator can reserve a folder while it changes Git state and p
 result. Starting or awakening a Cadre agent in that folder, its parents or its children refuses
 until custody is released. A session whose shutdown cannot be confirmed keeps the folder
 fenced even after its chat stream ends. See [native writer custody limitations](./known-limitations.md#native-writer-custody) before retrying an uncertain operation.
+
+## Project Coordinator
+
+Enable Project Coordinator in the plugin store and open it for a project or project chat. It currently requires the local machine owner on macOS/Linux and a clean named Git branch. Create a working thread, choose Claude or Codex and write the request, then press **Start worker**. Each thread uses its own branch and worktree. Ordinary chat approvals still apply; workspaces use the owner's process access.
+
+Record progress and decisions in the thread. **Stop and checkpoint** waits for native shutdown and records the before/after revisions plus committed and uncommitted changed paths. It never commits or resets dirty files. Prepare another turn after checkpointing. Resolve a completed thread or delete it from the list; records, branches, worktrees and preservation refs remain, and reopening restores the same thread.
+
+**Preview landing** freezes the destination branch and both revisions. **Land reviewed changes** rechecks them and advances that branch only when the destination is an ancestor of the source. Divergence requires **Prepare repair thread**, which merges in a new worktree. Resolve and commit its conflicts there, then checkpoint and preview again. Both original commits must remain in its ancestry.
+
+Git results describe source changes; inspect the worker's test evidence separately before treating a game as ready. This explicit coordinator does not run timed builds. Interrupted dispatches are never automatically resent. Uncertain processes and native-stop failures retain project custody until reconciled. After a daemon interruption, personally stop every worker process before using **Acknowledge manual worker shutdown**; this records your assertion and still requires a fresh checkpoint. Stop any native chat writing in the original project before landing. Mutations require Cadre’s own confirmation; after an uncertain response, refresh before acting again.
