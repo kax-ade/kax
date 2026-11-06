@@ -112,7 +112,7 @@ fixtures, not evidence of real-game simulation effects. Exact Tauri fmt and
 all-target/all-feature Clippy passed; 7 focused native tests passed.
 
 Earlier full-workspace and browser attempts were blocked by pre-main macOS
-loader stalls. A later full Rust run completed compilation but hit its180-second
+loader stalls. A later full Rust run completed compilation but hit its 180-second
 outer bound starting the archive target; it is incomplete, not a suite pass.
 The second full Rust attempt completed 43 targets with 1,943 passed / 0 failed / 13 ignored
 and then hit its 150-second outer bound starting commands.rs. No full-workspace
@@ -121,7 +121,7 @@ pass is claimed. Workspace all-target/all-feature Clippy passed.
 Final full client verification passed 557 files: 8,136 tests / 32 explicit skips,
 followed by all 9 native-script cases. The remaining 32 TS/plugin projects and
 protocol Go conformance passed; uncached Go against real Postgres passed. All
-three lint floors, TypeScript, plugin packaging, production build and doc links
+three lint floors, uncached TypeScript, plugin packaging, production build and doc links
 passed. Final Tauri verification passed all 151 tests and all-target/all-feature
 Clippy, including the actual-WebKit probe example.
 
@@ -136,5 +136,19 @@ Forcing grid-on and forcing the old green sprite each failed at the intended
 pixel assertion; both source mutations were restored, and the entire native
 probe passed again.
 
-The broad final browser run is in progress. G18 remains partial: engine adapters,
-persisted source edits and independent automated pacing evaluation are pending.
+The broad final browser run finished with 1,122 passed / 4 failed / 5 explicit
+skips / 1 timing case unrun. All four failures were `ENOSPC` while closing the
+browser or writing teardown artifacts in transcript-send-and-follow.spec.ts;
+the full 21-case file then passed with one worker and no source changes. The
+separate timing case also passed at 11.3 ms/frame against a 30 ms ceiling.
+This records the failed broad run and its
+affected rerun, rather than claiming one fully green broad run. Disk space
+recovered after the browsers exited; no shared caches or user data were removed.
+
+Windows Tauri CI failed before product compilation: the runner lacks `pwsh` and
+reports an invalid Windows working directory when starting PowerShell. Local
+macOS Tauri validation passed; no Windows support claim follows from it.
+
+G18 remains partial: engine adapters, persisted source edits and independent
+automated pacing evaluation are pending. Core #1608 and plugin #40 are drafts;
+neither merging nor auto-merge is enabled.
