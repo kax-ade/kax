@@ -52,6 +52,19 @@ thing already wears the verified original model. Retained receipts stop at 64; m
 the editor when full. Files are capped at 4 MiB, selected clips at 24, result clips at 64 and the
 inspection reply at 48 KiB. This is partial Gear Zero model-action parity.
 
+## Fixed Blender mesh tools
+
+[Fixed Blender tools](./user-guide.md#fixed-local-blender-mesh-tools) support local-owner macOS
+connections and user-installed Blender 4.2–5.x only. Static, self-contained GLBs up to 4 MiB are
+accepted; skins, morph targets, animations and extensions are refused. Simplify/repair/fit produce a separate
+reviewable file. They do not bind a thing, update code or establish game-runtime correctness.
+Blender runs with the owner's OS access, with fixed scripts, factory startup and auto-execution
+disabled; no OS memory/network sandbox is provided. Direct-child cancellation and time/output
+limits are not descendant-process isolation. Private results expire after 15 minutes, plugin
+disable or daemon restart; they are not durable job history. No automatic installation, general
+scripts, agent tool, make-from-text, `.blend` round trip or rigged-model processing is included.
+This is partial Gear Zero Blender parity. Imported files remain managed by Game Assets.
+
 ## Game Ideas
 
 [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project) stores up to 24 ideas, 40 conversation messages per idea and four reference images (4 MiB each, at most 4096 pixels per side / 16 megapixels) in this client's IndexedDB. Clearing site data loses ideas that have not been handed over; there is no cross-device sync. Save brief edits before closing the frame. Unsent message drafts survive switching ideas only while the frame stays open.

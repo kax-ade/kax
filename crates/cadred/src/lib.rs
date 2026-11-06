@@ -389,4 +389,5 @@ mod build_stamp_tests {
     }
 }
 
+mod blender_tools;
 pub mod scene_assets;
