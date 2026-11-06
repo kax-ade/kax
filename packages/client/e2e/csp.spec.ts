@@ -91,7 +91,7 @@ import { test, expect } from "./_fixtures.js";
 import { openAssetStudio, openPluginEditor } from "./_plugin-menu.js";
 import type { Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
-import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/assetStudioFixture.js";
+import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/studioFixtureIds.js";
 import { PLUGIN_BRIDGE_DOCUMENT_FAILED, PLUGIN_BRIDGE_LOADED_TIMEOUT_MS } from "../src/workbench/pluginBridge.js";
 
 const here = fileURLToPath(new URL(".", import.meta.url));

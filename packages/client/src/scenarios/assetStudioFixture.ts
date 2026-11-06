@@ -47,11 +47,8 @@ import type {
   AssetVersion,
 } from "@cadre/asset-studio-plugin/browser";
 
-/** The project the scenario opens on. Exported so a spec asserts the name rather than retyping it. */
-export const ASSET_STUDIO_FIXTURE_PROJECT_NAME = "Knight Motion Set / 骑士动作集";
-
-/** The base project's stable id. */
-export const ASSET_STUDIO_FIXTURE_PROJECT_ID = "proj-demo-fluxsprite";
+import { ASSET_STUDIO_FIXTURE_PROJECT_NAME, ASSET_STUDIO_FIXTURE_PROJECT_ID } from "./studioFixtureIds.js";
+export { ASSET_STUDIO_FIXTURE_PROJECT_NAME, ASSET_STUDIO_FIXTURE_PROJECT_ID } from "./studioFixtureIds.js";
 
 /**
  * The instant every timestamp on the base project is measured from.
