@@ -1910,3 +1910,25 @@ home directory at all, so read it and remove anything you would rather not share
 crash reports of its own. From the command line, `cadre --version` and
 `cadre daemon logs --lines 50` cover most of the same ground.
 Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
+
+### Draw with the native Codex ChatGPT sign-in
+
+In **2D Asset Studio → AI & History → Run with**, choose **Native Codex · ChatGPT limits**.
+Use **Check native Codex** to verify the local CLI's ChatGPT sign-in and advertised image
+capability. It spends no generation usage. Choose **Generate new asset** or **Modify current
+image / selection**, describe one static image, and confirm the included-limit notice before
+starting. No API key is used by this route, and failures never switch it to the API provider.
+
+Review the candidate before accepting edits. **Retained native requests** keeps completed
+results after closing and reopening Studio, and shows cancellation, quota and interrupted
+outcomes. A restart does not replay unfinished work. Use **Review retained image** to download
+it again, **Use as next reference** to guide a later image, **Place as reference** for the
+reference folder, or **Import into Game Assets** for an explicit asset copy. Requirement
+bindings and runtime integration remain separate catalogue actions. **Discard retained
+request** removes Cadre's retained result while preserving copies already placed in the project.
+Native Codex originals remain in its own storage; manage those separately.
+
+This option currently requires macOS or Linux. Built-in image generation counts toward general
+Codex usage limits; images use included limits 3–5 times faster on average than comparable
+turns without images. Cancelling may still consume usage. See
+[known limitations](./known-limitations.md) for output and retention bounds.

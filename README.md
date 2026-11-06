@@ -174,3 +174,8 @@ The full design, including the prior art it borrows from and the phased build hi
 Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is
 an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or
 OpenAI.
+
+Asset Studio also offers native Codex image generation with an existing ChatGPT sign-in on
+macOS/Linux, alongside its API provider. It checks image availability, confirms included-limit
+usage, retains bounded results and offers explicit reference or Game Assets placement; it never
+falls back silently to an API. See the [user guide](./docs/user-guide.md#draw-with-the-native-codex-chatgpt-sign-in).

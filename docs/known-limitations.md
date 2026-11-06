@@ -714,3 +714,20 @@ expiration; copy restoration does not preserve source timestamps/permissions. In
 staging/trash data requires outside inspection. The inherited Game Design lock/CAS/no-follow checks
 coordinate normal project edits; portable Node path APIs do not sandbox a hostile concurrent OS
 owner swapping components between final checks and mutations. Links/hardlinks are refused for writes.
+
+Native Codex images in Asset Studio use an existing native Codex ChatGPT sign-in, with a
+capability check before generation. This route currently supports macOS and Linux and one
+static PNG per request; Windows is unavailable. It does not sign in to Gear Zero or fall back
+to an image API. Included Codex limits apply, and image generations use those limits 3–5 times
+faster on average. Cancelling cannot refund usage already consumed. Requests interrupted by a
+daemon restart are retained as uncertain and never automatically replayed.
+
+Native image results are retained separately from the project, up to 16 requests per workspace
+and 32 MiB per PNG (4096 pixels per side, 16 million pixels). Discard a retained request to free its Cadre slot and retained copy. Native Codex also keeps
+originals in its own `generated_images` directory; Cadre does not delete or bound those originals,
+including outputs from cancelled or failed requests. Manage that storage through native Codex. Explicit reference placement uses `references/generated`; explicit asset import uses
+`assets/imported` and the catalogue's 4 MiB limit. Importing a result does not bind requirements,
+mark it Final or establish that the game uses it. This is not a protected workspace: Codex runs
+with the machine owner's access, and filesystem isolation remains deferred.
+A native image thread that still advertises external MCP servers is refused before its
+image turn starts. Use a native Codex setup without those external servers for this route.

@@ -13,6 +13,8 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
   const files = new Map([['art/hero.png', { bytes: png('#4d8b76'), mime: 'image/png', mtime: 1 }], ['art/item.png', { bytes: png('#ac6877'), mime: 'image/png', mtime: 1 }], ['courier.aseprite', { bytes: new Uint8Array(serializeAseprite(createMoonlitCourierDemo())), mime: 'application/octet-stream', mtime: 1 }]]);
   const staged = new Map<string, Uint8Array>(), tokens = new Map<string, Uint8Array>(), revisions = new Map<string, StudioRevision[]>(), revisionBytes = new Map<string, Uint8Array>();
   const unlisted = new Set<string>();
+  const nativeJobs = new Map<string, {id:string;prompt:string;status:string;createdAt:number;result:{bytes:number;sha256:string;width:number;height:number}}>();
+  const nativeBytes = png('#9274bc');
   const generations: { method: string; model?: string }[] = [];
   let id = 2000, writes = 0, resourceCalls = 0; const ok = (value: unknown) => ({ ok: true, value });
   const token = (bytes: Uint8Array, mime: string, filename: string) => { const key = (++id).toString(16).padStart(32, '0'); tokens.set(key, bytes); return { token: key, filename, mime, byteLength: bytes.length, expiresAt: new Date(Date.now() + 300000).toISOString() }; };
@@ -23,6 +25,20 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
     call: async (identity, method, raw) => {
       window.__cadre2dFixture!.identity = identity;
       const p = (raw ?? {}) as StudioParams, file = files.get(p.path);
+      if (method.startsWith('nativeImages.')) {
+        const input=(raw??{}) as {id:string;prompt:string;offset?:number;confirmed?:boolean;kind?:string};
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(nativeBytes))),b=>b.toString(16).padStart(2,'0')).join('');
+        if(method==='nativeImages.readiness')return ok({ready:true,provider:'codex-chatgpt',plan:'plus'});
+        if(method==='nativeImages.list')return ok({jobs:[...nativeJobs.values()]});
+        if(method==='nativeImages.start') {if(!input.confirmed)throw new Error('Usage confirmation required');const job={id:`native-${++id}`,prompt:input.prompt,status:'completed',createdAt:Date.now(),result:{bytes:nativeBytes.length,sha256:hash,width:128,height:96}};nativeJobs.set(job.id,job);generations.push({method});return ok(job);}
+        const job=nativeJobs.get(input.id);if(!job)throw new Error('Native image not found');
+        if(method==='nativeImages.get')return ok(job);
+        if(method==='nativeImages.read'){const fixture=window.__cadre2dFixture!;if(fixture.nativeReadWait){fixture.nativeReadPending=true;await fixture.nativeReadWait;fixture.nativeReadPending=false;}const offset=input.offset??0;return ok({offset,total:nativeBytes.length,sha256:hash,base64:btoa(String.fromCharCode(...nativeBytes.subarray(offset,offset+24576)))});}
+        if(method==='nativeImages.discard'){nativeJobs.delete(input.id);return ok({discarded:true});}
+        if(method==='nativeImages.place'){const path=`${input.kind==='reference'?'references/generated':'assets/imported'}/${job.id}.png`;if(files.has(path))throw new Error('Destination exists');files.set(path,{bytes:nativeBytes,mime:'image/png',mtime:1});writes++;return ok({path});}
+        if(method==='nativeImages.cancel')return ok({requested:true});
+      }
+
       if (method === 'resource.list' || method === 'resource.state') resourceCalls++;
       if (method === 'resource.list') {
         if (window.__cadre2dFixture!.scanError) return { ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: window.__cadre2dFixture!.scanError } };
@@ -69,4 +85,4 @@ const PAID_MODELS = [
   { id: 'gpt-image-2.5-sunburst', name: 'GPT Image 2.5 Sunburst', version: '2.5', positioning: 'Newest, highest quality.', usd: { low: 0.0059, medium: 0.0132, high: 0.0527 } },
   { id: 'gpt-image-2', name: 'GPT Image 2', version: '2', positioning: 'Previous generation.', usd: { low: 0.006, medium: 0.053, high: 0.211 } },
 ];
-declare global { interface Window { __cadre2dPaid?: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }; __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, StudioRevision[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; scanError: string; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
+declare global { interface Window { __cadre2dPaid?: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }; __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, StudioRevision[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; scanError: string; nativeReadWait?: Promise<void>; nativeReadPending?: boolean; releaseNativeRead?: () => void; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
