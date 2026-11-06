@@ -1877,3 +1877,10 @@ home directory at all, so read it and remove anything you would rather not share
 crash reports of its own. From the command line, `cadre --version` and
 `cadre daemon logs --lines 50` cover most of the same ground.
 Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
+
+### Native writer custody during Git operations
+
+A native build coordinator can reserve a folder while it changes Git state and publishes the
+result. Starting or awakening a Cadre agent in that folder, its parents or its children refuses
+until custody is released. A session whose shutdown cannot be confirmed keeps the folder
+fenced even after its chat stream ends. See [native writer custody limitations](./known-limitations.md#native-writer-custody) before retrying an uncertain operation.

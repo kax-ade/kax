@@ -253,6 +253,14 @@ pub trait AgentSession: Send + Sync {
 
     async fn stop(&self) -> Result<(), AgentError>;
 
+    /// Wait for an observed operating-system child exit. A kill request or event EOF is not
+    /// evidence. Drivers without a reaper fail closed.
+    async fn wait_for_exit(&self) -> Result<(), AgentError> {
+        Err(AgentError::new(
+            "the adapter cannot confirm native process exit",
+        ))
+    }
+
     /// The vendor's own session/thread id, once the agent knows it. Names the transcript to resume,
     /// and is what discovery deduplicates on.
     ///

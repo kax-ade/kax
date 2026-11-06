@@ -682,3 +682,19 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 "Tracked follow-ups". The alpha scope decisions are in
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
+
+## Native writer custody
+
+Daemon-owned Git coordination excludes ordinary Cadre agent launches in overlapping canonical
+folders, including symlink aliases. A stop request or an ended chat stream does not release a
+writer fence. The daemon requires an observed native process exit; the Claude SDK host must
+report the actual managed Claude child exit, so killing only its Node host remains uncertain.
+
+A cancelled or failed launch that returns no process handle remains fenced because its outcome
+cannot be proved. Internal coordinator errors identify the held folder; the daemon exposes
+`native_writer_fences()` for inspection and `retry_native_writer_exit(id)` to retry a known
+reaper. There is no force-clear API. Launches with no returned handle need process inspection;
+restarting the daemon is not proof that a writer stopped and does not authorize replaying an
+uncertain coordinator operation. These in-memory fences cover one daemon's managed writers;
+external editors, other daemons and arbitrary tool/background descendants remain outside this
+coordination boundary. Protected workspace isolation (G09) remains deferred.

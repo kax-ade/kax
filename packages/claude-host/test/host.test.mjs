@@ -205,6 +205,19 @@ describe("the start frame, through the host and the real SDK, to the process it 
     return { reply, launch: JSON.parse(readFileSync(recordPath, "utf8")) };
   }
 
+  it("reports the managed Claude child exit before acknowledging graceful close", { timeout: 60_000 }, async () => {
+    const { reply } = await startAgainstFake({});
+    expect(reply.error).toBeUndefined();
+    expect(running.heads.some((head) => head.method === "writer_exit")).toBe(false);
+    running.send(request(2, METHOD.CLOSE));
+    await running.next((head) => head.id === 2, 10_000);
+    const receipt = running.heads.findIndex((head) => head.method === "writer_exit");
+    const acknowledged = running.heads.findIndex((head) => head.id === 2);
+    expect(receipt).toBeGreaterThanOrEqual(0);
+    expect(receipt).toBeLessThan(acknowledged);
+    expect(running.heads[receipt].params.observed).toBe(true);
+  });
+
   it("forwards extraArgs onto the spawned claude's argv, a null value as a bare flag", { timeout: 60_000 }, async () => {
     const { reply, launch } = await startAgainstFake({
       extraArgs: { "strict-mcp-config": null, "append-system-prompt": "be brief" },

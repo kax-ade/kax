@@ -645,6 +645,13 @@ impl dm::AgentSession for BridgedSession {
         self.inner.stop().await.map_err(|e| agent_error(&e))
     }
 
+    async fn wait_for_exit(&self) -> Result<(), dm::AgentError> {
+        self.inner
+            .wait_for_exit()
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
     fn vendor_session_id(&self) -> Option<String> {
         self.inner.vendor_session_id()
     }

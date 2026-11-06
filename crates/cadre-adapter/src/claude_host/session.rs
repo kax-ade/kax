@@ -598,6 +598,7 @@ impl VendorBypass {
 
 pub struct ClaudeHostSession {
     client: Arc<JsonRpcClient>,
+    vendor_exit: tokio::sync::watch::Receiver<bool>,
     /// See [`VendorBypass`]. Shared with the handlers, which read it for `gate_disabled_report`.
     bypass: Arc<VendorBypass>,
     /// Tool-use id → the JSON-RPC id the host is waiting on. See the module header.
@@ -675,6 +676,7 @@ impl ClaudeHostSession {
         let on_steers = Arc::clone(&steers);
         let native_id: Arc<Mutex<Option<String>>> = Arc::default();
         let on_native_id = Arc::clone(&native_id);
+        let (vendor_exited, vendor_exit) = tokio::sync::watch::channel(false);
 
         let handlers = ClientHandlers {
             /*
@@ -733,6 +735,11 @@ impl ClaudeHostSession {
                         if let Some(reading) = reading {
                             push(reading);
                         }
+                    }
+                }
+                "writer_exit" => {
+                    if params.get("observed").and_then(Value::as_bool) == Some(true) {
+                        vendor_exited.send_replace(true);
                     }
                 }
                 CLOSED => {
@@ -814,6 +821,7 @@ impl ClaudeHostSession {
         (
             Self {
                 client,
+                vendor_exit,
                 pending,
                 questions,
                 executable,
@@ -1179,6 +1187,20 @@ impl AgentSession for ClaudeHostSession {
           the honest `Confirmed`.
         */
         Ok(cadre_protocol::lifecycle::InterruptOutcome::Confirmed)
+    }
+
+    async fn wait_for_exit(&self) -> Result<(), AdapterError> {
+        let mut receipt = self.vendor_exit.clone();
+        loop {
+            if *receipt.borrow_and_update() {
+                return Ok(());
+            }
+            if receipt.changed().await.is_err() {
+                return Err(AdapterError::Other(
+                    "Claude host disconnected without an observed managed writer exit; custody retained".into(),
+                ));
+            }
+        }
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {
@@ -2468,6 +2490,32 @@ mod tests {
         })
         .await;
         assert!(ended.is_ok(), "the stream outlived the host it reports on");
+    }
+
+    #[tokio::test]
+    async fn host_eof_does_not_confirm_managed_claude_writer_exit() {
+        let (session, transport, _events) = relaying_session(&[]);
+        transport.end();
+        assert!(session
+            .wait_for_exit()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("custody retained"));
+    }
+
+    #[tokio::test]
+    async fn only_a_managed_writer_exit_receipt_confirms_shutdown() {
+        let (session, transport, _events) = relaying_session(&[]);
+        transport.feed(
+            json!({ "jsonrpc": "2.0", "method": "writer_exit", "params": { "observed": true } }),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(1), session.wait_for_exit())
+            .await
+            .unwrap()
+            .unwrap();
+        transport.end();
+        session.wait_for_exit().await.unwrap();
     }
 
     /// The same, through `stop`: what the daemon calls on shutdown and on every take-over.
