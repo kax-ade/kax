@@ -1,5 +1,4 @@
 import { SpotEvidenceView } from "@cadre/game-preview-plugin/evidence";
-import evidenceStyle from "@cadre/game-preview-plugin/evidence.css?inline";
 import { installImageEvidenceFactory } from "../workbench/imageEvidence.js";
 import { StaticEvidenceSurface } from "../evidence/staticSurface.js";
 import { EvidenceRepository } from "../evidence/storage.js";
@@ -44,8 +43,15 @@ export function registerImageEvidenceHost(deps: StaticEvidenceHostDeps): () => v
       },
       reviewRecovery: saved => reviewEvidence({ title: "Reopen saved image evidence", description: "These are historical retained pixels. Source files may have changed.", confirmLabel: "Reopen evidence", pluginId: identity.pluginId, workspace, text: saved.document.text, evidence: saved.evidence, current }),
     });
-    const style = host.ownerDocument.createElement("style"); style.textContent = evidenceStyle; host.append(style);
-    const view = new SpotEvidenceView(host, { async call(method, params) {
+    const style = host.ownerDocument.createElement("style"); host.append(style);
+    const pending = host.ownerDocument.createElement("p"); pending.setAttribute("role", "status"); pending.textContent = "Preparing image evidence…"; host.append(pending);
+    let view: SpotEvidenceView | undefined;
+    // Browser-only CSS must not enter Node-side scenario/screenshot collection.
+    // Keep the factory synchronous; late loads cannot mount a disposed surface.
+    void import("@cadre/game-preview-plugin/evidence.css?inline").then(({ default: css }) => {
+      if (!current()) return;
+      style.textContent = css;
+      view = new SpotEvidenceView(host, { async call(method, params) {
       if (!current()) throw new EvidenceError("revoked", "Image evidence authorization changed");
       if (method === "evidence.capture" || method === "evidence.comment") {
         evidenceSchemas[method].parse(params); const sealed = await surface.capture();
@@ -56,10 +62,12 @@ export function registerImageEvidenceHost(deps: StaticEvidenceHostDeps): () => v
       const result = await handleEvidenceMethod(name, evidenceSchemas[name].parse(params), identity, { surface, current, scope, repository, prepare: deps.prepare });
       // This view lives in the host page, so it bypasses the frame bridge's binary conversion.
       return isPluginBridgeBinaryResult(result) ? { ...result.metadata, bytes: result.bytes.buffer } : result;
-    } }, "image");
-    view.setAvailable(true, true);
-    const timer = setInterval(() => { if (!current()) { surface.clear(); view.setAvailable(false, false, "Image evidence access is unavailable."); } }, 250);
-    const dispose = () => { if (disposed) return; disposed = true; clearInterval(timer); view.dispose(); view.root.remove(); style.remove(); surface.clear(); cleanups.delete(dispose); };
+      } }, "image");
+      view.setAvailable(true, true);
+      pending.remove();
+    }).catch(() => { if (current()) pending.textContent = "Image evidence could not load. Reopen this image to try again."; });
+    const timer = setInterval(() => { if (!current()) { surface.clear(); view?.setAvailable(false, false, "Image evidence access is unavailable."); pending.textContent = "Image evidence access is unavailable."; } }, 250);
+    const dispose = () => { if (disposed) return; disposed = true; clearInterval(timer); view?.dispose(); view?.root.remove(); pending.remove(); style.remove(); surface.clear(); cleanups.delete(dispose); };
     cleanups.add(dispose); return dispose;
   });
   return () => { uninstall(); for (const dispose of cleanups) dispose(); void repository.close(); };
