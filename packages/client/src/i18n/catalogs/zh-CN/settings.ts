@@ -84,6 +84,10 @@ export const settings = {
     sandboxReady: "沙盒已就绪。智能体进程与您的账户隔离，并限制在项目工作区内。",
     sandboxNeedsSetup: "Windows 需要一次提升权限的设置，之后才能隔离智能体进程。",
     sandboxSetup: "启用沙盒",
+    sandboxUninstall: "卸载沙盒",
+    sandboxUninstalling: "正在卸载沙盒...",
+    sandboxUninstallCancel: "取消",
+    sandboxUninstallConfirm: "请先停止正在运行的智能体。要删除共享的 Windows 沙盒账户和网络过滤器吗？这也会影响 Gear Zero 及其他使用此运行时的应用。启动新的智能体会话前需要重新设置沙盒。",
     sandboxSettingUp: "正在打开 Windows 设置…",
   },
   localProfile: {

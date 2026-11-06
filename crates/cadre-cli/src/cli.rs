@@ -171,6 +171,8 @@ pub enum SandboxVerb {
     },
     /// Provision the Windows sandbox account and network fence through one UAC prompt.
     Setup,
+    /// Remove the shared Windows sandbox account and network fence through one UAC prompt.
+    Uninstall,
 }
 
 /// `cadre plugin <verb>` — see [`crate::verbs::plugin_verb`] and
@@ -835,6 +837,13 @@ fn run_sandbox(args: &SandboxArgs) -> u8 {
                 crate::errors::EXIT_OTHER
             }
         },
+        SandboxVerb::Uninstall => match cadre_process::sandbox::uninstall_windows() {
+            Ok(()) => EXIT_OK,
+            Err(reason) => {
+                eprintln!("error: {reason}");
+                crate::errors::EXIT_OTHER
+            }
+        },
     }
 }
 
@@ -1105,6 +1114,19 @@ mod tests {
         // both takes a value and is a flag. They are debug-only, so without this they fire on a
         // user's first run instead of here.
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn sandbox_uninstall_parses_and_rejects_extra_arguments() {
+        let Command::Sandbox(SandboxArgs {
+            verb: SandboxVerb::Uninstall,
+        }) = parse(&["sandbox", "uninstall"]).expect("uninstall").command
+        else {
+            panic!("not sandbox uninstall");
+        };
+        for arg in ["--force", "--json", "C:\\evil.exe", "; whoami"] {
+            assert!(parse(&["sandbox", "uninstall", arg]).is_err());
+        }
     }
 
     #[test]

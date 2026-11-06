@@ -98,6 +98,10 @@ export const settings = {
     sandboxReady: "The sandbox is ready. Agent processes are isolated from your account and restricted to the project workspace.",
     sandboxNeedsSetup: "Windows needs one elevated setup step before agent processes can be sandboxed.",
     sandboxSetup: "Enable sandbox",
+    sandboxUninstall: "Uninstall sandbox",
+    sandboxUninstalling: "Removing sandbox...",
+    sandboxUninstallCancel: "Cancel",
+    sandboxUninstallConfirm: "Stop running agents first. Remove the shared Windows sandbox account and network filters? This also affects Gear Zero and other apps using this runtime. New agent sessions will require sandbox setup again.",
     sandboxSettingUp: "Opening Windows setup…",
   },
   localProfile: {

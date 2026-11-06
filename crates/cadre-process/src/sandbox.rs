@@ -639,33 +639,37 @@ fn cwd_in_worktree(cwd: Option<&Path>, state_dirs: &[PathBuf]) -> bool {
 
 #[cfg(windows)]
 pub fn install_windows() -> Result<(), String> {
+    manage_windows("windows-install")
+}
+
+#[cfg(windows)]
+pub fn uninstall_windows() -> Result<(), String> {
+    manage_windows("windows-uninstall")
+}
+
+#[cfg(windows)]
+fn manage_windows(action: &str) -> Result<(), String> {
     let (runtime, node) = runtime_paths()?;
-    let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "''"));
-    let script = format!(
-        "$child = Start-Process -Verb RunAs -Wait -PassThru -FilePath {node} -ArgumentList @({runtime}, 'windows-install'); exit $child.ExitCode",
-        node = quote(&node),
-        runtime = quote(&runtime),
-    );
-    let status = crate::command("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &script,
-        ])
+    // The native helper owns the UAC prompt. Direct argv preserves paths containing spaces.
+    let status = crate::command(node)
+        .arg(runtime)
+        .arg(action)
         .status()
-        .map_err(|err| format!("could not open the elevated Windows sandbox setup: {err}"))?;
+        .map_err(|err| format!("could not open Windows sandbox {action}: {err}"))?;
     status
         .success()
         .then_some(())
-        .ok_or_else(|| format!("the elevated Windows sandbox setup exited with {status}"))
+        .ok_or_else(|| format!("Windows sandbox {action} exited with {status}"))
 }
 
 #[cfg(not(windows))]
 pub fn install_windows() -> Result<(), String> {
     Err("Windows sandbox setup is only available on Windows".into())
+}
+
+#[cfg(not(windows))]
+pub fn uninstall_windows() -> Result<(), String> {
+    Err("Windows sandbox removal is only available on Windows".into())
 }
 
 #[cfg(test)]
