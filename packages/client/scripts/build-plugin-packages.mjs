@@ -87,7 +87,7 @@ export function sharedModules(dir) {
  * directory under `plugins/` whose files are copied to the same name at the package root.
  */
 const SERVICES = {
-  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs"], required: () => [] },
+  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "catalogue.mjs"], required: () => [] },
   "cadre.asset-studio": {
     files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
     // `sharp` is native and per-platform: the *target's* binary, or the build fails.

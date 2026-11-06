@@ -526,6 +526,44 @@ Enable **Game Design** and open it from a project or chat's plugin picker. A gam
 
 The read-only `cadre_game_design__read_design` agent tool reads the actual notes, values, design and image paths. Agents can also read them normally. Saving starts no inference and does not change project instructions, README, build/engine configuration or Git settings. Each source is read separately; the result is not a multi-file transaction. Values and metadata saves refuse stale fingerprints, duplicate JSON keys and unsafe integers instead of dropping or rounding unknown data.
 
+### Game Assets: requirements and file evidence
+
+Enable **Game Design** and open **Game Assets** from a project/chat's plugin picker, the Game
+Design page, or either asset studio. Enter a relative **Game subfolder** when needed; leave it
+empty for the workspace game. Links open the other tool in the same workspace; set its subfolder
+there when the game is nested. The existing 2D/3D studios remain the editing tools.
+
+**Requirements** groups supported `data/things.json` and `data/needs.json` rows. Fold groups,
+search, filter kind/availability, add a stable ID, and explicitly save names, descriptions, make
+preferences, references, file bindings and Final/Placeholder declarations. Missing means no regular
+bound file; code looks and explicit markers are placeholders. Made means the file exists. **Final**
+is a separate explicit declaration, including when the file is missing, and is excluded from make
+requests. Unsupported adopted formats stay untouched with a warning. Source conflicts retain the
+original draft and fingerprint through refresh: compare, explicitly rebase, or discard. Rebase
+refuses a replacement game identity. A failed folder open keeps the current drafts.
+
+**Files** shelves `assets/` and `public/assets/`, with separate thing/need bindings, descriptions,
+mtime and literal code/data references, including relative paths and glTF resources. Used means
+a supported source contains the literal path;
+Unused means none was found in a complete scan; incomplete scans report Unknown. These labels,
+a preview and a made file never prove runtime integration. Explicitly **Record current file
+baseline** to persist SHA-256 fingerprints; only comparisons against that baseline produce New
+or Changed. Initial files are Untracked. No chat authorship or completed build is inferred.
+
+Select requirements, files or reference paths and choose **Add selection to chat** to review
+copyable quoted context. **Prepare make request** accepts requirements and excludes Final. The
+preview alone sends nothing. **Add draft to chat** revalidates the source and appends an unsent
+draft to the writable chat that opened this tab; review it and press Send yourself. Project-only
+instances offer copyable text. There is no provider, upload, generation, job or payment submission.
+
+Choosing a computer file stays local until **Import selected file**. Imports copy up to 4 MiB
+under a unique hash-prefixed `assets/imported/` name and refuse collisions; they do not bind a
+requirement or integrate code. Only that import prefix can be moved to retained project trash,
+after confirmation and fingerprint verification. Restore refuses occupied paths or changed payloads.
+Existing code references and requirement bindings remain in project files and may need repair. Staged
+imports and trash remain on disk; discard staged imports explicitly and inspect interrupted unknown
+parts outside the editor. No project files are deleted automatically.
+
 ### Game Ideas before creating a project
 
 Enable **Game Ideas** in the Plugin Store on an online machine you can write to, then open it at the machine level. **New idea** creates no game files. Chat about the design, choose **Godot 4** or **Web**, and fill the eight-field brief. **Save brief** stores edits; switching ideas saves them too. Ideas and original reference images are saved in this client, scoped to the connection, machine and viewer. They do not sync to another device. Delete a saved idea only after its inline confirmation; created game folders are kept. If another tab changed an idea, **Reload saved idea** loads its saved version and preserves this tab’s brief edits under **Restore my unsaved edits** for review before saving.
