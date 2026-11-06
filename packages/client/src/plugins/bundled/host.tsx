@@ -12,6 +12,7 @@ import { registerAssetStudioBridge } from "../assetStudioBridge.js";
 import { registerThreeDPreviewerBridge } from "../threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "../uiStudioBridge.js";
 import { registerGodotPlayBridge } from "../godotPlayBridge.js";
+import { registerGamePreviewBridge } from "../gamePreviewBridge.js";
 import { registerGearZeroSyncBridge } from "../gearZeroSyncBridge.js";
 import { registerGearZeroAssetsBridge } from "../gearZeroAssetsBridge.js";
 import { registerDesktopPetBridge } from "../desktopPetBridge.js";
@@ -36,6 +37,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     },
   });
   const unregister = () => {
+    unregisterGamePreview();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
@@ -43,6 +45,13 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterPbr();
     unregisterGodotPlay();
   };
+  const unregisterGamePreview = registerGamePreviewBridge({
+    isLocal(identity) {
+      const state = store.getState();
+      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
+        && pluginWorkspace(state, identity) !== undefined;
+    },
+  });
   const unregisterGearZeroSync = registerGearZeroSyncBridge({
     isLocal(identity) {
       const state = store.getState();

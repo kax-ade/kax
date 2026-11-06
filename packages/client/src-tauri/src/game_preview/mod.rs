@@ -1,0 +1,46 @@
+//! Untrusted game WebViews. Only the main host can address these commands.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod policy;
+
+#[cfg(target_os = "macos")]
+mod native;
+#[cfg(target_os = "macos")]
+pub use native::*;
+
+#[cfg(not(target_os = "macos"))]
+mod unavailable {
+    use serde_json::Value;
+    #[tauri::command]
+    pub async fn game_preview_attach(identity: Value) -> Result<(), String> {
+        let _ = identity;
+        Err("Game Preview currently requires the local Mac desktop".into())
+    }
+    #[tauri::command]
+    pub async fn game_preview_viewport(run_id: String, viewport: Value) -> Result<(), String> {
+        let _ = (run_id, viewport);
+        Err("Native game preview is unavailable".into())
+    }
+    #[tauri::command]
+    pub async fn game_preview_detach(run_id: String) -> Result<(), String> {
+        let _ = run_id;
+        Ok(())
+    }
+    #[tauri::command]
+    pub async fn game_preview_capture(run_id: String) -> Result<Value, String> {
+        let _ = run_id;
+        Err("Native game preview is unavailable".into())
+    }
+    #[tauri::command]
+    pub async fn game_preview_input(run_id: String, actions: Value) -> Result<Value, String> {
+        let _ = (run_id, actions);
+        Err("Native game preview is unavailable".into())
+    }
+    #[tauri::command]
+    pub async fn game_preview_observe(run_id: String) -> Result<Value, String> {
+        let _ = run_id;
+        Err("Native game preview is unavailable".into())
+    }
+    pub fn window_closed(_: &str) {}
+}
+#[cfg(not(target_os = "macos"))]
+pub use unavailable::*;

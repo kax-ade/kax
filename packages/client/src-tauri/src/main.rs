@@ -6,6 +6,7 @@ mod config;
 mod credentials;
 mod enroll;
 mod exec;
+mod game_preview;
 #[cfg(target_os = "macos")]
 mod godot_play;
 mod godot_play_bridge;
@@ -423,6 +424,7 @@ fn main() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 godot_play_bridge::window_closed(window.label());
+                game_preview::window_closed(window.label());
             }
             // AppKit lays the traffic lights out again on some of these; put them back where the page wants
             // them. The main window only: the inset is that window's, and no other window asks for one.
@@ -463,6 +465,12 @@ fn main() {
             godot_play_bridge::godot_play_attach,
             godot_play_bridge::godot_play_viewport,
             godot_play_bridge::godot_play_detach,
+            game_preview::game_preview_attach,
+            game_preview::game_preview_viewport,
+            game_preview::game_preview_detach,
+            game_preview::game_preview_observe,
+            game_preview::game_preview_input,
+            game_preview::game_preview_capture,
             loopback_token::cadre_loopback_token,
             notify::cadre_notify,
             window_chrome::window_chrome,
