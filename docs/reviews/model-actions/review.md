@@ -43,3 +43,9 @@ Native workspace/build attempts encountered recursive dependency-link scanning, 
 Fourteen behavioral mutations were falsified red and restored green: selection invalidation, stale error fencing, draft retention, rest transforms, things CAS, duplicate tracks, ancestor mapping, prepared-history CAS, history byte quota, interrupted rollback reconciliation, duplicate BIN, refresh generation, active-mode error fencing and source-inspection identity.
 
 Rendered evidence: [mapping review](./preview.png), [retained version](./retained.png). Both were inspected after rebuilding the actual frame package.
+
+## Full browser correction
+
+The complete browser sweep finished with 1,136 pass /five fail /five skip /one not run. Two scene cases exposed a real integration defect: rendering a scene GLB called the ordinary model selector and reopened ModelActions. The selector now deactivates that panel in scene mode. An actual-selector regression passes and fails when that guard is removed. Three store layout failures were ambiguous title selectors matching both the title and Open Game Design; their selectors now target the existing details button. The complete affected scene/store files plus the new model action flow pass: 11 cases. An initial retry used the wrong readiness port and timed out before testing; the corrected port run is the result above.
+
+A fresh independent Codex inline review of these corrections found no further code/test defect. It correctly required the plugin correction to be committed and the core gitlink advanced; both publication steps are included in this follow-up. The final panel/actual-refresh total is 15; the total falsified behavioral guards is 15. The blocked timing project also passes separately at 11.8 ms/title frame (30 ms ceiling).
