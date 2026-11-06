@@ -4,7 +4,7 @@ import { pluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.
 import { pbrAnimationExampleFiles } from "./pbrAnimationExamples.js";
 import { fixturePng } from "./threeDPreviewerFixture.js";
 
-declare global { interface Window { __gearZeroAssetsFixture?: { mode: string; calls: string[]; imported?: string; revealed?: string; holdDetail?: boolean; releaseDetail?: () => void; holdRead?: boolean; releaseRead?: () => void } } }
+declare global { interface Window { __gearZeroAssetsFixture?: { mode: string; calls: string[]; purchases?: number; purchased?: boolean; walletFailure?: boolean; purchaseUncertain?: boolean; imported?: string; revealed?: string; holdDetail?: boolean; releaseDetail?: () => void; holdRead?: boolean; releaseRead?: () => void } } }
 let installed = false;
 /** Real plugin, bridge and renderer. Only desktop HTTP/file operations are doubled. */
 export function installGearZeroAssetsFixture() {
@@ -49,6 +49,7 @@ export function installGearZeroAssetsFixture() {
     downloadCoinCost:0,ownedAs:"made",tags:["forest", "game-ready"],provider:"tripo",gameRole:"prop",sizeBytes:files[assetId].length,sha256:"a".repeat(64),createdAt:"2026-09-13T08:30:00Z",animated:assetId === "genasset_model",clipCount:assetId === "genasset_model" ? 2 : 0,rigType:null,hasThumbnail:assetType === "2d_image" || assetType === "pbr_material",hasPreview:assetType === "2d_image" || assetType === "pbr_material"}));
   let nextView = 0;
   const views = new Map<string, number>();
+  const quotes = new Map<string,{assetId:string;cost:number}>();
   const tokens = new Map<string, { bytes: Uint8Array; mime: string; filename: string; owner: string }>();
   setPluginHostRuntime({
     ...previous!, canWrite: (...args) => previous?.canWrite(...args) ?? true,
@@ -63,7 +64,22 @@ export function installGearZeroAssetsFixture() {
       if (fixture.mode === "view-lost") { views.delete(owner); fixture.mode = "normal"; }
       if (params.viewGeneration !== views.get(owner)) return {ok:false,error:{code:"REQUEST_CHANGED",message:"View is closed."}};
       if (method === "status" && ["status-error","revoked"].includes(fixture.mode)) return {ok:false,error:{code:fixture.mode === "revoked" ? "desktop_login_required" : "NETWORK",message:"Test: connection temporarily interrupted"}};
-      if (method === "status") return ok({connected:fixture.mode !== "logged-out",accountId:"admin",name:"Staging Admin",server:params.environment || "https://zero-staging.alayalab.ai",canBrowseGeneratedAssets:!["denied", "generator"].includes(fixture.mode),canGenerateAssets:fixture.mode === "generator",capabilities:fixture.mode === "old-server" ? {} : {generatedAssets:1}});
+      if (method === "status") return ok({connected:fixture.mode !== "logged-out",accountId:"admin",name:"Staging Admin",server:params.environment || "https://zero-staging.alayalab.ai",canBrowseGeneratedAssets:!["denied", "generator"].includes(fixture.mode),canGenerateAssets:fixture.mode === "generator",capabilities:fixture.mode === "old-server" ? {} : {generatedAssets:1,...(fixture.mode === "coins" ? {coinBilling:1} : {})}});
+      if (method === "wallet.read") return fixture.walletFailure ? {ok:false,error:{code:"NETWORK",message:"Wallet unavailable"}} : ok({coins:30-(fixture.purchased ? 6 : 0),policyRevision:4,prices:{image:2}});
+      if (method === "wallet.ledger") return ok({entries:fixture.purchased ? [{id:2,amount:-6,occurredAt:"2026-11-07T10:00:00Z",reason:"generated_asset_purchase",castleTitle:null}] : [{id:1,amount:30,occurredAt:"2026-11-07T09:00:00Z",reason:"admin_top_up",castleTitle:null}]});
+      if (method === "cadre-plugin-bridge.gearZero.purchase.quote") {
+        if (fixture.purchases && !fixture.purchased) return {ok:false,error:{code:"PURCHASE_UNCERTAIN",message:"Prior submit uncertain"}};
+        const token=crypto.randomUUID().replaceAll("-",""); const cost=fixture.purchased ? 0 : 6;
+        quotes.set(token,{assetId:String(params.assetId),cost});
+        return ok({token,assetId:params.assetId,cost,coins:30,server:params.environment,accountId:"admin",accountName:"Staging Admin",expiresIn:90});
+      }
+      if (method === "cadre-plugin-bridge.gearZero.purchase.confirm") {
+        const quote=quotes.get(String(params.token));quotes.delete(String(params.token));
+        if (!quote) return {ok:false,error:{code:"QUOTE_EXPIRED",message:"Quote expired"}};
+        fixture.purchases=(fixture.purchases ?? 0)+1;
+        if (fixture.purchaseUncertain) return {ok:false,error:{code:"PURCHASE_UNCERTAIN",message:"Reply lost"}};
+        fixture.purchased=true;return ok({assetId:quote.assetId,charged:quote.cost,reconciled:false});
+      }
       if (method === "auth.start") return ok({userCode:"GEAR-ZERO",expiresIn:600});
       if (method === "auth.poll") { fixture.mode = "normal"; return ok({status:"approved"}); }
       if (method === "auth.logout") { fixture.mode = "logged-out"; return ok({connected:false}); }
@@ -83,7 +99,7 @@ export function installGearZeroAssetsFixture() {
       if (method === "assets.detail") {
         if (fixture.holdDetail) await new Promise<void>(resolve => {fixture.releaseDetail = resolve;});
         if (!asset) return {ok:false,error:{code:"NOT_FOUND",message:"Asset is not accessible to this account."}};
-        return ok({...asset,ownedAs:fixture.mode === "paid" ? null : asset.ownedAs,downloadCoinCost:fixture.mode === "paid" ? 6 : fixture.mode === "unknown-price" ? null : 0,reuseEnabled:fixture.mode === "unknown-reuse" ? undefined : fixture.mode !== "paused"});
+        return ok({...asset,ownedAs:fixture.purchased ? "bought" : ["paid","coins"].includes(fixture.mode) ? null : asset.ownedAs,downloadCoinCost:["paid","coins"].includes(fixture.mode) && !fixture.purchased ? 6 : fixture.mode === "unknown-price" ? null : 0,reuseEnabled:fixture.mode === "unknown-reuse" ? undefined : fixture.mode !== "paused"});
       }
       if (method === "assets.read") {
         if (fixture.mode === "read-error" && asset.assetId === "genasset_model" && !params.thumbnail) return {ok:false,error:{code:"NETWORK",message:"Connection interrupted."}};

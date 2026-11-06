@@ -3,6 +3,7 @@ import { isPbrEnvironment } from "@cadre/3d-previewer-plugin/contract";
 import { DownloadToken } from "./assetStudioContract.js";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
+import { purchaseGearZeroAsset } from "./gearZeroPurchase.js";
 
 type Options = {
   isLocal(identity: PluginMachineBridgeIdentity): boolean;
@@ -14,7 +15,7 @@ export function registerGearZeroAssetsBridge(options: Options): () => void {
   const disposers: (() => void)[] = [];
   for (const method of [...METHODS, "host.appearance", "host.environment", "host.reveal", "host.copyPath"] as const) {
     disposers.push(registerMachinePluginBridgeMethod(PLUGIN_ID, EDITOR_ID, method, {
-      requiresWrite: method === "assets.import" || method.startsWith("auth."),
+      requiresWrite: method === "assets.import" || method === "assets.purchase" || method.startsWith("auth."),
       handler: async (raw, identity, context) => {
         if (!options.isLocal(identity)) return { ok: false, error: { message: "The asset library requires a local macOS desktop connection.", code: "LOCAL_MAC_REQUIRED" } };
         if (!raw || typeof raw !== "object" || Array.isArray(raw) || JSON.stringify(raw).length > 24_000) throw new Error("Invalid asset library parameters.");
@@ -39,12 +40,14 @@ export function registerGearZeroAssetsBridge(options: Options): () => void {
         }
         if (!Number.isSafeInteger(params.viewGeneration) || Number(params.viewGeneration) < 0) throw new Error("Invalid view generation.");
         if (method === "view.open" || method === "view.reset" || method.startsWith("auth.")) imported.delete(key);
+        const controller = new AbortController();
         const off = context.registerCleanup(() => {
+          controller.abort();
           imported.delete(key);
           void runtime.call(identity, "view.reset", { viewGeneration: params.viewGeneration }).catch(() => undefined);
         });
         try {
-          const result = await runtime.call(identity, method, params) as { ok?: boolean; value?: Record<string, unknown> };
+          const result = await (method === "assets.purchase" ? purchaseGearZeroAsset(runtime, identity, params, controller.signal) : runtime.call(identity, method, params)) as { ok?: boolean; value?: Record<string, unknown> };
           if (method === "assets.read" && result.ok) {
             const token = DownloadToken.parse(result.value);
             if (token.byteLength > 32 * 1024 * 1024) throw new Error("Preview exceeds the 32 MiB limit.");

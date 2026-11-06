@@ -52,6 +52,7 @@ export function PluginConfirmDialog() {
     rendered as text.
   */
   const opensUrl = request?.effectLabel === "plugin.confirm.effectOpenUrl";
+  const purchase = request?.effectLabel === "plugin.confirm.effectPurchase";
   const destination = opensUrl ? destinationOf(request.params) : undefined;
   const payload = opensUrl ? undefined : payloadOf(request?.params);
   const session = request?.sessionId === undefined ? undefined : state.sessions.get(request.sessionId);
@@ -64,6 +65,7 @@ export function PluginConfirmDialog() {
     request.effectLabel === "plugin.confirm.effectSendInput" ? "workspace.pluginConfirm.effectSendInput"
       : request.effectLabel === "plugin.confirm.effectWriteFile" ? "workspace.pluginConfirm.effectWriteFile"
       : request.effectLabel === "plugin.confirm.effectOpenUrl" ? "workspace.pluginConfirm.effectOpenUrl"
+      : request.effectLabel === "plugin.confirm.effectPurchase" ? "workspace.pluginConfirm.effectPurchase"
       : "workspace.pluginConfirm.effectOffMachine",
     { machine: machineName(state, request.machineId), chat: session?.name ?? request.sessionId ?? "" },
   );
@@ -71,7 +73,7 @@ export function PluginConfirmDialog() {
     <Dialog open={request !== undefined} onOpenChange={(open) => { if (!open) request?.finish(false); }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t(opensUrl ? "workspace.pluginConfirm.titleOpenUrl" : "workspace.pluginConfirm.title", { plugin: request?.pluginName ?? "" })}</DialogTitle>
+          <DialogTitle>{t(purchase ? "workspace.pluginConfirm.titlePurchase" : opensUrl ? "workspace.pluginConfirm.titleOpenUrl" : "workspace.pluginConfirm.title", { plugin: request?.pluginName ?? "" })}</DialogTitle>
           <DialogDescription>{effect}</DialogDescription>
         </DialogHeader>
         {/* The id, always: a display name can be anything, and the id is what an install screen and a
@@ -88,7 +90,7 @@ export function PluginConfirmDialog() {
         )}
         {/* The limit, stated where the decision is made rather than only in the docs: this answer is
             about this call, and turning it down is always available. */}
-        <p role="note" className="text-2xs text-muted-foreground">{t(request?.effect === "gesture" ? "workspace.pluginConfirm.limitEveryTime" : "workspace.pluginConfirm.limit")}</p>
+        <p role="note" className="text-2xs text-muted-foreground">{t(purchase ? "workspace.pluginConfirm.limitPurchase" : request?.effect === "gesture" ? "workspace.pluginConfirm.limitEveryTime" : "workspace.pluginConfirm.limit")}</p>
         <DialogFooter>
           <Button variant="ghost" onClick={() => request?.finish(false)}>{t("workspace.pluginConfirm.deny")}</Button>
           {/*
