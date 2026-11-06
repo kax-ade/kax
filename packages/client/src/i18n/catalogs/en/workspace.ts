@@ -70,6 +70,9 @@ export const workspace = {
    because the alternative is an exemption nobody can find.
   */
   pluginConfirm: {
+    titlePurchase: "Confirm {{plugin}} purchase",
+    effectPurchase: "Buy account ownership of this asset at the exact coin price shown.",
+    limitPurchase: "CADRE asks for every purchase, whatever your settings. This does not approve future spending.",
     title: "{{plugin}} wants to act",
     effectSendInput: "Send this into the chat \u2039{{chat}}\u203a on \u2039{{machine}}\u203a.",
     effectWriteFile: "Write files on \u2039{{machine}}\u203a.",

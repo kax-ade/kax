@@ -40,6 +40,15 @@ function mount() {
 
 afterEach(() => { resetPluginConfirm(); });
 
+it("describes a purchase and future-spending boundary in the host dialog", () => {
+  mount();
+  act(() => { void confirmPluginAction(question({pluginId:"cadre.gear-zero-assets",method:"assets.purchase",params:{text:"Spend exactly 6 Gear Zero coins"}}), {pluginName:"Gear Zero Assets",effectLabel:"plugin.confirm.effectPurchase"}); });
+  expect(screen.getByText("Confirm Gear Zero Assets purchase")).toBeTruthy();
+  expect(screen.getByRole("note").textContent).toMatch(/does not approve future spending/);
+  expect(screen.getByText("Buy account ownership of this asset at the exact coin price shown.")).toBeTruthy();
+  expect(screen.queryByRole("button",{name:"Allow for this chat"})).toBeNull();
+});
+
 describe("the open-a-web-address confirmation", () => {
   it("shows the exact destination, host first, and opens only on the host's own button", async () => {
     mount();

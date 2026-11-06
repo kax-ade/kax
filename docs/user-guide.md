@@ -1825,4 +1825,20 @@ the server checks access to each ID. This does not enable generation in this pan
 Details show the current download cost and ownership. Previewing does not purchase an asset.
 Import is enabled only when Gear Zero explicitly reports a zero cost and allows reuse. Positive,
 missing or invalid prices disable import. Original bytes are checked for size and SHA-256, and
-existing project files are never overwritten. Purchases are not available in this panel.
+existing project files are never overwritten.
+
+If the account supports coin billing, the wallet shows Gear Zero's balance and latest 20 valid
+movements. Expand it to inspect the last read, then select **Refresh wallet** for a new read;
+returning focus to the panel also refreshes. A failed read is labeled and never becomes a zero balance.
+For a paid asset, choose **Review purchase**. The host shows a freshly read exact price, account,
+environment and balance, and always asks before spending. Buying adds account ownership only;
+choose **Import into project** afterwards. A failed download or local import does not refund a
+purchase or remove ownership.
+
+A lost purchase reply or restart will not cause an automatic repeat. Use **Refresh ownership**;
+when Gear Zero reports a zero price, import may proceed. If it still reports a paid price, check
+Gear Zero: this version refuses another submission for that account/origin/asset. It retains up
+to 256 local purchase intents permanently, including successful purchases, across accounts and
+environments. There is no cleanup UI; new purchases are refused if storage is full or unreadable.
+General plugin approval settings never skip purchase confirmation. Chat/build generation budgets,
+local allowance top-ups and purchases of a coin balance are not supported here.

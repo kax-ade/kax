@@ -17,6 +17,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "gear_zero_purchases.rs"]
+mod purchases;
+
 pub const PLUGIN_ID: &str = "cadre.gear-zero-assets";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
@@ -114,6 +117,7 @@ struct Inner {
     views: Mutex<HashMap<String, u64>>,
     next_view: AtomicU64,
     pending: Mutex<HashMap<String, Pending>>,
+    purchases: purchases::Purchases,
 }
 #[derive(Clone)]
 pub struct Router(Arc<Inner>);
@@ -132,6 +136,7 @@ impl Router {
             views: Mutex::new(HashMap::new()),
             next_view: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
+            purchases: purchases::Purchases::default(),
         }))
     }
     fn check(&self, generation: u64, owner: &str, view: u64) -> Result<()> {
@@ -147,7 +152,11 @@ impl Router {
         Ok(())
     }
     async fn access(&self, server: &str, browse: bool) -> Result<Value> {
-        let account = self.0.client.api(server, "GET", "/me", None, true).await?;
+        let account = self
+            .0
+            .client
+            .api(server, "GET", "/me?libraryPurchases=1", None, true)
+            .await?;
         if account["capabilities"]["generatedAssets"]
             .as_u64()
             .unwrap_or(0)
@@ -250,6 +259,7 @@ impl Router {
                 .map_err(|_| fail("REQUEST_CHANGED", "Reconnect to this machine."))?
                 + 1;
             views.insert(owner.clone(), view);
+            self.0.purchases.forget_owner(&owner);
             self.0
                 .pending
                 .lock()
@@ -267,6 +277,7 @@ impl Router {
                 return Err(fail("REQUEST_CHANGED", "This view is closed."));
             }
             views.remove(&owner);
+            self.0.purchases.forget_owner(&owner);
             self.0
                 .pending
                 .lock()
@@ -277,7 +288,10 @@ impl Router {
         let server = self.0.client.server_for(&params)?;
         if call.method == "status" {
             let account = if self.0.client.secret(&server, "token").is_some() {
-                self.0.client.api(&server, "GET", "/me", None, true).await?
+                self.0
+                    .client
+                    .api(&server, "GET", "/me?libraryPurchases=1", None, true)
+                    .await?
             } else {
                 Value::Null
             };
@@ -332,6 +346,35 @@ impl Router {
             .client
             .secret(&server, "token")
             .ok_or_else(|| fail("LOGIN_REQUIRED", "Connect to Gear Zero first."))?;
+        if matches!(call.method.as_str(), "wallet.read" | "wallet.ledger") {
+            let account = self
+                .0
+                .client
+                .api(&server, "GET", "/me?libraryPurchases=1", None, true)
+                .await?;
+            let result = self.coins_answer(&server, &account, &call.method).await?;
+            self.check(generation, &owner, view)?;
+            self.same_credential(&server, &credential)?;
+            return Ok(result);
+        }
+        if matches!(
+            call.method.as_str(),
+            "cadre-plugin-bridge.gearZero.purchase.quote"
+                | "cadre-plugin-bridge.gearZero.purchase.confirm"
+        ) {
+            let scope = purchases::PurchaseScope {
+                server: &server,
+                credential: &credential,
+                owner: &owner,
+                view,
+                generation,
+            };
+            return if call.method == "cadre-plugin-bridge.gearZero.purchase.quote" {
+                self.purchase_quote(scope, &params).await
+            } else {
+                self.purchase_confirm(scope, &params).await
+            };
+        }
         self.access(
             &server,
             matches!(call.method.as_str(), "assets.list" | "assets.search"),
@@ -785,6 +828,7 @@ fn write_asset_checked<G>(
 impl ServicePlugin for Router {
     fn on_disconnect(&self, connection_id: &str) {
         let prefix = format!("{connection_id}:");
+        self.0.purchases.forget_connection(&prefix);
         self.0
             .views
             .lock()
@@ -804,6 +848,7 @@ impl ServicePlugin for Router {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
         }
         if !enabled {
+            self.0.purchases.clear();
             self.0.pending.lock().unwrap().clear();
             self.0.views.lock().unwrap().clear();
         }
@@ -823,6 +868,11 @@ impl ServicePlugin for Router {
                 CALL_TIMEOUT,
             )
             .await;
+            if call.method == "cadre-plugin-bridge.gearZero.purchase.confirm"
+                && result.as_ref().is_err_and(|e| e.code == "DOWNLOAD_TIMEOUT")
+            {
+                result = Err(crate::gear_zero_wallet::uncertain());
+            }
             if call.method.starts_with("auth.") {
                 if let Err(error) = &mut result {
                     if error.code == "DOWNLOAD_TIMEOUT" {

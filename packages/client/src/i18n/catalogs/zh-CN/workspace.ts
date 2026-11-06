@@ -41,6 +41,9 @@ export const workspace = {
     send: "发送",
   },
   pluginConfirm: {
+    titlePurchase: "确认 {{plugin}} 购买",
+    effectPurchase: "按显示的确切金币价格为当前账号购买此素材。",
+    limitPurchase: "无论设置如何，CADRE 每次购买都会询问。本次同意不授权后续消费。",
     title: "{{plugin}} 想要执行操作",
     effectSendInput: "将这段内容发送到 \u2039{{machine}}\u203a 上的聊天 \u2039{{chat}}\u203a。",
     effectWriteFile: "在 \u2039{{machine}}\u203a 上写入文件。",

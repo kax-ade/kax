@@ -202,6 +202,7 @@ pub mod fs;
 mod gear_zero_api;
 pub mod gear_zero_assets;
 pub mod gear_zero_sync;
+mod gear_zero_wallet;
 pub mod git_view;
 pub mod godot_discovery;
 pub mod godot_play;

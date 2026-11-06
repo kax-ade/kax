@@ -121,7 +121,7 @@ impl HttpTransport for Cloud {
             } else {
                 DATA.to_vec()
             }
-        } else if request.url.ends_with("/me") {
+        } else if request.url.ends_with("/me?libraryPurchases=1") {
             serde_json::to_vec(&json!({"id":"admin", "canBrowseGeneratedAssets":!self.denied.load(Ordering::SeqCst), "canGenerateAssets":self.generates.load(Ordering::SeqCst),
                 "capabilities":{"generatedAssets":if self.old_server.load(Ordering::SeqCst) {0} else {1}}})).unwrap()
         } else {
@@ -628,7 +628,7 @@ async fn thumbnails_and_binary_tickets_enforce_connection_and_revocation() {
 }
 
 #[tokio::test]
-async fn generated_account_opens_known_assets_without_browsing_or_purchase_claims() {
+async fn generated_account_opens_known_assets_without_automatic_purchases() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let (router, cloud) = fixture(&root).await;
@@ -681,7 +681,7 @@ async fn generated_account_opens_known_assets_without_browsing_or_purchase_claim
         .lock()
         .unwrap()
         .iter()
-        .all(|c| !c.contains("libraryPurchases") && !c.contains("/purchase")));
+        .all(|c| !c.contains("/purchase")));
 }
 
 #[tokio::test]
