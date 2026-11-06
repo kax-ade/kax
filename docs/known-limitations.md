@@ -83,10 +83,14 @@ Related:
   had to force is also logged, before the kill. An engine whose event loop stops running for 10
   seconds or more logs *the daemon has stopped responding*, and logs again when it recovers.
 
-Idle-sleep prevention is a best-effort request on the machine executing managed agent turns;
+Idle-sleep prevention is a best-effort request on the machine executing managed agent turns or
+managed plugin service work;
 it does not override explicit sleep, laptop-lid or critical-battery policy. It releases while
-waiting for a human and does not cover external mirrors, terminal commands, scheduled idle
-intervals or separate plugin jobs. Linux needs `libsystemd.so.0` and logind permission; failures
+waiting for a human when no plugin work remains and does not cover external mirrors, terminal
+commands, scheduled idle intervals or arbitrary external jobs. Asset Studio and UI Studio
+background work require activity heartbeats and release after six continuous hours. Detached
+Unreal runners own a separate six-hour request; they survive an engine restart and keep the
+opt-out setting from when they started. Linux needs `libsystemd.so.0` and logind permission; failures
 appear in the engine log. Preview console floods and CPU/memory pressure are not managed by
 this feature. See [sleep prevention](./user-guide.md#keeping-the-working-machine-awake).
 

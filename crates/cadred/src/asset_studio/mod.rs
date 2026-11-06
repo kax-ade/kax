@@ -6,6 +6,7 @@
 
 use serde::Serialize;
 
+mod activity;
 pub mod authz;
 pub mod credentials;
 pub mod router;

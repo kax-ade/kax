@@ -15,8 +15,9 @@ your agents say; a relay whose operator turns on relay-held keys can, for truste
 Switching provider in the chat composer opens a saved fork draft with the conversation's history.
 The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
 
-The engine asks its machine to stay awake during active agent turns, even after you close the
-app. It releases the request while idle or waiting for your answer; see
+The engine asks its machine to stay awake during active agent turns and integrated plugin jobs,
+even after you close the app. Detached Unreal runners own a separate request. The engine releases
+its request while idle or waiting for your answer; see
 [sleep prevention](./docs/user-guide.md#keeping-the-working-machine-awake) for limits and opt-out.
 
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the

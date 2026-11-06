@@ -731,6 +731,11 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
 /// block per service plugin -- which is how the local host came to hold two identical ones -- and
 /// the two surfaces drift the first time a third plugin is added to one of them.
 pub trait ServicePlugin: Send + Sync {
+    /// Real supervised background activity, scoped to the current service process/epoch.
+    fn has_active_work(&self) -> bool {
+        false
+    }
+
     /// A local connection disappeared. Most stateless plugins have nothing to release.
     fn on_disconnect(&self, _connection_id: &str) {}
     /// See `asset_studio::Router::generation`: read beside the enabled check, then carried into the
@@ -782,6 +787,10 @@ pub trait ServicePlugin: Send + Sync {
 }
 
 impl ServicePlugin for crate::asset_studio::Router {
+    fn has_active_work(&self) -> bool {
+        self.supervisor().has_active_work()
+    }
+
     fn generation(&self) -> u64 {
         crate::asset_studio::Router::generation(self)
     }
@@ -813,6 +822,10 @@ impl ServicePlugin for crate::asset_studio::Router {
 }
 
 impl ServicePlugin for node_service::Router {
+    fn has_active_work(&self) -> bool {
+        self.supervisor().has_active_work()
+    }
+
     fn generation(&self) -> u64 {
         node_service::Router::generation(self)
     }
@@ -1116,6 +1129,21 @@ impl PluginsShared {
         let enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
         let reasons = extensions::blocked_reasons(&roster, &enabled).remove(plugin_id)?;
         Some(format!("{name} cannot run here: {}", reasons.join(" ")))
+    }
+
+    /// Sample outside the registry lock: process liveness must never hold up roster writes.
+    pub(crate) fn has_active_work(&self) -> bool {
+        let services: Vec<_> = self
+            .services
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        // Sample all services so an active agent or earlier plugin cannot mask expiry warnings.
+        services
+            .iter()
+            .fold(false, |active, service| service.has_active_work() || active)
     }
 
     /// Attach one service plugin's router under its id.
