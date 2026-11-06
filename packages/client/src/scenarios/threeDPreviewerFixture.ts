@@ -215,10 +215,11 @@ export function buildCubeGltfSet(
  * `root`. The `.gltf` is text, but it travels as bytes: the viewer reads through `readFileBytes`,
  * and a fixture that let it read the document as a string would prove nothing about that path.
  */
-export function threeDPreviewerFixtureFiles(root: string): Record<string, Uint8Array> {
+export function threeDPreviewerFixtureFiles(root: string, modelActions = false): Record<string, Uint8Array> {
   const robot = buildCubeGltfSet("robot.bin", "robot.png");
   return {
     ...pbrAnimationExampleFiles(root),
+    ...(modelActions ? {[`${root}/assets/imported/models/model-actions-fixture.glb`]: pbrAnimationExampleFiles(root)[`${root}/assets/examples/02-neon-bot.glb`]!} : {}),
     [`${root}/${THREE_D_PREVIEWER_FIXTURE_GLB}`]: buildCubeGlb(),
     [`${root}/${THREE_D_PREVIEWER_FIXTURE_GLTF}`]: new TextEncoder().encode(robot.gltf),
     [`${root}/${THREE_D_PREVIEWER_FIXTURE_BIN}`]: robot.bin,
@@ -251,7 +252,7 @@ let installed: (() => void) | undefined;
  * The filesystem is the one `installMemoryFileSystem` installed, read through `workbenchFileSystem`
  * on every call -- exactly the seam the production host reads through.
  */
-export function installThreeDPreviewerFixture(store: { getState(): PluginWriteState }): () => void {
+export function installThreeDPreviewerFixture(store: { getState(): PluginWriteState }, modelActions = false): () => void {
   if (installed !== undefined) return installed;
   const rendered: ViewerRendered[] = [];
   const unregister = registerThreeDPreviewerBridge({
@@ -268,6 +269,20 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
     {path:"TreeCanopy",name:"TreeCanopy",type:"MeshInstance3D",meshes:1,visible:true,materials:["leaves"]},
   ];
   const sceneMethod = (method:string, handler:(params:unknown)=>unknown) => sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{handler}));
+  if (modelActions) {
+    let history: {id:string;status:string;thing:string;before:string;after:string}[] = [];
+    const resultPath = "assets/imported/models/model-actions-fixture.glb";
+    for (const method of ["model.read","model.apply","model.rollback"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{
+      requiresWrite:method!=="model.read",effect:method==="model.read"?"read":"confirm",
+      handler(raw) {
+        const input = raw as {path:string;source?:string};
+        if (method === "model.apply") { history=[{id:"model-fixture-receipt",status:"applied",thing:"hero",before:input.path,after:resultPath}]; return {ok:true,value:{path:resultPath}}; }
+        if (method === "model.rollback") { const path=history[0]!.before; history=[{...history[0]!,status:"rolled-back"}]; return {ok:true,value:{path}}; }
+        return {ok:true,value:{gameId:"fixture-game",path:input.path,version:"fixture-model",bones:[{index:0,name:"Hips"},{index:1,name:"Hand"}],clips:[],thingsVersion:"fixture-things",things:[{id:"hero",name:"Hero",file:input.path,final:false}],history,
+          ...(input.source?{source:{path:input.source,version:"fixture-source",bones:[{index:0,name:"Hips"},{index:1,name:"Hand"}],clips:[{index:0,name:"Wave Hello",channels:1}]},suggestedMapping:{0:0,1:1}}:{})}};
+      },
+    }));
+  }
   sceneMethod("scene.list",()=>({ok:true,value:{scenes:[{projectId:".",path:"res://scenes/garden.tscn",name:"garden.tscn",isMain:true}],truncated:false}}));
   sceneMethod("scene.preview",()=>({ok:true,value:{file:".cadre/scene-assets/fixture.glb",fingerprint:"fixture-v1",nodes:sceneNodes,total:4,next:null,warnings:[],groups:sceneGroups,scripts:[]}}));
   sceneMethod("scene.cancel",()=>({ok:true,value:{cancelled:true}}));

@@ -1,3 +1,4 @@
+import { registerGameModelBridge } from "../gameModelBridge.js";
 /**
  * `#bundled-plugins/host`: the bundled plugins' bridges, host callbacks and notices. See `api.ts`.
  *
@@ -32,6 +33,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   const unregisterLibrary = library ? registerGameLibraryBridge(library, fileSystemFor) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
   const unregisterStudio = registerAssetStudioBridge();
+  const unregisterModels = registerGameModelBridge();
   const unregisterUiStudio = registerUiStudioBridge();
   const unregisterPbr = registerThreeDPreviewerBridge({
     workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
@@ -52,6 +54,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
+    unregisterModels();
     unregisterUiStudio();
     unregisterPbr();
     unregisterGodotPlay();

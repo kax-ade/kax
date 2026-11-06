@@ -564,6 +564,39 @@ Existing code references and requirement bindings remain in project files and ma
 imports and trash remain on disk; discard staged imports explicitly and inspect interrupted unknown
 parts outside the editor. No project files are deleted automatically.
 
+### Matching-rig model actions
+
+Enable **Game Design** and **3D Asset Studio**, then open the game root itself as the studio's
+workspace. Select a self-contained `.glb` under `assets/` or `public/assets/`. **Model actions**
+inspects its skin joints and clips while keeping the existing PBR and animation playback controls.
+Enter a workspace-relative action GLB path under `assets/` or `public/assets/` and choose **Inspect action file**. Expand **Inspect bones and clips**
+to compare source and target node indices, choose clips and review the source-to-target joint map.
+The map uses source node indices as keys and target node indices as values. Name matches are only
+suggestions. Every animated joint and its joint ancestors must be mapped with matching local rest
+transforms and hierarchy.
+
+Choose the exact non-Final game thing already bound to this model and **Apply actions to game
+thing**, then accept the host confirmation. This creates a new hash-named GLB under
+`assets/imported/models/`, retaining the original target and action files. It updates only that
+thing's file binding in `data/things.json`; scripts and code references stay as they were. A changed
+model, game identity or things document refuses stale proposals. Preview the retained model and
+its clips with the existing playback controls; playback does not establish game runtime integration.
+
+**Retained model versions** shows recent receipts. **Roll back game thing** confirms an exact
+binding restoration and keeps both model files. If a rollback restored the binding but its receipt
+update failed, refresh the original model and choose **Reconcile rollback receipt**. Prepared
+receipts require manual inspection; they are never automatically applied. An error can leave an
+immutable output or prepared receipt even when no binding changed. Inspect `.cadre/model-action-versions.json`
+and the thing's actual binding after interruption. These writes are individually checked, not a
+multi-file transaction.
+
+Actions support GLB 2 files up to 4 MiB, up to 24 selected clips, 64 resulting clips and 64 retained
+receipts. Only finite float linear/step translation, rotation and scale tracks are accepted; sparse
+tracks, decoder extensions, external resources and matrix nodes are refused. Model inspection
+replies are limited to 48 KiB. There is no automatic rigging, arbitrary rest-pose retargeting,
+bundled licensed motion pack or pose tuning. Use a compatible local action file that you have
+permission to use. Transfer performs no provider call or paid generation.
+
 ### Game Ideas before creating a project
 
 Enable **Game Ideas** in the Plugin Store on an online machine you can write to, then open it at the machine level. **New idea** creates no game files. Chat about the design, choose **Godot 4** or **Web**, and fill the eight-field brief. **Save brief** stores edits; switching ideas saves them too. Ideas and original reference images are saved in this client, scoped to the connection, machine and viewer. They do not sync to another device. Delete a saved idea only after its inline confirmation; created game folders are kept. If another tab changed an idea, **Reload saved idea** loads its saved version and preserves this tab’s brief edits under **Restore my unsaved edits** for review before saving.
