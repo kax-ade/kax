@@ -32,7 +32,7 @@ fn activate(store: &RunStore, request: Admission) -> Run {
             run.fence(),
             Change::RecordSession {
                 session_id: format!("lead-{}", run.id),
-                role: SessionRole::Lead,
+                role: SessionRole::Lead {},
             },
         )
         .unwrap();
@@ -325,7 +325,7 @@ fn session_receipts_cannot_replace_conversation_identity_or_another_runs_lead() 
             reserved.fence(),
             Change::RecordSession {
                 session_id: "ordinary-chat".into(),
-                role: SessionRole::Lead
+                role: SessionRole::Lead {}
             }
         ),
         Err(Error::Invalid(_))
@@ -336,7 +336,7 @@ fn session_receipts_cannot_replace_conversation_identity_or_another_runs_lead() 
             reserved.fence(),
             Change::RecordSession {
                 session_id: "real-run-lead".into(),
-                role: SessionRole::Lead,
+                role: SessionRole::Lead {},
             },
         )
         .unwrap();
@@ -345,7 +345,7 @@ fn session_receipts_cannot_replace_conversation_identity_or_another_runs_lead() 
             run.fence(),
             Change::RecordSession {
                 session_id: "second-lead".into(),
-                role: SessionRole::Lead
+                role: SessionRole::Lead {}
             }
         ),
         Err(Error::Invalid(_))
@@ -356,7 +356,7 @@ fn session_receipts_cannot_replace_conversation_identity_or_another_runs_lead() 
             other.fence(),
             Change::RecordSession {
                 session_id: "real-run-lead".into(),
-                role: SessionRole::Lead
+                role: SessionRole::Lead {}
             }
         ),
         Err(Error::Invalid(_))
@@ -562,10 +562,10 @@ fn reservation_process_child() {
 
 #[test]
 fn separate_native_processes_contend_on_the_same_authority_without_double_admission() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let (dir, store, request) = fixture();
     let spawn = || {
-        Command::new(std::env::current_exe().unwrap())
+        cadre_process::command(std::env::current_exe().unwrap())
             .args([
                 "build_runs::tests::reservation_process_child",
                 "--exact",
@@ -605,7 +605,8 @@ fn clean_paused_recovery_requires_explicit_adoption_without_spending_or_losing_b
     let paused = old
         .change(run.fence(), Change::Pause { active_ms: 80_000 })
         .unwrap();
-    let fresh = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    let replacement_owner = Uuid::new_v4();
+    let fresh = RunStore::open(dir.path().join("custody"), replacement_owner).unwrap();
     assert_eq!(
         fresh.recover_interrupted(paused.runtime_owner).unwrap(),
         vec![paused.clone()]
@@ -620,7 +621,7 @@ fn clean_paused_recovery_requires_explicit_adoption_without_spending_or_losing_b
     assert_eq!(adopted.phase, Phase::Paused);
     assert_eq!(adopted.clock.worked_ms, 80_000);
     assert_eq!(adopted.spendable_ms(), 520_000);
-    assert_eq!(adopted.runtime_owner, fresh.runtime_owner);
+    assert_eq!(adopted.runtime_owner, replacement_owner);
     assert_eq!(adopted.generation, paused.generation + 1);
     assert!(matches!(
         old.change(adopted.fence(), Change::Resume),

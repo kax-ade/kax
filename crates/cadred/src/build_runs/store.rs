@@ -501,7 +501,7 @@ mod publication_tests {
             &mut document.runs[0],
             Change::RecordSession {
                 session_id: "lead".into(),
-                role: SessionRole::Lead,
+                role: SessionRole::Lead {},
             },
         )
         .unwrap();

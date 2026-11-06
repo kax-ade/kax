@@ -132,7 +132,8 @@ pub enum Outcome {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "role", deny_unknown_fields)]
 pub enum SessionRole {
-    Lead,
+    // A struct variant is intentional: Serde's internally tagged unit variants ignore extra keys.
+    Lead {},
     Worker { worker_id: Uuid },
 }
 
@@ -374,8 +375,8 @@ impl Run {
                 ));
             }
             match role {
-                SessionRole::Lead if lead => return Err(invalid("duplicate lead session")),
-                SessionRole::Lead => lead = true,
+                SessionRole::Lead {} if lead => return Err(invalid("duplicate lead session")),
+                SessionRole::Lead {} => lead = true,
                 SessionRole::Worker { worker_id } => {
                     if worker_id.is_nil() || !workers.insert(worker_id) {
                         return Err(invalid("duplicate or invalid worker identity"));
@@ -454,7 +455,7 @@ fn apply(run: &mut Run, change: Change) -> Result<()> {
                 && run
                     .sessions
                     .values()
-                    .any(|role| matches!(role, SessionRole::Lead)) =>
+                    .any(|role| matches!(role, SessionRole::Lead {})) =>
         {
             run.phase = Phase::Active;
             EventKind::Activated
