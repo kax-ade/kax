@@ -1,3 +1,5 @@
+import {registerToolboxShelvesBridge} from '../plugins/toolboxShelvesBridge.js';
+import {IndexedLibraryRepository,type LibraryRepository} from '../plugins/gameLibraryStore.js';
 import type {StoreApi} from 'zustand/vanilla';
 import type {SessionState} from '../store/store.js';
 import type {Controller} from '../store/controller.js';
@@ -10,20 +12,41 @@ type State={requests:Draft[];results:Snapshot[];version:string|null;thingsVersio
 declare global{interface Window{__toolboxFixture?:State&{changeThings:()=>void;generations:number}}}
 /** Product frame and host bridge, with an explicit deterministic stand-in for daemon file methods. */
 export function installToolboxFixture(store:StoreApi<SessionState>,controller:Controller){
- registerGameCatalogueBridge(bundledPluginRuntime({store,controller}).catalogue!);
+ const catalogue=bundledPluginRuntime({store,controller}).catalogue!;
+ registerGameCatalogueBridge({...catalogue,shelves:undefined});
+ const repository=new IndexedLibraryRepository();
+ const shelfRepository:LibraryRepository={
+  async read(scope){
+   let doc=await repository.read(scope);
+   if(!doc.library.games.length){const root=[...store.getState().projects.values()][0]!.path;
+    doc=await repository.update(scope,doc.library.revision,doc=>{doc.library.games=[
+     {id:'garden',path:root,title:'Rain garden',engine:'godot',pinned:false,unlisted:false},
+     {id:'moon',path:`${root}/moon`,title:'Moon workshop',engine:'web',pinned:false,unlisted:false},
+     {id:'broken',path:`${root}/broken`,title:'Unavailable prototype',engine:'web',pinned:false,unlisted:false},
+     {id:'hidden',path:`${root}/hidden`,title:'Unlisted game',engine:'web',pinned:false,unlisted:true},
+    ];});
+   }
+   return doc;
+  },update:(...args)=>repository.update(...args),
+ };
+ registerToolboxShelvesBridge(catalogue.shelves!,shelfRepository);
  const previous=requirePluginHostRuntime(),key='cadre-toolbox-scenario',hash='a'.repeat(64),id=()=>crypto.randomUUID();
  const state:State=JSON.parse(sessionStorage.getItem(key)??'null')??{requests:[],results:[],version:null,thingsVersion:hash,imports:[]};
  const save=()=>sessionStorage.setItem(key,JSON.stringify(state));
  window.__toolboxFixture=Object.assign(Object.create(state) as State,{changeThings(){state.thingsVersion='b'.repeat(64);save();},generations:0});
- const scope=(p:Record<string,unknown>)=>{if(p.expectedGameId!=='garden')throw new Error('The game identity changed.');};
+ const scope=(p:Record<string,unknown>,gameId='garden')=>{if(p.expectedGameId!==gameId)throw new Error('The game identity changed.');};
  const response=(value:unknown)=>({ok:true,value});
  setPluginHostRuntime({...previous,async call(identity,method,raw){
   if(identity.pluginId!=='cadre.game-design'||!method.startsWith('toolbox.'))return previous.call(identity,method,raw);
-  const p=(raw??{}) as Record<string,unknown>;
+  const p=(raw??{}) as Record<string,unknown>,gameId=identity.workspacePath?.endsWith('/moon')?'moon':identity.workspacePath?.endsWith('/broken')?'broken':'garden',title=gameId==='moon'?'Moon workshop':'Rain garden';
   try{
    if(p.game)throw new Error('This fixture has one adopted game.');
-   if(method==='toolbox.read')return response({...structuredClone(state),canWrite:true,game:'',gameId:'garden',title:'Rain garden',offset:0,next:null,requestCount:state.requests.length,resultCount:state.results.length,things:[{id:'hero',name:'Gardener',kind:'image',final:false},{id:'final',name:'Final portrait',kind:'image',final:true}]});
-   scope(p);
+   if(method==='toolbox.shelf'){
+    scope(p,gameId);if(gameId==='broken')throw new Error('This game manifest is missing.');
+    return response({gameId,title,version:null,results:[{id:'11111111-1111-4111-8111-111111111111',name:gameId==='moon'?'Moon robot reference':'Rain portrait',kind:gameId==='moon'?'model':'image',placement:'reference',createdAt:1,parent:null}]});
+   }
+   if(method==='toolbox.read')return response({...structuredClone(state),canWrite:true,game:'',gameId,title,offset:0,next:null,requestCount:state.requests.length,resultCount:state.results.length,things:[{id:'hero',name:'Gardener',kind:'image',final:false},{id:'final',name:'Final portrait',kind:'image',final:true}]});
+   scope(p,gameId);
    if(method==='toolbox.choices')return response({requests:state.requests,results:state.results});
    if(method==='toolbox.inspect'){if(p.path!=='assets/hero.png')throw new Error('The selected media file is missing.');return response({path:p.path,version:hash,kind:'image',size:128});}
    if(method==='toolbox.saveRequest'){

@@ -594,7 +594,9 @@ To keep a result, enter its workspace-relative media path, inspect the file, cho
 
 The shelf shows snapshot availability separately from original-source changes. **Import this version** confirms before creating a new unique `assets/imported/` file. Optionally choose a compatible thing; replacing a Final declaration requires acknowledgement and the whole things file must still match the loaded fingerprint. Old versions and originals remain intact. Import updates file declarations only: verify the engine actually consumes them. The agent's `read_toolbox` and `read_toolbox_request` tools read saved metadata/full drafts without executing work.
 
-This is a supported part of G23. Automatic result callbacks, shared global shelves, provider job orchestration and direct subscription-image execution remain separate work; Toolbox currently records selected local files explicitly.
+Choose **Browse results across games** to read saved result metadata from up to 200 listed games in your local Game Library. The default filter is the loaded game; choose all games, other games or one game, then search names or filter media kinds. Unavailable games remain visible as partial-search warnings. This browser does not check snapshot/source bytes. **Open original game Toolbox** opens that game’s existing project tab, where normal inspection and import confirmations apply. This requires the local owner, an online local machine, and an already registered game project (or a subfolder of one); it does not register folders. Changes to your library or connection invalidate the search; searches expire after five minutes. The loaded-game forms remain bound to the displayed game.
+
+This is a supported part of G23. Automatic result callbacks, shared remote shelves, provider job orchestration and direct subscription-image execution remain separate work; Toolbox currently records selected local files explicitly.
 
 ### Sprite actions in 2D Asset Studio
 
