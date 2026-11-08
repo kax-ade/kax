@@ -8,6 +8,7 @@ import { selectLocalMachineId, selectViewerUserId } from "../../store/context.js
 import { pluginTargetWritable } from "../hostInstall.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
 import { registerProjectCoordinatorBridge } from "../projectCoordinatorBridge.js";
+import { registerGameBuildProofBridge } from "../gameBuildProofBridge.js";
 import { registerGameBuildExecutionBridge } from "../gameBuildExecutionBridge.js";
 import { registerGameBuildBridge } from "../gameBuildBridge.js";
 import { observeBuildProject } from "../gameBuildObservations.js";
@@ -36,6 +37,7 @@ import type { BundledPluginHost } from "./api.js";
 
 export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, build }) => {
   const unregisterCoordinator = registerProjectCoordinatorBridge();
+  const unregisterProof = registerGameBuildProofBridge();
   const unregisterExecution = registerGameBuildExecutionBridge();
   const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
@@ -58,6 +60,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterGamePreview();
     unregisterCoordinator();
     unregisterExecution();
+    unregisterProof();
     unregisterBuild();
     unregisterIdeas();
     unregisterPhoneCheck();
@@ -136,6 +139,15 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
       await openDraftPane(identity.machineId);
     },
   },
+    async openBuildProofPlayer(identity, target) {
+      const current = () => store.getState().active.contextId === "local" && (identity.contextId ?? "local") === "local"
+        && selectLocalMachineId(store.getState()) === identity.machineId;
+      if (!current()) throw new Error("Exact builds require the local desktop.");
+      const opened = await openPlugin({ store }, { pluginId: "cadre.game-preview", contributionId: "cadre.game-preview.editor", title: "Exact captured build" },
+        { machineId: identity.machineId, workspacePath: target.workspacePath, ...(target.sessionId ? { sessionId: target.sessionId } : {}) },
+        { contextId: identity.contextId, input: `native-build-proof:${target.nonce}`, exact: true, stillWanted: current });
+      if (opened !== "opened") throw new Error("The exact captured build player could not be opened.");
+    },
     chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
   async chooseSyncFolder(identity, flow, environment, signal) {
     if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");

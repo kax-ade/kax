@@ -33,18 +33,24 @@ when integrating committed changes; it is not filesystem confinement. Ownership 
 only. Unknown provider errors/reset times require explicit reconciliation; no reset is inferred
 from prose. Active restart uncertainty cannot restore spending or automatically replay input,
 merge, check or landing. Checks run in separate fresh worktrees on the same commit, use mutable
-local tools/environment, and establish only their own configured command results. Gameplay, visual
-quality and judge scores remain unmeasured. Retained worktrees, check copies and Git refs consume
+local tools/environment, and establish only their own configured command results. Separate Claude
+image appraisals are opinions of retained captures; they do not certify gameplay or performance. Retained worktrees, check copies and Git refs consume
 disk until you explicitly clean them outside this editor. Recipes need an
 explicit reported failure. Automatic learning and outcome statistics are disabled.
 Builds reads actual project sessions/children, held turns and selected-chat repository commits.
 Explicitly selected native runs expose joined execution/custody facts, frozen-command evidence,
 retained passing commits and text morning exports for registered local-owner projects. Reads fail
 closed when scope or journal identities change. The reported spendable sample is not new spending
-authority. Trusted judge/capture readers and native playable-version handoff remain unavailable,
-so G16 acceptance is partial. Supplemental imported score/result/merge/capture claims
-are always unverified; hashes check bytes, not capture custody. No live worker screens, automatic
-judging, play launch, phone verification or current preview identity is inferred. See the
+authority. Native capture evidence and exact retained playable handoff currently require macOS;
+coordinated execution itself also supports Linux. Live worker images require matching running native
+task/session/capture custody and disappear when unavailable. A clean observed HEAD does not prove a
+build came from that commit; exact provenance requires the native private-checkout build path.
+Vision judging supports Claude only, requires an explicit model and fresh confirmation for each
+paid turn, and may leave the actual served model unknown. Missing criterion scores keep the total
+unknown. Cancel requests shutdown; an unconfirmed exit quarantines its isolated slot until daemon
+shutdown. Restarted running judgments become uncertain and are never replayed. Captures/appraisals
+do not certify full gameplay, frame pacing or physical phones. Supplemental imported
+score/result/merge/capture claims remain unverified and grant no native authority. See the
 [Builds guide](./user-guide.md#builds-board-and-external-reports).
 Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
 project registration already sent while authorized may still finish; it is not rolled back.
