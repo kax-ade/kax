@@ -179,6 +179,21 @@ pub struct RealShellProcess {
 }
 
 impl RealShellProcess {
+    /// Launch an explicit reply command.
+    ///
+    /// # Errors
+    /// Returns the native shell/PTY startup error.
+    pub fn spawn_command(
+        options: &cadre_adapter::pty::SpawnShellOptions,
+        command: &str,
+    ) -> Result<Arc<dyn ShellProcess>, std::io::Error> {
+        Ok(Arc::new(Self {
+            handle: Arc::new(cadre_adapter::pty::shell::spawn_shell_command(
+                options, command,
+            )?),
+        }))
+    }
+
     /// Launch a shell for real.
     ///
     /// # Errors
