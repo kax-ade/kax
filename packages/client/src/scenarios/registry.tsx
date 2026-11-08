@@ -152,6 +152,7 @@ import { folderKey } from "../store/localProjects.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { startI18nBootstrap } from "../i18n/bootstrap.js";
+import type { LocaleSetting } from "../i18n/locale.js";
 import { t, type MessageKey } from "../i18n/index.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import type { Theme } from "../theme/schema.js";
@@ -353,7 +354,7 @@ declare global {
        * the document, which is both what a newly-granted frame reads and what pushes a change to a
        * running one.
        */
-      setLocale(locale: "en" | "zh-CN"): void;
+      setLocale(locale: LocaleSetting): void;
       /**
        * Switch the layout mode, which nothing in the GUI does any more.
        *

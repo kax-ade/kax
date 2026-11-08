@@ -68,7 +68,12 @@ missed.
 Fresh desktop installations open a tutorial across the app with one task per page:
 **Appearance > Daemon > Node runtime > Agents > Import sessions**. Choose language, mode and theme
 first. The System language option shows the detected language name in parentheses, such as
-**System (English)**. Mode choices are ordered System, Light, Dark. Other appearance
+**System (English)**. The interface supports English, Simplified Chinese and Japanese (日本語).
+Choose one explicitly to keep it across restarts, or choose System to follow your device
+language, including Japanese language tags such as `ja-JP`. The interface setting is separate
+from **Agent reply language**. Set that preference separately to request Japanese replies;
+**Same as the app** makes it follow the interface language. Plugin-provided content, agent replies and vendor/tool
+messages keep their own language. Mode choices are ordered System, Light, Dark. Other appearance
 preferences remain in Settings. It recognizes what is already
 configured. Continue advances; Back lets you revisit a task. Closing or pressing Escape
 keeps applied changes and defers the remaining setup.
