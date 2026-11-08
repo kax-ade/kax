@@ -88,7 +88,7 @@ export function sharedModules(dir) {
  * directory under `plugins/` whose files are copied to the same name at the package root.
  */
 const SERVICES = {
-  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "runtime-boards.mjs", "runtime-board-store.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [] },
+  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "runtime-boards.mjs", "runtime-board-store.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "model-retarget.mjs", "model-motion-library.mjs", "motions/index.json", "motions/tracks.bin", "motions/LICENSE", "motions/README.md", "motions/provenance.json", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [] },
   "cadre.phone-check": { files: ["browser-dependencies.mjs"], required: () => [join("node_modules", "playwright-core", "package.json")] },
   "cadre.asset-studio": {
     files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],

@@ -12,7 +12,7 @@ test("the shipped 3D frame reviews joint mapping, confirms a version change and 
   await panel.getByLabel("Wave Hello",{exact:true}).check();
   await expect(panel.getByLabel("Source to target joint map")).toHaveValue(/"0": 0/);
   await page.screenshot({path:"screenshots/model-actions-review.png"});
-  await panel.getByRole("button",{name:"Apply actions to game thing",exact:true}).click();
+  await panel.getByRole("button",{name:"Apply imported actions",exact:true}).click();
   const confirmation=page.getByRole("dialog");
   await expect(confirmation).toBeVisible();
   await confirmation.getByRole("button",{name:/allow|confirm|continue/i}).last().click();

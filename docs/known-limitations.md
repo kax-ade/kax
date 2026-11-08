@@ -100,11 +100,15 @@ score/result/merge/capture claims remain unverified and grant no native authorit
 Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
 project registration already sent while authorized may still finish; it is not rolled back.
 
-## Matching-rig model actions
+## Offline and imported model actions
 
-[Model actions](./user-guide.md#matching-rig-model-actions) transfers local clips only between
-self-contained GLBs with explicitly mapped skin joints and matching rest transforms/hierarchy.
-It does not create rigs, retarget arbitrary rest poses, tune poses or bundle licensed motions.
+[Model actions](./user-guide.md#offline-and-imported-model-actions) includes 252 offline CC0
+Quaternius motions and bounded world-rest retargeting for explicitly mapped humanoids. It preserves
+target geometry, materials, inverse binds and proportions. Complete finger chains use palm geometry;
+incomplete hands leave all finger tracks unanimated. Unmapped or ambiguous bones need review.
+Nonuniform/negative scales, animated scale/changing limb lengths and unsupported interpolation are
+refused. Local exact-rest copy remains available. Rig creation, editable pose tuning, per-action
+thumbnail cards and FBX action conversion are not included.
 The game root must be the viewer's workspace; nested-game redirection is unavailable here.
 Only one non-Final thing's file binding changes; code references and runtime integration remain
 for the author to update and verify. The original model and every retained output stay on disk.
@@ -115,6 +119,11 @@ receipts require manual inspection. An interrupted rollback can be explicitly re
 thing already wears the verified original model. Retained receipts stop at 64; manage files outside
 the editor when full. Files are capped at 4 MiB, selected clips at 24, result clips at 64 and the
 inspection reply at 48 KiB. This is partial Gear Zero model-action parity.
+Preserved float accessors share a 1,048,576-component validation budget, including implicit
+zeros. The checks cover accessor storage, finite floats, skin/mesh accessor references and
+animation references, shapes and increasing times; they are not a complete glTF schema or
+optional-extension validator. Existing valid cubic animations can be retained; importing a
+new cubic animation remains unsupported.
 
 ## Fixed Blender mesh tools
 

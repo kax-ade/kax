@@ -1,6 +1,8 @@
 import { BLENDER_RELEASE } from "../plugins/blenderInstaller.js";
 import { registerBlenderProgramPicker } from "../plugins/blenderProgramPicker.js";
 import type { StaticEvidenceHostDeps } from "../plugins/imageEvidenceHost.js";
+import {modelPreviewBytes} from "../plugins/gameModelBridge.js";
+import motionFixture from "./offlineMotionFixture.generated.json";
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
 /**
  * A deterministic workspace of models for the cadre.3d-previewer scenarios.
@@ -225,6 +227,8 @@ export function threeDPreviewerFixtureFiles(root: string, modelActions = false):
     ...(modelActions ? {
       [`${root}/assets/imported/models/model-actions-fixture.glb`]: pbrAnimationExampleFiles(root)[`${root}/assets/examples/02-neon-bot.glb`]!,
       [`${root}/assets/imported/models/blender-fixture.glb`]: buildCubeGlb(),
+      [`${root}/assets/models/humanoid.glb`]: Uint8Array.from(atob(motionFixture.targetBase64), c => c.charCodeAt(0)),
+      [`${root}/assets/imported/models/${motionFixture.preview.sha256}.glb`]: Uint8Array.from(atob(motionFixture.preview.base64), c => c.charCodeAt(0)),
     } : {}),
     [`${root}/${THREE_D_PREVIEWER_FIXTURE_GLB}`]: buildCubeGlb(),
     [`${root}/${THREE_D_PREVIEWER_FIXTURE_GLTF}`]: new TextEncoder().encode(robot.gltf),
@@ -239,6 +243,7 @@ export function threeDPreviewerFixtureFiles(root: string, modelActions = false):
 /** What a scenario or spec may read about what the frame did: every `pbr.rendered` report, in order. */
 export interface ThreeDPreviewerFixtureHandle {
   readonly rendered: readonly ViewerRendered[];
+  readonly modelCalls: readonly {method: string; params: unknown}[];
 }
 
 declare global {
@@ -264,6 +269,7 @@ export function installThreeDPreviewerFixture(
 ): () => void {
   if (installed !== undefined) return installed;
   const rendered: ViewerRendered[] = [];
+  const modelCalls: {method: string; params: unknown}[] = [];
   const unregister = registerThreeDPreviewerBridge({
     evidence,
     workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
@@ -364,10 +370,28 @@ export function installThreeDPreviewerFixture(
     }));
 
     const resultPath = "assets/imported/models/model-actions-fixture.glb";
-    for (const method of ["model.read","model.apply","model.replace","model.rollback"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{
-      requiresWrite:method!=="model.read",effect:method==="model.read"?"read":"confirm",
+    for (const method of ["model.read","model.library","model.preview","model.apply","model.replace","model.rollback"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{
+      requiresWrite:["model.apply","model.replace","model.rollback"].includes(method),effect:["model.apply","model.replace","model.rollback"].includes(method)?"confirm":"read",
       handler(raw) {
-        const input = raw as {path:string;source?:string};
+        const input = raw as {path:string;source?:string;query?:string;offset?:number;actions?:string[];mode?:string};
+        modelCalls.push({method,params:raw});
+        // Explicit frontend host double. Every rendered byte below comes from reproducible real
+        // service IPC; this scenario does not stand in for native custody/permission assertions.
+        const humanoidPath = "assets/models/humanoid.glb", retained = `assets/imported/models/${motionFixture.preview.sha256}.glb`;
+        if ([humanoidPath,retained].includes(input.path)) {
+          if (method === "model.library") {
+            if ((input.query ?? "").toLowerCase() !== "sword" || input.offset) throw new Error("This fixed scenario supports sword search, first page only.");
+            return {ok:true,value:{...motionFixture.library,targetVersion:input.path===retained?motionFixture.preview.sha256:motionFixture.info.version}};
+          }
+          if (method === "model.preview" || method === "model.apply") {
+            if (input.mode !== "library" || JSON.stringify(input.actions) !== JSON.stringify(["ual1-sword-attack","ual2-sword-aerial-combo-loop"])) throw new Error("Select Sword Attack and Sword Aerial Combo Loop for this fixed real-service byte fixture.");
+            if (method === "model.preview") return modelPreviewBytes({ok:true,value:motionFixture.preview});
+            history=[{id:"motion-fixture-receipt",status:"applied",thing:"humanoid",before:humanoidPath,after:retained}];return {ok:true,value:{path:retained}};
+          }
+          return {ok:true,value:{...motionFixture.info,path:input.path,version:input.path===retained?motionFixture.preview.sha256:motionFixture.info.version,
+            clips:input.path===retained?motionFixture.preview.clips:[],things:[{id:"humanoid",name:"Mannequin",file:input.path,final:false}],history}};
+        }
+        if (["model.library","model.preview"].includes(method)) throw new Error("Select the humanoid fixture to exercise offline actions.");
         if (method === "model.apply") { history=[{id:"model-fixture-receipt",status:"applied",thing:"hero",before:input.path,after:resultPath}]; return {ok:true,value:{path:resultPath}}; }
         if (method === "model.replace") { const replace = raw as {source?:string;expectedSourceVersion?:string;thing?:string}; history=[{id:"model-replace-fixture",status:"applied",thing:replace.thing ?? "hero",before:input.path,after:replace.source ?? resultPath}]; return {ok:true,value:{id:"model-replace-fixture",path:replace.source ?? resultPath,version:replace.expectedSourceVersion ?? "fixture-blender-result",status:"applied"}}; }
         if (method === "model.rollback") { const path=history[0]!.before; history=[{...history[0]!,status:"rolled-back"}]; return {ok:true,value:{path}}; }
@@ -383,6 +407,7 @@ export function installThreeDPreviewerFixture(
   sceneMethod("scene.group.save",(raw)=>{const p=raw as {name:string; nodes:string[]; fingerprint:string; category?:string};sceneGroups.push({name:p.name,nodes:p.nodes,fingerprint:p.fingerprint,category:p.category});return {ok:true,value:{groups:sceneGroups}};});
   sceneMethod("scene.improve",()=>({sent:true}));
   window.__cadreThreeDPreviewerFixture = Object.freeze({
+    get modelCalls() { return [...modelCalls]; },
     get rendered(): readonly ViewerRendered[] {
       return [...rendered];
     },
