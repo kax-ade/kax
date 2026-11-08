@@ -15,6 +15,10 @@ your agents say; a relay whose operator turns on relay-held keys can, for truste
 Switching provider in the chat composer opens a saved fork draft with the conversation's history.
 The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
 
+Attach, paste or drop a video reference up to 32 MiB to preview it before sending. The agent
+receives the saved file path and source details; video analysis requires its own tools
+([video references](./docs/user-guide.md#video-references)).
+
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).

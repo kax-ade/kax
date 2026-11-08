@@ -834,6 +834,20 @@ notification (see [Being told when a session needs you](#being-told-when-a-sessi
 background command does not notify on its own: when it ends, the agent takes a turn over it, and
 that turn's end notifies as usual.
 
+### Video references
+
+Paste a video file, drop it onto the message field, or choose it with the paperclip in a new or
+existing chat. Each file is limited to 32 MiB. The card shows a local player, the original filename
+and byte size. Playback depends on the browser's codecs; an unavailable preview does not prevent
+sending. Remove the card to discard it before sending. Attachments do not survive closing the tab.
+
+Send saves the original bytes under `.cadre/attachments` in the chat's working folder on its
+machine, then includes that path, the original filename and size in the prompt. The original file
+on your computer is unchanged. CADRE sends a file reference, with no native video input or
+extracted frames, to every agent, including Claude and Codex. Ask the agent to use its available
+tools to inspect the clip or extract frames. A playable preview does not mean the agent can watch
+the video. Video URLs pasted as text remain links; download a clip to attach its bytes.
+
 ### Images in the chat
 
 Images are drawn in the chat itself: a picture you attach, an image the agent puts in its answer,
