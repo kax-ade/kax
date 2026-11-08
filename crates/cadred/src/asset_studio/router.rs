@@ -1,6 +1,7 @@
 //! `plugin.call` for the Asset Studio: settle the identity, authorise, forward to the service.
 //!
-//! The daemon knows no Asset Studio domain. A call's `params` and the service's answer are
+//! Native subscription image methods run in Rust; other methods forward to the plugin service.
+//! A forwarded call's `params` and the service's answer are
 //! `serde_json::Value` and travel untouched, wrapped as `{ ok: true, value }` or
 //! `{ ok: false, error }` in `plugin.result` — the shape the upstream package's own client
 //! expects. Three methods are special because bytes are involved: `getProject` mints a preview
@@ -44,6 +45,14 @@ pub const CONTRIBUTIONS: [&str; 2] = [
 pub const METHODS: &[&str] = &[
     "sprite.targets",
     "sprite.import",
+    "nativeImages.readiness",
+    "nativeImages.start",
+    "nativeImages.list",
+    "nativeImages.get",
+    "nativeImages.cancel",
+    "nativeImages.discard",
+    "nativeImages.read",
+    "nativeImages.place",
     "transfer.assemble",
     "resource.list",
     "resource.inspect",
@@ -76,6 +85,11 @@ pub const METHODS: &[&str] = &[
 ];
 const WRITE_METHODS: &[&str] = &[
     "sprite.import",
+    "nativeImages.readiness",
+    "nativeImages.start",
+    "nativeImages.cancel",
+    "nativeImages.discard",
+    "nativeImages.place",
     "transfer.assemble",
     // Spends nothing, but sends the owner's key to the provider: not for a read-only viewer.
     "providerModels",
@@ -183,6 +197,7 @@ pub struct Router {
 }
 
 struct Inner {
+    native_images: Arc<super::native_images::NativeImages>,
     authorizer: StudioAuthorizer,
     supervisor: Arc<Supervisor>,
     credentials: StudioCredentials,
@@ -227,6 +242,7 @@ impl Router {
         let state_dir = state_dir.into();
         Self {
             inner: Arc::new(Inner {
+                native_images: super::native_images::NativeImages::new(state_dir.clone()),
                 authorizer,
                 supervisor,
                 credentials: StudioCredentials::new(state_dir.clone()),
@@ -281,6 +297,7 @@ impl Router {
     /// The plugin was turned off: revoke every capability and stop the child. Files stay.
     pub fn disable(&self) {
         self.inner.supervisor.disable();
+        self.inner.native_images.disable();
         self.inner.tokens.revoke_all();
     }
 
@@ -381,6 +398,19 @@ impl Router {
             ));
         }
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
+        if method.starts_with("nativeImages.") {
+            return self
+                .inner
+                .native_images
+                .call(
+                    &caller.workspace.root,
+                    method,
+                    params,
+                    Arc::clone(&self.inner.supervisor),
+                    caller.generation,
+                )
+                .await;
+        }
         match method {
             "getProject" => self.get_project(caller, call, params).await,
             "resource.download" | "document.download" | "export" | "exportPack"
@@ -725,10 +755,13 @@ mod tests {
             .iter()
             .filter(|m| access_of(m) == FsAccess::Write)
             .count();
-        assert_eq!(writes, 17);
+        assert_eq!(writes, 22);
         assert_eq!(access_of("sprite.targets"), FsAccess::Read);
         assert_eq!(access_of("sprite.import"), FsAccess::Write);
         assert!(!hands_credential("sprite.import"));
+        assert_eq!(access_of("nativeImages.start"), FsAccess::Write);
+        assert_eq!(access_of("nativeImages.read"), FsAccess::Read);
+        assert_eq!(access_of("nativeImages.place"), FsAccess::Write);
         assert_eq!(access_of("resource.list"), FsAccess::Read);
         assert_eq!(access_of("resource.save"), FsAccess::Write);
         assert_eq!(access_of("document.save"), FsAccess::Write);

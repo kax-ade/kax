@@ -141,9 +141,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # built for a later protocol and a roster that offers it as if it worked. Already in the lockfile.
 semver = "1"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 # Keep the exited Godot leader unreaped until its process group is killed. This
 # safe waitid(WNOWAIT) wrapper already exists in the lockfile and supports Darwin.
+# Native image storage also uses descriptor-relative no-follow filesystem operations on Unix.
 rustix = { version = "1.1.4", features = ["process", "fs"] }
 
 # The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it
