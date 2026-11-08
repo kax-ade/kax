@@ -132,7 +132,7 @@ describe("the bundled packages and the data family (#1113)", () => {
       "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.game-build", "cadre.game-ideas", "cadre.gear-zero-assets",
       "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
       // Game Preview uses its scoped native service, never the data family.
-      "cadre.game-preview",
+      "cadre.game-preview", "cadre.phone-check",
       // The forge plugins read nothing through the data family: the daemon's forge routers read the
       // checkout and the session's record themselves, and the frame contributes rows the broker
       // gathered. So they declare no `data:*` and are refused it like any other package.

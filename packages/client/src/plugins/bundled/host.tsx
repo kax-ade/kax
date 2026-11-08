@@ -24,6 +24,7 @@ import { registerAssetStudioBridge } from "../assetStudioBridge.js";
 import { registerThreeDPreviewerBridge } from "../threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "../uiStudioBridge.js";
 import { registerGodotPlayBridge } from "../godotPlayBridge.js";
+import { registerPhoneCheckBridge } from "../phoneCheckBridge.js";
 import { registerGamePreviewBridge } from "../gamePreviewBridge.js";
 import { registerGearZeroSyncBridge } from "../gearZeroSyncBridge.js";
 import { registerGearZeroAssetsBridge } from "../gearZeroAssetsBridge.js";
@@ -38,6 +39,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   const unregisterExecution = registerGameBuildExecutionBridge();
   const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
+  const unregisterPhoneCheck = registerPhoneCheckBridge();
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
   const unregisterPbr = registerThreeDPreviewerBridge({
@@ -58,6 +60,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterExecution();
     unregisterBuild();
     unregisterIdeas();
+    unregisterPhoneCheck();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();

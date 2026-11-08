@@ -184,3 +184,4 @@ build before capturing its output; project scripts run with your owner access.
 Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).
 
 Project Coordinator adds explicit working threads with independent Git worktrees, ordinary Cadre workers, retained progress/decisions and reviewed fast-forward landing. See [the user guide](docs/user-guide.md#project-coordinator).
+Phone Check adds an optional plugin for a bounded desktop Chrome performance simulation of a public game export. It reports measured callback cadence, errors, JS heap and workload proxies with explicit limits; it is not real-phone or temperature evidence. See [the user guide](docs/user-guide.md#phone-check-desktop-simulation).
