@@ -1468,6 +1468,12 @@ starts a fresh nonpersistent player. Seeded replay also requires matching initia
 values, saves, callbacks, inputs and step sequence. Authored moment targets and
 game-reported observations are shown separately; they are not playtest scores.
 
+The player bounds document console output before game scripts run. Continuous document console floods and a
+game that stops answering the native watchdog close that preview and show a reason. Fix the
+game and explicitly reload the captured build to try again; nothing is retried automatically.
+The desktop refuses another preview when its own physical footprint reaches 4 GiB and closes
+previews at 6 GiB. These host checks do not measure a game's renderer CPU or heap.
+
 Only public static exports are supported. Keep credentials and private material
 out of the output folder. This player uses fresh temporary WebKit storage,
 restricted navigation, CSP and denied OS permissions; it has no OS network sandbox

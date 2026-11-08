@@ -2,6 +2,10 @@ use super::policy::{
     controls_script, frozen_entry, input_script, may_navigate, next_control_sequence,
     ControlCommand, InputAction, Viewport,
 };
+use super::{
+    guard::{self, Snapshot, Watchdog},
+    pressure,
+};
 use crate::native_daemon::{Identity, Local, NativeService};
 use serde_json::{json, Value};
 use std::{
@@ -23,6 +27,7 @@ struct Surface {
     window: String,
     identity: Identity,
     loaded: AtomicBool,
+    created: AtomicBool,
     stopped: watch::Sender<bool>,
     requests: Arc<Semaphore>,
     control_sequence: Mutex<u32>,
@@ -67,11 +72,21 @@ fn end(app: &tauri::AppHandle, surface: &Arc<Surface>) {
     }
 }
 fn report_failure(app: &tauri::AppHandle, surface: &Surface) {
+    report_stopped(
+        app,
+        surface,
+        "The native preview stopped. Check the local connection and reload the captured build.",
+    );
+}
+fn report_stopped(app: &tauri::AppHandle, surface: &Surface, message: &str) {
     // Never forward native errors that might contain the bearer address.
-    let _ = app.emit("game-preview:native-error", json!({
-        "runId":surface.identity.run_id,
-        "message":"The native preview stopped. Check the local connection and reload the captured build."
-    }));
+    let _ = app.emit(
+        "game-preview:native-error",
+        json!({
+            "runId":surface.identity.run_id,
+            "message":message
+        }),
+    );
 }
 
 async fn create(
@@ -95,6 +110,7 @@ async fn create(
             let app_event = app_main.clone();
             let builder = WebviewBuilder::new(&surface.label, tauri::WebviewUrl::External(url))
                 .incognito(true)
+                .initialization_script_for_all_frames(include_str!("guard.js"))
                 .initialization_script_for_all_frames(include_str!("isolation.js"))
                 .on_navigation(move |destination| may_navigate(&navigation, destination))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -135,6 +151,7 @@ async fn create(
                 let _ = child.close();
                 return Err("Preview attachment was cancelled".into());
             }
+            surface.created.store(true, Ordering::SeqCst);
             Ok(())
         })();
         let _ = tx.send(result);
@@ -180,6 +197,7 @@ async fn drive(
             .as_str()
             .ok_or("Native preview address is missing")?;
         let url = frozen_entry(address)?;
+        tauri::async_runtime::spawn(watch_guard(app.clone(), surface.clone()));
         let creation = create(&app, surface.clone(), url);
         tokio::pin!(creation);
         let mut tick = tokio::time::interval(Duration::from_secs(2));
@@ -230,12 +248,14 @@ pub async fn game_preview_attach(
     if host.label() != "main" {
         return Err("Only the desktop host can attach a game".into());
     }
+    guard::admit(pressure::host_bytes()?)?;
     let (stopped, _) = watch::channel(false);
     let surface = Arc::new(Surface {
         label: format!("game-{}", uuid::Uuid::new_v4()),
         window: host.window().label().into(),
         identity,
         loaded: AtomicBool::new(false),
+        created: AtomicBool::new(false),
         stopped,
         requests: Arc::new(Semaphore::new(1)),
         control_sequence: Mutex::new(0),
@@ -309,6 +329,67 @@ pub async fn game_preview_viewport(
     Ok(())
 }
 
+// Separate from lease renewal and all UI requests, so a slow daemon cannot delay supervision.
+async fn watch_guard(app: tauri::AppHandle, surface: Arc<Surface>) {
+    let mut stopped = surface.stopped.subscribe();
+    let mut watchdog = Watchdog::default();
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_stopped(&mut stopped) => return,
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        let result = tokio::select! {
+            biased;
+            _ = wait_stopped(&mut stopped) => return,
+            result = check_guard(&app, surface.clone(), &mut watchdog) => result
+        };
+        if let Err(message) = result {
+            if current(&surface) {
+                report_stopped(&app, &surface, message);
+                end(&app, &surface);
+            }
+            return;
+        }
+    }
+}
+
+// Runs from the native timer even when nobody observes, inputs or captures the preview.
+async fn check_guard(
+    app: &tauri::AppHandle,
+    surface: Arc<Surface>,
+    watchdog: &mut Watchdog,
+) -> Result<(), &'static str> {
+    let host_bytes = pressure::host_bytes()?;
+    if host_bytes >= guard::STOP_BYTES {
+        return Err("The desktop is under memory pressure. Stop other work before reloading this captured build.");
+    }
+    if !surface.created.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    // Queue fairly behind the current transaction. New UI calls use try_acquire, so they
+    // cannot continually steal the guard's next turn while each individually responds.
+    let _permit = surface
+        .requests
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| "Preview console protection is unavailable")?;
+    let loaded = surface.loaded.load(Ordering::SeqCst);
+    let value = evaluate_held(app, surface, "typeof window.__cadrePreviewGuard === 'function' ? window.__cadrePreviewGuard() : '{\"pending\":true}'".into())
+        .await
+        .map_err(|_| {
+            "This preview stopped responding. Fix the game before reloading the captured build."
+        })?;
+    // A responsive WebView may still be loading its first document. Creation retains an
+    // eight-second loading deadline; even the first project script must answer this probe.
+    if !loaded && value == json!({"pending": true}) {
+        return Ok(());
+    }
+    let snapshot = Snapshot::parse(&value.to_string())?;
+    watchdog.sample(snapshot, std::time::Instant::now(), host_bytes)
+}
+
 async fn evaluate(
     app: &tauri::AppHandle,
     surface: Arc<Surface>,
@@ -355,6 +436,7 @@ async fn evaluate_held(
     let encoded = match result {
         Ok(Ok(Some(value))) => value,
         _ => {
+            report_stopped(app, &surface, "This preview stopped responding. Fix the game before reloading the captured build.");
             end(app, &surface);
             return Err("The game did not answer within its request limit".into());
         }
@@ -602,6 +684,7 @@ mod tests {
                 run_id: id.clone(),
             },
             loaded: AtomicBool::new(false),
+            created: AtomicBool::new(false),
             stopped,
             requests: Arc::new(Semaphore::new(1)),
             control_sequence: Mutex::new(0),
