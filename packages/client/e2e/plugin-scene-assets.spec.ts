@@ -26,7 +26,7 @@ test("a failed scene model read clears the old renderer and can be retried",asyn
   });
   await frame.getByRole("button",{name:"Godot 场景",exact:true}).click();
   await expect(frame.getByRole("status")).toContainText("场景预览加载失败");
-  await expect(frame.locator(".pbr-stage > canvas")).toHaveCount(0);
+  await expect(frame.locator(".pbr-stage canvas")).toHaveCount(0);
   await frame.locator(".pbr-stage").evaluate(stage=>stage.dispatchEvent(new CustomEvent("pbr-object-select",{detail:{path:"KeyChest",additive:false}})));
   await expect(frame.getByRole("textbox",{name:"资产改进要求"})).toBeHidden();
   await frame.getByRole("button",{name:/^Refresh$|^刷新$/}).click();
@@ -52,7 +52,7 @@ test("asset thumbnails use real geometry without disturbing the selected preview
   // The procedural room also cancels an in-flight HDR switch, keeping this pixel oracle static.
   await frame.locator('[data-env="room"]').click();
   await expect(frame.locator('[data-env="room"]')).toHaveAttribute("aria-pressed","true");
-  const canvas=frame.locator(".pbr-stage > canvas");
+  const canvas=frame.locator(".pbr-stage canvas");
   // The viewer redraws every frame with damped controls, so two equal screenshots back to back
   // prove only a pause. With no thumbnail taken at all, 2 of 12 local runs had all 20 samples taken
   // over the next two seconds differ from such a baseline -- the comparison below then fails for a
