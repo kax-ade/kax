@@ -1453,6 +1453,8 @@ pub enum ClientCommand {
     SessionSubagentBackground(SessionSubagentBackground),
     /// `type`: `session.mcp.refresh`
     SessionMcpRefresh(SessionMcpRefresh),
+    /// `type`: `session.context`
+    SessionContext(SessionContext),
     /// `type`: `session.input`
     SessionInput(SessionInput),
     /// `type`: `session.queue.remove`
@@ -1736,6 +1738,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.mcp.refresh") => serde_json::from_value(value)
                 .map(Self::SessionMcpRefresh)
+                .map_err(D::Error::custom),
+            Some("session.context") => serde_json::from_value(value)
+                .map(Self::SessionContext)
                 .map_err(D::Error::custom),
             Some("session.input") => serde_json::from_value(value)
                 .map(Self::SessionInput)
@@ -2435,6 +2440,8 @@ pub enum DaemonEvent {
     SessionEvent(SessionEvent),
     /// `type`: `session.inputAccepted`
     SessionInputAccepted(SessionInputAccepted),
+    /// `type`: `session.context.result`
+    SessionContextResult(SessionContextResult),
     /// `type`: `session.list.result`
     SessionListResult(SessionListResult),
     /// `type`: `session.lifecycle`
@@ -2602,6 +2609,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.inputAccepted") => serde_json::from_value(value)
                 .map(Self::SessionInputAccepted)
+                .map_err(D::Error::custom),
+            Some("session.context.result") => serde_json::from_value(value)
+                .map(Self::SessionContextResult)
                 .map_err(D::Error::custom),
             Some("session.list.result") => serde_json::from_value(value)
                 .map(Self::SessionListResult)
@@ -9896,6 +9906,33 @@ pub struct ProviderProfileInput {
     pub token: Option<String>,
 }
 
+/// `#/$defs/ProviderQuota`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderQuota {
+    pub available: bool,
+    #[serde(rename = "measuredAt")]
+    pub measured_at: Timestamp,
+    pub windows: Vec<ProviderQuotaWindow>,
+}
+
+/// `#/$defs/ProviderQuotaWindow`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderQuotaWindow {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub minutes: Option<f64>,
+    #[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub resets_at: Option<Timestamp>,
+    #[serde(rename = "usedPercent", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub used_percent: Option<f64>,
+}
+
 /// `#/$defs/ProviderReference`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -11457,6 +11494,63 @@ pub struct SessionCommands {
 impl SessionCommands {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.commands";
+}
+
+/// `#/$defs/SessionContext`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionContext {
+    pub action: SessionContextAction,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionContext {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.context";
+}
+
+/// `SessionContext.action`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionContextAction {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "compact")]
+    Compact,
+    #[serde(rename = "quota")]
+    Quota,
+}
+
+/// `#/$defs/SessionContextResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionContextResult {
+    #[serde(rename = "canCompact")]
+    pub can_compact: bool,
+    #[serde(rename = "canReadQuota")]
+    pub can_read_quota: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub quota: Option<ProviderQuota>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionContextResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.context.result";
 }
 
 /// `#/$defs/SessionDetach`
