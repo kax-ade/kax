@@ -3060,7 +3060,7 @@ mod tests {
         let Some(store) = store_for("zero-theme-bundled") else {
             return;
         };
-        assert_eq!(store.list().plugins.len(), 27, "cadre.game-build, cadre.game-ideas, cadre.game-preview, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
+        assert_eq!(store.list().plugins.len(), 28, "cadre.game-build, cadre.game-ideas, cadre.game-preview, cadre.project-coordinator, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
         let zero = store
             .list()
             .plugins

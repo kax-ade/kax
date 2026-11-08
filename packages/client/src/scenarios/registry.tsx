@@ -54,6 +54,8 @@ import { PANEL_FIXTURE_PLUGIN_ID, panelFixture } from "./pluginPanelFixture.js";
 import { createRegistryClient } from "../plugins/registryClient.js";
 import { pluginDataRegistration, type PluginDataDeps } from "../plugins/pluginDataBridge.js";
 import type { PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
+import { installProjectCoordinatorFixture } from "./projectCoordinatorFixture.js";
+import { installGameBuildExecutionFixture } from "./gameBuildExecutionFixture.js";
 import { installGameBuildFixture } from "./gameBuildFixture.js";
 import { installGameIdeasFixture } from "./gameIdeasFixture.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
@@ -4123,6 +4125,8 @@ function workbenchScenario(
     gearZeroAssetsEnabled?: boolean;
     gameIdeasEnabled?: boolean;
     gameBuildEnabled?: boolean;
+    gameBuildExecutionEnabled?: boolean;
+    projectCoordinatorEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -4218,6 +4222,7 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
+        || (options.projectCoordinatorEnabled === true && plugin.manifest.id === "cadre.project-coordinator")
         || (options.gameBuildEnabled === true && plugin.manifest.id === "cadre.game-build")
         || (options.gameIdeasEnabled === true && plugin.manifest.id === "cadre.game-ideas")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
@@ -4250,6 +4255,8 @@ function workbenchScenario(
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
     if (options.gameIdeasEnabled) installGameIdeasFixture(store);
     if (options.gameBuildEnabled) installGameBuildFixture(store);
+    if (options.gameBuildExecutionEnabled) installGameBuildExecutionFixture();
+    if (options.projectCoordinatorEnabled) installProjectCoordinatorFixture();
     if (options.perforceEnabled === true) {
       installPerforceFixture();
       // Offered only when installed; `seedPluginRoster` has already written the set on this path.
@@ -5669,6 +5676,8 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "cadre.game-preview": { action: "cadre.game-preview:cadre.game-preview.editor", title: "Game Preview" },
+  "cadre.project-coordinator": { action: "cadre.project-coordinator:cadre.project-coordinator.editor", title: "Project Coordinator", openTitle: "Project Coordinator" },
+  "coordinated-build": { action: "cadre.game-build:cadre.game-build.execution-editor", title: "Run Game Build", openTitle: "Run Game Build" },
   "cadre.game-build": { action: "cadre.game-build:cadre.game-build.editor", title: "Game Build", openTitle: "Game Build" },
   "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
@@ -9088,6 +9097,18 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 }
 
 export const SCENARIOS: Scenario[] = [
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `project-coordinator-${themeMode}`, title: `Project Coordinator ${themeMode}`,
+    description: "Product coordinator frame, host permissions and preserved results with deterministic daemon replies.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, projectCoordinatorEnabled: true,
+      openPlugin: "cadre.project-coordinator" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `coordinated-build-${themeMode}`, title: `Coordinated build execution ${themeMode}`,
+    description: "Real execution frame and host confirmation with explicit daemon reply doubles; no native build runs.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameBuildEnabled: true,
+      gameBuildExecutionEnabled: true, openPlugin: "coordinated-build" }); },
+  })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-build-${themeMode}`, title: `Game Build library ${themeMode}`,
     description: "Real Game Build frame, actions and durable library with explicit host custody and packaged-skill doubles.",

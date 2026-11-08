@@ -1,7 +1,13 @@
 {
-  "cadre.game-build.editor": { "plugin": "cadre.game-build", "entry": "game-build.html", "package": "@cadre/game-build-plugin" },
+  "cadre.game-build.editor": {
+    "plugin": "cadre.game-build",
+    "entry": "game-build.html",
+    "package": "@cadre/game-build-plugin"
+  },
   "cadre.game-ideas.editor": {
-    "plugin": "cadre.game-ideas", "entry": "game-ideas.html", "package": "@cadre/game-ideas-plugin"
+    "plugin": "cadre.game-ideas",
+    "entry": "game-ideas.html",
+    "package": "@cadre/game-ideas-plugin"
   },
   "plugin-frame-loader": {
     "entry": "plugin-frame-loader.html",
@@ -90,5 +96,15 @@
     "plugin": "cadre.game-preview",
     "entry": "game-preview.html",
     "package": "@cadre/game-preview-plugin"
+  },
+  "cadre.project-coordinator.editor": {
+    "plugin": "cadre.project-coordinator",
+    "entry": "project-coordinator.html",
+    "package": "@cadre/project-coordinator-plugin"
+  },
+  "cadre.game-build.execution-editor": {
+    "plugin": "cadre.game-build",
+    "entry": "game-build-execution.html",
+    "package": "@cadre/game-build-plugin"
   }
 }
