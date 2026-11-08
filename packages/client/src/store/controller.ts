@@ -977,7 +977,7 @@ export interface Controller {
   enhancePrompt(
     machineId: string,
     draft: string,
-    options?: { context?: string; signal?: AbortSignal },
+    options?: { context?: string; signal?: AbortSignal; purpose?: "plan"; expectedSettingsVersion?: string },
   ): Promise<PromptEnhanceResultMsg>;
   /**
    * Ask a machine to harvest its vendors' model lists again, **starting a vendor process to do it**,
@@ -5392,6 +5392,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         settings: event.settings,
         version: event.version,
         ready: event.ready,
+        ...(event.planReview === undefined ? {} : { planReview: event.planReview }),
         ...(event.blocked === undefined ? {} : { blocked: event.blocked }),
       });
     }
@@ -7522,6 +7523,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           machineId,
           requestId,
           draft,
+          ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+          ...(options.expectedSettingsVersion === undefined ? {} : { expectedSettingsVersion: options.expectedSettingsVersion }),
           ...(options.context === undefined ? {} : { context: options.context }),
         });
         if (!sent) {

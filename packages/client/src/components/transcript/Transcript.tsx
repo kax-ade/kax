@@ -16,6 +16,7 @@ import {
   AttachmentPrimitive,
   ComposerPrimitive,
   useAuiState,
+  useAui,
   MessagePrimitive,
   ThreadPrimitive,
   unstable_useThreadMessageIds,
@@ -68,6 +69,7 @@ import { responseIdentities, type ResponseIdentity } from "./responseIdentity.js
 import { Tooltip } from "../ui/tooltip.js";
 import { isVideoReference } from "./videoReference.js";
 import { VideoReferencePreview } from "./VideoReferencePreview.js";
+import { usePlanReview } from "../PlanReview.js";
 
 const ResponseIdentityContext = createContext<{ identities: Map<number, ResponseIdentity>; fallback: ResponseIdentity }>({ identities: new Map(), fallback: {} });
 const EMPTY_IDENTITY: ResponseIdentity = {};
@@ -2434,7 +2436,7 @@ export function seedComposerIn(root: ParentNode, text: string): boolean {
  *   else: no text, and the explanatory prop was never passed in production. `reason` is rendered and
  *   is the field's description, so "why can I not type" is answerable without guessing.
  */
-export function TranscriptComposer({
+function TranscriptComposerBase({
   readOnly = false,
   reason,
   problem,
@@ -2442,6 +2444,10 @@ export function TranscriptComposer({
   footer,
   overlay,
   fieldOverlay,
+  onRequestSend,
+  planCard,
+  planAction,
+  planLocked = false,
 }: {
   readOnly?: boolean;
   reason?: string;
@@ -2476,6 +2482,10 @@ export function TranscriptComposer({
   overlay?: ReactNode;
   /** A notice sharing the input's grid cell, allowing wrapped text to reserve enough space. */
   fieldOverlay?: ReactNode;
+  onRequestSend?: () => boolean;
+  planCard?: ReactNode;
+  planAction?: ReactNode;
+  planLocked?: boolean;
 }) {
   const tr = useT();
   // The fallback names a *state*, never an origin. "Read-only mirror - started outside CADRE" was
@@ -2505,13 +2515,16 @@ export function TranscriptComposer({
    */
   const canAttach = useAuiState((s) => s.thread.capabilities.attachments);
   const threadDisabled = useAuiState((s) => s.thread.isDisabled);
-  const attachable = canAttach && !threadDisabled;
+  const attachable = canAttach && !threadDisabled && !planLocked;
   const describedBy = [note !== undefined ? noteId : "", problem !== undefined ? problemId : ""]
     .filter((id) => id !== "")
     .join(" ");
   return (
-    <ComposerPrimitive.Root data-cadre-composer-root className="relative py-2">
+    <ComposerPrimitive.Root data-cadre-composer-root className="relative py-2" onSubmit={(event) => {
+      if (onRequestSend?.() === false) event.preventDefault();
+    }}>
       {overlay}
+      {planCard}
       {/*
         The dropzone *is* the card. Making the bordered block and the drop target one element is what
         lets the drag ring land on the thing a file is actually being dropped onto; while they were
@@ -2551,6 +2564,7 @@ export function TranscriptComposer({
                   <AttachmentPrimitive.Name />
                 </span>
                 <AttachmentPrimitive.Remove
+                  disabled={planLocked}
                   aria-label={`Remove ${attachment.name}`}
                   className={cn(
                     "shrink-0 rounded-sm p-0.5 text-muted-foreground hover:text-foreground",
@@ -2567,6 +2581,11 @@ export function TranscriptComposer({
         </div>
         <div className={cn("relative", fieldOverlay !== undefined && "grid")}>
           <ComposerPrimitive.Input
+            readOnly={planLocked}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing &&
+                (planLocked || ((event.ctrlKey || event.metaKey) && onRequestSend?.() === false))) event.preventDefault();
+            }}
             /*
               `minRows`/`maxRows` rather than `rows` plus a height class, because this is
               `react-textarea-autosize`: it writes the height inline on every measure, so anything the
@@ -2622,8 +2641,11 @@ export function TranscriptComposer({
           */}
           <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center justify-end gap-1">
             {footer}
+            {planAction}
             <Tooltip label={tr("session.transcript.sendAria")}>
-            <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND}>
+            <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND} disabled={planLocked} onClick={(event) => {
+              if (onRequestSend?.() === false) event.preventDefault();
+            }}>
               {/*
                 An icon, not the word. The new-chat card has always sent with this glyph in this
                 position, and a rectangular `Send` here was the last thing making the two composers read
@@ -2648,6 +2670,25 @@ export function TranscriptComposer({
       ) : null}
     </ComposerPrimitive.Root>
   );
+}
+
+type TranscriptComposerProps = Parameters<typeof TranscriptComposerBase>[0] & {
+  planReview?: { machineId: string; identity: string; context: string; disabled: boolean };
+};
+
+/** An archive/read-only composer needs no controller. Only live callers opt in to planning. */
+export function TranscriptComposer(props: TranscriptComposerProps) {
+  return props.planReview === undefined ? <TranscriptComposerBase {...props} /> : <SessionPlanningComposer {...props} planReview={props.planReview} />;
+}
+
+function SessionPlanningComposer({ planReview, ...props }: TranscriptComposerProps & { planReview: NonNullable<TranscriptComposerProps["planReview"]> }) {
+  const aui = useAui();
+  const text = useAuiState((s) => s.composer.text);
+  const attachments = useAuiState((s) => s.composer.attachments.map((attachment) => attachment.id).join(","));
+  const review = usePlanReview({ ...planReview, request: text, identity: `${planReview.identity}\n${attachments}`,
+    dispatch: (approved) => { aui.composer.setText(approved); aui.composer.send(); },
+  });
+  return <TranscriptComposerBase {...props} onRequestSend={review.requestSend} planCard={review.card} planAction={review.action} planLocked={review.locked} />;
 }
 
 /** Transcript with no controller behind it: the archive reader, and anything else read-only. */
