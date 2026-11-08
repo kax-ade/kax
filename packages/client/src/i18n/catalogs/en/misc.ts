@@ -9,6 +9,13 @@
  * of keys should be promoted to its own area file rather than accreting here.
  */
 export const misc = {
+  codeBlock: {
+    copy: "Copy",
+    copyAria: "Copy code",
+    copying: "Copying…",
+    copied: "Copied",
+    failed: "Could not copy. Select the code and copy it yourself.",
+  },
   previewEmpty: {
     noFileOpen: "No file open",
     filesAppearHere: "Files you open from a chat appear here.",
