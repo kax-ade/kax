@@ -698,6 +698,9 @@ ACP adapters. Dispatch acknowledgement does not establish that compaction succee
 transcript is the completion evidence. Custom compaction instructions are not supported.
 If a provider accepts compaction but never reports its terminal event, restart that session
 before sending more work; CADRE keeps the operation reserved rather than inferring completion.
+Claude result correlation relies on the SDK echoing client UUIDs on triggered turn results.
+Older producers that omit those UUIDs have not been verified for late compaction results
+arriving after a newer prompt begins.
 
 Provider limits are read explicitly from the running session. Older Claude builds, API keys,
 proxies, and providers without structured plan telemetry may report no limits. Missing readings
@@ -718,3 +721,24 @@ and an optional screenshot. The app has no support-desk upload or replies integr
 the exported file to an issue yourself. Image contents are not redacted. Drafts last only while
 the dialog is open. The existing public app updater remains the release channel: Gear Zero's
 admin-only internal feed has no equivalent Cadre feed or authorization endpoint to reuse.
+
+## Commands run from replies
+
+Reply commands currently support macOS and Linux, local owners, live SDK sessions, and one-line
+`sh`, `bash`, `zsh` or `shell` fences in completed assistant replies. Windows, relay connections,
+agent PTYs, mirrors and archives do not provide this execution path. A fence's language labels the
+example; execution uses the host's default shell, so choose commands compatible with that shell.
+
+The daemon retains at most four running commands and 128 run records per lifetime, including
+startup failures. After 128, restart the daemon to clear the history. Each output screen retains
+at most 256 KiB; the result sent to the agent contains at most the last 16,384 characters. These
+are tails, so older output may be missing. Commands and output are not a sandbox: they have the
+same OS access as the daemon's user. Stop signals the command's process group; a process
+that deliberately detaches into another group/session can survive and needs separate cleanup.
+
+Run IDs deduplicate retries while that daemon lives. They are not durable across a daemon restart;
+restarting ends its commands. UI run references survive a connection drop and switching between
+chats, but are lost on a full app reload or a context switch. The daemon still completes and
+submits an already running command's result when its originating UI disconnects. Results use the
+normal session role, lease and queue rules; a refused result is reported as a session error, with
+no automatic retry. A queued result has the same in-memory lifetime as the ordinary input queue.

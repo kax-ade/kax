@@ -389,3 +389,6 @@ mod build_stamp_tests {
 }
 
 pub mod scene_assets;
+
+#[cfg(test)]
+mod reply_command_tests;

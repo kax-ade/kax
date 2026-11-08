@@ -114,11 +114,16 @@ pub(crate) fn user_message_author(
     text: &str,
     plugin_origin: Option<&cadre_protocol::generated::PluginTurnOrigin>,
     client_msg_id: Option<&str>,
+    reply_command_run_id: Option<&str>,
 ) -> Value {
     let mut data = json!({ "userId": user_id, "name": name, "text": text });
     if let Some(origin) = plugin_origin {
         data["origin"] = json!(ORIGIN_PLUGIN);
         data["pluginOrigin"] = serde_json::to_value(origin).unwrap_or(Value::Null);
+    }
+    if let Some(run_id) = reply_command_run_id {
+        data["origin"] = json!("reply_command");
+        data["replyCommandRunId"] = json!(run_id);
     }
     // The `session.input` this turn was logged for, so its sender can confirm *which* send arrived
     // without matching on text (#1503). Absent rather than `null` when no client sent it. Not an

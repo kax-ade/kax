@@ -1815,6 +1815,50 @@ impl SessionManager {
 
     // ----------------------------------------------------------- write intent
 
+    /// A daemon-owned result. Attribution is internal, so session.input cannot forge this origin.
+    pub async fn submit_reply_command_result(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        epoch: u64,
+        text: String,
+        ctx: &ReplyContext,
+    ) {
+        let command: SessionInput = serde_json::from_value(json!({
+            "type": "session.input", "sessionId": session_id,
+            "userId": ctx.identity.as_ref().map(|i| i.user_id.as_str()).unwrap_or(""),
+            "text": text, "clientMsgId": format!("reply-command:{run_id}"),
+            "queueWhenBusy": true,
+        }))
+        .expect("internal session.input shape");
+        self.input_attributed(command, ctx, true, Some((run_id.into(), epoch)))
+            .await;
+    }
+
+    /// Resolve only a live SDK binding: results never become keystrokes or awaken another agent.
+    pub fn reply_command_target(
+        &self,
+        session_id: &str,
+        user_id: &str,
+    ) -> Result<(String, u64), String> {
+        self.inner.with_state(|state| {
+            if state.effective_role(session_id, user_id) == Role::Observer
+                || state.provider_suspended(session_id)
+            {
+                return Err("reply commands need a live writable SDK session".into());
+            }
+            let session = state
+                .sessions
+                .get(session_id)
+                .ok_or("reply commands need a live writable SDK session")?;
+            if session.agent.pty().is_some() || state.state_of(session_id) != SessionState::Alive {
+                return Err("reply commands need a live writable SDK session".into());
+            }
+            let summary = state.summaries.get(session_id).ok_or("unknown session")?;
+            Ok((summary.cwd.clone(), session.epoch))
+        })
+    }
+
     /// `session.input` — **write intent**, the trigger that replaced the take-over ritual.
     ///
     /// Sending the first message to a `dead` conversation *awakens* it and then delivers the
@@ -1832,6 +1876,16 @@ impl SessionManager {
         command: SessionInput,
         ctx: &'a ReplyContext,
         awakened: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        self.input_attributed(command, ctx, awakened, None)
+    }
+
+    fn input_attributed<'a>(
+        &'a self,
+        command: SessionInput,
+        ctx: &'a ReplyContext,
+        awakened: bool,
+        reply_command: Option<(String, u64)>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
             // `/compact` is an operation, including for vendors whose CLI has no slash parser.
@@ -1855,7 +1909,11 @@ impl SessionManager {
               line breaks would submit it a paragraph at a time.
             */
             let mut command = command;
-            if !awakened && command.mentions.is_empty() && !self.has_terminal(&command.session_id) {
+            if reply_command.is_none()
+                && !awakened
+                && command.mentions.is_empty()
+                && !self.has_terminal(&command.session_id)
+            {
                 if let Some(expanded) = self
                     .inner
                     .deps
@@ -1947,6 +2005,12 @@ impl SessionManager {
             // persisted once the state lock has dropped. See `State::unfile_on_write`.
             let mut unfiled = false;
             let next = self.inner.with_state(|state| {
+                if let Some((_, epoch)) = &reply_command {
+                    if !state.sessions.get(&session_id).is_some_and(|s| s.epoch == *epoch && s.agent.pty().is_none()) {
+                        state.reply_error(ctx, &session_id, "command result was not submitted: the session ended or its binding changed", Some(&msg_id));
+                        return Next::Done;
+                    }
+                }
                 // An id nobody has heard of is **unknown**, not dead — checked first so it keeps
                 // answering with the `clientMsgId` echo that lets a client hand the typed message
                 // back, rather than being routed into an awakening that has nothing to awaken.
@@ -2051,6 +2115,7 @@ impl SessionManager {
                         &command.text,
                         command.plugin_origin.as_ref(),
                         Some(&command.client_msg_id),
+                        reply_command.as_ref().map(|(id, _)| id.as_str()),
                     );
                     data["mentions"] = json!(usable);
                     let seq = state.emit_session_event(&session_id, EventKind::UserMessage, data);
@@ -2110,6 +2175,7 @@ impl SessionManager {
                                 command.plugin_origin.clone(),
                                 Some(command.client_msg_id.clone()),
                                 crate::session::TurnChoices {
+                                    reply_command_run_id: reply_command.as_ref().map(|(id, _)| id.clone()),
                                     effort: effort.clone(),
                                     reply_language: reply_language.clone(),
                                 },
@@ -2449,6 +2515,7 @@ impl SessionManager {
                     &command.text,
                     command.plugin_origin.as_ref(),
                     Some(&command.client_msg_id),
+                    reply_command.as_ref().map(|(id, _)| id.as_str()),
                 );
                 /*
                   **Where the attribution is true.** A plugin acts over the signed-in person's own
@@ -2788,7 +2855,8 @@ impl SessionManager {
                         .inner
                         .with_state(|state| state.state_of(&session_id) == SessionState::Alive);
                     if alive {
-                        self.input(command, ctx, true).await;
+                        self.input_attributed(command, ctx, true, reply_command)
+                            .await;
                     } else {
                         self.inner.with_state(|state| {
                             state.emit_error(
@@ -5594,6 +5662,7 @@ fn queued_attribution(message: &QueuedMessage) -> Option<String> {
         &message.text,
         message.plugin_origin.as_ref(),
         None,
+        message.reply_command_run_id.as_deref(),
     ))
 }
 

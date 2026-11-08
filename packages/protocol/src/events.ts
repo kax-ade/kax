@@ -1,4 +1,5 @@
 import { SessionContextResult } from "./context-controls.js";
+import { ReplyCommandState, ReplyCommandError } from "./reply-command.js";
 import { z } from "./zod.js";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, PermissionMode, SessionMode, VendorUnavailable } from "./binding.js";
@@ -693,7 +694,7 @@ export type InjectedSpan = z.infer<typeof InjectedSpan>;
  * automated round with no head, which is the defect this field exists to prevent. `origin` is what
  * lets a client draw them as machine-authored without throwing the structure away.
  */
-export const AutomationOrigin = openEnum(["goal_continuation", "loop_fire", "plugin"]);
+export const AutomationOrigin = openEnum(["goal_continuation", "loop_fire", "plugin", "reply_command"]);
 export type AutomationOrigin = z.infer<typeof AutomationOrigin>;
 
 /**
@@ -789,6 +790,8 @@ export const UserMessageData = z.object({
    * derivations working untouched and still lets a reader see the turn was not theirs.
    */
   origin: AutomationOrigin.optional(),
+  /** Daemon-owned command result; never accepted from session.input. */
+  replyCommandRunId: z.string().optional(),
   /**
    * The plugin that composed this turn, when one did — see {@link PluginTurnOrigin}.
    *
@@ -1730,6 +1733,8 @@ export const QueueEntry = z.object({
    * report and not something the daemon verified — see `SessionInput.pluginOrigin`.
    */
   pluginOrigin: PluginTurnOrigin.optional(),
+  /** Daemon-owned result waiting for the agent. */
+  replyCommandRunId: z.string().optional(),
   /**
    * Already handed to the agent as a steer, which has not read it yet (#1443).
    *
@@ -2539,6 +2544,8 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   PtyActivity,
   // The shell terminal's own stream. Never `pty.*` with an absent session id: a shell's activity must
   // not be able to enter session bookkeeping, and a message that could name either object would.
+  ReplyCommandState,
+  ReplyCommandError,
   ShellOpened,
   ShellListResult,
   ShellSnapshot,
