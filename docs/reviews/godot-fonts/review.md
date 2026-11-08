@@ -6,7 +6,7 @@ The implementer reviewed the design and native artifact first. A bounded Claude 
 attempt was unavailable; independent fresh Codex inline passes reviewed supplied code and
 callers. Two later full generic-policy CLI attempts timed out (120s and 240s); a smaller
 low-reasoning pass succeeded, followed by independent review in another existing Codex
-session. Reviewers received self-contained code/test artifacts and ran no commands or tests.
+session. Reviewers received self-contained code/test artifacts and ran no builds or tests.
 
 Confirmed and addressed:
 
@@ -68,7 +68,7 @@ Rejected findings, with evidence:
 ## Validation
 
 All non-client TypeScript/plugin and Go suites pass with real local Postgres. Client
-TypeScript, full ESLint, Go formatting/staticcheck and documentation links (327 files) pass.
+TypeScript, full ESLint, Go formatting/staticcheck and documentation links pass.
 Own plugin packages and the production client were built successfully (Vite 11.98s).
 
 Initial compilation found E0282 on a closure error type; an explicit io::Result annotation
@@ -139,3 +139,39 @@ The final exact CLI build passes and is copied separately for daemon-backed brow
 checks; no Rust source is newer than that binary. All 17 original owned plugin module
 directories are restored and verified. The native lease is released to the film lane.
 Browser/client evidence follows below.
+
+## Client and browser floor
+
+The final client suite passes all 572 files: 8,230 tests passed and 32 skipped. Own
+production client output was rebuilt at stable feature commit
+`d08b3c4d32a7ad04793e2b2cd7953bea8b5b9b47` (Vite 14.39s), and every daemon-backed
+check used the separately copied exact tested-source CLI. The full Chromium run
+reported 1,130 passed, one failed and five skipped in 11.7 minutes. Its sole failure
+was the unchanged Git-panel Codex change-row case. The retained trace establishes
+that the one-shot summary-button `isVisible()` returned false, skipping the click;
+the failure snapshot later shows the closed summary.
+
+The exact already independently reviewed readiness patch from
+`29d58d16b84f2591c291163a07f935d256f40df3` is reused: await the summary button before
+clicking it. All row/review assertions remain. The entire Git-panel file passes 17/17
+with that test-only correction; no product code changes. The original broad result
+is retained, not described as an entirely green corrected broad run. Failure artifacts
+were copied before further Playwright invocations. Production app-boot/CSP whole files
+pass 32 with one skip. The separate timing project (`--no-deps`, one worker) passes
+1/1 at 11.4 ms per title frame (30 ms ceiling). Targeted test-file ESLint and the final
+documentation-link check pass (331 Markdown files).
+
+Setup attempts are distinct from product results. The initial client attempt had
+8,229 passes, 32 skips and one build-version failure because the implementation commit
+landed after Vitest captured its revision define but before its HEAD assertion. The
+branch stayed fixed for the subsequent fully green client run. The early broad attempt
+was stopped while refreshing production output: 107 passed, four interrupted and 1,025
+not run. A timing invocation without `--no-deps` began rerunning Chromium prerequisites;
+it was stopped after 31 passes and is excluded from timing proof. All such logs are
+preserved separately from the final targeted results.
+
+All own browser/Vite processes are stopped, port 3294 is free, and the browser lease
+is explicitly handed to the film lane. The existing interactive development pair
+remains running. No production Gear Zero writes, real Godot web export, rendered-pixel
+or physical-phone proof is claimed. CFF/CFF2 fonts and ordinary scripted projects
+remain conservative whole-font fallbacks.
