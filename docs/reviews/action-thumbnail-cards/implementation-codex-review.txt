@@ -1,0 +1,9 @@
+1. **P2 — Checkbox changes discard keyboard focus.**  
+   **Anchor:** `plugins/3d-previewer/model-actions.ts` — `renderLibrary()` checkbox `change` handler; `render()` → `this.host.replaceChildren()`.  
+   Every successful selection rebuilds the panel and removes the focused checkbox. Keyboard users lose their position after pressing Space; subsequent navigation cannot reliably continue through adjacent cards. Preserve the controls or restore focus to the same action after rendering. The browser test checks selection after Space but never checks retained focus.
+
+2. **P2 — Invalid joint-map JSON escapes the individual preview error handler.**  
+   **Anchor:** `plugins/3d-previewer/model-actions.ts` — `Preview ${action.name}` callback and `button()` click listener.  
+   Editing “Library to model joint map” to malformed JSON, then clicking an individual preview, makes `JSON.parse(this.libraryMap)` throw synchronously. Because `button()` calls `run(ticket).catch(...)`, that exception occurs before `.catch` is attached. The result is an uncaught exception without the intended visible error. Wrap invocation in `try/catch`, use `Promise.resolve().then(() => run(ticket))`, or make the callback `async`.
+
+Review limited to the supplied inline material; no tools or files accessed.
