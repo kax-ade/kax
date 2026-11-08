@@ -399,6 +399,11 @@ Agents → Claude**.
 enable` registers it to start at login. Read the `restarts` line it prints, because what it
 promises differs by platform, and `cadre daemon status` prints it again.
 
+The engine requests idle-sleep prevention while managed agent turns are running. Linux needs
+`libsystemd.so.0` and logind permission; failure is recorded in `cadre daemon logs` and does not
+stop a chat. Set `CADRE_KEEP_AWAKE=0` in the engine's environment before starting it to opt out.
+See [sleep prevention](./user-guide.md#keeping-the-working-machine-awake) for scope and OS limits.
+
 ## 11. The desktop app from source
 
 ```sh
