@@ -8,6 +8,7 @@ import { selectLocalMachineId, selectViewerUserId } from "../../store/context.js
 import { pluginTargetWritable } from "../hostInstall.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
 import { registerProjectCoordinatorBridge } from "../projectCoordinatorBridge.js";
+import { registerGameBuildExecutionBridge } from "../gameBuildExecutionBridge.js";
 import { registerGameBuildBridge } from "../gameBuildBridge.js";
 import { readPluginAssetText } from "../../workbench/pluginAssets.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
@@ -30,6 +31,7 @@ import type { BundledPluginHost } from "./api.js";
 
 export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, build }) => {
   const unregisterCoordinator = registerProjectCoordinatorBridge();
+  const unregisterExecution = registerGameBuildExecutionBridge();
   const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
   const unregisterStudio = registerAssetStudioBridge();
@@ -48,6 +50,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   });
   const unregister = () => {
     unregisterCoordinator();
+    unregisterExecution();
     unregisterBuild();
     unregisterIdeas();
     unregisterGearZeroAssets();

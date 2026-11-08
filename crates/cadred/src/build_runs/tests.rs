@@ -81,6 +81,21 @@ fn acceptance_does_not_imply_launch_without_a_separate_lead_receipt() {
 }
 
 #[test]
+fn build_reservation_can_pause_before_native_dispatch_without_losing_preparation_time() {
+    let (_dir, store, request) = fixture();
+    let reserved = store.reserve(request).unwrap();
+    let paused = store
+        .change(reserved.fence(), Change::Pause { active_ms: 123 })
+        .unwrap();
+    assert_eq!(paused.phase, Phase::Paused);
+    assert_eq!(paused.clock.worked_ms, 123);
+    assert!(paused.sessions.is_empty());
+    assert_eq!(store.list().unwrap()[0], paused);
+    let resumed = store.change(paused.fence(), Change::Resume).unwrap();
+    assert_eq!(resumed.spendable_ms(), 600_000 - 123);
+}
+
+#[test]
 fn paused_custody_blocks_another_run_and_same_budget_resume_fences_old_callbacks() {
     let (_dir, store, request) = fixture();
     let run = activate(&store, request.clone());
@@ -986,4 +1001,117 @@ fn completed_coordinator_custody_is_archived_without_losing_exact_retry_or_unfin
         .unwrap()
         .iter()
         .any(|run| run.id == active.id && run.phase == Phase::Reserved));
+}
+
+#[test]
+fn build_lead_turns_are_distinct_and_wrap_allows_no_new_worker_receipts() {
+    let (_dir, store, request) = fixture();
+    let active = activate(&store, request);
+    let turn = Uuid::new_v4();
+    let active = store
+        .change(
+            active.fence(),
+            Change::RecordSession {
+                session_id: "review-1".into(),
+                role: SessionRole::LeadTurn { turn_id: turn },
+            },
+        )
+        .unwrap();
+    assert!(store
+        .change(
+            active.fence(),
+            Change::RecordSession {
+                session_id: "review-duplicate".into(),
+                role: SessionRole::LeadTurn { turn_id: turn }
+            }
+        )
+        .is_err());
+    let wrapped = store
+        .change(active.fence(), Change::Wrap { active_ms: 100 })
+        .unwrap();
+    assert!(store
+        .change(
+            wrapped.fence(),
+            Change::RecordSession {
+                session_id: "late-worker".into(),
+                role: SessionRole::Worker {
+                    worker_id: Uuid::new_v4()
+                }
+            }
+        )
+        .is_err());
+    let wrapped = store
+        .change(
+            wrapped.fence(),
+            Change::RecordSession {
+                session_id: "wrap-review".into(),
+                role: SessionRole::LeadTurn {
+                    turn_id: Uuid::new_v4(),
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(wrapped.phase, Phase::WrappingUp);
+    assert_eq!(wrapped.sessions.len(), 3);
+}
+
+#[test]
+fn uncertain_build_hold_fences_callbacks_and_abandon_consumes_ceiling_with_exact_settlement() {
+    let (_dir, store, request) = fixture();
+    let active = activate(&store, request.clone());
+    let held = store
+        .change(active.fence(), Change::Hold { active_ms: 123 })
+        .unwrap();
+    assert_eq!(held.phase, Phase::RecoveryRequired);
+    assert!(held.clock.uncertain);
+    assert_eq!(held.clock.worked_ms, 123);
+    assert!(held.generation > active.generation);
+    assert!(store
+        .change(active.fence(), Change::Checkpoint { active_ms: 124 })
+        .is_err());
+    assert!(store
+        .abandon_interrupted_build(held.fence(), held.runtime_owner, vec![])
+        .is_err());
+    let closed = store
+        .abandon_interrupted_build(
+            held.fence(),
+            held.runtime_owner,
+            held.sessions.keys().cloned().collect(),
+        )
+        .unwrap();
+    assert_eq!(closed.phase, Phase::Closed);
+    assert_eq!(closed.outcome, Some(Outcome::Abandoned));
+    assert_eq!(closed.clock.worked_ms, request.limits.working_ms);
+    assert_eq!(closed.spendable_ms(), 0);
+    closed.validate().unwrap();
+    let mut next = request;
+    next.operation_id = Uuid::new_v4();
+    assert_eq!(store.reserve(next).unwrap().phase, Phase::Reserved);
+}
+
+#[test]
+fn interrupted_build_abandon_transfers_runtime_only_after_exact_owner_reconciliation() {
+    let (dir, store, request) = fixture();
+    let active = activate(&store, request.clone());
+    let next = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    next.recover_interrupted(active.runtime_owner).unwrap();
+    let held = next.list().unwrap().remove(0);
+    assert!(next
+        .abandon_interrupted_build(
+            held.fence(),
+            Uuid::new_v4(),
+            held.sessions.keys().cloned().collect()
+        )
+        .is_err());
+    let closed = next
+        .abandon_interrupted_build(
+            held.fence(),
+            active.runtime_owner,
+            held.sessions.keys().cloned().collect(),
+        )
+        .unwrap();
+    assert_ne!(closed.runtime_owner, active.runtime_owner);
+    assert_eq!(closed.clock.worked_ms, request.limits.working_ms);
+    assert_eq!(closed.outcome, Some(Outcome::Abandoned));
+    closed.validate().unwrap();
 }

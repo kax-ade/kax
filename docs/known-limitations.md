@@ -24,7 +24,18 @@ unchanged.
 IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
 switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
 chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
-prepared instructions, not an execution engine or a promise that checks have run. Recipes need an
+prepared instructions and do not imply that checks ran. The separate project-scoped
+[Run Game Build](./user-guide.md#coordinated-build-execution) editor executes native coordinated
+builds on macOS/Linux for the local owner; it requires clean named Git branches and rejects nested
+repositories. Managed shutdown receipts and owned check process groups do not isolate programs
+from your OS account or guarantee deliberately escaped descendants stopped. Ownership is checked
+when integrating committed changes; it is not filesystem confinement. Ownership uses ASCII paths
+only. Unknown provider errors/reset times require explicit reconciliation; no reset is inferred
+from prose. Active restart uncertainty cannot restore spending or automatically replay input,
+merge, check or landing. Checks run in separate fresh worktrees on the same commit, use mutable
+local tools/environment, and establish only their own configured command results. Gameplay, visual
+quality and judge scores remain unmeasured. Retained worktrees, check copies and Git refs consume
+disk until you explicitly clean them outside this editor. Recipes need an
 explicit reported failure. Automatic learning and outcome statistics are disabled.
 Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
 project registration already sent while authorized may still finish; it is not rolled back.

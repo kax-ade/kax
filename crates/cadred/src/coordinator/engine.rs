@@ -60,6 +60,16 @@ impl Coordinator {
         Ok(locked.project.take().unwrap())
     }
     pub async fn create(&self, root: &Path, request: Create) -> Result<Thread> {
+        self.create_from(root, request, None).await
+    }
+    /// Internal build scheduler fork. The requested commit must descend from the current
+    /// project head, and is part of the immutable operation retry. No native input is sent here.
+    pub(crate) async fn create_from(
+        &self,
+        root: &Path,
+        request: Create,
+        base: Option<&str>,
+    ) -> Result<Thread> {
         if request.operation_id.is_nil()
             || request.title.trim().is_empty()
             || request.title.len() > 200
@@ -88,6 +98,7 @@ impl Coordinator {
             if t.title != request.title
                 || t.vendor != request.vendor
                 || t.model != request.model
+                || base.is_some_and(|base| t.base != base)
                 || t.turns
                     .first()
                     .is_none_or(|turn| turn.prompt != request.prompt)
@@ -105,7 +116,16 @@ impl Coordinator {
         git::branch(root).await?;
         git::no_nested(root).await?;
         git::clean(root).await?;
-        let before = git::head(root).await?;
+        let project_head = git::head(root).await?;
+        let before = if let Some(base) = base {
+            if !git::sha(base) {
+                return Err("The build fork must name an exact commit.".into());
+            }
+            ancestor(root, &project_head, base).await?;
+            base.to_owned()
+        } else {
+            project_head
+        };
         let id = Uuid::new_v4();
         let worktree = self.store.worktree(id);
         let _execution = self.exclusive(&worktree).await?;
@@ -635,6 +655,18 @@ impl Coordinator {
         ticket: Uuid,
         settled: bool,
     ) -> Result<Thread> {
+        self.land_admitted(root, id, revision, ticket, settled, None)
+            .await
+    }
+    pub(crate) async fn land_admitted(
+        &self,
+        root: &Path,
+        id: Uuid,
+        revision: u64,
+        ticket: Uuid,
+        settled: bool,
+        admission: Option<LandingAdmission>,
+    ) -> Result<Thread> {
         if !settled {
             return Err("A native worker still owns this worktree. Stop it before landing.".into());
         }
@@ -668,11 +700,12 @@ impl Coordinator {
         t.phase = Phase::Checkpointing;
         t.change()?;
         locked.save()?;
-        git::fast_forward(
+        git::fast_forward_admitted(
             root,
             &landing.destination,
             &landing.source,
             &landing.destination_branch,
+            admission.as_deref(),
         )
         .await?;
         if git::head(root).await? != landing.source
