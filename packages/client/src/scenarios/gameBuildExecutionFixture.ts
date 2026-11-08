@@ -1,10 +1,12 @@
+import {registerGameBuildProofBridge} from "../plugins/gameBuildProofBridge.js";
+import {buildProofFixture,proofWorkerId} from "./gameBuildProofFixture.js";
 import { registerGameBuildExecutionBridge } from "../plugins/gameBuildExecutionBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { Run } from "@cadre/game-build-plugin/execution-model";
 let installed = false;
 /** Product frame and host permissions with explicit daemon reply doubles; no native build runs. */
 export function installGameBuildExecutionFixture(): void {
-  if (installed) return; installed = true; registerGameBuildExecutionBridge();
+  if (installed) return; installed = true; registerGameBuildExecutionBridge(); registerGameBuildProofBridge();
   const previous = pluginHostRuntime(); if (!previous) throw new Error("Install the host runtime first");
   const commit = "b".repeat(40);
   const part = { id: "movement", title: "Player movement", prompt: "Implement and commit keyboard movement", owns: ["player/"], outcomes: ["Player moves with keyboard controls"] };
@@ -16,7 +18,20 @@ export function installGameBuildExecutionFixture(): void {
     evidence: [{ commit, checkId: "smoke", exitCode: 0, timedOut: false, unchanged: true, output: "Headless smoke passed", outputSha256: "c".repeat(64), commandSha256: "d".repeat(64), omittedBytes: 0, elapsedMs: 32 }],
     firstPassing: commit, latestPassing: commit, reviewedCommit: commit, review: { complete: true, summary: "Required keyboard movement implemented", repairs: [] }, integration: { worktree: "/games/worktrees/integration" }, events: ["Owner accepted the original limits", "Owner approved required outcomes and ownership", "Worker settled before integration", "Every configured check passed on the exact integration revision"], omittedEvents: 0,
   };
-  setPluginHostRuntime({ ...previous, async call(identity, method, params) {
+  const proofs=buildProofFixture(run.id,run.revision);
+  void proofs.then(evidence=>{run.judgments=evidence.report.judgments;});
+  run.tasks.push({id:proofWorkerId,role:"worker",phase:"running",part:{...part,title:"Interaction polish"},sessionId:"native-fixture-worker",thread:{worktree:"/games/worktrees/polish",base:commit}});
+  setPluginHostRuntime({ ...previous,
+    // This browser double has no real local machine or registered project. Production authority
+    // uses the store-backed seam; the scenario supplies an explicitly synthetic stable identity.
+    buildProofScope: identity => identity.machineId === "machine-studio" && (identity.contextId ?? "local") === "local"
+      ? JSON.stringify(["browser-proof-double", identity.machineId, identity.workspacePath, identity.sessionId]) : undefined,
+    async call(identity, method, params) {
+    if (identity.pluginId === "cadre.game-build" && method.startsWith("proof.")) {
+      const evidence=await proofs;
+      if (method==="proof.read") return {ok:true,value:{...evidence.report,revision:run.revision}};
+      if (method==="proof.frame") return {ok:true,value:evidence.frames.find(frame=>frame.frameId===(params as {frameId?:string}).frameId)};
+    }
     if (identity.pluginId !== "cadre.game-build" || !method.startsWith("run.")) return previous.call(identity, method, params);
     if (method === "run.list") return { ok: true, value: [{ id: run.id, title: run.request.title, revision: run.revision, phase: run.phase, message: run.message, workedMs: run.workedMs, totalMs: run.request.totalMs }] };
     if (method === "run.read") return { ok: true, value: structuredClone(run) };

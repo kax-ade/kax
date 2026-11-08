@@ -1729,3 +1729,179 @@ async fn deadline_before_first_dispatch_charges_reserved_preparation_before_clos
     assert_eq!(closed.worked_ms, run.clock.worked_ms);
     assert!(run.sessions.is_empty() && h.script.starts.lock().unwrap().is_empty());
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn native_capture_quote_admission_exact_images_and_completed_ledger_are_scoped_and_single_use(
+) {
+    use crate::web_preview::hidden_playtest::Store as Captures;
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Harness::new();
+    let captures = Captures::new(&h.router.0.authority);
+    let providers = Arc::new(crate::providers::ProvidersStore::new(
+        h.router.0.authority.clone(),
+    ));
+    h.router = h.router.with_proofs(
+        captures.clone(),
+        crate::build_execution::judge::tests::native_registry(),
+        providers,
+    );
+    let (record, services, _) = h.seed().await;
+    let receipt = Uuid::new_v4();
+    let frame = Uuid::new_v4();
+    let mut png = vec![];
+    {
+        let mut encoder = png::Encoder::new(&mut png, 844, 390);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![127; 844 * 390 * 4])
+            .unwrap();
+    }
+    // Native store fixtures exercise the real immutable reader; no browser/model result is claimed.
+    let _ = captures.hidden_receipts().unwrap();
+    let root = record.root.canonical.to_string_lossy();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let mut receipt_data = json!({"id":receipt,"scope":{"projectRoot":root,"ownerId":"owner","machineId":"machine","sessionId":null},
+        "source":{"artifactId":Uuid::new_v4(),"originRoot":root,"exactBuild":{"requestedRoot":root,"checkoutHead":record.origin_head,"inputTree":git(&h.root,&["rev-parse","HEAD^{tree}"]),"outputRevision":"b".repeat(64)},
+            "revision":"b".repeat(64),"gitCommit":record.origin_head,"observedHead":record.origin_head,"directory":"/private/exact-build/dist","entry":"index.html","files":1,"bytes":1},
+        "state":"completed","startedAt":now,"finishedAt":now,"frames":[{"id":frame,"sha256":super::super::judge::sha(&png),"bytes":png.len(),"width":844,"height":390,"capturedAt":now,"actionIndex":0}],"latestFrame":frame,"actions":[],"observations":[],"report":null,"error":null});
+    let receipt_path = h
+        .router
+        .0
+        .authority
+        .join(format!("hidden-playtests/receipts/{receipt}.json"));
+    let frame_path = h
+        .router
+        .0
+        .authority
+        .join(format!("hidden-playtests/frames/{frame}.png"));
+    let write = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::write(path, bytes).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write(&receipt_path, &serde_json::to_vec(&receipt_data).unwrap());
+    write(&frame_path, &png);
+    let read = h
+        .answer("proof.read", json!({"id":record.id}))
+        .await
+        .unwrap();
+    assert_eq!(read["captures"][0]["id"], receipt.to_string());
+    assert!(read["workers"].as_array().unwrap().is_empty());
+    let quoted = h.answer("judge.quote",json!({"id":record.id,"revision":record.revision,"targetReceiptId":receipt,"targetFrameId":frame,"buildReceiptId":receipt,"buildFrameId":frame,"model":"chosen-model","rubric":"Judge supplied native images."})).await.unwrap();
+    let quote = &quoted["judgments"][0];
+    let judge_id = quote["id"].clone();
+    let revision = quoted["revision"].clone();
+    let start = json!({"id":record.id,"revision":revision,"judgeId":judge_id,"promptSha256":quote["promptSha256"],"confirmation":"I accept this exact paid vision appraisal"});
+    // Substituted exact-build provenance refuses the paid turn before any admission.
+    receipt_data["source"]["exactBuild"]["outputRevision"] = json!("0".repeat(64));
+    write(&receipt_path, &serde_json::to_vec(&receipt_data).unwrap());
+    assert!(h.answer("judge.start", start.clone()).await.is_err());
+    receipt_data["source"]["exactBuild"]["outputRevision"] = json!("b".repeat(64));
+    write(&receipt_path, &serde_json::to_vec(&receipt_data).unwrap());
+    // Disable after the final async authorization but before cancellation registration.
+    // The quoted turn must remain unspent and no provider process may be admitted.
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let released = Arc::new(tokio::sync::Notify::new());
+    *h.router.0.judge_boundary.lock().unwrap() = Some((reached.clone(), released.clone()));
+    let pending = h.answer("judge.start", start.clone());
+    let interrupted = async {
+        reached.notified().await;
+        h.router.set_enabled(false);
+        released.notify_one();
+    };
+    let (refused, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(pending, interrupted)
+    })
+    .await
+    .unwrap();
+    assert!(refused.is_err());
+    assert_eq!(
+        services.store.read(record.id).unwrap().judgments[0].state,
+        super::super::judge::State::Quoted
+    );
+    assert!(h
+        .router
+        .0
+        .proofs
+        .as_ref()
+        .unwrap()
+        .jobs
+        .lock()
+        .unwrap()
+        .is_empty());
+    h.router.set_enabled(true);
+    let accepted = h.answer("judge.start", start.clone()).await.unwrap();
+    assert_eq!(accepted["judgments"][0]["state"], "running");
+    assert!(h.answer("judge.start", start).await.is_err());
+    let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let current = services.store.read(record.id).unwrap();
+            if current.judgments[0].state != super::super::judge::State::Running {
+                break current;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        settled.judgments[0].state,
+        super::super::judge::State::Complete
+    );
+    assert_eq!(
+        settled.judgments[0].actual_model.as_deref(),
+        Some("actual-model")
+    );
+    assert_eq!(
+        settled.judgments[0].build.source_directory,
+        "/private/exact-build/dist"
+    );
+    settled.validate().unwrap();
+    receipt_data["scope"]["ownerId"] = json!("another-owner");
+    write(&receipt_path, &serde_json::to_vec(&receipt_data).unwrap());
+    assert!(h
+        .answer("proof.read", json!({"id":record.id}))
+        .await
+        .unwrap()["captures"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(h
+        .answer(
+            "proof.frame",
+            json!({"id":record.id,"receiptId":receipt,"frameId":frame})
+        )
+        .await
+        .is_err());
+    // A closed execution can still have an interrupted independent judge. Restart must
+    // mark that judgment uncertain even though ordinary closed-run recovery is skipped.
+    let mut interrupted = services.store.read(record.id).unwrap();
+    let revision = interrupted.revision;
+    interrupted.phase = Phase::Closed;
+    interrupted.judgments[0].state = super::super::judge::State::Running;
+    interrupted.judgments[0].appraisal = None;
+    interrupted
+        .event("Simulated interruption of an independent judge on a closed run")
+        .unwrap();
+    services.store.save(&interrupted, Some(revision)).unwrap();
+    drop(services);
+    *h.router.0.services.lock().unwrap() = None;
+    let restarted = h.fresh_router();
+    let recovered = restarted.services().unwrap().store.read(record.id).unwrap();
+    assert_eq!(recovered.phase, Phase::Closed);
+    assert_eq!(
+        recovered.judgments[0].state,
+        super::super::judge::State::Uncertain
+    );
+    assert!(recovered.judgments[0].appraisal.is_none());
+    assert_eq!(
+        recovered.judgments[0].raw_reply,
+        interrupted.judgments[0].raw_reply
+    );
+}
