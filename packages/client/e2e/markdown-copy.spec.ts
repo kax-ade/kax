@@ -40,6 +40,8 @@ test("a refused clipboard reports failure without altering the code", async ({ p
   await gotoScenario(page, "markdown-transcript");
   const button = page.getByRole("button", { name: "Copy code", exact: true }).first();
   const block = button.locator("xpath=../..");
+  // Tokenization replaces source newlines with <br>; compare one stable rendering.
+  await expect(block.locator("pre")).toHaveAttribute("data-markdown-fence", "tokenized");
   const before = await block.locator("pre code").textContent();
   await button.click();
   await expect(block.getByRole("status")).toHaveText("Could not copy. Select the code and copy it yourself.");
