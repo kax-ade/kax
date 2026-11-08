@@ -36,6 +36,12 @@ Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-scree
 > session lives on the machine that runs it, and nowhere else**: if that machine's CADRE data is
 > lost, so is the session's history.
 
+Gear Zero plugins support the current Production origin, account-scoped assets, wallet history
+and explicit asset purchases at a reviewed exact price; see
+[account and asset access](./docs/user-guide.md#gear-zero-account-and-asset-access).
+
+Gear Zero Assets can also open from a chat. Its finite generation allowance starts at zero; a host confirmation sets a total of 0–200 coins for that chat/account/workspace. The first generation operation makes one text-only image. Agent tool approvals still apply, and ambiguous submissions retain their reservation. See [the user guide](docs/user-guide.md#gear-zero-chat-generation-allowance).
+
 ## Download
 
 **[Download the latest release](https://github.com/AlayaGear/gear-cadre-releases/releases/latest)**

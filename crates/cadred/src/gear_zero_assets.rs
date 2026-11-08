@@ -17,6 +17,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "gear_zero_generation.rs"]
+mod generations;
+#[path = "gear_zero_purchases.rs"]
+mod purchases;
+
 pub const PLUGIN_ID: &str = "cadre.gear-zero-assets";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
@@ -114,6 +119,8 @@ struct Inner {
     views: Mutex<HashMap<String, u64>>,
     next_view: AtomicU64,
     pending: Mutex<HashMap<String, Pending>>,
+    purchases: purchases::Purchases,
+    generations: generations::Generations,
 }
 #[derive(Clone)]
 pub struct Router(Arc<Inner>);
@@ -124,6 +131,7 @@ impl Router {
         auth_lock: Arc<tokio::sync::Mutex<()>>,
     ) -> Self {
         Self(Arc::new(Inner {
+            generations: generations::Generations::new(&client.state_dir),
             authorizer,
             client,
             auth_lock,
@@ -132,6 +140,7 @@ impl Router {
             views: Mutex::new(HashMap::new()),
             next_view: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
+            purchases: purchases::Purchases::default(),
         }))
     }
     fn check(&self, generation: u64, owner: &str, view: u64) -> Result<()> {
@@ -146,8 +155,12 @@ impl Router {
         }
         Ok(())
     }
-    async fn admin(&self, server: &str) -> Result<Value> {
-        let account = self.0.client.api(server, "GET", "/me", None, true).await?;
+    async fn access(&self, server: &str, browse: bool) -> Result<Value> {
+        let account = self
+            .0
+            .client
+            .api(server, "GET", "/me?libraryPurchases=1", None, true)
+            .await?;
         if account["capabilities"]["generatedAssets"]
             .as_u64()
             .unwrap_or(0)
@@ -158,13 +171,35 @@ impl Router {
                 "This Gear Zero environment does not support the asset library yet. Update the server.",
             ));
         }
-        if account["canBrowseGeneratedAssets"] != true {
+        if account["canBrowseGeneratedAssets"] != true
+            && (browse || account["canGenerateAssets"] != true)
+        {
             return Err(fail(
-                "ADMIN_REQUIRED",
-                "The asset library is currently available to site administrators only.",
+                "ASSET_ACCESS_REQUIRED",
+                "This account does not have access to the requested asset operation.",
             ));
         }
         Ok(account)
+    }
+    async fn detail(&self, server: &str, id: &str) -> Result<Value> {
+        let detail = self
+            .0
+            .client
+            .api(
+                server,
+                "GET",
+                &format!("/generated-assets/{id}"),
+                None,
+                true,
+            )
+            .await?;
+        if detail["assetId"].as_str() != Some(id) {
+            return Err(fail(
+                "SERVER_RESPONSE",
+                "Gear Zero returned a different asset. Please retry.",
+            ));
+        }
+        Ok(detail)
     }
     fn same_credential(&self, server: &str, credential: &str) -> Result<()> {
         if self.0.client.secret(server, "token").as_deref() != Some(credential) {
@@ -228,12 +263,50 @@ impl Router {
                 .map_err(|_| fail("REQUEST_CHANGED", "Reconnect to this machine."))?
                 + 1;
             views.insert(owner.clone(), view);
+            self.0.purchases.forget_owner(&owner);
+            self.0.generations.forget_owner(&owner);
             self.0
                 .pending
                 .lock()
                 .unwrap()
                 .retain(|_, p| p.owner != owner);
             return Ok(json!({"viewGeneration":view}));
+        }
+        if let Some(session) = ctx.agent_session() {
+            if call.context.session_id.as_deref() != Some(session)
+                || !matches!(
+                    call.method.as_str(),
+                    "generation.allowance"
+                        | "generation.capabilities"
+                        | "generation.submit"
+                        | "generation.job"
+                )
+            {
+                return Err(fail(
+                    "OWNER_UI_REQUIRED",
+                    "Agents can only read or use their own existing finite chat allowance.",
+                ));
+            }
+            let server = self.0.client.server_for(&params)?;
+            let credential = self
+                .0
+                .client
+                .secret(&server, "token")
+                .ok_or_else(|| fail("LOGIN_REQUIRED", "Connect Gear Zero first."))?;
+            return self
+                .generation_answer(
+                    generations::GenerationCall {
+                        call,
+                        ctx,
+                        generation,
+                        owner: &owner,
+                        view: None,
+                        server: &server,
+                        credential: &credential,
+                    },
+                    &params,
+                )
+                .await;
         }
         let view = params["viewGeneration"]
             .as_u64()
@@ -245,6 +318,8 @@ impl Router {
                 return Err(fail("REQUEST_CHANGED", "This view is closed."));
             }
             views.remove(&owner);
+            self.0.purchases.forget_owner(&owner);
+            self.0.generations.forget_owner(&owner);
             self.0
                 .pending
                 .lock()
@@ -255,13 +330,16 @@ impl Router {
         let server = self.0.client.server_for(&params)?;
         if call.method == "status" {
             let account = if self.0.client.secret(&server, "token").is_some() {
-                self.0.client.api(&server, "GET", "/me", None, true).await?
+                self.0
+                    .client
+                    .api(&server, "GET", "/me?libraryPurchases=1", None, true)
+                    .await?
             } else {
                 Value::Null
             };
             self.check(generation, &owner, view)?;
             return Ok(
-                json!({"server":server,"connected":!account.is_null(),"accountId":account["id"],"name":account["name"],"canBrowseGeneratedAssets":account["canBrowseGeneratedAssets"],"capabilities":account["capabilities"]}),
+                json!({"server":server,"connected":!account.is_null(),"accountId":account["id"],"name":account["name"],"canBrowseGeneratedAssets":account["canBrowseGeneratedAssets"],"canGenerateAssets":account["canGenerateAssets"],"capabilities":account["capabilities"]}),
             );
         }
         if call.method.starts_with("auth.") {
@@ -305,12 +383,70 @@ impl Router {
                 .retain(|_, p| p.server != server);
             return Ok(result);
         }
+        if call.method.starts_with("generation.")
+            || matches!(
+                call.method.as_str(),
+                generations::GRANT_QUOTE | generations::GRANT_CONFIRM
+            )
+        {
+            let credential = self.0.client.secret(&server, "token");
+            if credential.is_none() && call.method != "generation.revoke" {
+                return Err(fail("LOGIN_REQUIRED", "Connect Gear Zero first."));
+            }
+            return self
+                .generation_answer(
+                    generations::GenerationCall {
+                        call,
+                        ctx,
+                        generation,
+                        owner: &owner,
+                        view: Some(view),
+                        server: &server,
+                        credential: credential.as_deref().unwrap_or(""),
+                    },
+                    &params,
+                )
+                .await;
+        }
         let credential = self
             .0
             .client
             .secret(&server, "token")
             .ok_or_else(|| fail("LOGIN_REQUIRED", "Connect to Gear Zero first."))?;
-        self.admin(&server).await?;
+        if matches!(call.method.as_str(), "wallet.read" | "wallet.ledger") {
+            let account = self
+                .0
+                .client
+                .api(&server, "GET", "/me?libraryPurchases=1", None, true)
+                .await?;
+            let result = self.coins_answer(&server, &account, &call.method).await?;
+            self.check(generation, &owner, view)?;
+            self.same_credential(&server, &credential)?;
+            return Ok(result);
+        }
+        if matches!(
+            call.method.as_str(),
+            "cadre-plugin-bridge.gearZero.purchase.quote"
+                | "cadre-plugin-bridge.gearZero.purchase.confirm"
+        ) {
+            let scope = purchases::PurchaseScope {
+                server: &server,
+                credential: &credential,
+                owner: &owner,
+                view,
+                generation,
+            };
+            return if call.method == "cadre-plugin-bridge.gearZero.purchase.quote" {
+                self.purchase_quote(scope, &params).await
+            } else {
+                self.purchase_confirm(scope, &params).await
+            };
+        }
+        self.access(
+            &server,
+            matches!(call.method.as_str(), "assets.list" | "assets.search"),
+        )
+        .await?;
         self.check(generation, &owner, view)?;
         let prefix = "/generated-assets";
         let value = match call.method.as_str() {
@@ -320,10 +456,7 @@ impl Router {
             }
             "assets.detail" => {
                 let id = asset_id(&params)?;
-                self.0
-                    .client
-                    .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
-                    .await?
+                self.detail(&server, id).await?
             }
             "assets.read" => {
                 let id = asset_id(&params)?;
@@ -331,10 +464,7 @@ impl Router {
                 let meta = if thumbnail {
                     Value::Null
                 } else {
-                    self.0
-                        .client
-                        .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
-                        .await?
+                    self.detail(&server, id).await?
                 };
                 if !thumbnail && meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) > MAX_BYTES as u64 {
                     return Err(fail("TOO_LARGE", "Asset exceeds the 32 MiB limit."));
@@ -436,11 +566,8 @@ impl Router {
                 let id = asset_id(&params)?;
                 let path = string(&params, "path")?;
                 validate_path(path)?;
-                let meta = self
-                    .0
-                    .client
-                    .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
-                    .await?;
+                let meta = self.detail(&server, id).await?;
+                require_free_import(&meta)?;
                 if meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) > MAX_BYTES as u64 {
                     return Err(fail("TOO_LARGE", "Asset exceeds the 32 MiB limit."));
                 }
@@ -457,15 +584,9 @@ impl Router {
                     )
                     .await?;
                 verify(&meta, &bytes)?;
-                self.admin(&server).await?;
-                let latest = self
-                    .0
-                    .client
-                    .api(&server, "GET", &format!("{prefix}/{id}"), None, true)
-                    .await?;
-                if latest["reuseEnabled"] != true {
-                    return Err(fail("REUSE_PAUSED", "Asset reuse is paused."));
-                }
+                self.access(&server, false).await?;
+                let latest = self.detail(&server, id).await?;
+                require_free_import(&latest)?;
                 let current = self
                     .0
                     .authorizer
@@ -529,7 +650,7 @@ impl Router {
             }
             map.remove(token).unwrap()
         };
-        self.admin(&pending.server).await?;
+        self.access(&pending.server, false).await?;
         self.check(generation, owner, pending.view)?;
         self.same_credential(&pending.server, &pending.credential)?;
         let mut stream = DownloadStream::new(ctx, call);
@@ -591,6 +712,23 @@ fn list_path(params: &Value, search: bool) -> Result<String> {
         if search { "/search" } else { "" },
         parts.join("&")
     ))
+}
+// No purchase request is implemented here. Refuse absent/malformed prices as well as paid assets.
+fn require_free_import(meta: &Value) -> Result<()> {
+    if meta["reuseEnabled"] != true {
+        return Err(fail("REUSE_PAUSED", "Asset reuse is paused."));
+    }
+    match meta["downloadCoinCost"].as_u64() {
+        Some(0) => Ok(()),
+        Some(_) => Err(fail(
+            "PURCHASE_REQUIRED",
+            "This asset costs coins. Purchases are not supported here yet.",
+        )),
+        None => Err(fail(
+            "PRICE_UNAVAILABLE",
+            "Gear Zero did not provide a valid download price. Import is unavailable.",
+        )),
+    }
 }
 fn verify(meta: &Value, bytes: &[u8]) -> Result<()> {
     if bytes.len() > MAX_BYTES
@@ -755,8 +893,16 @@ fn write_asset_checked<G>(
 }
 
 impl ServicePlugin for Router {
+    fn writes(&self, method: &str) -> Option<bool> {
+        Some(!matches!(
+            method,
+            "generation.allowance" | "generation.capabilities"
+        ))
+    }
     fn on_disconnect(&self, connection_id: &str) {
         let prefix = format!("{connection_id}:");
+        self.0.purchases.forget_connection(&prefix);
+        self.0.generations.forget_connection(&prefix);
         self.0
             .views
             .lock()
@@ -776,6 +922,8 @@ impl ServicePlugin for Router {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
         }
         if !enabled {
+            self.0.purchases.clear();
+            self.0.generations.clear();
             self.0.pending.lock().unwrap().clear();
             self.0.views.lock().unwrap().clear();
         }
@@ -795,6 +943,16 @@ impl ServicePlugin for Router {
                 CALL_TIMEOUT,
             )
             .await;
+            if call.method == "cadre-plugin-bridge.gearZero.purchase.confirm"
+                && result.as_ref().is_err_and(|e| e.code == "DOWNLOAD_TIMEOUT")
+            {
+                result = Err(crate::gear_zero_wallet::uncertain());
+            }
+            if call.method == "generation.submit"
+                && result.as_ref().is_err_and(|e| e.code == "DOWNLOAD_TIMEOUT")
+            {
+                result = Err(generations::uncertain());
+            }
             if call.method.starts_with("auth.") {
                 if let Err(error) = &mut result {
                     if error.code == "DOWNLOAD_TIMEOUT" {
@@ -816,3 +974,7 @@ impl ServicePlugin for Router {
 #[cfg(all(test, target_os = "macos"))]
 #[path = "gear_zero_assets_tests.rs"]
 mod tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "gear_zero_generation_tests.rs"]
+mod generation_tests;

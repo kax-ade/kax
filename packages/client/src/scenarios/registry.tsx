@@ -2903,6 +2903,7 @@ function WorkbenchBoot({
   openOutsideEdits = false,
   openGitDiff,
   openPlugin = false,
+  gearZeroGeneration = false,
 }: {
   machineId: string;
   openPath?: string;
@@ -2974,6 +2975,7 @@ function WorkbenchBoot({
    * settled: `true` is Asset Studio, or name the plugin.
    */
   openPlugin?: boolean | PluginOpenTarget;
+  gearZeroGeneration?: boolean;
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
@@ -3455,7 +3457,7 @@ function WorkbenchBoot({
         } else if (openPlugin === "cadre.gear-zero-assets") {
           const { openPlugin: openAssets } = await import("../components/openPlugin.js");
           await openAssets({ store }, { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", title: target.title },
-            { machineId: WORKBENCH_PROJECT.machineId, ...(store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
+            { machineId: WORKBENCH_PROJECT.machineId, ...(gearZeroGeneration ? { sessionId: store.getState().activeSessionId ?? "session-editor" } : store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
         } else if (openPlugin === "gear-zero-delivery") {
           // Delivery is reached from a downloaded task, not offered in the store.
           const { openPlugin: openDelivery } = await import("../components/openPlugin.js");
@@ -4130,6 +4132,7 @@ function workbenchScenario(
     gameDesignEnabled?: boolean;
     toolboxEnabled?: boolean;
     gameAssetsEnabled?: boolean;
+    gearZeroGeneration?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -4725,6 +4728,7 @@ function workbenchScenario(
             searchQuery={options.searchQuery}
             workspacePage={options.workspacePage}
             openPlugin={options.openPlugin}
+            gearZeroGeneration={options.gearZeroGeneration}
           />
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
@@ -17742,6 +17746,10 @@ export const SCENARIOS: Scenario[] = [
     description: "Real machine-scoped plugin with explicit cloud and import doubles.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-help" }); },
   },
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `buddy-gear-zero-generation-${themeMode}`, title: `Gear Zero chat generation ${themeMode}`, description: "Actual chat editor/frame/host confirmation with explicitly doubled native journal and billing.",
+    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,gearZeroGeneration:true,openPlugin:"cadre.gear-zero-assets"}); },
+  })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `buddy-gear-zero-assets-${themeMode}`, title: `Gear Zero Assets ${themeMode}`, description: "Real library frame, bridge and animated renderer with explicit cloud/file doubles.",
     render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,openPlugin:"cadre.gear-zero-assets"}); },

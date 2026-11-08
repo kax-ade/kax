@@ -540,6 +540,10 @@ finder a workspace membership, not just a machine, and `cadre login --key` leave
 recipient's shell history. A short `--ttl` limits all three. `deploy/README.md` covers this in
 more depth, including why a relay you hand keys out for needs TLS.
 
+## 14. Gear Zero chat generation
+
+Gear Zero chat generation additionally requires a Gear Zero server/account that exposes generated assets, asset generation and coin billing. It uses the existing account connection; each native chat starts with a zero local allowance and requires a reviewed finite grant in Asset Library. No separate OAuth setup is added by this feature.
+
 ---
 
 When something breaks, start at [troubleshooting.md](./troubleshooting.md). When you are done with
