@@ -10,6 +10,7 @@ import { closeWorkspacePage } from "./workspacePages/route.js";
 import { useT } from "../i18n/index.js";
 import { useRailHold } from "./chrome/RailHost.js";
 import { FOCUS_RING } from "./ui/focus.js";
+import { Tooltip } from "./ui/tooltip.js";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog.js";
 
 export function NotificationInbox({ openEditor }: { openEditor?: (sessionId: string) => Promise<unknown> }) {
@@ -77,10 +78,10 @@ export function NotificationInbox({ openEditor }: { openEditor?: (sessionId: str
     setError(false);
     if (value) inbox.markRead(entries.filter((entry) => !entry.waiting).map((entry) => entry.id));
   }}>
-    <DialogTrigger aria-label={t("notifications.inboxAria", { count })} title={t("notifications.inbox")} className={`relative mb-1 flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}>
+    <Tooltip label={t("notifications.inbox")} side="right"><DialogTrigger aria-label={t("notifications.inboxAria", { count })} className={`relative mb-1 flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}>
       <Bell className="h-4 w-4" aria-hidden />
       {count > 0 ? <span aria-hidden className="absolute right-0 top-0 min-w-4 rounded-full bg-primary px-1 text-2xs leading-4 text-primary-foreground">{count > 99 ? "99+" : count}</span> : null}
-    </DialogTrigger>
+    </DialogTrigger></Tooltip>
     <DialogContent className="max-w-xl" data-notification-inbox>
       <DialogHeader><DialogTitle>{t("notifications.inbox")}</DialogTitle><DialogDescription>{t("notifications.inboxDescription")}</DialogDescription></DialogHeader>
       <div className="flex flex-wrap gap-3 text-xs">
