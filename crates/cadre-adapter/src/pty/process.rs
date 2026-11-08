@@ -599,6 +599,13 @@ fn spawn_pty_inner(
     options: &SpawnPtyOptions,
     retain_pid_until_reader: bool,
 ) -> Result<PtyHandle, std::io::Error> {
+    #[cfg(windows)]
+    if cadre_process::sandbox::enabled() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "the Windows sandbox runtime does not preserve PTY terminal handles; use a stdio adapter (SDK or ACP)",
+        ));
+    }
     if let Some(refusal) = batch_shim_refusal(&options.file, Platform::host()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -616,7 +623,19 @@ fn spawn_pty_inner(
         .openpty(size)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
-    let mut cmd = CommandBuilder::new(&options.file);
+    let cwd = (!options.cwd.is_empty()).then(|| std::path::Path::new(&options.cwd));
+    let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+    policy.forward_env = options
+        .env
+        .as_ref()
+        .map(|env| env.keys().cloned().collect())
+        .unwrap_or_default();
+    let parts = cadre_process::sandbox::command_parts(&options.file, policy)
+        .map_err(std::io::Error::other)?;
+    let mut cmd = CommandBuilder::new(&parts.program);
+    for arg in parts.args {
+        cmd.arg(arg);
+    }
     for arg in &options.args {
         cmd.arg(arg);
     }
@@ -889,6 +908,30 @@ fn spawn_pty_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_sandboxed_windows_pty_refuses_before_allocating_a_terminal() {
+        const PROBE: &str = "CADRE_TEST_SANDBOX_PTY";
+        if std::env::var_os(PROBE).is_none() {
+            use std::os::windows::process::CommandExt as _;
+            let mut command = cadre_process::command(std::env::current_exe().unwrap());
+            command.creation_flags(0x0800_0000);
+            let output = command.args([
+                "--exact", "pty::process::tests::a_sandboxed_windows_pty_refuses_before_allocating_a_terminal", "--nocapture",
+            ]).env(PROBE, "1").env("CADRE_SANDBOX", "on").output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let error = spawn_pty(&echo()).expect_err("sandboxed Windows PTY must refuse");
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("SDK or ACP"));
+    }
 
     /// The fence, asserted for **both** platforms from whichever one is running the suite: a
     /// `.cmd` handed to a PTY spawn on Windows is refused with the reason, and the same name on

@@ -16,6 +16,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildLoaderFrame, buildPluginPackages, verifyCorePluginBundles } from "./build-plugin-packages.mjs";
 import { claudeHostResourcesOverlay } from "./bundle-claude-host.mjs";
+import { SANDBOX_RUNTIME_RESOURCES } from "./bundle-sandbox-runtime.mjs";
 import { shippedCsp } from "./plugin-frame-csp.mjs";
 import { spawnPnpmSync } from "./pnpm-command.mjs";
 
@@ -47,7 +48,7 @@ if (args[0] === "dev" || args[0] === "build") {
   if (args[0] === "build") {
     const resources = claudeHostResourcesOverlay();
     // Pin the core resource mapping after any user config overlays.
-    overlay.bundle = { resources: { ...resources, "plugin-bundles/": "plugin-bundles/" } };
+    overlay.bundle = { resources: { ...resources, ...SANDBOX_RUNTIME_RESOURCES, "plugin-bundles/": "plugin-bundles/" } };
   }
   extra.push("--config", JSON.stringify(overlay));
 }

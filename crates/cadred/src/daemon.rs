@@ -391,6 +391,18 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         &state_dir,
         Arc::clone(&http),
     ));
+    cadre_process::sandbox::set_node_resolver({
+        let node_runtime = Arc::clone(&node_runtime);
+        Arc::new(move || {
+            node_runtime
+                .resolve()
+                .node
+                .map(|located| located.path)
+                .ok_or_else(|| {
+                    "no Node.js is available to run CADRE's process sandbox; install Node 22 or newer, or download one in Settings".to_string()
+                })
+        })
+    });
     // Computer use (`crate::computer_use`): one store for the adapters, which give each session the
     // owner starts its `computer-use` server, and for the `machine.computerUse.*` commands, so what
     // Settings shows is what a session gets. Built here for the Node store's reason: the registry

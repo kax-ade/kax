@@ -2297,7 +2297,11 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
         &opts.env,
     );
 
-    let mut command = cadre_process::tokio_command(&resolved.command);
+    let cwd = (!opts.cwd.is_empty()).then(|| std::path::Path::new(&opts.cwd));
+    let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+    policy.forward_env = opts.env.keys().cloned().collect();
+    let mut command = cadre_process::sandbox::tokio_command(&resolved.command, policy)
+        .map_err(AdapterError::Io)?;
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: a GUI-launched daemon flashes a console per spawn without it, and this

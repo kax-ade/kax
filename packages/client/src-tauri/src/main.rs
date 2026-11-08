@@ -140,6 +140,8 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     // build packed with `CADRE_BUNDLE_CLAUDE_HOST=0`, and `None` is the honest answer there: the
     // daemon then reports a missing host rather than a host that is silently absent.
     let claude_host = paths::resolve_claude_host_bundle(is_dev, resource_dir.as_deref());
+    let sandbox_runtime =
+        paths::resolve_sandbox_runtime(is_dev, resource_dir.as_deref(), &|path| path.is_file());
 
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
@@ -147,6 +149,7 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
         is_dev,
         plugin_root: plugin_root.map(|root| root.to_string_lossy().into_owned()),
         claude_host: claude_host.map(|root| root.to_string_lossy().into_owned()),
+        sandbox_runtime: sandbox_runtime.map(|path| path.to_string_lossy().into_owned()),
         os_user: paths::os_user(),
     })
 }
@@ -196,6 +199,10 @@ fn cadre_exec(
     }
     if let Some(root) = &resolved.claude_host {
         plugin_env.push(("CADRE_CLAUDE_HOST".into(), root.into()));
+    }
+    plugin_env.push(("CADRE_SANDBOX".into(), "on".into()));
+    if let Some(runtime) = &resolved.sandbox_runtime {
+        plugin_env.push(("CADRE_SANDBOX_RUNTIME".into(), runtime.into()));
     }
     exec::run_engine(Path::new(native), &checked, &plugin_env, timeout)
 }

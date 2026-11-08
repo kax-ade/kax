@@ -29,6 +29,8 @@ use std::process::ExitCode;
 use clap::Parser as _;
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    cadre_process::sandbox::dispatch_helper();
     // The approval shim. Never returns.
     if cadre_cli::approve::is_exact_approval_shim_invocation(std::env::args()) {
         cadre_adapter::pty::run_approval_shim();

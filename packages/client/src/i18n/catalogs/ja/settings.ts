@@ -104,7 +104,16 @@ export const settings = {
     step: "手順{{current}} / {{count}}",
     stale: "この設定画面はマシンから切断されています。接続を確認して再試行してください。",
     workspaceChanged: "ワークスペースの接続が変わりました。再試行してください。",
-    projects: "{{count}}プロジェクト"
+    projects: "{{count}}プロジェクト",
+    sandbox: "エージェントプロセスのサンドボックス",
+    sandboxReady: "サンドボックスを利用できます。エージェントプロセスは自分のアカウントから分離され、プロジェクトのワークスペース内に制限されます。",
+    sandboxNeedsSetup: "Windowsでエージェントをサンドボックス内で実行するには、管理者権限での初期設定が必要です。",
+    sandboxSetup: "サンドボックスを有効にする",
+    sandboxUninstall: "サンドボックスをアンインストール",
+    sandboxUninstalling: "サンドボックスを削除中…",
+    sandboxUninstallCancel: "キャンセル",
+    sandboxUninstallConfirm: "先に実行中のエージェントを停止してください。共有のWindowsサンドボックス用アカウントとネットワークフィルターを削除しますか？ Gear Zeroと、このランタイムを使う他のアプリにも影響します。新しいエージェントセッションを開始するには、サンドボックスを設定し直す必要があります。",
+    sandboxSettingUp: "Windowsの設定を開いています…"
   },
   localProfile: {
     heading: "ローカルワークスペース",
