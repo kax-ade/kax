@@ -8,7 +8,7 @@ use serde::Serialize;
 
 pub mod authz;
 pub mod credentials;
-mod native_files;
+pub(crate) mod native_files;
 mod native_images;
 mod native_process;
 pub mod router;

@@ -64,6 +64,7 @@ export interface GameLibrarySupport extends Pick<GameIdeasSupport, "scope" | "cu
 }
 
 export interface GameCatalogueSupport {
+ providerReady?(identity:PluginMachineBridgeIdentity,pluginId:string,contributionId:string):boolean;
  shelves?: import("../toolboxShelvesBridge.js").ToolboxShelvesSupport;
  services?(identity: PluginMachineBridgeIdentity): {id:string;title:string;description:string;target?:string;status:string;message:string}[];
  scope(identity: PluginMachineBridgeIdentity): string;

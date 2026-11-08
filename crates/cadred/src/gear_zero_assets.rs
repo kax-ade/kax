@@ -278,6 +278,7 @@ impl Router {
                     call.method.as_str(),
                     "generation.allowance"
                         | "generation.capabilities"
+                        | "generation.operations"
                         | "generation.submit"
                         | "generation.job"
                 )
@@ -896,7 +897,7 @@ impl ServicePlugin for Router {
     fn writes(&self, method: &str) -> Option<bool> {
         Some(!matches!(
             method,
-            "generation.allowance" | "generation.capabilities"
+            "generation.allowance" | "generation.capabilities" | "generation.operations"
         ))
     }
     fn on_disconnect(&self, connection_id: &str) {

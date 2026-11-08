@@ -164,6 +164,7 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
   },
  };
  runtime.catalogue = {
+  providerReady(identity,pluginId,contributionId){const state=store.getState(),plugin=machinePlugins(identity.machineId).find(row=>row.manifest.id===pluginId);return runtime.catalogue!.current(identity)&&isPluginInstalled(state.installedPlugins,pluginId)&&!!plugin&&!plugin.blocked?.length&&pluginContributionStatus(identity.machineId,pluginId,contributionId)==="enabled";},
   services(identity){
    const state=store.getState();
    if(identity.contextId!==state.active.contextId||state.machines.get(identity.machineId)?.online!==true||pluginWorkspace(state,identity)===undefined)throw new Error('The bound game connection is unavailable.');

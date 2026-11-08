@@ -203,6 +203,7 @@ mod game_inspect;
 mod gear_zero_allowance;
 mod gear_zero_api;
 pub mod gear_zero_assets;
+mod gear_zero_operations;
 pub mod gear_zero_sync;
 mod gear_zero_wallet;
 pub mod git_view;
@@ -392,3 +393,5 @@ mod build_stamp_tests {
 }
 
 pub mod scene_assets;
+
+mod toolbox_custody;

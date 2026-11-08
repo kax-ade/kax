@@ -60,7 +60,7 @@ fn parent(
     Ok((fd, names.last().unwrap().to_os_string()))
 }
 #[cfg(unix)]
-pub(super) fn read(root: &Path, relative: &Path, max: u64) -> StudioResult<Vec<u8>> {
+pub(crate) fn read(root: &Path, relative: &Path, max: u64) -> StudioResult<Vec<u8>> {
     use rustix::fs::{openat, Mode, OFlags};
     let (fd, name) = parent(root, relative, false)?;
     let fd = openat(
@@ -115,7 +115,7 @@ pub(super) fn write(root: &Path, relative: &Path, bytes: &[u8], replace: bool) -
     result
 }
 #[cfg(not(unix))]
-pub(super) fn read(_: &Path, _: &Path, _: u64) -> StudioResult<Vec<u8>> {
+pub(crate) fn read(_: &Path, _: &Path, _: u64) -> StudioResult<Vec<u8>> {
     Err(unsupported())
 }
 #[cfg(not(unix))]

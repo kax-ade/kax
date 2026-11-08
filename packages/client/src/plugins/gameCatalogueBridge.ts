@@ -1,3 +1,4 @@
+import {registerToolboxExecutionBridge} from './toolboxExecutionBridge.js';
 import { registerToolboxShelvesBridge } from './toolboxShelvesBridge.js';
 import type { GameCatalogueSupport } from './bundled/api.js';
 import { registerMachinePluginBridgeMethod } from '../workbench/pluginBridge.js';
@@ -68,6 +69,7 @@ export function registerGameCatalogueBridge(support: GameCatalogueSupport): () =
    return { opened: await support.open(identity, input.target as CatalogueTarget) };
   },
  }));
+ disposers.push(registerToolboxExecutionBridge(support));
  if (support.shelves) disposers.push(registerToolboxShelvesBridge(support.shelves));
  return () => { for (const dispose of disposers) dispose(); };
 }
