@@ -301,3 +301,82 @@ impl Fixture {
             .await
     }
 }
+
+#[tokio::test]
+async fn touch_review_chunk_adapts_after_optional_slimming_and_freezes_exact_bytes() {
+    for slim in [false, true] {
+        let f = Fixture::new();
+        let html = "<!doctype html><html><body><canvas></canvas></body></html>";
+        std::fs::write(f.root.join("dist/index.html"), html).unwrap();
+        std::fs::create_dir(f.root.join("dist/data")).unwrap();
+        let layout = r#"{"stick":"wasd","buttons":[{"key":"Space","label":"Jump"}]}"#;
+        std::fs::write(f.root.join("dist/data/touch.json"), layout).unwrap();
+        let response = f
+            .call(
+                &f.owner,
+                "export.review",
+                json!({"directory":"dist","slim":slim}),
+            )
+            .await
+            .unwrap();
+        let review = &response["review"];
+        assert!(review["included"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == "cadre-touch-controls.js"));
+        assert_eq!(
+            std::fs::read_to_string(f.root.join("dist/index.html")).unwrap(),
+            html
+        );
+        std::fs::write(f.root.join("dist/data/touch.json"), "changed after review").unwrap();
+        let chunk = f
+            .call(
+                &f.owner,
+                "export.chunk",
+                json!({"id":review["id"],"offset":0}),
+            )
+            .await
+            .unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(chunk["base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes.len() as u64, review["zipBytes"].as_u64().unwrap());
+        assert_eq!(
+            crate::node_runtime::sha256_hex(&bytes),
+            review["sha256"].as_str().unwrap()
+        );
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut script = String::new();
+        zip.by_name("cadre-touch-controls.js")
+            .unwrap()
+            .read_to_string(&mut script)
+            .unwrap();
+        assert!(script.contains("Space"));
+        let mut captured_layout = String::new();
+        zip.by_name("data/touch.json")
+            .unwrap()
+            .read_to_string(&mut captured_layout)
+            .unwrap();
+        assert_eq!(captured_layout, layout);
+        let mut adapted = String::new();
+        zip.by_name("index.html")
+            .unwrap()
+            .read_to_string(&mut adapted)
+            .unwrap();
+        assert!(adapted.contains("data-cadre-touch-controls"));
+    }
+}
+
+#[tokio::test]
+async fn touch_review_refuses_stateful_encoding_transitions() {
+    let f = Fixture::new();
+    std::fs::create_dir(f.root.join("dist/data")).unwrap();
+    std::fs::write(f.root.join("dist/data/touch.json"), r#"{"stick":"wasd"}"#).unwrap();
+    std::fs::write(f.root.join("dist/index.html"),"<!doctype html><meta charset=iso-2022-jp><body>\u{1b}$B<script>\u{1b}(B<base href='https://example.test/'></script></body>").unwrap();
+    let response = f
+        .call(&f.owner, "export.review", json!({"directory":"dist"}))
+        .await;
+    assert!(response.is_err());
+    assert!(f.router.0.archives.lock().unwrap().is_empty());
+}

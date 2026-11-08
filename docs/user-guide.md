@@ -1886,7 +1886,7 @@ Enter the existing public Web output directory relative to the workspace (`dist`
 an intentionally prepared static root). It must contain `index.html`; build the game first
 using its normal build workflow.
 
-Leave **Slim captured output** unchecked to preserve admitted runtime files. Enable it to
+Leave **Slim captured output** unchecked to preserve admitted runtime files, except for the explicit declarative touch adaptation below. Enable it to
 omit media whose names are absent from bounded local text, reduce eligible embedded GLB
 JPEG/PNG pictures to at most 2048 pixels, and subset eligible standalone TTF/OTF fonts.
 Only the captured copy changes. Review captured/final sizes, each optimized copy and every
@@ -1925,3 +1925,33 @@ coverage cannot be proven keep fonts whole. Most scripted Godot projects therefo
 font reduction; only bounded declarative content is eligible. Small, permission-restricted, unsupported or nonshrinking
 fonts also stay whole. CFF/CFF2 outlines are unsupported and retain the entire original;
 only supported TrueType outlines are eligible. Each build starts from a new source copy.
+
+### Declarative touch controls in static games
+
+Put `data/touch.json` relative to the selected built output root.
+Game Preview and Game Export adapt their captured copy; project files stay unchanged.
+A minimal layout is:
+
+```json
+{"stick":"wasd","buttons":[{"id":"jump","key":"Space","label":{"en":"Jump","zh":"跳跃","ja":"ジャンプ"}}]}
+```
+
+Use `"arrows"` or an object with `up`, `right`, `down`, `left` key codes for the stick.
+Omit `stick` for buttons only. Up to six buttons accept letter/digit codes, arrow keys,
+Space, Enter, Escape, Tab, Backspace, left/right Shift/Control/Alt and F1–F12.
+Each button may have a unique ASCII `id`, `hidden: true`, and a literal or en/zh/ja
+`label`. An optional `word` resolves its label from the captured `data/words.json`
+`words` map, falling back to its own label. The page language query, remembered
+`game.language`, then browser language choose the label.
+
+The pad appears for coarse pointers and sends synthetic keyboard events from the largest
+canvas, bubbling to the page. Hold the stick and action buttons with separate fingers.
+Blur, hiding, resizing, cancellation and lost pointer capture release held keys.
+A game can call `window.cadreTouch.show("jump", false)` or `.show("stick", false)`
+and show the control again with `true`.
+
+Export review names the generated `cadre-touch-controls.js`, adapted HTML and measured
+ZIP hash/bytes. Existing unrecognized files or declarations under that generated name
+are refused. Exact generated copies can be reviewed again without duplication.
+See [the compatibility limits](./known-limitations.md#declarative-touch-controls) before
+using an export on a phone.

@@ -10,6 +10,8 @@ mod reachability;
 #[cfg(target_os = "macos")]
 mod slim;
 #[cfg(target_os = "macos")]
+mod touch;
+#[cfg(target_os = "macos")]
 pub use native::{Router, PLUGIN_ID};
 #[cfg(not(target_os = "macos"))]
 pub use unsupported::{Router, PLUGIN_ID};
