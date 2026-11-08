@@ -684,3 +684,11 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 "Tracked follow-ups". The alpha scope decisions are in
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
+
+### Feedback reports
+
+Settings → About can prepare a local JSON feedback report containing reviewed, redacted text
+and an optional screenshot. The app has no support-desk upload or replies integration; attach
+the exported file to an issue yourself. Image contents are not redacted. Drafts last only while
+the dialog is open. The existing public app updater remains the release channel: Gear Zero's
+admin-only internal feed has no equivalent Cadre feed or authorization endpoint to reuse.
