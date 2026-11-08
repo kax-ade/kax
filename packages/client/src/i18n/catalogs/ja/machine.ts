@@ -128,6 +128,8 @@ export const machine = {
     registeredRoot: "{{path}}を含むリポジトリ{{name}}（{{root}}）を登録しました。"
   },
   providers: {
+    pluginOff: "{{vendor}}プラグインは無効です。",
+    enablePlugin: "有効にする",
     cliUpdate: {
       checking: "実行中のプロセスを確認中…",
       title: "{{vendor}}を更新",

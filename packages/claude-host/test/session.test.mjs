@@ -46,6 +46,7 @@ function fakeQuery({ messages = [], controlFailure = undefined } = {}) {
       interrupt: vi.fn(async () => fail()),
       setPermissionMode: vi.fn(async () => fail()),
       applyFlagSettings: (state.applyFlagSettings = vi.fn(async () => fail())),
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: (state.usage = vi.fn(async () => ({ rate_limits_available: false }))),
       supportedModels: vi.fn(async () => [{ id: "claude-opus-5" }]),
       cancelAsyncMessage: vi.fn(async (uuid) => {
         (state.cancelled ??= []).push(uuid);
@@ -440,6 +441,15 @@ describe("controls", () => {
     state.cancel = false;
     expect(await session.control("cancelAsyncMessage", "u-1")).toEqual({ ok: true, cancelled: false });
     expect(state.cancelled).toEqual(["u-1", "u-1"]);
+  });
+
+  it("reads provider quota without scanning transcript history or sending a prompt", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(() => {}, query);
+    await session.start({ executable: "/usr/bin/claude" });
+    expect(await session.control("getUsage")).toEqual({ rate_limits_available: false });
+    expect(state.usage).toHaveBeenCalledWith({ skipBehaviors: true });
+    await session.close();
   });
 
   it("forwards setModel, interrupt and setPermissionMode", async () => {

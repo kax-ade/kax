@@ -194,6 +194,9 @@ impl ProviderCliUpdater {
                 descriptor.label
             ));
         }
+        if let Some(reason) = self.manager.provider_refusal(vendor) {
+            return Err(reason);
+        }
         if descriptor.cli_update.is_empty() {
             return Err(format!(
                 "{} has no update command; install a newer version from its install page",

@@ -119,6 +119,8 @@ export const MachinePromptEnhancementResult = z.object({
    * provider's CLI launchable here. The composer shows its action only when this is true.
    */
   ready: z.boolean(),
+  /** This daemon can draft tool-free plans with the configured model. Absent on older daemons. */
+  planReview: z.boolean().optional(),
   /** Why `ready` is false. Absent when it is true. */
   blocked: PromptEnhanceErrorCode.optional(),
 });
@@ -137,6 +139,10 @@ export const PromptEnhanceCmd = z.object({
   machineId: MachineId,
   requestId: RequestId,
   draft: z.string().min(1).max(PROMPT_ENHANCE_WIRE_MAX),
+  /** Absent keeps the existing editor behavior. Plan requests require advertised planReview. */
+  purpose: z.literal("plan").optional(),
+  /** Plans are admitted only against this machine settings version. */
+  expectedSettingsVersion: z.string().max(200).optional(),
   /**
    * Optional context about where the prompt is going, e.g. "Claude Code session in ~/src/app".
    * Given to the model as background only; never copied into the result.
@@ -162,6 +168,8 @@ export const PromptEnhanceResult = z.object({
   machineId: MachineId,
   requestId: RequestId,
   outcome: z.enum(["ok", "cancelled", "error"]),
+  /** Echoed for plans, so an old daemon's rewrite can never be mistaken for a plan. */
+  purpose: z.literal("plan").optional(),
   /** The rewritten prompt. Present exactly when `outcome` is `ok`. */
   text: z.string().optional(),
   /**

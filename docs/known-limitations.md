@@ -1,5 +1,16 @@
 # Known limitations
 
+## Clerk sign-in and recovery
+
+The official relay accepts AlayaLab/Clerk browser sign-in only. Self-hosted relays keep local
+password login unless their operator enables Clerk. Older desktop builds that only offer a
+password form need updating for a Clerk-only relay; CLI browser device approval still works.
+
+Clerk sign-in does not recover CADRE encryption keys. Keep the first-device recovery code or
+an exported recovery key, or approve the new device from one that holds the key. Existing local
+accounts require an operator to link their verified Clerk identity; email matching never links
+accounts automatically. Passwordless account deletion uses the relay's browser account page.
+
 CADRE is an **alpha**. This page lists what it does not do yet, what it does differently from
 what you might expect, and the few places where the app shows something that does not work.
 It describes the current release. Where a limitation is tracked, the issue is linked.
@@ -12,6 +23,27 @@ Cadre's catalog is available in English, Simplified Chinese and Japanese. Some a
 the embedded editor, plugin-provided interfaces and daemon/provider messages still use their
 own language. Changing the interface language does not translate existing conversations.
 The separate **Agent reply language** setting controls reminders added to new messages.
+
+## Video references use file paths
+
+Attached video files are limited to 32 MiB each. The composer previews supported local codecs,
+but forwards the original file through a path in the prompt. CADRE does not send native video
+input to Claude, Codex or other agents, extract frames, or guarantee that an agent can analyze
+the file. The prompt retains the original filename and byte size as source provenance. The
+preview is local to the composer; a sent video is represented in the transcript by its reference
+text and staged path. See [Video references](./user-guide.md#video-references).
+
+## Composer plan review
+
+The [one-message plan review](./user-guide.md#reviewing-a-plan-before-starting) uses only Claude
+configured in the target machine's Prompt enhancement settings; Codex/Gemini assistance is
+unavailable, although either can execute an approved message. It requires an updated daemon and
+a Claude CLI that accepts `--safe-mode`; older CLIs fail visibly. Generation has no tools or
+repository/media access, is bounded to 120 seconds and 20,000 characters per request/revision,
+and spends that machine's provider credits. The plan is local to the mounted composer, with no
+pending-review persistence across closing, navigation or relaunch. Approval sends the original
+request and reviewed plan through the existing session path and leaves native permission mode
+unchanged.
 
 ## Sessions live on one machine
 
@@ -351,8 +383,9 @@ reading in full rather than skimming:
   its history read to the start in the background — the Summary toggle shows a small pulsing dot
   while that runs — so its Goals list does not depend on how far you scrolled. That history lives in
   memory, so it is capped: **24 MiB of events per chat**, and **96 MiB across all chats in every
-  workspace**. Past the total, a chat you have closed gives its older history back, least recently
-  viewed first (opening it again reads it again); a chat that is still open never does, so with
+  workspace**. Closing the last pane for a chat releases its replay, older history and loaded Review
+  events immediately. Reopening reads the history again; the desktop keeps a small saved preview
+  for the first paint. A chat that is still open keeps its history, so with
   several very long chats open at once the one being read stops short instead. A page read in
   the background while you are scrolled up lands above what you are reading without moving it. A chat larger than the per-chat budget — on one developer's machine, about 1% of
   transcripts — is read in the background only that far: its Goals list says an older plan may
@@ -607,7 +640,7 @@ project. Pick the project's own folder instead. A chat started in one of those f
 but CADRE's file tools will not write there, and the chat shows a notice saying so. The agent
 itself is not affected: it runs as you and writes wherever you can.
 
-## The window has no title bar
+## Windows and Linux window controls
 
 The desktop app draws its own window buttons on Windows and Linux. Two things the system's own title
 bar did are missing:
@@ -646,6 +679,16 @@ not opened in this window** therefore does not produce a notification. An @-ment
 the relay sends mention counts for every session. In the local workspace every session on this
 machine can notify, open or not.
 
+The persistent bell inbox follows the same event-delivery boundaries. Existing entries survive
+workspace switches and restarts, but it cannot discover new requests in an unconnected workspace.
+Plan/task state is based on the latest transcript received, not a separate job monitor. A request
+answered while disconnected is reconciled when that session's events arrive again. Read state is
+per device; it is not synchronized between windows or devices. The inbox retains at most 200 rows.
+
+OS app badges use the host's supported badge API: macOS Dock and supporting Linux desktops;
+Tauri does not provide a numeric Windows taskbar badge. Browser badges depend on browser/install
+support. The in-app bell count works on every desktop target, even without OS notification permission.
+
 A few platform limits apply too:
 
 - **macOS:** only the packaged app can post notifications. A development build run from `target/`
@@ -654,9 +697,55 @@ A few platform limits apply too:
   the installer registers CADRE's own application id.
 - **Linux:** notifications need a running notification daemon (most desktops have one).
 
+## Context compaction and provider limits
+
+Manual compaction requires a live supported adapter: Codex app-server, or a Claude SDK session
+whose CLI advertises `compact`. It is unavailable on mirrors, terminal bindings, and unsupported
+ACP adapters. Dispatch acknowledgement does not establish that compaction succeeded; the vendor's
+transcript is the completion evidence. Custom compaction instructions are not supported.
+If a provider accepts compaction but never reports its terminal event, restart that session
+before sending more work; CADRE keeps the operation reserved rather than inferring completion.
+Claude result correlation relies on the SDK echoing client UUIDs on triggered turn results.
+Older producers that omit those UUIDs have not been verified for late compaction results
+arriving after a newer prompt begins.
+
+Provider limits are read explicitly from the running session. Older Claude builds, API keys,
+proxies, and providers without structured plan telemetry may report no limits. Missing readings
+stay unknown, and expired readings stay stale until refreshed; displayed quota never changes the
+account or automatically retries work. No provider login or credential-copy flow is added.
+
 ## Where these come from
 
 The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-build-plan) under
 "Tracked follow-ups". The alpha scope decisions are in
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
+
+### Feedback reports
+
+Settings → About can prepare a local JSON feedback report containing reviewed, redacted text
+and an optional screenshot. The app has no support-desk upload or replies integration; attach
+the exported file to an issue yourself. Image contents are not redacted. Drafts last only while
+the dialog is open. The existing public app updater remains the release channel: Gear Zero's
+admin-only internal feed has no equivalent Cadre feed or authorization endpoint to reuse.
+
+## Commands run from replies
+
+Reply commands currently support macOS and Linux, local owners, live SDK sessions, and one-line
+`sh`, `bash`, `zsh` or `shell` fences in completed assistant replies. Windows, relay connections,
+agent PTYs, mirrors and archives do not provide this execution path. A fence's language labels the
+example; execution uses the host's default shell, so choose commands compatible with that shell.
+
+The daemon retains at most four running commands and 128 run records per lifetime, including
+startup failures. After 128, restart the daemon to clear the history. Each output screen retains
+at most 256 KiB; the result sent to the agent contains at most the last 16,384 characters. These
+are tails, so older output may be missing. Commands and output are not a sandbox: they have the
+same OS access as the daemon's user. Stop signals the command's process group; a process
+that deliberately detaches into another group/session can survive and needs separate cleanup.
+
+Run IDs deduplicate retries while that daemon lives. They are not durable across a daemon restart;
+restarting ends its commands. UI run references survive a connection drop and switching between
+chats, but are lost on a full app reload or a context switch. The daemon still completes and
+submits an already running command's result when its originating UI disconnects. Results use the
+normal session role, lease and queue rules; a refused result is reported as a session error, with
+no automatic retry. A queued result has the same in-memory lifetime as the ordinary input queue.

@@ -1226,6 +1226,14 @@
       "properties": {
         "emailVerificationRequired": {
           "type": "boolean"
+        },
+        "localLoginEnabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "clerkEnabled": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
@@ -1395,7 +1403,8 @@
       "x-open-enum": [
         "goal_continuation",
         "loop_fire",
-        "plugin"
+        "plugin",
+        "reply_command"
       ]
     },
     "AutomationSource": {
@@ -1883,6 +1892,9 @@
           "$ref": "#/$defs/SessionMcpRefresh"
         },
         {
+          "$ref": "#/$defs/SessionContext"
+        },
+        {
           "$ref": "#/$defs/SessionInput"
         },
         {
@@ -1959,6 +1971,24 @@
         },
         {
           "$ref": "#/$defs/PtyResize"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandInput"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandResize"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandRun"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandAttach"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandStop"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandDetach"
         },
         {
           "$ref": "#/$defs/ShellOpen"
@@ -2584,6 +2614,9 @@
           "$ref": "#/$defs/SessionInputAccepted"
         },
         {
+          "$ref": "#/$defs/SessionContextResult"
+        },
+        {
           "$ref": "#/$defs/SessionListResult"
         },
         {
@@ -2615,6 +2648,12 @@
         },
         {
           "$ref": "#/$defs/PtyActivity"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandState"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandError"
         },
         {
           "$ref": "#/$defs/ShellOpened"
@@ -6237,6 +6276,9 @@
           "type": "string"
         },
         "ready": {
+          "type": "boolean"
+        },
+        "planReview": {
           "type": "boolean"
         },
         "blocked": {
@@ -10032,6 +10074,14 @@
           "minLength": 1,
           "maxLength": 200000
         },
+        "purpose": {
+          "type": "string",
+          "const": "plan"
+        },
+        "expectedSettingsVersion": {
+          "type": "string",
+          "maxLength": 200
+        },
         "context": {
           "type": "string",
           "maxLength": 2000
@@ -10081,6 +10131,10 @@
             "cancelled",
             "error"
           ]
+        },
+        "purpose": {
+          "type": "string",
+          "const": "plan"
         },
         "text": {
           "type": "string"
@@ -10517,6 +10571,56 @@
       ],
       "additionalProperties": false
     },
+    "ProviderQuota": {
+      "type": "object",
+      "properties": {
+        "measuredAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderQuotaWindow"
+          }
+        }
+      },
+      "required": [
+        "measuredAt",
+        "available",
+        "windows"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderQuotaWindow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "minutes": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "usedPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "resetsAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
     "ProviderReference": {
       "type": "object",
       "properties": {
@@ -10888,6 +10992,9 @@
         },
         "pluginOrigin": {
           "$ref": "#/$defs/PluginTurnOrigin"
+        },
+        "replyCommandRunId": {
+          "type": "string"
         },
         "steering": {
           "type": "boolean"
@@ -11644,6 +11751,237 @@
       ],
       "additionalProperties": false
     },
+    "ReplyCommandAttach": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.attach"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "type",
+        "runId"
+      ],
+      "additionalProperties": false
+    },
+    "ReplyCommandDetach": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.detach"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "type",
+        "runId"
+      ],
+      "additionalProperties": false
+    },
+    "ReplyCommandError": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.error"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "ReplyCommandInfo": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "$ref": "#/$defs/TerminalId"
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "exited",
+            "stopped"
+          ]
+        },
+        "exitCode": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "runId",
+        "sessionId",
+        "sourceId",
+        "terminalId",
+        "command",
+        "cwd",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "ReplyCommandInput": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.input"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "dataB64": {
+          "type": "string",
+          "maxLength": 65536
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "dataB64"
+      ],
+      "additionalProperties": false
+    },
+    "ReplyCommandResize": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.resize"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "cols",
+        "rows"
+      ],
+      "additionalProperties": false
+    },
+    "ReplyCommandRun": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.run"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "sessionId",
+        "sourceId",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "ReplyCommandState": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.state"
+        },
+        "run": {
+          "$ref": "#/$defs/ReplyCommandInfo"
+        }
+      },
+      "required": [
+        "type",
+        "run"
+      ],
+      "additionalProperties": false
+    },
+    "ReplyCommandStop": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.stop"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "type",
+        "runId"
+      ],
+      "additionalProperties": false
+    },
     "RequestCancel": {
       "type": "object",
       "properties": {
@@ -12063,6 +12401,79 @@
         "type",
         "sessionId",
         "commands"
+      ],
+      "additionalProperties": false
+    },
+    "SessionContext": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.context"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "compact",
+            "quota"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId",
+        "userId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "SessionContextResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.context.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "canCompact": {
+          "type": "boolean"
+        },
+        "canReadQuota": {
+          "type": "boolean"
+        },
+        "quota": {
+          "$ref": "#/$defs/ProviderQuota"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId",
+        "ok",
+        "canCompact",
+        "canReadQuota"
       ],
       "additionalProperties": false
     },
@@ -15032,6 +15443,9 @@
         },
         "origin": {
           "$ref": "#/$defs/AutomationOrigin"
+        },
+        "replyCommandRunId": {
+          "type": "string"
         },
         "pluginOrigin": {
           "$ref": "#/$defs/PluginTurnOrigin"

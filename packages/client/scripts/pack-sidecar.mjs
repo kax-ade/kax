@@ -33,8 +33,8 @@ import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { listPackages, verifyServiceFiles } from "./build-plugin-packages.mjs";
-import { absentPluginsNotice, bundledPluginsMode } from "../../../scripts/check-plugins-submodule.mjs";
+import { listPackages, requireCorePluginPackages, verifyBuiltPackage } from "./build-plugin-packages.mjs";
+import { bundledPluginsMode } from "../../../scripts/check-plugins-submodule.mjs";
 import {
   CLAUDE_HOST_RESOURCE_DIR,
   CLAUDE_HOST_SWITCH,
@@ -151,6 +151,9 @@ function builtBinary(triple, cross) {
   return join(cross ? join(root, triple, profile) : join(root, profile), `cadre${suffix}`);
 }
 
+// Packaging always requires the core set, even for a local, non-official installer. Development
+// and tests can still run without the private submodule, but cannot produce an incomplete app.
+const pluginPackages = requireCorePluginPackages(bundledPluginsMode(REPO_ROOT) === "present" ? listPackages() : []);
 const host = hostTriple();
 const triple = targetTriple(host);
 // Whether the binary has to be built *for* a triple rather than *on* it. Derived from the triples
@@ -215,24 +218,9 @@ async function packPlugins(tripleName) {
   // `bundle.resources` names `plugin-bundles/`, and a release build refuses a resource directory
   // that does not exist -- so it is created even when nothing goes into it.
   await mkdir(PLUGIN_BUNDLES_DIR, { recursive: true });
-  // Without plugins/ (#740) the app ships no bundled plugins, and says so. Where they are required
-  // -- CADRE_REQUIRE_PLUGINS=1, or CADRE_UPDATE_FEED_URL set for an official build -- this throws.
-  if (bundledPluginsMode(resolve(TAURI_DIR, "../../..")) === "absent") {
-    process.stdout.write(`${absentPluginsNotice("the app is packaged with no bundled plugins")}\n`);
-    return;
-  }
-  for (const { id, dir, manifest } of listPackages()) {
-    const dist = join(dir, "dist");
-    if (!existsSync(join(dist, "manifest.json"))) {
-      throw new Error(`${id} is not built; run scripts/build-plugin-packages.mjs --target ${tripleName}`);
-    }
-    // Checked in the source, before anything is copied: a refused package leaves no half-copy.
-    for (const contribution of manifest.contributions) {
-      if ((contribution.kind === "editor" || contribution.kind === "widget") && !existsSync(join(dist, contribution.entry))) {
-        throw new Error(`${id}: ${contribution.entry} was not built; run scripts/build-plugin-packages.mjs --target ${tripleName}`);
-      }
-    }
-    verifyServiceFiles(manifest, tripleName, join(dist, "service"));
+  for (const pkg of pluginPackages) {
+    const { id } = pkg;
+    const dist = verifyBuiltPackage(pkg, tripleName);
     const bundleDir = join(PLUGIN_BUNDLES_DIR, id);
     await cp(dist, bundleDir, { recursive: true });
     process.stdout.write(`plugin packaged: ${id}\n  to   ${bundleDir}\n`);

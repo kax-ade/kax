@@ -231,6 +231,30 @@ pub trait AgentSession: Send + Sync {
         ))
     }
 
+    /// Explicit context operations default to a refusal on unsupported adapters.
+    fn can_compact(&self) -> bool {
+        false
+    }
+    fn can_read_quota(&self) -> bool {
+        false
+    }
+    async fn compact(&self) -> Result<(), AgentError> {
+        Err(AgentError::new("this agent cannot compact context"))
+    }
+    /// Adapters with an operation gate recheck this after acquiring it.
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AgentError> {
+        if !authorized() {
+            return Err(AgentError::new("context operation is no longer authorized"));
+        }
+        self.compact().await
+    }
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AgentError> {
+        Err(AgentError::new("this agent cannot report provider quota"))
+    }
+
     /// Ask the vendor for this session's MCP roster again, republishing it as an `mcp_status`.
     ///
     /// **Defaults to a refusal**, which is also the capability advertisement — the same shape

@@ -19,6 +19,39 @@ import (
 
 const adminTestSchema = "api"
 
+func TestOperatorClerkLinkIsExplicitIdempotentAndCannotBeReassigned(t *testing.T) {
+	dsn, env := adminDatabase(t, "admin_clerk_link")
+	for range 2 {
+		if _, err := admin(t, env, "link-clerk", "-issuer", "https://clerk.alayalab.ai/", "-subject", "user_verified", "fine@example.com"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := scalar(t, dsn, `SELECT count(*) FROM public."ClerkIdentity" WHERE issuer='https://clerk.alayalab.ai' AND subject='user_verified' AND "userId"='u-fine'`); got != 1 {
+		t.Fatalf("wrong link count: %d", got)
+	}
+	for _, args := range [][]string{
+		{"link-clerk", "-issuer", "https://clerk.alayalab.ai", "-subject", "user_verified", "u-spam"},
+		{"link-clerk", "-issuer", "https://clerk.alayalab.ai", "-subject", "another-user", "u-fine"},
+		{"link-clerk", "-subject", "user_verified", "u-fine"},
+		{"link-clerk", "-issuer", "https://clerk.alayalab.ai", "u-fine"},
+	} {
+		if _, err := admin(t, env, args...); err == nil {
+			t.Fatalf("invalid link accepted: %v", args)
+		}
+	}
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(context.Background(), `DELETE FROM api.goose_db_version WHERE version_id >= 23`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin(t, env, "link-clerk", "-issuer", "https://clerk.alayalab.ai", "-subject", "user_new", "u-spam"); err == nil || !strings.Contains(err.Error(), "needs 23") {
+		t.Fatalf("old schema not refused: %v", err)
+	}
+}
+
 // adminDatabase is a migrated database with two accounts, and the environment the subcommand
 // reads -- only DATABASE_URL and CADRE_API_DB_SCHEMA, deliberately no signing key.
 func adminDatabase(t *testing.T, name string) (string, config.Env) {

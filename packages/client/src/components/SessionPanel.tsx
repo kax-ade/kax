@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { rowStatus } from "../store/sessionStatus.js";
+import { providerPluginOff } from "../store/providerPlugins.js";
 import { Trans } from "react-i18next";
 import { createPortal } from "react-dom";
 import { Key, Loader2 } from "lucide-react";
@@ -27,6 +28,7 @@ import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { LongConversationHint } from "./transcript/LongConversationHint.js";
+import { ContextControls } from "./transcript/ContextControls.js";
 import { ContextMeter } from "./transcript/ContextMeter.js";
 import { useOpenNewChat } from "./newChat.js";
 import {
@@ -719,7 +721,11 @@ export function SessionPanel({
    * before the command is sent rather than after. An observer is read-only, an occupied session
    * belongs to a process CADRE does not manage, and a session that is not running has no turn.
    */
-  const canStop = !isObserver && !occupied && status === "running";
+  const providerOff = useSessionState((s) => {
+    const row = s.sessions.get(sessionId);
+    return providerPluginOff(row ? s.machines.get(row.machineId) : undefined, row?.vendor);
+  });
+  const canStop = !providerOff && !isObserver && !occupied && status === "running";
   const turn = useSessionState((s) => s.turns.get(sessionId));
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
@@ -848,7 +854,7 @@ export function SessionPanel({
    * forbids.
    */
   const adoptionRefused = dead && session !== undefined && takeoverRefusal(session.vendor) !== undefined;
-  const canRebind = !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
+  const canRebind = !providerOff && !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
   /**
    * Is a turn in flight - the one state the daemon refuses an in-place model change in (§4.2 makes a
    * rebind require an idle conversation).
@@ -1048,7 +1054,7 @@ export function SessionPanel({
    * ends up drawing the other's controls.
    */
   const question = useMemo(() => agentQuestionState(events), [events]);
-  const composerBlock = composerReason({
+  const composerBlock = (providerOff ? t("machine.providers.pluginOff", { vendor: vendorName }) : undefined) ?? composerReason({
     state: session?.state,
     adoptionRefused,
     isObserver,
@@ -1071,7 +1077,7 @@ export function SessionPanel({
    * the only one of these a reader can act on from where they are standing — the others describe
    * what the session *is*.
    */
-  const composerNote = question.blocking
+  const composerNote = !providerOff && question.blocking
     ? translate("session.question.composerBlocked")
     : composerBlock;
   /*
@@ -1199,7 +1205,13 @@ export function SessionPanel({
    * cannot be true at once: a line beginning with a CADRE command never reaches the send that would
    * have carried an attachment.
    */
-  const [composerProblem, setComposerProblem] = useState<string | undefined>(undefined);
+  const [composerProblem, setComposerProblemState] = useState<string | undefined>(undefined);
+  const composerProblemGeneration = useRef(0);
+  const setComposerProblem = useCallback((problem: string | undefined) => {
+    composerProblemGeneration.current += 1;
+    setComposerProblemState(problem);
+  }, []);
+  useEffect(() => () => { composerProblemGeneration.current += 1; }, [sessionId]);
   /**
    * What this session's `/` menu may offer — the daemon's word, empty until it has given one.
    *
@@ -1285,9 +1297,16 @@ export function SessionPanel({
    */
   const runCommand = useCallback(
     (intent: SlashIntent): void => {
+      const operation = ++composerProblemGeneration.current;
       const refuse = (name: string): void =>
         setComposerProblem(t("session.commands.refusedOnSend", { name }));
       switch (intent.kind) {
+        case "compact":
+          void controller.contextControl(sessionId, "compact").then(
+            () => { if (operation === composerProblemGeneration.current) setComposerProblem(t("session.contextControls.requested")); },
+            (error: unknown) => { if (operation === composerProblemGeneration.current) setComposerProblem(error instanceof Error ? error.message : String(error)); },
+          );
+          return;
         case "model":
           controller.setModel(sessionId, intent.id);
           return;
@@ -1353,7 +1372,7 @@ export function SessionPanel({
     },
     // `localRefusal` carries the pane's own conditions, so `viewKinds` — a fresh array every
     // render — is not a dependency here and cannot rebuild this on every store notification.
-    [controller, sessionId, session?.worktreeId, localRefusal, openView, t],
+    [controller, sessionId, session?.worktreeId, localRefusal, openView, t, setComposerProblem],
   );
 
   const sendInput = useCallback(
@@ -1380,7 +1399,7 @@ export function SessionPanel({
       controller.sendInput(sessionId, text, resolveDraftMentions(text, picked));
       setPicked([]);
     },
-    [controller, sessionId, picked, slashCommands, runCommand],
+    [controller, sessionId, picked, slashCommands, runCommand, setComposerProblem],
   );
 
   const attachMachineId = session?.machineId;
@@ -1413,7 +1432,7 @@ export function SessionPanel({
             writeFile: (id, path, bytes, opts) => controller.writeFile(id, path, bytes, opts),
             onProblem: setComposerProblem,
           }),
-    [attachMachineId, attachCwd, attachPathStyle, controller],
+    [attachMachineId, attachCwd, attachPathStyle, controller, setComposerProblem],
   );
   useEffect(() => {
     if (!known) return;
@@ -1815,7 +1834,7 @@ export function SessionPanel({
         wrote what. What the switch adds is asking the reader to manage a lease with a countdown
         before they type.
       */}
-      {turnLockExperiment && !occupied && !readOnlyChild && status === "running" ? (
+      {turnLockExperiment && !providerOff && !occupied && !readOnlyChild && status === "running" ? (
         <div
           ref={keyboardRow}
           role="status"
@@ -2018,6 +2037,7 @@ export function SessionPanel({
           state={summary}
           toggle={summaryToggle}
           onOpenMcp={() => void openMcpPane()}
+          readOnly={providerOff}
           /*
             The loop's three controls (#1063), reached from the card's `Loop` section. Bound to this
             session here for the same reason the strip's were: the card is a view of `content` and
@@ -2070,7 +2090,9 @@ export function SessionPanel({
                   // needs the *most specific* true statement. "The session ended" explains more
                   // than "you are observing", which explains more than the generic read-only.
                   readOnlyReason:
-                    status !== "running"
+                    providerOff
+                      ? t("machine.providers.pluginOff", { vendor: vendorName })
+                      : status !== "running"
                       ? t("session.sessionPanel.decisionSessionEnded")
                       : occupied
                         ? t("session.sessionPanel.decisionOccupied")
@@ -2095,6 +2117,8 @@ export function SessionPanel({
               onDecide={() => {}}
               withdrawal={withdrawal}
             />
+          ) : providerOff ? (
+            null
           ) : status !== "running" ? (
             <div className="my-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
               {t("session.sessionPanel.decisionSessionEnded")}
@@ -2131,7 +2155,7 @@ export function SessionPanel({
           send, and the card is a summary of the conversation rather than a place to report a
           failure the reader just caused.
         */}
-        <SendFailureNotice sessionId={sessionId} onResend={(draft, mentions) => controller.sendInput(sessionId, draft, mentions)} />
+        <SendFailureNotice sessionId={sessionId} onResend={writable ? (draft, mentions) => controller.sendInput(sessionId, draft, mentions) : undefined} />
         {/*
           **`status` is gone from this gate, and its presence was a hole.** `occupied` means a
           process CADRE does not manage is executing this conversation — a fact about a *process*,
@@ -2164,7 +2188,7 @@ export function SessionPanel({
               {t("session.subagents.openParent", { title: parentTitle ?? parentSessionId })}
             </button>
           </p>
-        ) : occupied && !(relayOffline && !reachableLocally) ? (
+        ) : occupied && !providerOff && !(relayOffline && !reachableLocally) ? (
           /*
             **Not while the relay is unreachable**, which is the one case the overlay must yield.
 
@@ -2342,6 +2366,12 @@ export function SessionPanel({
           */}
           <TranscriptComposer
             reason={session?.suspension === undefined ? composerNote : undefined}
+            {...(session?.machineId === undefined ? {} : { planReview: {
+              machineId: session.machineId,
+              identity: JSON.stringify([sessionId, session.cwd, session.vendor, session.model, session.permissionMode]),
+              context: `${vendorName} session in ${session.cwd}`,
+              disabled: !writable || turnRunning,
+            } })}
             fieldOverlay={session?.suspension === undefined ? undefined : <SuspensionNotice sessionId={sessionId}
               disabled={isObserver || (relayOffline && !reachableLocally)} />}
             problem={composerProblem}
@@ -2388,6 +2418,7 @@ export function SessionPanel({
               <>
                 {/* How full the context window is, at the start of the model line. */}
                 <ContextMeter events={events} />
+                <ContextControls key={`${sessionId}:${session?.vendor}:${session?.mode}:${session?.model}`} sessionId={sessionId} writable={writable} busy={turnRunning} />
                 {/*
                   Enhance prompt (#1001), beside the model picker where #114's reference puts it.
                   It runs on **this session's machine**, and renders nothing unless that machine

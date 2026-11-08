@@ -15,6 +15,7 @@ export function startArgs(params) {
     env: params.env,
     model: params.model,
     permissionMode: params.permissionMode,
+    persistSession: params.persistSession,
     resume: params.resume,
     forkSession: params.forkSession,
     resumeSessionAt: params.resumeSessionAt,

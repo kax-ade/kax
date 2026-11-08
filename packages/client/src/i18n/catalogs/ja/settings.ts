@@ -1,5 +1,30 @@
 /** Japanese settings strings. Shape is checked against English in ./index.ts. */
 export const settings = {
+  feedback: {
+    close: "閉じる",
+    title: "フィードバックを準備",
+    hint: "問題を説明し、レポートを確認してから共有用に保存してください。Issueトラッカーを開いても、レポートの内容は送信しません。保存したファイルを自分で添付してください。",
+    subject: "件名",
+    description: "何が起きましたか？どのような動作を期待しましたか？",
+    diagnostics: "マスク済みの診断情報を含める",
+    picture: "スクリーンショットを選択（任意）",
+    pictureHint: "PNG、JPEG、WebPに対応し、上限は5 MiB、1,600万画素です。画像の内容はマスクしません。プレビューに個人情報がないか確認してください。元のファイル名と画像のメタデータは含めません。",
+    imageLoading: "スクリーンショットを準備中…",
+    imageFailed: "スクリーンショットを準備できませんでした。容量と画素数の上限内の有効なPNG、JPEG、WebPを選んでください。",
+    picturePreview: "フィードバックに含めるスクリーンショット",
+    removePicture: "スクリーンショットを削除",
+    review: "レポートを確認",
+    preview: "レポートの本文（マスク済み）",
+    save: "レポートを保存（.json）",
+    saving: "保存中…",
+    saved: "レポートを保存しました。準備ができたらフィードバックに添付してください。",
+    downloaded: "ダウンロード用にレポートをブラウザーへ渡しました。準備ができたらフィードバックに添付してください。",
+    cancelled: "何も保存していません。",
+    saveFailed: "レポートを保存できませんでした。下書きはここに残っています。",
+    previewFailed: "診断情報を準備できませんでした。再試行するか、診断情報を含めずに続行してください。",
+    openIssue: "Issueトラッカーを開く",
+    browserFailed: "Issueトラッカーを開けませんでした。ブラウザーで{{url}}を開いてください。",
+  },
   quickSetup: {
     heading: "このマシンを設定",
     appearance: "外観",
@@ -253,7 +278,7 @@ export const settings = {
     navForward: "次に進む",
     openSearch: "すべてのチャットを検索",
     closeSession: "開いているチャットを閉じる",
-    toggleSidebar: "チャット一覧の表示を切り替え",
+    toggleSidebar: "サイドバーの表示を切り替え",
     toggleRailAutoHide: "ワークスペースレールの自動非表示・固定を切り替え",
     enhancePrompt: "プロンプトを改善",
     rejection: "そのキーは文字入力に使います。Ctrl、Alt、Metaを組み合わせてください。単独キーを割り当てると、すべての入力欄でそのキーを使えなくなります。",
@@ -292,6 +317,7 @@ export const settings = {
     signedOut: "このサーバーへのサインインの有効期限が切れました。サインインし直してからダウンロードしてください。"
   },
   deleteAccount: {
+    openBrowser: "ブラウザーでアカウントを開く",
     deleted: "{{host}}のアカウントを削除しました。",
     open: "アカウントを削除…",
     openAria: "アカウントを削除…",

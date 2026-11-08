@@ -1,5 +1,31 @@
 /** Japanese misc strings. Shape is checked against English in ./index.ts. */
 export const misc = {
+  replyCommand: {
+    queuedResult: "コマンド結果",
+    limit: "コマンド履歴がいっぱいです。デーモンを再起動し、アプリを再読み込みすると消去できます。",
+    notSent: "リクエストは送信されませんでした。再接続してコマンドを確認してください。",
+    noAck: "デーモンからこのコマンドへの応答がありません。再実行する前に状態を確認してください。",
+    result: "コマンド結果をエージェントに送信しました",
+    run: "実行",
+    again: "再実行",
+    stop: "停止",
+    terminal: "ターミナルを開く",
+    check: "状態を確認",
+    pending: "デーモンの応答待ち…",
+    running: "実行中",
+    stopped: "停止済み",
+    exited: "終了（{{code}}）",
+    output: "コマンド出力",
+    runHint: "ホストの既定のシェルを使い、セッションのフォルダーでこのコマンドを実行",
+    terminalFailed: "ターミナルを開けませんでした。コマンド出力は引き続き返信の下に表示されます。",
+  },
+  codeBlock: {
+    copy: "コピー",
+    copyAria: "コードをコピー",
+    copying: "コピー中…",
+    copied: "コピーしました",
+    failed: "コピーできませんでした。コードを選択して手動でコピーしてください。",
+  },
   previewEmpty: {
     noFileOpen: "ファイルが開かれていません",
     filesAppearHere: "チャットから開いたファイルがここに表示されます。",

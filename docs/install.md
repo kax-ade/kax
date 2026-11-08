@@ -45,6 +45,10 @@ discovery, CADRE's downloaded runtime, or a custom executable path.
 For a Codex CLI with managed-daemon support, **Settings → This machine → Agents → Codex**
 offers **Restart Codex app-server daemon**. It uses the Codex executable selected for that machine.
 
+The notification inbox in the workspace rail works without OS notification permission. Desktop
+alerts require OS permission, and app badges depend on platform support; see
+[notifications](./user-guide.md#being-told-when-a-session-needs-you).
+
 On a fresh desktop launch, a full-app tutorial walks through Appearance, Daemon, Node runtime, Agents,
 and Import sessions. Choose English, Simplified Chinese or Japanese (日本語), or follow your device
 with System. Choose mode and theme on that first page too; other appearance preferences remain in Settings. Daemon and runtime status include version information. Choose an
@@ -490,9 +494,18 @@ can set `private` instead; `deploy/README.md`, "A public deployment", has all th
 
 People then choose **Use a custom relay** in the app's sign-in dialog and enter your domain.
 
+**Clerk is optional for a self-hosted relay.** With no Clerk settings, local email/password
+sign-in stays enabled. Set `CADRE_CLERK_ISSUER`, `CADRE_CLERK_CLIENT_ID` and
+`CADRE_CLERK_CLIENT_SECRET` to enable both methods (`CADRE_API_AUTH_MODE=mixed`), or set
+`CADRE_API_AUTH_MODE=clerk` to allow only Clerk. Register a separate confidential web OAuth
+application for CADRE with the exact redirect URI `<WEB_BASE_URL>/auth/clerk/callback`.
+The official relay uses the Clerk-only deployment policy. See
+[Clerk login](../deploy/README.md#clerk-login) for configuration and existing-account migration.
+
 ## 13. Adding people and machines
 
-People register themselves, at `/register` or in the app, and follow the verification link they
+On the official relay, people sign in with an AlayaLab account through Clerk. On a self-hosted
+relay with local login enabled, people register themselves at `/register` or in the app, and follow the verification link they
 are mailed (on a deployment with verification on; with it off, the account is usable at once and
 nothing below about links applies). The link is valid for 24 hours; a sign-up that is not confirmed
 by then is removed, and its address can be registered again. If someone else registered your

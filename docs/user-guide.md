@@ -286,10 +286,10 @@ Double-click the edge to put it back at its default width. Once you have clicked
 tabbed to it, the arrow keys move it, by a larger step with Shift held, and Home and End take it
 to either limit.
 
-To hide the list, use the panel button in the list's top row, left of the Gear Cadre logo, or
-press **Cmd+B** on macOS / **Ctrl+B** elsewhere. While the list is hidden, the same button sits at the
-start of the editor's top row (left of the chat title in buddy mode, left of the first tab
-otherwise), and pressing it brings the list back. The chord works while you are typing in the
+To hide the sidebar, press **Cmd+B** on macOS / **Ctrl+B** elsewhere, or use the sidebar button.
+On macOS it stays in the window bar beside the close, minimize and zoom buttons. On Windows and
+Linux it is in the list's top row while the list is visible, and at the start of the editor's top
+row while the list is hidden. Press it again to bring the sidebar back. The chord works while you are typing in the
 composer. Inside a terminal it is left to the shell, since Ctrl+B is a common shell and tmux key
 there. You can rebind it under **Settings › Keybindings**. The app remembers the width and whether
 the list is hidden.
@@ -299,10 +299,9 @@ immediately; you can still move into the details to select text, or keep them op
 
 ### The top of the list
 
-The list's first row holds the button that hides it and the Gear Cadre logo (on macOS, after the
-window's own close, minimize and zoom buttons). The machine selector is the second row, with a
-search button on its right that opens **Search all chats** (also **Cmd+Shift+F** on macOS /
-**Ctrl+Shift+F** elsewhere).
+The list's first row holds the Gear Cadre logo and, on Windows and Linux, the button that hides the
+sidebar. The machine selector is the second row, with a search button on its right that opens **Search all chats** (also
+**Cmd+Shift+F** on macOS / **Ctrl+Shift+F** elsewhere).
 
 Search, the **Plugin Store** and **Archived** open as dialogs over whatever you were looking at.
 Press **Esc** or the **×** to close one, and you are back where you were.
@@ -321,17 +320,20 @@ be rebound under **Settings › Keybindings**, and the app remembers the choice.
 
 ### The window's top edge
 
-The desktop app has no title bar. Its own top rows do that job instead:
+On macOS, the title bar shows the current chat's title, with the native close, minimize and zoom
+buttons and the sidebar toggle on the left. Drag the bar to move the window, or double-click it to perform the
+action selected in **System Settings › Desktop & Dock › Double-click a window's title bar**. The
+buttons stay at the window's edge whether the workspace rail and chat list are shown or hidden.
+
+On Windows and Linux, the desktop app's own top rows serve as the title bar:
 
 - **The window buttons** sit where your system puts them. On Windows they are at the top right,
-  after the editor's own buttons. On macOS the traffic lights are at the top left of the chat list,
-  or at the start of the editor's top row when the list is hidden. On Linux they follow your
+  after the editor's own buttons. On Linux they follow your
   desktop's button layout (`gtk-decoration-layout`), on the left, the right or both, and only the
   buttons it asks for: GNOME's default is just Close.
 - **To move the window**, drag the empty stretch of any top row: after the tabs, after the chat's
-  title in buddy mode, or beside the traffic lights. There is always at least a little of it, even
-  with many tabs open or a very long title. Double-click it to maximize or restore the window (on
-  macOS, to do what **System Settings › Desktop & Dock › Double-click a window's title bar** says).
+  title in buddy mode, or beside the window buttons. There is always at least a little of it, even
+  with many tabs open or a very long title. Double-click it to maximize or restore the window.
 - The chat's title is only as wide as its name, so a short title leaves plenty to drag. A long one
   is cut off with an ellipsis while you are not editing it.
 
@@ -509,6 +511,22 @@ Plugin authors: see [Plugin tools, skills and prompts for agents](./plugin-agent
 
 ### Opening a plugin from the Plugin Store
 
+The Store shows local and registry plugins in one list, with each plugin appearing once.
+**Official** and **Installed** are tags and independent filters: combine either or both with one
+contribution-type filter, such as **Editor** or **Agent**. With those filters off and **All**
+selected, the list includes every plugin returned by your registry. A newer compatible registry
+release offers **Update** on the existing row, including for bundled packages. Built-in providers
+update with CADRE; sideloaded packages stay under your control.
+
+Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
+uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a
+plugin keeps it installed so you can enable it again, including plugins that open an editor tab.
+Its open frames and widgets stop, services revoke their live capabilities and stop their children,
+and its tools, prompts, extensions and status contributions are withdrawn. New agent starts omit
+its skills; an agent may retain instructions it already read, but cannot call the disabled tools.
+Services blocked by a disabled dependency stop too. Disabling a theme restores an available theme; enabling it again
+restores your saved choice.
+
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
 for the chat in front of you. This is deliberate: the tab stays open when you switch between the
 project's chats. If the project has several folders on the machine, CADRE asks which one to use.
@@ -569,8 +587,12 @@ see them. Each is built into CADRE and turned on for every machine, and each can
 **Disable** like any other plugin. While an agent is off on a machine, its chats cannot be started
 or resumed there: the new-chat pickers show it as unavailable with the reason "Claude is turned off
 in this machine's Plugins", and a start asked for some other way is refused with the same sentence.
-Chats already running keep running, history stays readable, and sessions started in a terminal are
-still listed. Turn the plugin back on with **Enable**; nothing needs restarting. These three cannot be
+CADRE stops its running agents and makes their conversations read-only while keeping their CADRE
+transcripts readable. It pauses that provider's transcript discovery and live mirror tailers, and
+does not offer the provider in model or new-chat selection. Programs started outside CADRE keep
+running independently. The agent's machine-settings page shows one disabled-plugin line and an
+**Enable** button. Turn the plugin back on to resume chats and mirroring; nothing needs restarting.
+These three cannot be
 installed over from a file or the registry, because they update with CADRE itself.
 
 ### Updating Claude or Codex
@@ -685,7 +707,57 @@ Only the machine's **owner** can change these settings. On a shared machine, the
 **collaborators** can use Enhance prompt (it spends the owner's credits the way starting a session
 does); **observers** cannot, and do not see the button.
 
+### Reviewing a plan before starting
+
+Use the lightbulb beside Send to review a plan for **one message** in a new-chat draft or an idle,
+writable chat. Enter your task, enable **Review next plan**, then Send. The request
+runs in an isolated assistant turn; it does not start a chat or send anything into your working
+session. The Markdown card offers **Approve and start**, **Make changes**, and **Cancel plan**.
+Only Approve sends the original request together with the approved plan. Make changes generates
+a new revision and requires another explicit approval. Cancel preserves the original text and
+held attachments. Attachments are uploaded to the working folder only after approval.
+
+Plan assistance currently requires **Claude** selected and enabled in that machine's **Prompt
+enhancement** settings, with a recent Claude CLI supporting `--safe-mode`. The working chat may
+use another provider, including Codex. The card names the assistance provider and model, which
+can differ from the working chat. An older daemon, unsupported provider, missing configuration,
+provider error or incomplete result shows an unavailable/error message and starts no work.
+If assistance is unavailable, review stays armed; turn the lightbulb off to send normally.
+It uses the machine's provider sign-in and credits. The custom prompt-rewriting instruction is
+not used for plans.
+
+This is a plan of the **written request only**: the isolated assistant has no tools, repository
+access or attachment contents. Describe any context it needs in the request and review assumptions.
+Requests and revisions are limited to 20,000 characters, and generation times out after 120 seconds.
+Oversized input is refused rather than shortened. Plans stay in this mounted composer; unmounting or closing it, or relaunching does not save a pending review. Changes to the request, target,
+attachments, assistance configuration or write access invalidate approval.
+
+The existing **Plan only** permission mode remains Claude's native session mode. Approving this
+one-message review does not change the working session's permission mode or grant tool permissions;
+if you selected Plan only, the approved message still runs in that native mode.
+
 ### Reading what the agent did
+
+Code blocks in chat replies and Markdown documents have a **Copy** button. It copies the
+block's plain code, including indentation and blank lines. **Copied** appears only after the
+clipboard accepts it; if copying fails, select the code and copy it yourself.
+
+![A code block with its Copy button](images/markdown-code-copy/light.png)
+
+On macOS and Linux, a completed assistant reply's single-line `sh`, `bash`, `zsh` or `shell`
+block also offers **Run** in a live local SDK session. It runs only when you click, in that
+session's folder, using the host's default shell. **Stop** ends the process group, **Run again**
+starts a new run, and **Command output** unfolds the retained output. **Open terminal** opens
+that same command, with keyboard input while it is running; closing the view leaves it running.
+The Copy button still copies the original command.
+
+A command that exits normally (including a nonzero exit code) submits its result once to the
+agent, waiting in the ordinary input queue if the agent is busy. The transcript labels and folds
+that result. Stopped commands do not submit a result. A session that ended or changed bindings
+before completion refuses the result. After a connection drop, **Check status** reattaches the
+existing run; an unacknowledged start cannot be run again until its status is known. See the
+[reply-command limits](known-limitations.md#commands-run-from-replies).
+
 
 Each command, file read, edit or search the agent makes shows up in the chat as one short line, for
 example "Ran cargo test" or "Read src/App.tsx". A spinning icon means the command is still running,
@@ -810,6 +882,20 @@ With notifications on, a plugin job that finishes, fails or gets stuck also send
 notification (see [Being told when a session needs you](#being-told-when-a-session-needs-you)). A
 background command does not notify on its own: when it ends, the agent takes a turn over it, and
 that turn's end notifies as usual.
+
+### Video references
+
+Paste a video file, drop it onto the message field, or choose it with the paperclip in a new or
+existing chat. Each file is limited to 32 MiB. The card shows a local player, the original filename
+and byte size. Playback depends on the browser's codecs; an unavailable preview does not prevent
+sending. Remove the card to discard it before sending. Attachments do not survive closing the tab.
+
+Send saves the original bytes under `.cadre/attachments` in the chat's working folder on its
+machine, then includes that path, the original filename and size in the prompt. The original file
+on your computer is unchanged. CADRE sends a file reference, with no native video input or
+extracted frames, to every agent, including Claude and Codex. Ask the agent to use its available
+tools to inspect the clip or extract frames. A playable preview does not mean the agent can watch
+the video. Video URLs pasted as text remain links; download a clip to attach its bytes.
 
 ### Images in the chat
 
@@ -1040,8 +1126,13 @@ can make you a collaborator.
 
 ### The Summary card
 
-Each chat has a **Summary** card at the top right, under the chat's header. It opens with the
-chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
+Each chat has a **Summary** card at the top right, under the chat's header. The bundled **Core**
+plugin supplies the session overview. The core plugin set comprises Core, Git, GitHub, Claude,
+Codex and Gemini: all six are always bundled with the desktop app, installed app-wide and enabled
+by default. They can be disabled; their bundled packages cannot be uninstalled. Existing app installations
+receive any missing core plugins once on upgrade. A later Disable choice is preserved across
+restarts. The optional studio plugins start off.
+The card opens with the chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
 took). Then, when the chat's folder is a git repository and the **Git** plugin is on (it comes
 with CADRE and is on by default; turn it off in the Store and the card has no git), the card has a
@@ -1231,6 +1322,20 @@ The same reading is shown on the model line under the message box, as a ring and
 or move focus to it with Tab, for the exact counts. It turns amber at 60% and red at 90%. It
 disappears after you switch model or the conversation is compacted, until the next turn reports
 again.
+
+The gauge button beside that reading opens **Context and provider limits**. **Compact now**
+summarizes the running agent's context while keeping CADRE's transcript. It is available only
+at rest and when the running adapter supports it: Codex uses its thread compaction RPC; Claude
+must advertise its native compact command. Typing `/compact` in the composer uses the same
+control. A request acknowledgement is not a completed compaction; the agent reports the outcome
+in the transcript. Unsupported agents and read-only sessions cannot be compacted here.
+
+**Refresh limits** asks this session's provider for its subscription windows, including 5-hour
+and weekly limits when reported. These are provider measurements, separate from context tokens
+and estimated API costs. Missing usage or reset times are labelled unknown. A reading older than
+one minute, past a reported reset, or retained after a failed refresh is labelled stale; CADRE
+never assumes a reset restored the quota. Some API/proxy sign-ins report no plan limits. No
+account is changed or switched by refreshing.
 
 ### Archiving a session
 
@@ -1541,7 +1646,19 @@ Two things to know:
 
 ### Being told when a session needs you
 
-CADRE can put a notification on your desktop when a session needs you:
+The **bell** at the foot of the workspace rail opens a persistent notification inbox. It lists
+unanswered questions and permissions (including native plan approvals), the latest unfinished plan,
+ongoing background tasks, and recent session activity. Opening it marks activity read; **Mark all
+read** also marks requests read, but requests keep their **Waiting for you** badge until answered,
+denied or withdrawn in the session. **Clear read activity** removes read history without dismissing
+outstanding work. Select a row to open its session; unavailable sessions cannot be activated.
+
+The bell and supported OS app icons count unread entries plus requests still waiting for you.
+The inbox keeps up to 200 entries per device, including read state across restarts, independently
+of the OS notification mode. It records only sessions/events this window receives, and does not
+connect to extra workspaces. Remote entries are hidden while remote features are disabled or their account is signed out.
+
+CADRE can also put a notification on your desktop when a session needs you:
 
 - an agent **finished** its turn, or **stopped** before finishing;
 - an agent is waiting for you to **approve a permission**;
@@ -1589,8 +1706,15 @@ The file is your account, so store it like a password; a new device accepts it u
 key instead** when it asks for your recovery code. See
 [state-directory.md](./state-directory.md#keep-your-own-copy-of-the-recovery-key).
 
-A new account is not shown a recovery code: your account password unlocks it on your other
-machines. If you want a code as well, Settings → Account → **Regenerate recovery code** makes one.
+A new Clerk account is shown a recovery code on its first device. Save it: signing in through
+Clerk proves your identity but cannot unlock your CADRE encryption keys on another device. Use
+the recovery code, an exported recovery key, or approval from a device that holds the key.
+Losing all three means losing access to the encrypted data; resetting a Clerk password cannot
+restore it. Existing accounts linked by an operator keep their original recovery material.
+
+For an account created with a local relay password, that password normally unlocks the key on
+another machine, so a new account is not shown a code. Settings → Account → **Regenerate
+recovery code** makes one.
 
 **Sessions are not backed up anywhere.** They live on the machine that runs them. If that machine,
 or that directory, is lost, the conversation's history is gone. This is deliberate in the alpha:
@@ -1621,7 +1745,7 @@ account:
 
 The note is read-only. There is no setting that switches an account into or out of Secure mode.
 Accounts that never chose it see no note; for them the password is normally enough on a new
-machine, and the sign-in asks for the recovery code only if the account's password copy of the key
+machine when using local password login, and sign-in asks for the recovery code if the account's password copy of the key
 is missing or out of date.
 
 ## 6. What the relay can see
@@ -1716,7 +1840,13 @@ needed, and a relay allows a few downloads an hour per account.
 
 To remove yourself from a relay entirely, delete your account: in the desktop app under
 **Settings › Account › Delete account...**, or in a browser at `https://<relay>/account`. Either
-asks for your account password, and neither can be undone. Deleting removes, on that relay:
+requires confirmation, and neither can be undone. Local accounts can confirm with their relay
+password. Clerk users choose **Open account in browser** from the desktop's deletion controls,
+or visit `/account` directly, sign in, and choose **Confirm with AlayaLab account** before
+deleting. Confirm with the same account; choosing another account leaves the original account
+signed in and refuses deletion.
+The browser confirmation expires after five minutes. Deleting the CADRE account does not delete
+your AlayaLab/Clerk account. Deleting removes, on that relay:
 
 - your devices and every sign-in: every copy of the app signed in as you stops working on that
   relay, and the membership has to be removed from it (the device you deleted from does that
@@ -1806,6 +1936,18 @@ offered even if a later check fails.
 few controls that are visible but do nothing. [Troubleshooting](./troubleshooting.md) covers
 symptoms and fixes: a stale build, an agent CLI CADRE cannot find, a relay that will not answer,
 and a session stuck on `starting`.
+
+To prepare feedback, open **Settings → About → Prepare feedback**. Enter a subject and
+what happened, optionally include the current diagnostics, and choose a screenshot from your
+computer. **Review report** shows the redacted text; changing any field or attachment requires
+another review. Screenshots are decoded and saved as PNG without the original filename or
+metadata, but their visible contents are not redacted. Check the image before sharing it.
+PNG, JPEG and WebP inputs are limited to 5 MiB and 16 million pixels.
+
+**Save report (.json)** exports the reviewed text and selected image locally. **Open issue
+tracker** opens GitHub without sending the report; attach the saved file yourself. Nothing is
+uploaded automatically. Closing the dialog discards its draft. Diagnostics arriving after review
+are included only if you press **Review report** again.
 
 When you report a problem, include the diagnostics bundle: **Settings → About → Copy
 diagnostics**, or the same button on an error screen. It shows you everything it will copy, and
