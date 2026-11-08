@@ -1,3 +1,4 @@
+import { SessionContextResult } from "./context-controls.js";
 import { ReplyCommandState, ReplyCommandError } from "./reply-command.js";
 import { z } from "./zod.js";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
@@ -2519,6 +2520,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   MachineProviderModelsDiscovered,
   SessionEvent,
   SessionInputAccepted,
+  SessionContextResult,
   SessionListResult,
   SessionLifecycle,
   Presence,

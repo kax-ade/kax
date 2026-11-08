@@ -1888,6 +1888,14 @@ impl SessionManager {
         reply_command: Option<(String, u64)>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
+            // `/compact` is an operation, including for vendors whose CLI has no slash parser.
+            // Never submit it as an ordinary prompt and claim compaction happened.
+            if command.text.split_whitespace().next() == Some("/compact") {
+                self.inner.with_state(|state| state.reply_error(ctx, &command.session_id,
+                    "use the explicit session.context compact action; /compact cannot be sent as an ordinary prompt",
+                    Some(&command.client_msg_id)));
+                return;
+            }
             /*
               **A plugin prompt becomes its text here, before anything else reads it** -- the
               `user_message` logged below, a queue that holds it, the turn that delivers it. See
@@ -1915,6 +1923,14 @@ impl SessionManager {
                 {
                     command.text = expanded;
                 }
+            }
+            // `/compact` is an operation, including for vendors whose CLI has no slash parser.
+            // Never submit it as an ordinary prompt and claim compaction happened.
+            if command.text.split_whitespace().next() == Some("/compact") {
+                self.inner.with_state(|state| state.reply_error(ctx, &command.session_id,
+                    "use the explicit session.context compact action; /compact cannot be sent as an ordinary prompt",
+                    Some(&command.client_msg_id)));
+                return;
             }
             let session_id = command.session_id.clone();
             let msg_id = command.client_msg_id.clone();

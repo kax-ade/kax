@@ -26,6 +26,10 @@ The composer's lightbulb can [review a plan for one message](./docs/user-guide.m
 Approve starts the work; Make changes generates a revision for fresh approval. This uses Claude
 configured in the target machine's Prompt enhancement settings, including when the working chat uses Codex.
 
+The session composer's gauge button offers supported agents **Compact now** and shows measured
+provider plan limits. See [context and provider limits](docs/user-guide.md#reply-language-and-long-conversations)
+for supported routes and stale or unavailable readings.
+
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).

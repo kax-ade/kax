@@ -47,6 +47,7 @@ function noopController(): Controller {
     deferQueued: vi.fn(),
     interrupt: vi.fn(),
     refreshMcp: vi.fn(),
+    contextControl: vi.fn(),
     stopSubagent: vi.fn(),
     backgroundSubagent: vi.fn(),
     restartAgent: vi.fn(),

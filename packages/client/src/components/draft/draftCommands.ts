@@ -64,14 +64,14 @@ export function useDraftCommands(
 }
 
 /**
- * Before a session exists there is nothing to diff, review or list — so the three surfaces are
+ * Before a session exists there is nothing to diff, review or list — so the surfaces are
  * refused in a draft, with the sentence the session composer uses for a command that cannot run in
  * its pane. Read by the menu (to grey the row) and by the send (to refuse), which is what keeps a
  * row from being shown as available and then refused a moment later.
  */
 export function draftLocalRefusal(t: TFunction): (name: string) => string | undefined {
   return (name) =>
-    name === "diff" || name === "review" || name === "mcp"
+    name === "diff" || name === "review" || name === "mcp" || name === "compact"
       ? t("session.commands.refusedOnSend", { name })
       : undefined;
 }
@@ -92,6 +92,8 @@ export type DraftOutcome =
 export function draftIntent(intent: SlashIntent, t: TFunction): DraftOutcome {
   const refuse = (name: string): DraftOutcome => ({ kind: "problem", message: t("session.commands.refusedOnSend", { name }) });
   switch (intent.kind) {
+    case "compact":
+      return refuse("compact");
     case "model":
       return { kind: "model", id: intent.id };
     case "openModelPicker":

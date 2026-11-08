@@ -205,3 +205,5 @@ pub use manager::{
 };
 pub use plugin_prompts::PluginPrompts;
 pub use registry::{AdapterAdvertisement, AdapterRegistry};
+
+mod context_controls;
