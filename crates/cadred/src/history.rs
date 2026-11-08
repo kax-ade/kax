@@ -1285,7 +1285,7 @@ mod tests {
         }));
         HistoryService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             index,
         )
     }
@@ -1703,7 +1703,7 @@ mod tests {
         }));
         HistoryService::with_task_output_root(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             index,
             root,
         )
@@ -2056,7 +2056,7 @@ mod tests {
         let _ = &dir;
         HistoryService::with_task_output_root(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             index,
             dir,
         )

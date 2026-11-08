@@ -931,7 +931,7 @@ mod tests {
         }));
         SearchService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             index,
         )
     }
@@ -1631,7 +1631,7 @@ mod tests {
     fn ringonly_service(manager: &SessionManager) -> Arc<SearchService> {
         SearchService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             MirrorIndex::new(),
         )
     }

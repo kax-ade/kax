@@ -34,6 +34,9 @@ The engine asks its machine to stay awake during active agent turns, even after 
 app. It releases the request while idle or waiting for your answer; see
 [sleep prevention](./docs/user-guide.md#keeping-the-working-machine-awake) for limits and opt-out.
 
+The standalone CLI engine can keep [separate Claude and Codex login accounts](./docs/user-guide.md#separate-provider-login-accounts) when its process sandbox is not enabled.
+Selecting one applies to future new chats; existing chats keep their original account.
+
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).
