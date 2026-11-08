@@ -107,8 +107,8 @@ passed after restoration.
 The complete Rust workspace passed with a freshly built real Go relay (live relay
 tests were not skipped). The production desktop build, TypeScript checks, ESLint,
 doc links, other TypeScript package suites, Go lint and uncached Go suite against
-the dedicated real Postgres database also passed. Final native/browser evidence
-and Rust lint results are recorded below once complete.
+the dedicated real Postgres database also passed. Native/browser evidence
+and Rust lint results are recorded below.
 
 Rust Clippy for the entire workspace/all targets/all features passed after fixing
 a unit-valued lifecycle binding and boxing the large metadata enum variant. The
@@ -160,5 +160,35 @@ source, is not committed, and is removed after the run.
 
 The evidence-only follow-up (this validation record and the probe's `120.0`
 expectation) was self-reviewed and independently reviewed inline in a fresh
-Codex session. It found no concrete defects. The broad Chromium run remains
-in progress at this evidence checkpoint and is not counted as passed here.
+Codex session. It found no concrete defects. At that evidence checkpoint the
+broad Chromium run was still in progress and was not counted as passed.
+
+The complete broad Chromium run then passed: 1,138 passed, five existing skips,
+zero failures (19.4 minutes). The timing project ran alone afterwards and passed
+its one case at 11.1ms per title frame against the 30ms ceiling. Source preview
+and save passed at both widths within the broad run, and the regenerated
+screenshots with the dependency assets served were opened and inspected again.
+
+A final release review caught a missing plugin-version increase. The plugin
+README requires an increase for every changed plugin, including view/runtime/skill
+changes. The check against the exact stacked base `370186cf321cfd785213b0d5d1fde1555613bdca`
+correctly failed at `0.1.0 → 0.1.0`; both Game Preview's manifest and package
+version now rise to `0.1.1`, and the same check passes for its one changed package.
+This follow-up changes release metadata only. The broad browser result above
+precedes that metadata correction; final fresh-binary verification follows below.
+
+The final `0.1.1` plugin packages built successfully. A freshly built CLI with
+SHA-256 `76e9fd99977403240f3d2a8fcb5c85598954eaf5a7757ac70dba3166070a1908`
+then passed the complete client suite again: 562 files, 8,210 passed and 33
+existing skips. The focused source preview/save browser cases passed again at
+both widths (two passed), and the actual-WebKit source-values probe again
+reported `SOURCE_VALUES_PASS` and `NATIVE_GAME_PASS`. Its immutable probe binary
+retains SHA-256 `31c7ec148ab86a37791b75f170fc5e117ca52bbe52f4d6d42c19fc2575574bc3`.
+The final native evidence directory is
+`/private/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-native-game-0Q8sKd`.
+
+The temporary local Vite wrapper was removed and its port 3318 server stopped
+with exit code zero. The release metadata and final broad/timing evidence were
+self-reviewed and independently reviewed inline in a fresh Codex session; that
+pass found no concrete defects. No runtime code changed after the green broad
+browser run.
