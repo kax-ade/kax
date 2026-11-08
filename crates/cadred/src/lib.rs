@@ -239,6 +239,8 @@ pub mod search;
 pub mod session_commits;
 pub mod shell;
 pub mod task_output;
+#[cfg(target_os = "macos")]
+mod touch_controls;
 pub mod transcripts;
 pub mod unreal_farm;
 pub mod vcs_status;
