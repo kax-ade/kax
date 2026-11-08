@@ -64,6 +64,8 @@ No finding was discarded. Inline review covers only the supplied artifacts.
 - Full Go suite against local Postgres passed after correcting the new manifest's
   `effect` field to the required `access`. The first broad non-client run's schema
   failure is retained; other non-client suites passed in that attempt.
+- The final aggregate of all 35 non-client workspace projects passed with real
+  Postgres. A fresh production build also passed with the final UI guards.
 - Product-frame Chromium: **4/4 passed** (two new shelf cases and both existing
   Toolbox draft/import cases). Final maximized screenshot capture also **4/4**.
   Complete [wide](./wide.png) and [narrow](./narrow.png) screenshots were inspected.
@@ -75,10 +77,32 @@ No finding was discarded. Inline review covers only the supplied artifacts.
   the complete retry passed. No root cause is assigned to resource pressure.
 - The initial focused Vitest command unexpectedly invoked global native setup;
   only its owned process tree was stopped. No native result is claimed from it.
-- Full native workspace/Tauri lint and a fresh CLI, complete daemon-backed client
-  suite and broad Chromium are **pending** the serialized native/browser queues.
-  The final two UI pending/focus changes have DOM regression coverage; their
-  built-frame rerun will follow that queue. No clean broad-suite claim yet.
+- The final rebuilt product frames passed all four workflow cases plus the
+  separate timing case (11.3 ms/frame against 30 ms), with no retries. The latest
+  wide and narrow shelf captures were inspected. This run still uses explicit
+  daemon-file doubles and does not establish native filesystem provenance.
+- Full Rust workspace with a freshly built real Go relay: **5,212 passed,
+  zero failed, 50 ignored across 171 targets**. Workspace and Tauri formatting and
+  all-target/all-feature Clippy floors passed. The CLI was rebuilt/copied after
+  those checks; no Rust source in this checkout was newer than that binary.
+- Complete client suite using that exact fresh CLI: **8,245 passed, 32 skipped
+  across 567 files**, exit zero. This is separate from the browser fixtures.
+- Broad Chromium finished **1,145 passed, three failed, five skipped and one
+  dependent timing case not run**. All three failures were deterministic Store
+  selector ambiguity: `Game Design` matched both a card title and its action.
+  Failure screenshots, contexts and traces were preserved before the rerun.
+- The exact independently reviewed Store test correction from execution #1636
+  scopes title/card selectors to the accessible `View details for NAME` button;
+  clipping, icons and action assertions remain. The entire Store file then
+  passed **6/6**, and separate timing **1/1** passed at 11.8 ms/frame with no
+  retries. ESLint,
+  client typecheck and doc-link checks passed after the correction. This is a
+  focused recovery, not a clean rerun of the complete broad suite.
+- The final test/documentation delta received author self-review, then Claude
+  inline review timed out after 45 seconds. A fresh Codex CLI session reviewed
+  the supplied diff, complete Store test and validation summaries/log excerpts
+  without tools; it returned `[]`. No finding was discarded. This pass verifies
+  only the supplied artifacts and does not replace the recorded test evidence.
 
 ## Limits
 
