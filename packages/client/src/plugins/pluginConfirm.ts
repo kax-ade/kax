@@ -236,6 +236,7 @@ export function pluginEffectLabelKey(method: string): PluginEffectLabelKey {
     case "host.bytes.put":
     case "resource.save":
     case "document.save":
+    case "ideas.handover":
       return "plugin.confirm.effectWriteFile";
     default:
       return "plugin.confirm.effectOffMachine";

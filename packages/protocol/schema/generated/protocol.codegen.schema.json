@@ -6281,6 +6281,9 @@
         "planReview": {
           "type": "boolean"
         },
+        "ideaChat": {
+          "type": "boolean"
+        },
         "blocked": {
           "$ref": "#/$defs/PromptEnhanceErrorCode"
         }
@@ -10076,7 +10079,10 @@
         },
         "purpose": {
           "type": "string",
-          "const": "plan"
+          "enum": [
+            "plan",
+            "idea"
+          ]
         },
         "expectedSettingsVersion": {
           "type": "string",
@@ -10134,7 +10140,10 @@
         },
         "purpose": {
           "type": "string",
-          "const": "plan"
+          "enum": [
+            "plan",
+            "idea"
+          ]
         },
         "text": {
           "type": "string"
