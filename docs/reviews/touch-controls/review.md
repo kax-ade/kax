@@ -70,6 +70,17 @@ this refusal also protects exports served with legacy charset declarations.
 No finding was rejected or silently omitted. Focused native tests pass all 23
 selected cases, including actual HTTP/ZIP equality and the export service route.
 The grouped native guard mutation run failed all six intended regression classes;
-restored broad-suite and Chromium evidence will be recorded when those checks finish. Chromium consumes native-produced preview/ZIP-equivalent
-bytes; this does not certify macOS WebKit, an engine adapter or a physical phone.
+restored full native testing passed 5,318 cases with zero failures and 51 ignored.
+Full Chromium testing passed 1,134 cases with five explicit environment/build-target
+skips and zero failures. The separate native-artifact and timing checks also passed;
+all five screenshots were opened and inspected. The first full native run's two
+failures and unchanged-source retries remain recorded in [validation.md](validation.md).
+Chromium consumes native-produced preview/ZIP-equivalent bytes through an isolated
+fixture listener; this does not certify macOS WebKit, an engine adapter or a physical phone.
 OAuth and protected-workspace isolation remain outside this PR.
+
+The final validation record and generated-test-output ignore change received a
+fifth fresh inline Codex CLI pass after self-review. No concrete visible defects
+were identified. That review noted that timestamp freshness alone does not prove
+binary build provenance; the receipt also records the performed implementation
+build and immutable binary SHA. No runtime or test source changed in this follow-up.
