@@ -50,8 +50,10 @@ all four guards passes 31/31 again. Focused browser checks pass 4/4 (existing sa
 The narrow regression was falsified by removing wrapping: its body grew to 633px against a
 341px limit; restoring the CSS passes. The [dark](dark.png), [light](light.png) and
 [narrow](narrow.png) renders were inspected. Cadred library/tests Clippy with warnings denied,
-all TypeScript ESLint, Go gofmt/staticcheck and third-party notices pass. Full workspace Rust tests and workspace/Tauri lint are queued behind another native run;
-this draft records them as pending. Broad browser evidence is recorded below. Browser scenario values are explicit native doubles and do not prove production
+all TypeScript ESLint, Go gofmt/staticcheck and third-party notices pass. Full workspace Rust tests pass: 5,273 passed, zero failed, 50 ignored across 171 reported
+suites, with a freshly built Go relay configured (no live-relay opt-out). Workspace and Tauri
+format checks and both all-target/all-feature Clippy checks with warnings denied pass. A fresh
+CLI build also passes. Broad browser evidence is recorded below. Browser scenario values are explicit native doubles and do not prove production
 API behavior, physical-phone performance or a real Godot pack's optimized runtime fidelity.
 
 
@@ -78,3 +80,11 @@ checks passed 32 with one skip. A concurrent ENOSPC then killed the dev server a
 four connection failures; after disk recovery the four focused export checks passed. These
 setup failures and the earlier unchanged timing failures are retained in the local logs;
 they are not treated as passing product tests.
+
+The final native run initially spent 7m28s in Cargo freshness traversal for workspace Clippy.
+A sample showed recursive mtime checks, and open paths led through stale shared-target build
+script watches into another worktree's frontend dependencies. The owner temporarily held its
+plugin node_modules while this worktree held its own 17 top-level plugin node_modules; no
+source or cache was changed. All 17 local dependency directories were restored after the
+sequential checks, and the native lease was handed off. This was setup overhead, not a test
+failure or a reason to omit lint.
