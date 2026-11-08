@@ -144,7 +144,9 @@ impl ClaudeHostAdapter {
     /// resolver's refusal can be reported from.
     fn spawn_host(&self, opts: &SpawnOptions) -> Result<tokio::process::Child, AdapterError> {
         let node = (self.node)().map_err(AdapterError::Unavailable)?;
-        let mut command = cadre_process::tokio_command(&node);
+        let policy = self.sandbox_policy(opts);
+        let mut command =
+            cadre_process::sandbox::tokio_command(&node, policy).map_err(AdapterError::Io)?;
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         /*
@@ -176,6 +178,15 @@ impl ClaudeHostAdapter {
             .kill_on_drop(true)
             .spawn()
             .map_err(AdapterError::Io)
+    }
+
+    fn sandbox_policy(&self, opts: &SpawnOptions) -> cadre_process::sandbox::Policy {
+        let cwd = (!opts.cwd.is_empty()).then(|| std::path::Path::new(&opts.cwd));
+        let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+        policy.forward_env = opts.env.keys().cloned().collect();
+        // The packaged host is self-contained and may live in the denied private state tree.
+        policy.allow_read.push(self.host_script.clone());
+        policy
     }
 
     /// Spawn a host, ask it to open a session, take the handshake result, and kill it.
@@ -1061,6 +1072,18 @@ mod tests {
           Raised by an independent review.
         */
         let _ = child.kill().await;
+    }
+
+    #[test]
+    fn a_managed_host_script_is_readable_without_granting_its_state_directory() {
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
+        let state = PathBuf::from(home).join(".cadre");
+        let host = state.join("managed/claude-host/host.mjs");
+        let adapter = ClaudeHostAdapter::new(&host, Arc::new(|| Err("unused".into())));
+        let policy = adapter.sandbox_policy(&SpawnOptions::new("."));
+        assert!(policy.allow_read.contains(&host));
+        assert!(!policy.allow_read.contains(&state));
+        assert!(policy.deny_read.contains(&state));
     }
 
     /// **`close` ends the inbound stream even while a descendant holds the host's stdout.**

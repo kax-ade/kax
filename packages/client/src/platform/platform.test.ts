@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { tauriPlatform } from "./platform.tauri.js";
 import { webPlatform } from "./platform.web.js";
+import { createTauriLocalDaemon } from "./localDaemon.js";
 
 /**
  * `@tauri-apps/api/core` is imported dynamically inside `openExternal`, so the mock has to be a
@@ -16,6 +17,22 @@ afterEach(() => {
   invoke.mockReset();
   invoke.mockResolvedValue(undefined);
   delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+});
+
+describe("sandbox removal", () => {
+  it("forwards only the uninstall verb through the native bridge", async () => {
+    invoke.mockResolvedValueOnce({ code: 0, stdout: "removed", stderr: "", timedOut: false });
+    await createTauriLocalDaemon().uninstallSandbox!();
+    expect(invoke).toHaveBeenCalledWith("cadre_exec", { args: ["sandbox", "uninstall"], timeoutMs: 180_000 });
+  });
+
+  it.each([
+    [{ code: 2, stdout: "", stderr: "UAC cancelled", timedOut: false }, "UAC cancelled"],
+    [{ code: null, stdout: "", stderr: "", timedOut: true }, "sandbox uninstall timed out"],
+  ])("reports a refused or timed out uninstall", async (result, message) => {
+    invoke.mockResolvedValueOnce(result);
+    await expect(createTauriLocalDaemon().uninstallSandbox!()).rejects.toThrow(message);
+  });
 });
 
 describe("webPlatform", () => {
