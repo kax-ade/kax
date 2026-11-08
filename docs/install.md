@@ -45,6 +45,10 @@ discovery, CADRE's downloaded runtime, or a custom executable path.
 For a Codex CLI with managed-daemon support, **Settings → This machine → Agents → Codex**
 offers **Restart Codex app-server daemon**. It uses the Codex executable selected for that machine.
 
+The notification inbox in the workspace rail works without OS notification permission. Desktop
+alerts require OS permission, and app badges depend on platform support; see
+[notifications](./user-guide.md#being-told-when-a-session-needs-you).
+
 On a fresh desktop launch, a full-app tutorial walks through Appearance, Daemon, Node runtime, Agents,
 and Import sessions. Choose language, mode and theme first; other appearance preferences remain in Settings. Daemon and runtime status include version information. Choose an
 agent on the left and configure its connection on the right. Import sessions has an **Auto

@@ -95,6 +95,8 @@ export interface NotificationSink {
   onActivated(handler: (id: string) => void): () => void;
   /** Ask for the right to post, where the target needs one asked for from a user gesture. */
   requestPermission?(): Promise<void>;
+  /** Clear with zero. Hosts without an application badge can omit this. */
+  setBadgeCount?(count: number): Promise<void>;
 }
 
 export interface NotifierOptions {
@@ -103,6 +105,8 @@ export interface NotifierOptions {
   sink: NotificationSink;
   /** Take the reader to the session a clicked notification is about. */
   navigate(target: NotificationTarget): void;
+  /** Persistent activity feed; independent of the OS notification preference. */
+  onNotification?(request: NotificationRequest, target: NotificationTarget): void;
   now?: () => number;
   /** For tests. */
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -167,6 +171,7 @@ export function createNotifier(options: NotifierOptions): () => void {
   /** Requests answered or withdrawn, so a held notification for one is dropped. */
   const settled = new Set<string>();
 
+  let disposed = false;
   let counter = 0;
   const targets = new Map<string, NotificationTarget>();
   const delivered = new Set<string>();
@@ -210,11 +215,15 @@ export function createNotifier(options: NotifierOptions): () => void {
     return true;
   }
 
-  function post(kind: NotificationKind, target: NotificationTarget, title: string, body: string): void {
+  function post(kind: NotificationKind, target: NotificationTarget, title: string, body: string, source?: string): void {
+    if (disposed) return;
+    counter += 1;
+    const id = `cadre-n${now()}-${counter}`;
+    // The OS click token belongs to this page; the inbox identity belongs to the source event.
+    const activityId = source === undefined ? id : JSON.stringify([target.contextId, target.sessionId, kind, source]);
+    options.onNotification?.({ id: activityId, kind, title, body }, target);
     const mode: NotificationMode = store.getState().notificationMode;
     if (mode === "off") return;
-    counter += 1;
-    const id = `cadre-n${counter}`;
     remember(targets, id, target, MAX_TARGETS);
     sink.show({ id, kind, title, body }, mode === "background").catch((error: unknown) => {
       // Diagnosis, not a notice: the reader cannot act on a notification that failed to appear,
@@ -332,12 +341,12 @@ export function createNotifier(options: NotifierOptions): () => void {
         if (update.stopReason === "end_turn") {
           if (!rememberKey(`done:${contextId}:${event.sessionId}:${event.seq}`)) return;
           const said = lastText.get(keyOf(contextId, event.sessionId));
-          post("done", target, t("notifications.doneTitle", { session }), said === undefined ? t("notifications.doneBody") : snippet(said));
+          post("done", target, t("notifications.doneTitle", { session }), said === undefined ? t("notifications.doneBody") : snippet(said), `event:${event.seq}:${event.ts}`);
         } else if (update.stopReason === "_error" || update.stopReason === "refusal" || update.stopReason === "max_tokens"
           // The process went away mid-turn. At rest it is a session closing, which nobody is owed.
           || (update.stopReason === "_exited" && wasWorking)) {
           if (!rememberKey(`error:${contextId}:${event.sessionId}:${event.seq}`)) return;
-          post("error", target, t("notifications.errorTitle", { session }), t("notifications.errorBody"));
+          post("error", target, t("notifications.errorTitle", { session }), t("notifications.errorBody"), `event:${event.seq}:${event.ts}`);
         }
         return;
       }
@@ -346,7 +355,7 @@ export function createNotifier(options: NotifierOptions): () => void {
         if (!rememberKey(`approval:${contextId}:${event.sessionId}:${requestId}`)) return;
         const tool = typeof data?.tool === "string" && data.tool !== "" ? data.tool : t("notifications.aTool");
         postUnlessSettled(`${contextId}:${event.sessionId}:${requestId}`, () =>
-          post("approval", target, t("notifications.approvalTitle", { session }), t("notifications.approvalBody", { tool })));
+          post("approval", target, t("notifications.approvalTitle", { session }), t("notifications.approvalBody", { tool }), `request:${requestId}`));
         return;
       }
       case "agent_question": {
@@ -355,7 +364,7 @@ export function createNotifier(options: NotifierOptions): () => void {
         if (!rememberKey(`question:${contextId}:${event.sessionId}:${requestId}`)) return;
         const prompt = question?.questions?.[0]?.prompt;
         postUnlessSettled(`${contextId}:${event.sessionId}:${requestId}`, () =>
-          post("question", target, t("notifications.questionTitle", { session }), typeof prompt === "string" && prompt.trim() !== "" ? snippet(prompt) : t("notifications.questionBody")));
+          post("question", target, t("notifications.questionTitle", { session }), typeof prompt === "string" && prompt.trim() !== "" ? snippet(prompt) : t("notifications.questionBody"), `request:${requestId}`));
         return;
       }
       case "user_message": {
@@ -373,6 +382,7 @@ export function createNotifier(options: NotifierOptions): () => void {
           target,
           t("notifications.mentionTitle", { name: message.name ?? t("notifications.someone"), session }),
           typeof message.text === "string" ? snippet(message.text) : "",
+          `event:${event.seq}:${event.ts}`,
         );
         return;
       }
@@ -399,7 +409,7 @@ export function createNotifier(options: NotifierOptions): () => void {
       // Only about a job this notifier saw going: an agent reading yesterday's run is not news.
       if (!wasRunning) return;
       if (!rememberKey(`taskStuck:${key}`)) return;
-      post("stalled", target, t("notifications.taskStuckTitle", { session }), t("notifications.taskUnresponsiveBody", { task: label }));
+      post("stalled", target, t("notifications.taskStuckTitle", { session }), t("notifications.taskUnresponsiveBody", { task: label }), `job-stuck:${key}`);
       return;
     }
     if (unsettled(job.status) || job.status === "cancelled") return;
@@ -408,8 +418,8 @@ export function createNotifier(options: NotifierOptions): () => void {
       if (Number.isNaN(finished) || now() - finished > FRESH_MS) return;
     }
     if (!rememberKey(`task:${key}`)) return;
-    if (job.status === "done") post("done", target, t("notifications.taskDoneTitle", { session }), label);
-    else post("error", target, t("notifications.taskFailedTitle", { session }), job.error === undefined ? label : `${label}: ${job.error}`);
+    if (job.status === "done") post("done", target, t("notifications.taskDoneTitle", { session }), label, `job:${key}`);
+    else post("error", target, t("notifications.taskFailedTitle", { session }), job.error === undefined ? label : `${label}: ${job.error}`, `job:${key}`);
   }
 
   function unwatchJob(key: string): void {
@@ -456,7 +466,7 @@ export function createNotifier(options: NotifierOptions): () => void {
       if (quiet(summary)) return;
       if (!rememberKey(`taskStuck:${key}`)) return;
       post("stalled", current.target, t("notifications.taskStuckTitle", { session: titleOf(summary) }),
-        t("notifications.taskStuckBody", { task: jobLabel(current.job), minutes: stalledMinutes(now() - current.heardAt) }));
+        t("notifications.taskStuckBody", { task: jobLabel(current.job), minutes: stalledMinutes(now() - current.heardAt) }), `job-stuck:${key}`);
     }, Math.max(STALL_SETTLE_MS, entry.heardAt + limit - now()));
   }
 
@@ -523,6 +533,7 @@ export function createNotifier(options: NotifierOptions): () => void {
         { contextId: current.contextId, sessionId: current.sessionId },
         t("notifications.stalledTitle", { session: titleOf(summary) }),
         t("notifications.stalledBody", { minutes: stalledMinutes(now() - current.from) }),
+        `stalled:${seq}:${current.from}`,
       );
     }, Math.max(STALL_SETTLE_MS, entry.from + limit - now()));
   }
@@ -627,6 +638,7 @@ export function createNotifier(options: NotifierOptions): () => void {
   });
 
   return () => {
+    disposed = true;
     unwatchAll();
     unsubscribeStallSetting();
     unsubscribeEngine();
