@@ -142,6 +142,9 @@ importers:
       '@cadre/desktop-pet-plugin':
         specifier: workspace:*
         version: link:../../plugins/desktop-pet
+      '@cadre/game-ideas-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/game-ideas
       '@cadre/gear-zero-assets-plugin':
         specifier: workspace:*
         version: link:../../plugins/gear-zero-assets
@@ -662,6 +665,16 @@ importers:
       '@cadre/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+
+  plugins/game-ideas:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+    devDependencies:
+      jsdom:
+        specifier: ^24.0.0
+        version: 24.1.3
 
   plugins/gear-zero-assets:
     dependencies:
