@@ -52,7 +52,7 @@ pub async fn verify(app: &tauri::AppHandle, run: &str, output: &str) -> Result<(
         return Err(format!("source commit failed: {saved}"));
     }
     let expected = original
-        .replace("\"value\": 60", "\"value\": 120")
+        .replace("\"value\": 60", "\"value\": 120.0")
         .replace("\"grid\": true", "\"grid\": false")
         .replace("\"value\": \"green\"", "\"value\": \"blue\"");
     if std::fs::read_to_string(&path).map_err(|_| "read saved source")? != expected {
