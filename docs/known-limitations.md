@@ -637,8 +637,30 @@ without `app-server daemon restart` report an error when this action is requeste
 A project folder is a place CADRE's file tools may write anywhere inside, so the engine refuses to
 add a drive or file-system root, your home folder, a folder above it, or a system folder as a
 project. Pick the project's own folder instead. A chat started in one of those folders still runs,
-but CADRE's file tools will not write there, and the chat shows a notice saying so. The agent
-itself is not affected: it runs as you and writes wherever you can.
+but CADRE's file tools will not write there, and the chat shows a notice saying so. Desktop agent
+launches also run under the process sandbox, so their child processes receive the sandbox's
+workspace and temporary-directory grants rather than unrestricted access to your account. The
+daemon, browser clients, relay peers and plugins still use the separate `fs.*` authorizer, which is
+why that API protection remains in place. A process started directly from a terminal is outside
+this default unless its caller sets `CADRE_SANDBOX=on` and supplies the sandbox runtime.
+
+On Windows, **Uninstall sandbox** in Quick Setup (or `cadre sandbox uninstall`) removes the
+shared account and network filters, so it also affects Gear Zero and other apps using the runtime.
+Stop agents first. Runtime CA files remain, and agents require **Enable sandbox** again afterward.
+
+The pinned Windows sandbox uses pipe-based stdio, so sandboxed PTY adapters refuse to launch;
+use SDK or ACP mode. Windows cancellation terminates the supervised process tree. Abrupt death
+cannot run the JavaScript cleanup callback; the runtime's next initialization performs its
+documented ACL crash recovery. This change does not add a provider login/profile-copy flow.
+SDK and ACP input uses a local named pipe because the native runner consumes its own stdin.
+The pipe limits access to its owner and sandbox account and requires a random capability before
+forwarding environment or protocol bytes. The inner executor generates that capability and returns
+it through the runtime's private output channel; it is absent from command lines and files.
+
+The sandbox runtime and its Node dependency directories must be outside writable workspace and
+temporary-directory grants. A launch refuses an overlapping installation, including a development
+checkout used as the agent's own workspace. Select a separately installed runtime with
+`CADRE_SANDBOX_RUNTIME` for that case.
 
 ## Windows and Linux window controls
 

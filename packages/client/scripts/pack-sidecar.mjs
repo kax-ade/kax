@@ -41,6 +41,7 @@ import {
   bundleClaudeHost,
   claudeHostBundled,
 } from "./bundle-claude-host.mjs";
+import { bundleSandboxRuntime } from "./bundle-sandbox-runtime.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TAURI_DIR = join(PACKAGE_DIR, "src-tauri");
@@ -228,6 +229,9 @@ async function packPlugins(tripleName) {
 }
 
 await packPlugins(triple);
+
+await bundleSandboxRuntime();
+process.stdout.write(`sandbox runtime packaged\n  to   ${join(TAURI_DIR, "sandbox-runtime")}\n`);
 
 // ---------------------------------------------------------------------------------------------
 // The Claude host: `packages/claude-host` bundled into `claude-host/host.mjs`, its own resource

@@ -135,6 +135,12 @@ alpha. If the digests differ, delete the file and download it again. If they sti
 
 ### Windows
 
+On Windows, use SDK or ACP mode; sandboxed PTY mode is unsupported. The agent sandbox needs a
+separate, one-time UAC approval: press **Enable sandbox** in Quick Setup's **Daemon** step.
+The same page offers **Uninstall sandbox**, or use
+`cadre sandbox uninstall` before removing the app. Sandbox removal is separate from app removal
+because its Windows account and network filters are shared with Gear Zero and other runtime users.
+
 1. Run `Gear.Cadre_<version>_x64-setup.exe`. It installs for your user only, into
    `%LOCALAPPDATA%\Gear Cadre`, and needs no administrator rights.
 2. **SmartScreen will say "Windows protected your PC".** This is because the installer is not
