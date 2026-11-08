@@ -1521,11 +1521,25 @@ other game code may continue. The plugin bundles an original runtime and small
 static sample in its `live-controls` agent skill for games that opt in. The skill
 does not authorize installation, builds or automatic game-source changes.
 
-Values are temporary until reload. Each explicit command binds the captured run
+Apply changes values temporarily until reload. Each explicit command binds the captured run
 and current schema, and the panel refreshes the game's reported state. An
 acknowledgment alone does not prove the command's effect. Stale/invalid controls
 become unavailable without stopping ordinary play; an ambiguous command is never
 retried automatically. Read again before choosing another action.
+
+Games may additionally declare an authored `data/values.json` or
+`public/data/values.json` and its exact build-time file hash. **Read source
+changes** compares the complete typed runtime values with that file and shows
+old/new literals. **Save current values to source** saves only the previewed
+changes, preserving the rest of the file. Missing, changed or unsupported source
+leaves temporary controls available. A no-op preview offers no Save action.
+
+Saving preserves the captured game and marks it stale. Rebuild the export with
+the new source hash, then explicitly reload before saving source again. There is
+no automatic build, reload or retry. If completion is unknown, read the source
+file before another attempt. Stop external editors, shell jobs and sync writers
+before saving; the shared custody fence coordinates native agent processes and
+participating exclusive operations, not every filesystem writer.
 
 **Reset, keep runtime saves** preserves the runtime's temporary save map.
 **Reset and clear runtime saves** additionally requires explicit confirmation

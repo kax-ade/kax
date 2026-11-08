@@ -10,6 +10,7 @@ export function installGamePreviewFixture(unsupported=false):void {
   const calls:{method:string;params:unknown}[]=[],nativeCalls:{method:string;runId:string;visible?:boolean}[]=[];
   const capture=()=>({revision:String(revision).repeat(64),directory:"dist",entry:"index.html",files:3,bytes:18320});
   const descriptor={version:1,schemaRevision:"fixture-1",lastSequence:0,
+    sourceValues:undefined as {path:string;version:string}|undefined,
     capabilities:{pause:true,rates:[1,2,4],starts:true,values:true,reset:true,clearRuntimeSaves:true},
     saveScope:{id:"fixture-progress",revision:"scope-1",label:"Temporary sample progress"},
     simulation:{paused:false,rate:1,tick:120,timeMs:2000,seed:123,startId:null as string|null,faulted:false,droppedMs:0},
@@ -38,7 +39,20 @@ export function installGamePreviewFixture(unsupported=false):void {
     async viewport(runId,rect){nativeCalls.push({method:"viewport",runId,visible:rect.visible})},
     async detach(runId){nativeCalls.push({method:"detach",runId})},async onError(){return ()=>{}},
   };
+  let sourceToken:string|undefined;
   registerGamePreviewBridge({native,isLocal:()=>!unsupported,
+    sourcePrepare:async runId=>{
+      calls.push({method:"game.source.prepare",params:{runId}});
+      if(runs.get(runId)?.stale)throw new Error("Rebuild and reload before saving again");
+      sourceToken="12345678-1234-1234-1234-123456789abc";
+      return {status:"prepared",path:"data/values.json",version:"a".repeat(64),token:sourceToken,changes:[{id:"motion.speed",before:60,after:descriptor.values[0]!.value}]};
+    },
+    sourceSave:async(runId,token)=>{
+      calls.push({method:"game.source.save",params:{runId,token}});
+      if(token!==sourceToken)throw new Error("Preview changed");sourceToken=undefined;
+      runs.get(runId)!.stale=true;
+      return {status:"saved",path:"data/values.json",version:"b".repeat(64),durable:true,stale:true};
+    },
     observe:async()=>({source:"untrusted-game",loaded:true,observation:{schemaVersion:1,contract:"available",gameReady:false,state:{score:12,note:"<img src=x onerror=alert(1)>"}}}),
     capture:async()=>({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
     controls:async(runId)=>{calls.push({method:"game.controls",params:{runId}});return {status:"available",descriptor:structuredClone(descriptor)}},
@@ -52,6 +66,6 @@ export function installGamePreviewFixture(unsupported=false):void {
       return {status:"applied",descriptor:structuredClone(descriptor)};
     },
   });
-  window.__cadreGamePreviewFixture={calls,nativeCalls,changeSource(){revision++;for(const run of runs.values())run.stale=true}};
+  window.__cadreGamePreviewFixture={calls,nativeCalls,enableSourceBinding(){descriptor.sourceValues={path:"data/values.json",version:"a".repeat(64)};descriptor.values[0]!.id="motion.speed";},changeSource(){revision++;for(const run of runs.values())run.stale=true}};
 }
-declare global {interface Window{__cadreGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];changeSource():void}}}
+declare global {interface Window{__cadreGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];enableSourceBinding():void;changeSource():void}}}
