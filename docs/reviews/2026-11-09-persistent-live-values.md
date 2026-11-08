@@ -115,3 +115,50 @@ a unit-valued lifecycle binding and boxing the large metadata enum variant. The
 first shared-target check had reused older protocol check metadata; forcing this
 worktree's protocol source fresh eliminated those unrelated missing-field errors.
 No generated protocol file was edited. Formatting passes for both workspaces.
+
+
+## Native and frontend evidence
+
+The final focused web-preview set passed 59 tests after the lint corrections.
+The complete Tauri suite passed 153 tests; both Rust workspaces passed Clippy
+with all targets/features and warnings denied. A freshly built CLI and native
+probe were copied before handing the shared Cargo target to the next task.
+The complete client unit suite passed 562 files / 8,210 tests, with 33 existing
+skips. The explicit source-preview/save browser tests passed at 390px and 1280px.
+Phone preview/save and desktop save screenshots were opened and inspected;
+the source panel fits without horizontal overflow and the stale guidance stays
+readable.
+
+The isolated actual-WebKit `source-values` probe passed. It proves: no-op has no
+save token; preview leaves bytes untouched; a changed native snapshot refuses
+the old preview; a fresh explicit save changes exactly three value literals;
+the old source binding then refuses another preparation; and the running game's
+current values survive without an automatic build, reset or reload. The captured
+game-only PNG was opened and inspected.
+
+The first native run found an expectation error in the probe: typed Rust numeric
+values serialize as `120.0`, while its expected literal was `120`. Inspection
+confirmed that only the three allowed value literals changed. The probe's one-line
+expectation was corrected, rebuilt, and the actual-WebKit run then passed.
+There was no product-code change in this correction.
+
+Native command: `node --experimental-strip-types
+packages/client/scripts/game-preview-probe.mjs source-values`, with fresh copied
+`CADRE_TEST_BINARY` and `CADRE_GAME_PREVIEW_PROBE_BINARY`. Output: `SOURCE_VALUES_PASS
+complete_snapshot_refused=true literal_only=true capture_stale=true
+automatic_reload=false`, followed by `NATIVE_GAME_PASS`.
+
+CLI SHA-256: `c17fa0958781c67d28d5f1a49b90052ca73900ee011a478b5d39ff970c0b40b6`.
+Corrected native probe SHA-256:
+`31c7ec148ab86a37791b75f170fc5e117ca52bbe52f4d6d42c19fc2575574bc3`.
+
+The worktree borrows installed dependency files read-only. Vite's default file
+allowlist blocked font/Monaco assets outside this worktree during the focused
+run, so the broad evidence server uses a temporary local-only config allowing
+this checkout and that dependency directory. This config changes no product
+source, is not committed, and is removed after the run.
+
+The evidence-only follow-up (this validation record and the probe's `120.0`
+expectation) was self-reviewed and independently reviewed inline in a fresh
+Codex session. It found no concrete defects. The broad Chromium run remains
+in progress at this evidence checkpoint and is not counted as passed here.
