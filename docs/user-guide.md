@@ -1909,3 +1909,19 @@ excluded directories are named without inspecting their contents or claiming the
 Files outside the chosen output are not inspected. Filename rules are not general secret
 detection: inspect the complete included list, and avoid source/reference directory names
 for runtime assets. See the [export limits](known-limitations.md#game-export).
+
+
+## Godot fonts before Web export
+
+For Godot uploads, Cadre may subset large supported fonts in the disposable build copy before
+Godot imports them. The task log reports actual before/after byte counts or why each font
+stays whole. Local project fonts and uploaded source retain their original bytes.
+
+The subset includes local game text, supported Unicode escapes, case variants, baseline
+characters and font layout dependencies. Dynamic or outside text, input and BBCode controls,
+encoded text that cannot be understood, binary GLB scenes/translations, unknown formats and uncertain
+references keep the complete font. Executable scripts, shaders, bundled starter helpers and resource references whose text
+coverage cannot be proven keep fonts whole. Most scripted Godot projects therefore see no
+font reduction; only bounded declarative content is eligible. Small, permission-restricted, unsupported or nonshrinking
+fonts also stay whole. CFF/CFF2 outlines are unsupported and retain the entire original;
+only supported TrueType outlines are eligible. Each build starts from a new source copy.

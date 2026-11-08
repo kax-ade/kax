@@ -1,9 +1,10 @@
 //! Copy-only optimization of an already captured archive.
 use super::{
     capture::{invalid, Archive, Optimization},
-    fonts, glb,
+    glb,
     reachability::{self, Names},
 };
+use crate::font_subset as fonts;
 use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Seek, SeekFrom, Write},

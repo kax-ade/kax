@@ -171,3 +171,7 @@ and game-only snapshots. Spot comments, retained Before/After evidence and revie
 unsent chat drafts also work from the local image and model viewers. See [Game Preview](docs/user-guide.md#game-preview).
 
 **Game Export:** on macOS, review an existing static Web output, optionally slim the captured copy, and save its ZIP locally. See [the guide](docs/user-guide.md#game-export).
+
+Godot Web upload builds may subset large supported fonts before import in the disposable build
+copy; the task log reports savings or conservative fallbacks, while project/source fonts stay
+unchanged. See [the user guide](docs/user-guide.md#godot-fonts-before-web-export).

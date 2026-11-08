@@ -716,3 +716,16 @@ validate external URLs, server requirements, references to excluded files, touch
 mobile tap/frame budgets or save durability. A ZIP is not evidence of physical-phone testing.
 After extraction, games that require HTTP must be served by a static server. Keep the original
 project: an export deliberately holds back development/source/reference entries.
+
+
+## Godot build font optimization
+
+Pre-import font subsetting applies only to the disposable Godot build copy on the supported
+local macOS upload route. It never rewrites a PCK or source-upload fonts. Static analysis is
+conservative: uncertain dynamic/external text, BBCode controls, binary GLB scenes and
+unsupported formats retain whole fonts. Executable GDScript, shaders, bundled starter helpers, UID/autoload references and
+unrecognized native scene/resource types retain fonts too. CFF/CFF2 outlines remain
+byte-exact; only supported TrueType outlines can shrink. Most scripted projects see no
+reduction; optimization is deliberately limited to bounded declarative content. Cancellation is checked between bounded jobs and again
+before atomic replacement; an individual synchronous font codec operation ends at its next
+check. The existing build log records actual results.

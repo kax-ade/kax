@@ -2,8 +2,6 @@
 #[cfg(target_os = "macos")]
 mod capture;
 #[cfg(target_os = "macos")]
-mod fonts;
-#[cfg(target_os = "macos")]
 mod glb;
 #[cfg(target_os = "macos")]
 mod native;

@@ -197,6 +197,8 @@ pub mod discovery;
 pub mod environment;
 pub mod executables;
 pub mod folder_vet;
+#[cfg(target_os = "macos")]
+mod font_subset;
 pub mod forges;
 pub mod fs;
 pub mod game_export;
