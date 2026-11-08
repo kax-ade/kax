@@ -79,6 +79,11 @@ const standingConsents = new Map<string, true>();
 /** How many standing grants to remember before the oldest is dropped. */
 export const MAX_STANDING_CONSENTS = 64;
 
+/** A host-generated build quote must be reviewed whole, without generic payload truncation. */
+export const BUILD_CONFIRM_EFFECT = "plugin.confirm.effectBuildPreview";
+export const BUILD_QUOTE_LIMIT = 32_768;
+export const BUILD_WARNING = "Project scripts run with your access. They can modify files and use the network. This is not sandboxed. The package manager may run lifecycle hooks such as prebuild and postbuild, and scripts may install or download things.";
+
 /** Whether this plugin already holds a standing grant for this chat. */
 export function hasStandingConsent(pluginId: string, sessionId: string | undefined): boolean {
   return sessionId !== undefined && standingConsents.has(consentKey(pluginId, sessionId)) === true;

@@ -18,6 +18,8 @@ use super::{values, values_file};
 use super::{Capture, CaptureInfo, SourceWatch, StaticPreview};
 use crate::asset_studio::{StudioAuthorizer, StudioError, StudioResult, Workspace};
 
+mod builds;
+
 pub const PLUGIN_ID: &str = "cadre.game-preview";
 const METHODS: &[&str] = &[
     "inspect",
@@ -29,6 +31,11 @@ const METHODS: &[&str] = &[
     "run.detach",
     "values.prepare",
     "values.save",
+    "build.prepare",
+    "build.start",
+    "build.poll",
+    "build.cancel",
+    "build.finish",
 ];
 const NATIVE_ID: &str = "cadre-game-preview-native";
 const IO_DEADLINE: Duration = Duration::from_secs(15);
@@ -43,6 +50,12 @@ struct Inner {
     runs: Mutex<HashMap<String, Arc<Run>>>,
     pending: Mutex<HashMap<uuid::Uuid, (String, Arc<AtomicBool>)>>,
     jobs: Arc<Semaphore>,
+    builds: Mutex<super::package_build::Registry>,
+    build_jobs: Arc<Semaphore>,
+    #[cfg(test)]
+    build_path: Mutex<Option<std::ffi::OsString>>,
+    #[cfg(test)]
+    before_build_capture: Mutex<Option<Arc<tests::Pause>>>,
     #[cfg(test)]
     after_listener: Mutex<Option<Arc<tests::Pause>>>,
     #[cfg(test)]
@@ -163,6 +176,12 @@ impl Router {
             runs: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             jobs: Arc::new(Semaphore::new(2)),
+            builds: Mutex::new(super::package_build::Registry::default()),
+            build_jobs: Arc::new(Semaphore::new(1)),
+            #[cfg(test)]
+            build_path: Mutex::new(None),
+            #[cfg(test)]
+            before_build_capture: Mutex::new(None),
             #[cfg(test)]
             after_listener: Mutex::new(None),
             #[cfg(test)]
@@ -275,6 +294,12 @@ impl Router {
         let params = call.params.clone().unwrap_or_else(|| json!({}));
         if !params.is_object() {
             return Err(bad_params());
+        }
+
+        if call.method.starts_with("build.") {
+            return self
+                .build_answer(call, &params, ctx, generation, admission)
+                .await;
         }
 
         if matches!(call.method.as_str(), "inspect" | "run.start") {
@@ -812,6 +837,7 @@ impl crate::plugins::ServicePlugin for Router {
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
             if !enabled {
+                self.0.builds.lock().unwrap().cancel_connection(None);
                 for (_, cancelled) in self.0.pending.lock().unwrap().values() {
                     cancelled.store(true, Ordering::SeqCst);
                 }
@@ -822,6 +848,11 @@ impl crate::plugins::ServicePlugin for Router {
         }
     }
     fn on_disconnect(&self, connection: &str) {
+        self.0
+            .builds
+            .lock()
+            .unwrap()
+            .cancel_connection(Some(connection));
         for (owner, cancelled) in self.0.pending.lock().unwrap().values() {
             if owner == connection {
                 cancelled.store(true, Ordering::SeqCst);

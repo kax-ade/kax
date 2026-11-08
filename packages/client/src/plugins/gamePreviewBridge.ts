@@ -1,9 +1,9 @@
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime, pluginHostRuntime } from "./hostRuntime.js";
 import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNative, resetGamePreviewFrames, type GamePreviewFrame } from "./gamePreviewNative.js";
-import type { GodotNativeApi } from "./godotPlayNative.js";
+import { registerGamePreviewBuildBridge, type GamePreviewBuildOptions } from "./gamePreviewBuildBridge.js";
 
-type Options = { isLocal(identity: PluginMachineBridgeIdentity): boolean; native?: GodotNativeApi;
+type Options = GamePreviewBuildOptions & {
   observe?(runId: string): Promise<unknown>; capture?(runId: string): Promise<unknown>;
   controls?(runId: string): Promise<unknown>; control?(runId: string, command: Record<string, unknown>): Promise<unknown>;
   sourcePrepare?(runId: string): Promise<unknown>; sourceSave?(runId: string, token: string): Promise<unknown>;
@@ -68,7 +68,7 @@ export function registerGamePreviewBridge(options: Options): () => void {
   const native = options.native ?? gamePreviewNative;
   const supported = (identity: PluginMachineBridgeIdentity) => native.supported() && options.isLocal(identity);
   const starts = new WeakSet<GamePreviewFrame>();
-  const disposers: (() => void)[] = [];
+  const disposers: (() => void)[] = [registerGamePreviewBuildBridge(options)];
   disposers.push(registerMachinePluginBridgeMethod(GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, "host.capabilities", {
     handler: (params, identity, context) => {
       paramsFor("host.capabilities", params);

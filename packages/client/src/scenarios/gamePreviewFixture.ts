@@ -1,4 +1,4 @@
-import type {Run} from "@cadre/game-preview-plugin/contract";
+import type {BuildStatus,Run} from "@cadre/game-preview-plugin/contract";
 import {registerGamePreviewBridge} from "../plugins/gamePreviewBridge.js";
 import type {GodotNativeApi} from "../plugins/godotPlayNative.js";
 import {pluginHostRuntime,setPluginHostRuntime,type PluginHostRuntime} from "../plugins/hostRuntime.js";
@@ -6,7 +6,7 @@ import {pluginHostRuntime,setPluginHostRuntime,type PluginHostRuntime} from "../
 /** Real packaged frame/bridge; daemon and native rendering are explicit test doubles. */
 export function installGamePreviewFixture(unsupported=false):void {
   const previous=pluginHostRuntime(),runs=new Map<string,Run>();
-  let revision=1,counter=0;
+  let revision=1,counter=0,buildReady=false;
   const calls:{method:string;params:unknown}[]=[],nativeCalls:{method:string;runId:string;visible?:boolean}[]=[];
   const capture=()=>({revision:String(revision).repeat(64),directory:"dist",entry:"index.html",files:3,bytes:18320});
   const descriptor={version:1,schemaRevision:"fixture-1",lastSequence:0,
@@ -18,11 +18,21 @@ export function installGamePreviewFixture(unsupported=false):void {
     values:[{id:"speed",label:"Movement speed",kind:"number",value:60,min:0,max:240,step:5}],
     moments:[{id:"first-lap",label:"Reach the finish",targetMs:8000,observedMs:null,source:"game-reported"}],
   };
+  const buildId="12345678-1234-4234-8234-123456789abc";
+  const builtRunId="22345678-1234-4234-8234-123456789abc";
+  const build=(ready=false):BuildStatus=>({id:buildId,state:ready?"ready":"running",output:{text:"<img src=x onerror=alert(1)>\nFixture project output",truncated:false},error:null,exitCode:ready?0:null,capture:ready?{...capture(),revision:"2".repeat(64)}:null});
   const runtime:PluginHostRuntime={
     canWrite:(...scope)=>previous?.canWrite(...scope)??true,
     async call(identity,method,params){
       if(identity.pluginId!=="cadre.game-preview"){if(previous)return previous.call(identity,method,params);throw new Error("No scenario service")}
       calls.push({method,params});const input=params as Record<string,unknown>;
+      if(method==="build.prepare")return {ok:true,value:{token:buildId,project:"/fixture/game",expiresInSeconds:60,plan:{command:"npm run build",executable:"/fixture/bin/npm",script:"node build.mjs "+"x".repeat(2600)+" END OF FIXTURE BUILD SCRIPT",directory:input.directory,entry:input.entry,fingerprint:"a".repeat(64)}}};
+      if(method==="build.poll")return {ok:true,value:{build:build(buildReady)}};
+      if(method==="build.cancel")return {ok:true,value:{cancelled:true}};
+      if(method==="build.finish"){
+        const previousRun=runs.get(input.replaceRunId as string);if(previousRun)previousRun.state="stopped";
+        const run:Run={id:builtRunId,state:"running",capture:build(true).capture!,stale:false};runs.set(run.id,run);return {ok:true,value:{run}};
+      }
       if(method==="inspect")return {ok:true,value:{capture:capture()}};
       if(method==="run.start"){const run:Run={id:`preview-${++counter}`,state:"running",capture:capture(),stale:false};runs.set(run.id,run);return {ok:true,value:{run:{...run}}}}
       const run=runs.get(input.runId as string);if(!run)return {ok:false,error:{code:"MISSING",message:"Unknown fixture run"}};
@@ -41,6 +51,7 @@ export function installGamePreviewFixture(unsupported=false):void {
   };
   let sourceToken:string|undefined;
   registerGamePreviewBridge({native,isLocal:()=>!unsupported,
+    start:async identity=>{calls.push({method:"fixture.build.start",params:{runId:identity.runId}});return {build:build()}},
     sourcePrepare:async runId=>{
       calls.push({method:"game.source.prepare",params:{runId}});
       if(runs.get(runId)?.stale)throw new Error("Rebuild and reload before saving again");
@@ -66,6 +77,6 @@ export function installGamePreviewFixture(unsupported=false):void {
       return {status:"applied",descriptor:structuredClone(descriptor)};
     },
   });
-  window.__cadreGamePreviewFixture={calls,nativeCalls,enableSourceBinding(){descriptor.sourceValues={path:"data/values.json",version:"a".repeat(64)};descriptor.values[0]!.id="motion.speed";},changeSource(){revision++;for(const run of runs.values())run.stale=true}};
+  window.__cadreGamePreviewFixture={calls,nativeCalls,completeBuild(){buildReady=true},enableSourceBinding(){descriptor.sourceValues={path:"data/values.json",version:"a".repeat(64)};descriptor.values[0]!.id="motion.speed";},changeSource(){revision++;for(const run of runs.values())run.stale=true}};
 }
-declare global {interface Window{__cadreGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];enableSourceBinding():void;changeSource():void}}}
+declare global {interface Window{__cadreGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];completeBuild():void;enableSourceBinding():void;changeSource():void}}}

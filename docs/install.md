@@ -547,8 +547,13 @@ it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login
 ### Optional Game Preview
 
 Game Preview is disabled initially. Enable it in the Plugin Store on the local
-Mac desktop, then open it from a project or chat. It needs an existing static
-HTML export; no extra engine, build tool or development server is installed.
+Mac desktop, then open it from a project or chat. Play needs an existing static
+HTML export. **Build and preview** additionally requires an installed npm, pnpm,
+yarn or bun and the project’s existing dependencies and `package.json` build
+script. Cadre adds no dependency-install or development-server action; the
+reviewed project script or package manager can itself download or install code.
+The build runs with your owner access, outside a sandbox. Export assets must use
+relative URLs (for Vite, configure `base: "./"`).
 Browser, relay, Windows and Linux connections show an unavailable state. See
 [the player guide](user-guide.md#game-preview) for controls and limits.
 

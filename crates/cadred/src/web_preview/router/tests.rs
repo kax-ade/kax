@@ -3,6 +3,8 @@ use crate::{asset_studio::SessionWorkspaces, plugins::ServicePlugin};
 use cadre_fs::{CallerIdentity, FsAuthorizer, FsRequester, FsRootGrant, FsRootKind};
 use cadre_protocol::generated::DaemonEvent;
 
+mod builds;
+
 #[derive(Default)]
 pub(super) struct Pause {
     entered: tokio::sync::Notify,
