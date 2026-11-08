@@ -81,3 +81,19 @@ Plugin draft: Gear-for-games/gear-cadre-plugins#74, head
 `9828688d33f4923f83fc43a33d70f26bceac03c4`, base `feat/toolbox-execution`.
 This merge commit contains both explicit reviewed plugin parents, #72 and #73,
 and the 0.3.0 Gear Zero Assets change. No registry publication or paid request.
+
+## Broad client follow-up
+
+The complete client run at source `8d6d259c` finished 8,431 passed, 33 skipped and
+one failed assertion: `PluginConfirmDialog.test.tsx` still expected the old chat-only
+heading. Updated that assertion to the intentional generic generation heading and
+added an exact named-budget/account description check. No product code changed.
+The focused confirmation/host/roster rerun passed 25/25. A fresh Codex inline pass reviewed this exact test/evidence correction with the component and translation context and returned no defects. The complete client repeat follows.
+
+Two initial client runner attempts were stopped after detecting incorrect worker
+configuration: pnpm appended flags to the trailing Node command, then Vitest's
+configured fork pool overrode maxWorkers. Only owned process descendants were stopped.
+The final command explicitly uses `--poolOptions.forks.maxForks=2` and
+`--poolOptions.forks.minForks=1`; actual process inspection confirmed two worker
+children. These aborted attempts are not reported as completed suites.
+The separate native-preview Node suite passed 11/11.
