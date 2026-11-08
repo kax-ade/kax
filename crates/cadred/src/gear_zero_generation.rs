@@ -1,11 +1,11 @@
-//! The local owner's finite chat allowance and first text-only Gear Zero generation.
+//! The owner's finite chat allowance and provider-backed image/model/video/audio generation.
 //! All paid admission and refund facts live in `gear_zero_allowance`, never frame storage.
 use super::*;
 use crate::{gear_zero_allowance as allowance, gear_zero_wallet as wallet};
 
 pub(super) const GRANT_QUOTE: &str = "cadre-plugin-bridge.gearZero.allowance.quote";
 pub(super) const GRANT_CONFIRM: &str = "cadre-plugin-bridge.gearZero.allowance.confirm";
-const OPERATION: &str = "gemini.generate";
+use crate::gear_zero_operations as operations;
 struct Grant {
     owner: String,
     credential: String,
@@ -75,54 +75,6 @@ impl GenerationCall<'_> {
 }
 pub(super) fn uncertain() -> StudioError {
     fail("GENERATION_UNCERTAIN", "This request was admitted and may have charged. Its reservation is retained. Cadre will not submit it again; read a known job or check Gear Zero before starting different work.")
-}
-fn expected_price(wallet: &Value) -> Result<u64> {
-    wallet::coins(&wallet["prices"][OPERATION])
-        .or_else(|| wallet::coins(&wallet["prices"]["image.generate"]))
-        .ok_or_else(|| {
-            fail(
-                "PRICE_UNAVAILABLE",
-                "Gear Zero did not name an image-generation price. Nothing was submitted.",
-            )
-        })
-}
-fn generation_input(params: &Value) -> Result<(&str, &str, u64)> {
-    let id = string(params, "requestId")?;
-    let prompt = params["prompt"]
-        .as_str()
-        .ok_or_else(|| fail("INVALID_PARAMS", "Supply a text prompt."))?;
-    let cost = wallet::coins(&params["expectedCoinCost"]).ok_or_else(|| {
-        fail(
-            "INVALID_PARAMS",
-            "Read the native generation quote and supply its exact expectedCoinCost.",
-        )
-    })?;
-    if !allowance::request_id(id)
-        || prompt.trim().is_empty()
-        || prompt.chars().count() > 4000
-        || prompt.len() > 16000
-        || params
-            .get("operation")
-            .is_some_and(|operation| operation != OPERATION)
-        || params
-            .get("parameters")
-            .is_some_and(|p| !p.as_object().is_some_and(|object| object.is_empty()))
-        || [
-            "inputId",
-            "inputAssetId",
-            "references",
-            "sourceAssetId",
-            "sourceJobId",
-        ]
-        .iter()
-        .any(|key| params.get(key).is_some())
-    {
-        return Err(fail(
-            "INVALID_PARAMS",
-            "Only one text-only image request with an empty parameters object is supported.",
-        ));
-    }
-    Ok((id, prompt, cost))
 }
 fn job_fields<'a>(
     value: &'a Value,
@@ -236,28 +188,20 @@ impl Router {
         }
         Ok(account)
     }
-    async fn generation_price(&self, server: &str) -> Result<(Value, u64)> {
+    async fn generation_price(
+        &self,
+        server: &str,
+        operation: &str,
+        parameters: &Value,
+    ) -> Result<(Value, u64)> {
         let capabilities = self
             .0
             .client
             .api(server, "GET", "/asset-generations/capabilities", None, true)
             .await?;
-        if !capabilities["operations"]
-            .as_array()
-            .filter(|operations| operations.len() <= 256)
-            .is_some_and(|operations| {
-                operations.iter().any(|operation| {
-                    operation["operation"] == OPERATION && operation["available"] == true
-                })
-            })
-        {
-            return Err(fail(
-                "GENERATION_UNAVAILABLE",
-                "This Gear Zero account does not list text-only image generation as available.",
-            ));
-        }
+        operations::advertised(&capabilities, operation, parameters)?;
         let wallet = wallet::read(&self.0.client, server).await?;
-        let price = expected_price(&wallet)?;
+        let price = operations::price(&wallet, operation)?;
         Ok((wallet, price))
     }
     fn allowance_answer(&self, scope: &allowance::Scope, credential: &str) -> Result<Value> {
@@ -295,11 +239,47 @@ impl Router {
         let scope = self.generation_scope(&invocation, account_id).await?;
         match method {
             "generation.allowance" => self.allowance_answer(&scope, invocation.credential),
+            "generation.operations" => {
+                let capabilities = self
+                    .0
+                    .client
+                    .api(
+                        invocation.server,
+                        "GET",
+                        "/asset-generations/capabilities",
+                        None,
+                        true,
+                    )
+                    .await?;
+                let wallet = wallet::read(&self.0.client, invocation.server).await?;
+                let listed = capabilities["operations"]
+                    .as_array()
+                    .filter(|a| a.len() <= 256)
+                    .ok_or_else(|| fail("SERVER_RESPONSE", "Invalid generation capabilities."))?;
+                let operations:Vec<Value>=listed.iter().filter_map(|entry| {
+                    let operation=entry["operation"].as_str()?;
+                    if !operations::OPERATIONS.contains(&operation)||entry["available"]!=true {return None;}
+                    let cost=operations::price(&wallet,operation).ok()?;
+                    Some(json!({"operation":operation,"cost":cost,"parameters":entry["parameters"]}))
+                }).collect();
+                invocation.check(self, &scope)?;
+                let response = json!({"operations":operations,"coins":wallet["coins"],"policyRevision":wallet["policyRevision"],"accountId":account_id,"sessionId":scope.session,"server":scope.server});
+                if serde_json::to_vec(&response).map_or(true, |bytes| bytes.len() > 56000) {
+                    return Err(fail(
+                        "SERVER_RESPONSE",
+                        "Generation capability descriptors exceed the Toolbox response limit.",
+                    ));
+                }
+                Ok(response)
+            }
             "generation.capabilities" => {
-                let (wallet, price) = self.generation_price(invocation.server).await?;
+                let operation = operations::operation(params)?;
+                let (wallet, price) = self
+                    .generation_price(invocation.server, operation, &json!({}))
+                    .await?;
                 invocation.check(self, &scope)?;
                 Ok(
-                    json!({"operation":OPERATION,"cost":price,"coins":wallet["coins"],"policyRevision":wallet["policyRevision"],"accountId":account_id,"sessionId":scope.session,"server":scope.server}),
+                    json!({"operation":operation,"cost":price,"coins":wallet["coins"],"policyRevision":wallet["policyRevision"],"accountId":account_id,"sessionId":scope.session,"server":scope.server}),
                 )
             }
             GRANT_QUOTE => {
@@ -378,10 +358,27 @@ impl Router {
                 self.allowance_answer(&scope, invocation.credential)
             }
             "generation.submit" => {
-                let (id, prompt, expected_cost) = generation_input(params)?;
-                let fingerprint = digest(
-                    &serde_json::to_vec(&json!([OPERATION, prompt, {}, expected_cost])).unwrap(),
-                );
+                if params
+                    .get("expectedAccountId")
+                    .is_some_and(|expected| expected.as_str() != Some(account_id))
+                {
+                    return Err(fail(
+                        "ACCOUNT_CHANGED",
+                        "The reviewed Gear Zero account changed. Review again.",
+                    ));
+                }
+                crate::toolbox_custody::check(Path::new(&scope.root), params)?;
+                let (id, mut body, expected_cost) = operations::input(params)?;
+                let operation = body["operation"].as_str().unwrap().to_owned();
+                let local = operations::local_input(Path::new(&scope.root), params, &operation)?;
+                let references = operations::local_references(Path::new(&scope.root), params)?;
+                let mut fingerprint_body = body.clone();
+                if let Some(local) = &local {
+                    fingerprint_body["localInput"] =
+                        json!({"path":local.path,"sha256":local.sha256});
+                }
+                let fingerprint =
+                    digest(&serde_json::to_vec(&json!([fingerprint_body, expected_cost])).unwrap());
                 if let Some(prior) = self.0.generations.journal.prior(&scope, id, &fingerprint)? {
                     return Ok(
                         json!({"request":prior,"replayed":false,"retained":true,"state":self.allowance_answer(&scope, invocation.credential)?}),
@@ -393,7 +390,9 @@ impl Router {
                 {
                     return Err(fail("ALLOWANCE_REQUIRED", "Review a finite allowance for this chat and current account login before generating."));
                 }
-                let (wallet, price) = self.generation_price(invocation.server).await?;
+                let (wallet, price) = self
+                    .generation_price(invocation.server, &operation, &body["parameters"])
+                    .await?;
                 if price != expected_cost {
                     return Err(fail(
                         "PRICE_CHANGED",
@@ -424,12 +423,78 @@ impl Router {
                     },
                     wallet["coins"].as_u64().unwrap(),
                 )?;
-                if let Err(error) = self
-                    .0
-                    .generations
-                    .journal
-                    .dispatch(&scope, id, || invocation.check(self, &scope))
-                {
+                let mut uploads = Vec::new();
+                if let Some(local) = local {
+                    uploads.push((None, local));
+                }
+                uploads.extend(
+                    references
+                        .into_iter()
+                        .map(|(index, file)| (Some(index), file)),
+                );
+                for (reference_index, local) in uploads {
+                    // An input upload cannot charge for generation. Only a still-Reserved
+                    // entry may be cancelled if upload fails; a paid POST never follows it.
+                    if let Err(error) = invocation.check(self, &scope).and_then(|()| {
+                        crate::toolbox_custody::check(Path::new(&scope.root), params)
+                    }) {
+                        let _ = self
+                            .0
+                            .generations
+                            .journal
+                            .cancel_before_dispatch(&scope, id);
+                        return Err(error);
+                    }
+                    let uploaded = self
+                        .0
+                        .client
+                        .bytes(
+                            invocation.server,
+                            "POST",
+                            &format!("/asset-generations/inputs?format={}", local.format),
+                            Some(local.bytes),
+                            false,
+                            true,
+                        )
+                        .await;
+                    let uploaded = uploaded
+                        .and_then(|bytes| {
+                            serde_json::from_slice::<Value>(&bytes).map_err(|_| {
+                                fail("SERVER_RESPONSE", "Invalid input upload answer.")
+                            })
+                        })
+                        .and_then(|value| {
+                            value["inputId"]
+                                .as_str()
+                                .filter(|id| allowance::resource_id(id, "geninput_"))
+                                .map(str::to_owned)
+                                .ok_or_else(|| {
+                                    fail("SERVER_RESPONSE", "Invalid input upload identity.")
+                                })
+                        });
+                    match uploaded {
+                        Ok(id) => {
+                            if let Some(index) = reference_index {
+                                body["references"][index] =
+                                    json!({"view":body["references"][index]["view"],"inputId":id});
+                            } else {
+                                body["inputId"] = json!(id);
+                            }
+                        }
+                        Err(error) => {
+                            let _ = self
+                                .0
+                                .generations
+                                .journal
+                                .cancel_before_dispatch(&scope, id);
+                            return Err(error);
+                        }
+                    }
+                }
+                if let Err(error) = self.0.generations.journal.dispatch(&scope, id, || {
+                    invocation.check(self, &scope)?;
+                    crate::toolbox_custody::check(Path::new(&scope.root), params)
+                }) {
                     // Only a still-Reserved entry may be released; a flush error may already
                     // have persisted Dispatched and must conservatively keep its hold.
                     let _ = self
@@ -439,7 +504,20 @@ impl Router {
                         .cancel_before_dispatch(&scope, id);
                     return Err(error);
                 }
-                let value = self.0.client.api(invocation.server, "POST", "/asset-generations", Some(json!({"operation":OPERATION,"prompt":prompt,"parameters":{},"requestId":id,"expectedCoinCost":price})), true).await.map_err(|_| uncertain())?;
+                body["requestId"] = json!(id);
+                body["expectedCoinCost"] = json!(price);
+                let value = self
+                    .0
+                    .client
+                    .api(
+                        invocation.server,
+                        "POST",
+                        "/asset-generations",
+                        Some(body),
+                        true,
+                    )
+                    .await
+                    .map_err(|_| uncertain())?;
                 let (job, cost, status, asset) = job_fields(&value, &pending)?;
                 let request = self.0.generations.journal.settle(
                     &scope,
@@ -454,7 +532,7 @@ impl Router {
                 )?;
                 invocation.check(self, &scope)?;
                 Ok(
-                    json!({"request":request,"retained":false,"state":self.allowance_answer(&scope, invocation.credential)?}),
+                    json!({"request":request,"job":operations::job_summary(&value),"retained":false,"state":self.allowance_answer(&scope, invocation.credential)?}),
                 )
             }
             "generation.job" => {
@@ -503,7 +581,7 @@ impl Router {
                     },
                 )?;
                 Ok(
-                    json!({"request":request,"state":self.allowance_answer(&scope, invocation.credential)?}),
+                    json!({"request":request,"job":operations::job_summary(&value),"state":self.allowance_answer(&scope, invocation.credential)?}),
                 )
             }
             _ => Err(fail("UNKNOWN_METHOD", "Unknown generation operation.")),

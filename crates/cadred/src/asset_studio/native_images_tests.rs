@@ -604,3 +604,29 @@ fn distinct_non_utf8_workspace_roots_never_share_a_journal() {
         NativeImages::scope(two.to_str().unwrap()).unwrap()
     );
 }
+
+#[tokio::test]
+async fn reviewed_subscription_revision_is_checked_before_image_turn() {
+    let (_temp, workspace, fake, backend) = fixture("chatgpt", true, "ok");
+    let ready = call(
+        &backend,
+        workspace.path(),
+        "nativeImages.readiness",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert!(ready["accountRevision"].as_str().unwrap().len() == 64);
+    let job = call(&backend, workspace.path(), "nativeImages.start", json!({"prompt":"one sprite","confirmed":true,"expectedAccountRevision":"different-subscription"})).await.unwrap();
+    let result = settled(&backend, workspace.path(), job["id"].as_str().unwrap()).await;
+    assert_eq!(result["code"], "ACCOUNT_CHANGED");
+    assert!(fake
+        .transports
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|transport| transport
+            .sent()
+            .iter()
+            .all(|message| message["method"] != "turn/start")));
+}

@@ -1,5 +1,6 @@
 //! Native fake-server tests: no provider request or production billing is performed.
 use super::*;
+use crate::gear_zero_operations as operations;
 use cadre_archive::{ArchiveError, HttpRequest, HttpResponse, HttpTransport};
 use cadre_protocol::generated::{DaemonEvent, PluginContextRef};
 const SERVER: &str = "http://127.0.0.1:8082";
@@ -29,10 +30,13 @@ impl ReplyContext for Wire {
 #[derive(Default)]
 struct Cloud {
     posts: Mutex<Vec<Value>>,
+    uploads: Mutex<Vec<Vec<u8>>>,
+    fail_upload: AtomicBool,
     fail_post: AtomicBool,
     refund: AtomicBool,
     denied: AtomicBool,
     price: AtomicU64,
+    oversized_capabilities: AtomicBool,
     pause_wallet: AtomicBool,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
@@ -47,9 +51,20 @@ impl HttpTransport for Cloud {
                 self.entered.notify_one();
                 self.release.notified().await;
             }
-            json!({"coins":100,"policyRevision":1,"generationCoinCosts":{"image.generate":self.price.load(Ordering::SeqCst)}})
+            json!({"coins":100,"policyRevision":1,"generationCoinCosts":operations::OPERATIONS.iter().map(|op|(op.to_string(),json!(self.price.load(Ordering::SeqCst)))).chain([("image.generate".into(),json!(self.price.load(Ordering::SeqCst)))]).collect::<serde_json::Map<String,Value>>()})
         } else if request.url.ends_with("/asset-generations/capabilities") {
-            json!({"operations":[{"operation":"gemini.generate","available":true,"parameters":{}}]})
+            json!({"operations":operations::OPERATIONS.iter().map(|op|json!({"operation":op,"available":true,"parameters":{"duration":{"type":"number","minimum":1,"maximum":10,"description":if self.oversized_capabilities.load(Ordering::SeqCst){"x".repeat(4000)}else{String::new()}}}})).collect::<Vec<_>>()})
+        } else if request.url.contains("/asset-generations/inputs?format=")
+            && request.method == "POST"
+        {
+            self.uploads.lock().unwrap().push(request.body.unwrap());
+            if self.fail_upload.load(Ordering::SeqCst) {
+                return Ok(HttpResponse {
+                    status: 503,
+                    body: b"upload failed".to_vec(),
+                });
+            }
+            json!({"inputId":format!("geninput_{}",self.uploads.lock().unwrap().len())})
         } else if request.url.ends_with("/asset-generations") && request.method == "POST" {
             let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
             self.posts.lock().unwrap().push(body.clone());
@@ -510,4 +525,114 @@ async fn actual_manager_session_cwd_overrides_supplied_workspace_and_missing_cha
     assert!(auth
         .check_session_root("missing-chat", &requester_of(&wire), &expected)
         .is_err());
+}
+
+#[tokio::test]
+async fn all_supported_media_routes_keep_native_prices_sources_and_actual_jobs() {
+    for operation in operations::OPERATIONS {
+        let f = Fixture::new().await;
+        f.grant(20).await;
+        let mut params = json!({"requestId":"request_operations_01","operation":operation,"prompt":"test words","parameters":{"duration":3},"expectedCoinCost":10});
+        if [
+            "gemini.edit",
+            "tripo.image",
+            "seedance.image",
+            "elevenlabs.isolate",
+            "elevenlabs.voice-change",
+        ]
+        .contains(operation)
+        {
+            params["inputAssetId"] = json!("genasset_input");
+        }
+        if operation.starts_with("tripo.")
+            && !matches!(
+                *operation,
+                "tripo.text" | "tripo.image" | "tripo.character" | "tripo.multiview"
+            )
+        {
+            params["sourceAssetId"] = json!("genasset_model");
+        }
+        if *operation == "tripo.multiview" {
+            params["references"] = json!([{"view":"front","inputAssetId":"genasset_front"},{"view":"back","inputAssetId":"genasset_back"}]);
+        }
+        let result = f
+            .invoke("chat-one", "generation.submit", params)
+            .await
+            .unwrap();
+        assert_eq!(result["request"]["jobId"], "genjob_request_operations_01");
+        let posts = f.cloud.posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["operation"], *operation);
+        assert_eq!(posts[0]["parameters"]["duration"], 3);
+        assert_eq!(posts[0]["expectedCoinCost"], 10);
+    }
+}
+#[tokio::test]
+async fn local_input_upload_is_fingerprinted_and_failed_upload_never_spends_generation() {
+    let f = Fixture::new().await;
+    f.grant(20).await;
+    std::fs::write(f.dir.path().join("source.png"), b"reviewed image bytes").unwrap();
+    let mut params = json!({"requestId":"request_local_input01","operation":"tripo.image","prompt":"model","inputPath":"source.png","expectedInputSha256":digest(b"reviewed image bytes"),"expectedCoinCost":10});
+    let mut changed = params.clone();
+    changed["expectedInputSha256"] = json!("0".repeat(64));
+    assert!(f
+        .invoke("chat-one", "generation.submit", changed)
+        .await
+        .is_err());
+    assert!(f.cloud.uploads.lock().unwrap().is_empty());
+    f.cloud.fail_upload.store(true, Ordering::SeqCst);
+    assert!(f
+        .invoke("chat-one", "generation.submit", params.clone())
+        .await
+        .is_err());
+    assert!(f.cloud.posts.lock().unwrap().is_empty());
+    assert_eq!(f.state().await["allowance"]["remaining"], 20);
+    f.cloud.fail_upload.store(false, Ordering::SeqCst);
+    params["requestId"] = json!("request_local_input02");
+    let answer = f
+        .invoke("chat-one", "generation.submit", params)
+        .await
+        .unwrap();
+    assert_eq!(answer["request"]["status"], "queued");
+    let posts = f.cloud.posts.lock().unwrap();
+    assert_eq!(posts[0]["inputId"], "geninput_2");
+    assert!(posts[0].get("inputPath").is_none());
+    assert!(posts[0].get("expectedInputSha256").is_none());
+}
+#[tokio::test]
+async fn multiview_uploads_pin_each_side_and_invalid_options_never_dispatch() {
+    let f = Fixture::new().await;
+    f.grant(20).await;
+    std::fs::write(f.dir.path().join("front.png"), b"front").unwrap();
+    std::fs::write(f.dir.path().join("back.png"), b"back").unwrap();
+    let params = json!({"requestId":"request_multiview001","operation":"tripo.multiview","parameters":{},"references":[{"view":"front","inputPath":"front.png","expectedInputSha256":digest(b"front")},{"view":"back","inputPath":"back.png","expectedInputSha256":digest(b"back")}],"expectedCoinCost":10});
+    f.invoke("chat-one", "generation.submit", params)
+        .await
+        .unwrap();
+    assert_eq!(f.cloud.uploads.lock().unwrap().len(), 2);
+    assert_eq!(
+        f.cloud.posts.lock().unwrap()[0]["references"],
+        json!([{"view":"front","inputId":"geninput_1"},{"view":"back","inputId":"geninput_2"}])
+    );
+    let bad = json!({"requestId":"request_bad_option001","operation":"seedance.text","prompt":"video","parameters":{"unadvertised":true},"expectedCoinCost":10});
+    assert!(f
+        .invoke("chat-one", "generation.submit", bad)
+        .await
+        .is_err());
+    assert_eq!(f.cloud.posts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn reviewed_account_and_bounded_descriptors_fail_before_generation() {
+    let f = Fixture::new().await;
+    f.grant(20).await;
+    let refused = f.invoke("chat-one", "generation.submit", json!({"requestId":"request_wrong_account","operation":"tripo.text","prompt":"test","expectedCoinCost":10,"expectedAccountId":"account-other"})).await.unwrap_err();
+    assert_eq!(refused.code, "ACCOUNT_CHANGED");
+    assert!(f.cloud.posts.lock().unwrap().is_empty());
+    f.cloud.oversized_capabilities.store(true, Ordering::SeqCst);
+    let refused = f
+        .invoke("chat-one", "generation.operations", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "SERVER_RESPONSE");
 }
