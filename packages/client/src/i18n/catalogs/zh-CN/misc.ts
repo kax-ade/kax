@@ -1,5 +1,12 @@
 /** misc strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const misc = {
+  codeBlock: {
+    copy: "复制",
+    copyAria: "复制代码",
+    copying: "正在复制…",
+    copied: "已复制",
+    failed: "无法复制。请选中代码自行复制。",
+  },
   previewEmpty: {
     noFileOpen: "未打开文件",
     filesAppearHere: "从对话中打开的文件会显示在这里。",
