@@ -502,6 +502,45 @@ The chat shows the message as the agent received it. Prompts work with every age
 
 Plugin authors: see [Plugin tools, skills and prompts for agents](./plugin-agent-tools.md).
 
+### Game Ideas before creating a project
+
+Enable **Game Ideas** in the Plugin Store on an online machine you can write to, then open it at the machine level. **New idea** creates no game files. Chat about the design, choose **Godot 4** or **Web**, and fill the eight-field brief. **Save brief** stores edits; switching ideas saves them too. Ideas and original reference images are saved in this client, scoped to the connection, machine and viewer. They do not sync to another device. Delete a saved idea only after its inline confirmation; created game folders are kept. If another tab changed an idea, **Reload saved idea** loads its saved version and preserves this tab’s brief edits under **Restore my unsaved edits** for review before saving.
+
+The assistant uses the machine's enabled Claude model under **Prompt enhancement**. It receives text and selected reference captions only, so it cannot see the images. Review a proposed brief and choose **Apply suggested brief** to adopt it. A changed design refuses old proposals. PNG, JPEG and WebP references can be marked in use or put aside; only those in use travel to the game.
+
+Fill all brief fields and run **Check design** for seven design points and the top risk. The check shows its provider/model. Editing the engine, brief or selected references makes it stale. **Make it a game** requires a current check and asks you for a parent folder. It creates a fresh game folder containing a minimal starter, `NOTES.md`, `.cadre-game.json`, a frozen conversation/check archive and the original selected images. Existing folders and unsent chats are kept. If writing fails, its partial folder is retained and the idea shows its path. If the creation reply is lost, the idea reports that the folder may exist; inspect that path before retrying.
+
+The action prepares a normal new-chat draft. Choose its provider/model and press **Send** to start implementation with the normal approvals. Opening an already prepared idea reopens that draft when no other unsent chat exists.
+
+### Game Build flows, skills and recipes
+
+Enable **Game Build** in the Plugin Store and open it on an online, writable machine. Create or
+import Markdown flows, copy the starter flow, and edit their quick/build category and genre focuses.
+Choose a project, flow, optional focus and work request, then **Freeze prepared snapshot**. Review
+it under **Snapshots** and choose **Open unsent build chat**. The normal composer lets you choose a
+provider and press **Send**. Preparing a snapshot starts no agent and does not replace an existing
+unsent chat. Later library edits do not change a saved snapshot.
+
+**Skills** separates user skills from packaged skills. Import a `SKILL.md` file or a folder of
+Markdown references, read/edit its instructions and references, and enable the user skills you
+want included in work prepared here. These are explicit prompt instructions for those runs, with
+optional engine filters. Packaged skills are read from the machine; their individual switches need
+an updated daemon and machine-owner permission, and affect the vendor's native skill loader in
+future chats. Plugin enablement/dependencies apply to native loading; existing chats retain their
+copies. You can inspect inert Markdown even when its owning plugin is disabled.
+
+**Recipes** holds techniques for a failed check or concrete reported defect. Two original starter
+techniques are included; add/import your own and use check ids or matching words to retrieve them.
+Unrelated project recipes and retired recipes are excluded. Retrieval changes no lessons or outcome
+statistics. **Lessons** preserves your explicitly authored/imported findings; automatic learning is
+disabled. Importing a backup appends items and snapshots instead of replacing existing content.
+
+The library is saved in this client's IndexedDB, separated by connection, machine and signed-in
+viewer, with up to 100 authored items, 24 snapshots and 4 MiB of saved data. Save edits before
+closing. **Export backup** downloads your library and frozen prompts; keep a backup before clearing
+site data. On a revision conflict, **Reload library** shows the saved version and keeps this tab's
+edits available under **Restore my unsaved edits for review**. Libraries do not sync across clients.
+
 ### Opening a plugin from the Plugin Store
 
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
@@ -679,6 +718,34 @@ To set it up, open the machine's settings and go to **Prompt enhancement**, next
 Only the machine's **owner** can change these settings. On a shared machine, the owner and
 **collaborators** can use Enhance prompt (it spends the owner's credits the way starting a session
 does); **observers** cannot, and do not see the button.
+
+### Reviewing a plan before starting
+
+Use the lightbulb beside Send to review a plan for **one message** in a new-chat draft or an idle,
+writable chat. Enter your task, enable **Review next plan**, then Send. The request
+runs in an isolated assistant turn; it does not start a chat or send anything into your working
+session. The Markdown card offers **Approve and start**, **Make changes**, and **Cancel plan**.
+Only Approve sends the original request together with the approved plan. Make changes generates
+a new revision and requires another explicit approval. Cancel preserves the original text and
+held attachments. Attachments are uploaded to the working folder only after approval.
+
+Plan assistance currently requires **Claude** selected and enabled in that machine's **Prompt
+enhancement** settings, with a recent Claude CLI supporting `--safe-mode`. The working chat may
+use another provider, including Codex. The card names the assistance provider and model, which
+can differ from the working chat. An older daemon, unsupported provider, missing configuration,
+provider error or incomplete result shows an unavailable/error message and starts no work.
+It uses the machine's provider sign-in and credits. The custom prompt-rewriting instruction is
+not used for plans.
+
+This is a plan of the **written request only**: the isolated assistant has no tools, repository
+access or attachment contents. Describe any context it needs in the request and review assumptions.
+Requests and revisions are limited to 20,000 characters, and generation times out after 120 seconds.
+Oversized input is refused rather than shortened. Plans stay in this mounted composer; unmounting or closing it, or relaunching does not save a pending review. Changes to the request, target,
+attachments, assistance configuration or write access invalidate approval.
+
+The existing **Plan only** permission mode remains Claude's native session mode. Approving this
+one-message review does not change the working session's permission mode or grant tool permissions;
+if you selected Plan only, the approved message still runs in that native mode.
 
 ### Reading what the agent did
 
@@ -1861,3 +1928,10 @@ home directory at all, so read it and remove anything you would rather not share
 crash reports of its own. From the command line, `cadre --version` and
 `cadre daemon logs --lines 50` cover most of the same ground.
 Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
+
+### Native writer custody during Git operations
+
+A native build coordinator can reserve a folder while it changes Git state and publishes the
+result. Starting or awakening a Cadre agent in that folder, its parents or its children refuses
+until custody is released. A session whose shutdown cannot be confirmed keeps the folder
+fenced even after its chat stream ends. See [native writer custody limitations](./known-limitations.md#native-writer-custody) before retrying an uncertain operation.

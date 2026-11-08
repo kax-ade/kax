@@ -15,6 +15,14 @@ your agents say; a relay whose operator turns on relay-held keys can, for truste
 Switching provider in the chat composer opens a saved fork draft with the conversation's history.
 The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
 
+The composer's lightbulb can [review a plan for one message](./docs/user-guide.md#reviewing-a-plan-before-starting).
+Approve starts the work; Make changes generates a revision for fresh approval. This uses Claude
+configured in the target machine's Prompt enhancement settings, including when the working chat uses Codex.
+
+**Game Build** prepares a reviewed chat draft from editable flows, genre focuses, enabled skills and preserved lessons. [Its library](./docs/user-guide.md#game-build-flows-skills-and-recipes) freezes each prepared prompt and retrieves craft recipes only for reported failures.
+
+**Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
+
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).
@@ -170,3 +178,4 @@ the local Mac desktop, with explicit revision reload, game state observations
 and game-only snapshots. Opt-in cooperative games also expose temporary Live
 controls for simulation pause, speed, seeded starts and typed tuning. See
 [Game Preview](docs/user-guide.md#game-preview).
+Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).

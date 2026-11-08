@@ -5826,6 +5826,13 @@
     "MachinePluginState": {
       "type": "object",
       "properties": {
+        "agentSkills": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginAgentSkillState"
+          }
+        },
         "manifest": {
           "$ref": "#/$defs/PluginManifest"
         },
@@ -6155,6 +6162,9 @@
           "minLength": 1,
           "maxLength": 64
         },
+        "skill": {
+          "$ref": "#/$defs/PluginAgentName"
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -6237,6 +6247,12 @@
           "type": "string"
         },
         "ready": {
+          "type": "boolean"
+        },
+        "planReview": {
+          "type": "boolean"
+        },
+        "ideaChat": {
           "type": "boolean"
         },
         "blocked": {
@@ -7842,6 +7858,22 @@
       ],
       "additionalProperties": false
     },
+    "PluginAgentSkillState": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/PluginAgentName"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
     "PluginAgentTool": {
       "type": "object",
       "properties": {
@@ -7883,7 +7915,7 @@
     },
     "PluginAssetPath": {
       "type": "string",
-      "pattern": "^(?:frame\\/[A-Za-z0-9._-]+\\.html|icon\\.png|icon\\.svg)$"
+      "pattern": "^(?:frame\\/[A-Za-z0-9._-]+\\.html|icon\\.png|icon\\.svg|skills\\/[a-z0-9]+(?:-[a-z0-9]+)*\\/(?:[A-Za-z0-9_-]+\\/)*[A-Za-z0-9._-]+\\.md)$"
     },
     "PluginCall": {
       "type": "object",
@@ -10032,6 +10064,17 @@
           "minLength": 1,
           "maxLength": 200000
         },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "plan",
+            "idea"
+          ]
+        },
+        "expectedSettingsVersion": {
+          "type": "string",
+          "maxLength": 200
+        },
         "context": {
           "type": "string",
           "maxLength": 2000
@@ -10080,6 +10123,13 @@
             "ok",
             "cancelled",
             "error"
+          ]
+        },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "plan",
+            "idea"
           ]
         },
         "text": {

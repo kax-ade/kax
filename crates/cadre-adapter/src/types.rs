@@ -513,6 +513,14 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// End the session.
     async fn stop(&self) -> Result<(), AdapterError>;
 
+    /// Wait for an observed operating-system child exit. A kill request or event EOF is not
+    /// evidence. Drivers without a reaper fail closed.
+    async fn wait_for_exit(&self) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "the adapter cannot confirm native process exit".into(),
+        ))
+    }
+
     /// Whether `scope: session` means anything to this agent — i.e. whether "allow, and stop
     /// asking" really persists a rule.
     ///

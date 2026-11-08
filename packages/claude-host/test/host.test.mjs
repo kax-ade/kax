@@ -205,6 +205,19 @@ describe("the start frame, through the host and the real SDK, to the process it 
     return { reply, launch: JSON.parse(readFileSync(recordPath, "utf8")) };
   }
 
+  it("reports the managed Claude child exit before acknowledging graceful close", { timeout: 60_000 }, async () => {
+    const { reply } = await startAgainstFake({});
+    expect(reply.error).toBeUndefined();
+    expect(running.heads.some((head) => head.method === "writer_exit")).toBe(false);
+    running.send(request(2, METHOD.CLOSE));
+    await running.next((head) => head.id === 2, 10_000);
+    const receipt = running.heads.findIndex((head) => head.method === "writer_exit");
+    const acknowledged = running.heads.findIndex((head) => head.id === 2);
+    expect(receipt).toBeGreaterThanOrEqual(0);
+    expect(receipt).toBeLessThan(acknowledged);
+    expect(running.heads[receipt].params.observed).toBe(true);
+  });
+
   it("forwards extraArgs onto the spawned claude's argv, a null value as a bare flag", { timeout: 60_000 }, async () => {
     const { reply, launch } = await startAgainstFake({
       extraArgs: { "strict-mcp-config": null, "append-system-prompt": "be brief" },
@@ -217,6 +230,23 @@ describe("the start frame, through the host and the real SDK, to the process it 
     expect(launch.argv[at + 1]).toBe("be brief");
     // The field this layer once dropped, held at the same end.
     expect(launch.argv.join(" ")).toContain("probe-server");
+  });
+
+  it("keeps the empty tools value and safe planning fences on the actual CLI argv", { timeout: 60_000 }, async () => {
+    const { reply, launch } = await startAgainstFake({
+      permissionMode: "plan",
+      persistSession: false,
+      extraArgs: { tools: "", "strict-mcp-config": null, "safe-mode": null },
+    });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    const tools = launch.argv.indexOf("--tools");
+    expect(tools).toBeGreaterThanOrEqual(0);
+    expect(launch.argv[tools + 1]).toBe("");
+    expect(launch.argv).toContain("--strict-mcp-config");
+    expect(launch.argv).toContain("--safe-mode");
+    expect(launch.argv).toContain("--no-session-persistence");
+    const permission = launch.argv.indexOf("--permission-mode");
+    expect((permission >= 0 && launch.argv[permission + 1] === "plan") || launch.argv.includes("--permission-mode=plan")).toBe(true);
   });
 
   it("forwards sessionId onto the spawned claude's argv (#1476)", { timeout: 60_000 }, async () => {

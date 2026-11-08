@@ -1,4 +1,8 @@
 {
+  "cadre.game-build.editor": { "plugin": "cadre.game-build", "entry": "game-build.html", "package": "@cadre/game-build-plugin" },
+  "cadre.game-ideas.editor": {
+    "plugin": "cadre.game-ideas", "entry": "game-ideas.html", "package": "@cadre/game-ideas-plugin"
+  },
   "plugin-frame-loader": {
     "entry": "plugin-frame-loader.html",
     "loader": true

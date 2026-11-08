@@ -168,6 +168,7 @@ pub mod pty;
 pub mod reattach;
 pub mod registry;
 pub mod testing;
+pub mod writer_fence;
 
 mod commands_registry;
 mod disk_commands;

@@ -5549,6 +5549,8 @@ pub struct MachinePluginBroken {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachinePluginState {
+    #[serde(rename = "agentSkills", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub agent_skills: Option<Vec<PluginAgentSkillState>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub blocked: Option<Vec<String>>,
     pub enabled: bool,
@@ -5741,6 +5743,8 @@ pub struct MachinePluginsSetEnabledCmd {
     pub plugin_id: PluginId,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub skill: Option<PluginAgentName>,
     pub r#type: String,
 }
 
@@ -5794,8 +5798,12 @@ impl MachinePromptEnhancementReadCmd {
 pub struct MachinePromptEnhancementResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub blocked: Option<PromptEnhanceErrorCode>,
+    #[serde(rename = "ideaChat", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub idea_chat: Option<bool>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(rename = "planReview", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plan_review: Option<bool>,
     pub ready: bool,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
@@ -7525,6 +7533,15 @@ pub struct PluginAgentSkill {
     pub name: PluginAgentName,
 }
 
+/// `#/$defs/PluginAgentSkillState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginAgentSkillState {
+    pub enabled: bool,
+    pub name: PluginAgentName,
+}
+
 /// `#/$defs/PluginAgentTool`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -9012,8 +9029,12 @@ pub struct PromptEnhanceCmd {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub context: Option<String>,
     pub draft: String,
+    #[serde(rename = "expectedSettingsVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_settings_version: Option<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub purpose: Option<PromptEnhanceCmdPurpose>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     pub r#type: String,
@@ -9022,6 +9043,15 @@ pub struct PromptEnhanceCmd {
 impl PromptEnhanceCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "prompt.enhance";
+}
+
+/// `PromptEnhanceCmd.purpose`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PromptEnhanceCmdPurpose {
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "idea")]
+    Idea,
 }
 
 /// `#/$defs/PromptEnhanceErrorCode`
@@ -9152,6 +9182,8 @@ pub struct PromptEnhanceResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
     pub outcome: PromptEnhanceResultOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub purpose: Option<PromptEnhanceResultPurpose>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -9186,6 +9218,15 @@ pub enum PromptEnhanceResultOutcome {
     Cancelled,
     #[serde(rename = "error")]
     Error,
+}
+
+/// `PromptEnhanceResult.purpose`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PromptEnhanceResultPurpose {
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "idea")]
+    Idea,
 }
 
 /// `#/$defs/PromptEnhancementSettings`
