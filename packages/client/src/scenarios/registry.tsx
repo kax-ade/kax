@@ -54,6 +54,8 @@ import { PANEL_FIXTURE_PLUGIN_ID, panelFixture } from "./pluginPanelFixture.js";
 import { createRegistryClient } from "../plugins/registryClient.js";
 import { pluginDataRegistration, type PluginDataDeps } from "../plugins/pluginDataBridge.js";
 import type { PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
+import { installGameBuildFixture } from "./gameBuildFixture.js";
+import { installGameIdeasFixture } from "./gameIdeasFixture.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -2535,6 +2537,7 @@ const ENHANCEMENT_ON = {
   settings: { enabled: true, vendor: "claude" as const, model: "claude-sonnet-5", instruction: "Prefer numbered steps." },
   version: "v1",
   ready: true,
+  planReview: true,
 };
 
 /** The machine this window's scenarios run on, with the model list its provider advertised. */
@@ -2580,7 +2583,7 @@ function scenarioEnhancePrompt(delayMs: number): Controller["enhancePrompt"] {
   return (machineId, _draft, options) =>
     new Promise((resolve) => {
       const timer = setTimeout(() => {
-        resolve({ type: "prompt.enhance.result", machineId, requestId: "scenario", outcome: "ok", text: ENHANCED_PROMPT, vendor: "claude", model: "claude-sonnet-5" });
+        resolve({ type: "prompt.enhance.result", machineId, requestId: "scenario", outcome: "ok", text: options?.purpose === "plan" ? (_draft.includes("Requested revision:") ? "## Revised plan\n\n1. Test the parser.\n2. Implement the fix.\n3. Roll back if validation fails." : "## Proposed plan\n\nAssumption: the written task identifies the parser failure. No files have been inspected.\n\n" + Array.from({ length: 12 }, (_, i) => `${i + 1}. Add a regression case, make the smallest parser change, and verify the affected behavior.`).join("\n") + "\n\n### Validation\nRun focused parser tests and lint.\n\n### Risks\nConfirm ambiguous input formats before implementation.") : ENHANCED_PROMPT, ...(options?.purpose === "plan" ? { purpose: "plan" as const } : {}), vendor: "claude", model: "claude-sonnet-5" });
       }, delayMs);
       options?.signal?.addEventListener("abort", () => {
         clearTimeout(timer);
@@ -4118,6 +4121,8 @@ function workbenchScenario(
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
     gearZeroAssetsEnabled?: boolean;
+    gameIdeasEnabled?: boolean;
+    gameBuildEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -4213,6 +4218,8 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
+        || (options.gameBuildEnabled === true && plugin.manifest.id === "cadre.game-build")
+        || (options.gameIdeasEnabled === true && plugin.manifest.id === "cadre.game-ideas")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
         || (options.gitPanelEnabled === true && plugin.manifest.id === "cadre.git-panel")
         || (options.perforceEnabled === true && plugin.manifest.id === "cadre.perforce")
@@ -4241,6 +4248,8 @@ function workbenchScenario(
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
+    if (options.gameIdeasEnabled) installGameIdeasFixture(store);
+    if (options.gameBuildEnabled) installGameBuildFixture(store);
     if (options.perforceEnabled === true) {
       installPerforceFixture();
       // Offered only when installed; `seedPluginRoster` has already written the set on this path.
@@ -5660,6 +5669,8 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
   "cadre.game-preview": { action: "cadre.game-preview:cadre.game-preview.editor", title: "Game Preview" },
+  "cadre.game-build": { action: "cadre.game-build:cadre.game-build.editor", title: "Game Build", openTitle: "Game Build" },
+  "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
   "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
   "cadre.gear-zero-sync": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
@@ -9077,6 +9088,18 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 }
 
 export const SCENARIOS: Scenario[] = [
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-build-${themeMode}`, title: `Game Build library ${themeMode}`,
+    description: "Real Game Build frame, actions and durable library with explicit host custody and packaged-skill doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameBuildEnabled: true,
+      noSession: true, noProject: true, openPlugin: "cadre.game-build" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-ideas-${themeMode}`, title: `Projectless Game Ideas ${themeMode}`,
+    description: "Product frame, bridge and durable IndexedDB with explicit model and machine-file doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameIdeasEnabled: true,
+      noSession: true, noProject: true, openPlugin: "cadre.game-ideas" }); },
+  })),
   {
     id: "plugin-sidebar-isolation",
     title: "Plugin checkout isolation",
@@ -9612,6 +9635,28 @@ export const SCENARIOS: Scenario[] = [
           <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />
         </ScenarioTypeaheadMenu>,
       );
+    },
+  },
+  {
+    id: "draft-plan-review",
+    title: "New chat — one-message plan review",
+    description: "A tool-free plan is reviewed before this draft can spawn. Only Approve starts work.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedEnhancementMachine(store);
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default", text: "Fix the parser and add regression coverage.", permissionMode: "plan", runIn: "project" });
+      return renderComponent(store, { ...controller, enhancePrompt: scenarioEnhancePrompt(500) }, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "session-plan-review",
+    title: "Chat — one-message plan review",
+    description: "Claude assists a Codex working chat; the native permission mode is preserved.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedEnhancementMachine(store);
+      seedSession(store, claudeSession("session-plan-review", SIDEBAR_PROJECT.path, { machineId: SIDEBAR_PROJECT.machineId, vendor: "codex", model: "gpt-5.6-luna", status: "running" }), { active: true });
+      return renderComponent(store, { ...controller, enhancePrompt: scenarioEnhancePrompt(500) }, <SessionPanel sessionId="session-plan-review" kind="chat" onOpenView={() => {}} />);
     },
   },
   {

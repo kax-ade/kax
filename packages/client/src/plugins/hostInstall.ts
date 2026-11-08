@@ -31,6 +31,7 @@ import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 // Through the seam (`bundled/api.ts`): nothing to register in a checkout without `plugins/` (#740).
 import { registerBundledBridges } from "#bundled-plugins/host";
+import type { GameBuildSupport, GameIdeasSupport } from "./bundled/api.js";
 
 /**
  * The slice of the store {@link pluginSessionWritable} reads, and the whole of it.
@@ -222,6 +223,8 @@ export function installWidgetPrefs(store: { getState(): Pick<PluginWriteState, "
 
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
 export interface PluginHostDeps {
+  ideas?: GameIdeasSupport;
+  build?: GameBuildSupport;
   chooseGodotDirectory?: PluginHostRuntime["chooseGodotDirectory"];
   chooseSyncFolder?: PluginHostRuntime["chooseSyncFolder"];
   helpProjectRoots?: PluginHostRuntime["helpProjectRoots"];
@@ -336,7 +339,7 @@ const EMPTY_OPENERS: PluginOpenDeps = {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby, ideas, build }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -664,7 +667,7 @@ function hostConfirmNonce(): string {
   // -- and where each widget sits, which lives in the GUI document rather than a localStorage key.
   const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
-  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace });
+  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, ideas, build });
   let disposed = false;
 
   return {

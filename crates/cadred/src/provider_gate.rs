@@ -226,6 +226,7 @@ mod tests {
 
         let set = |enabled: bool| {
             ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+                skill: None,
                 r#type: "machine.plugins.setEnabled".to_string(),
                 machine_id: "m-1".to_string(),
                 plugin_id: "cadre.claude".to_string(),
@@ -305,6 +306,7 @@ mod tests {
                 true,
                 &|| "2026-10-15T00:00:00Z".to_string(),
                 &ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+                    skill: None,
                     r#type: "machine.plugins.setEnabled".to_string(),
                     machine_id: "m-1".to_string(),
                     plugin_id: "cadre.claude".to_string(),

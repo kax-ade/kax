@@ -2181,6 +2181,7 @@ mod tests {
 
         host.handle(
             ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+                skill: None,
                 r#type: MachinePluginsSetEnabledCmd::TYPE.to_string(),
                 machine_id: "m-1".to_string(),
                 plugin_id: "cadre.asset-studio".to_string(),

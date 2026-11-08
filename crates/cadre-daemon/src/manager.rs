@@ -505,6 +505,7 @@ pub(crate) struct Inner {
     /// this is a second holder rather than a second identity.
     me: Weak<Inner>,
     pub(crate) state: Mutex<State>,
+    pub(crate) writer_fences: Mutex<crate::writer_fence::WriterFences>,
     /// Everything computed and not yet delivered, across *all* threads, in the order it was
     /// computed. Filled under the state lock and emptied by [`Inner::drain`]; see that function for
     /// why one shared queue rather than a `Vec` per call.
@@ -937,6 +938,7 @@ impl SessionManager {
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
             me: me.clone(),
             state: Mutex::new(State::new(Arc::clone(&deps), me.clone())),
+            writer_fences: Mutex::new(crate::writer_fence::WriterFences::default()),
             outbox: Mutex::new(VecDeque::new()),
             delivery: Mutex::new(()),
             handlers: RwLock::new(Vec::new()),

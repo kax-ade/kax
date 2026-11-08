@@ -33,6 +33,10 @@ Sign in to it the way you normally would, and check that it works in a terminal 
 subscription or API key it uses is what CADRE's sessions use. Gemini also appears in the app but
 is **experimental** in this alpha: see [known limitations](./known-limitations.md#vendors).
 
+**Game Build** is bundled and optional in the Plugin Store. Flow/skill authoring needs no model call. Individual packaged-skill controls require an updated daemon; prepared work uses a normal chat provider when you press Send. See [Game Build](./user-guide.md#game-build-flows-skills-and-recipes).
+
+**Game Ideas** is bundled and can be enabled in the Plugin Store. Its text assistance requires an updated daemon advertising idea support and an enabled Claude model in that machine’s **Prompt enhancement** settings. Browsing/editing a brief needs no separate account. A Godot handover creates starter files without launching Godot; install Godot to run the game. See [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project).
+
 You **do** need Node.js 22 or newer for Claude sessions: CADRE drives Claude through Anthropic's
 Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. The installer
 ships the SDK itself (as `claude-host/host.mjs`, beside the app), so there is nothing else to
@@ -551,3 +555,4 @@ Browser, relay, Windows and Linux connections show an unavailable state. See
 Cooperative Live controls require the game to integrate the plugin's bundled
 `live-controls` runtime/skill or the matching versioned contract. This installs
 no engine or build tool and never starts a build or wipes saves automatically.
+Updated build coordinators require a matching daemon and bundled Claude host for [native writer custody](./known-limitations.md#native-writer-custody). An older host cannot confirm managed Claude shutdown, so custody remains fenced.

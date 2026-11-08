@@ -795,11 +795,10 @@ export interface Controller {
    *
    * Beside the two `browse` methods rather than folded into them because it is the first
    * *write* on this surface: browsing needs `observer`, and this needs `collaborator` or
-   * better (`cadre-fs/src/authorizer.rs`). Recursive is not a parameter - every caller so far
-   * wants the mkdir -p semantics, and a non-recursive variant would only be a way to fail
-   * halfway.
+   * better (`cadre-fs/src/authorizer.rs`). The default is mkdir -p semantics. Pass recursive: false when an operation must exclusively create a
+   * fresh destination and refuse existing directories.
    */
-  makeDir(machineId: string, path: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  makeDir(machineId: string, path: string, opts?: { signal?: AbortSignal; recursive?: boolean }): Promise<void>;
   /**
    * Write a whole file to a machine, as bytes.
    *
@@ -976,7 +975,7 @@ export interface Controller {
   enhancePrompt(
     machineId: string,
     draft: string,
-    options?: { context?: string; signal?: AbortSignal },
+    options?: { context?: string; signal?: AbortSignal; purpose?: "plan" | "idea"; expectedSettingsVersion?: string },
   ): Promise<PromptEnhanceResultMsg>;
   /**
    * Ask a machine to harvest its vendors' model lists again, **starting a vendor process to do it**,
@@ -1170,6 +1169,7 @@ export interface Controller {
    * plugin's own configuration or data -- it only stops the daemon from routing a `plugin.call` to
    * it and stops this client from offering its contributions anywhere else in the product.
    */
+  setMachineSkillEnabled(machineId: string, pluginId: string, skill: string, enabled: boolean, options?: { stillWanted?: () => boolean }): Promise<MachinePluginsSnapshot>;
   setMachinePluginEnabled(
     machineId: string,
     pluginId: string,
@@ -5378,6 +5378,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         settings: event.settings,
         version: event.version,
         ready: event.ready,
+        ...(event.planReview === undefined ? {} : { planReview: event.planReview }),
+        ...(event.ideaChat === undefined ? {} : { ideaChat: event.ideaChat }),
         ...(event.blocked === undefined ? {} : { blocked: event.blocked }),
       });
     }
@@ -7352,7 +7354,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       return fsClient.listDir(machineId, path, { ...opts, stat: false });
     },
     makeDir(machineId, path, opts = {}) {
-      return fsClient.mkdir(machineId, path, { ...opts, recursive: true });
+      return fsClient.mkdir(machineId, path, { ...opts, recursive: opts.recursive ?? true });
     },
     writeFile(machineId, path, bytes, opts = {}) {
       return fsClient.writeFile(machineId, path, bytes, opts);
@@ -7487,6 +7489,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           machineId,
           requestId,
           draft,
+          ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+          ...(options.expectedSettingsVersion === undefined ? {} : { expectedSettingsVersion: options.expectedSettingsVersion }),
           ...(options.context === undefined ? {} : { context: options.context }),
         });
         if (!sent) {
@@ -7701,6 +7705,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // second command for the same answer. A roster already `known`, or one that `failed`, is still
       // re-read here - Settings asking again is a refresh and has to reach the daemon.
       return ensureMachinePlugins(machineId);
+    },
+    async setMachineSkillEnabled(machineId, pluginId, skill, enabled, options) {
+      // An old daemon ignores unknown optional fields. Never let it interpret this as a plugin toggle.
+      const snapshot = await ensureMachinePlugins(machineId);
+      if (options?.stillWanted?.() === false) throw new Error("The skill-control connection changed.");
+      const plugin = snapshot.plugins.find(item => item.manifest.id === pluginId);
+      if (!plugin?.agentSkills?.some(item => item.name === skill)) throw new Error("This daemon does not support individual control of that packaged skill.");
+      return askPlugins(machineId, `machine.plugins.setEnabled ${machineId}`, requestId => ({
+        type: "machine.plugins.setEnabled", machineId, pluginId, skill, enabled, requestId,
+      }));
     },
     setMachinePluginEnabled(machineId, pluginId, enabled, answering) {
       if (!machinePluginsReachable(machineId)) {

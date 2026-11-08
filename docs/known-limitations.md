@@ -6,6 +6,35 @@ It describes the current release. Where a limitation is tracked, the issue is li
 
 If you only read one section, read [Sessions live on one machine](#sessions-live-on-one-machine).
 
+## Composer plan review
+
+The [one-message plan review](./user-guide.md#reviewing-a-plan-before-starting) uses only Claude
+configured in the target machine's Prompt enhancement settings; Codex/Gemini assistance is
+unavailable, although either can execute an approved message. It requires an updated daemon and
+a Claude CLI that accepts `--safe-mode`; older CLIs fail visibly. Generation has no tools or
+repository/media access, is bounded to 120 seconds and 20,000 characters per request/revision,
+and spends that machine's provider credits. The plan is local to the mounted composer, with no
+pending-review persistence across closing, navigation or relaunch. Approval sends the original
+request and reviewed plan through the existing session path and leaves native permission mode
+unchanged.
+
+## Game Build
+
+[Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
+IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
+switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
+chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
+prepared instructions, not an execution engine or a promise that checks have run. Recipes need an
+explicit reported failure. Automatic learning and outcome statistics are disabled.
+Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
+project registration already sent while authorized may still finish; it is not rolled back.
+
+## Game Ideas
+
+[Game Ideas](./user-guide.md#game-ideas-before-creating-a-project) stores up to 24 ideas, 40 conversation messages per idea and four reference images (4 MiB each, at most 4096 pixels per side / 16 megapixels) in this client's IndexedDB. Clearing site data loses ideas that have not been handed over; there is no cross-device sync. Save brief edits before closing the frame. Unsent message drafts survive switching ideas only while the frame stays open.
+
+Assistance and handover require browser support for Web Locks so live operations coordinate across windows; unsupported hosts refuse these actions visibly. Assistance currently requires the machine's enabled Claude model and updated tool-free idea capability; it is text/caption-only, has no file or image access, and uses that machine's provider credits. Recent conversation context is bounded without truncating the saved archive. Conversation/brief storage has a 256 KiB bound and a separate 128 KiB reserve for the required check, plus 64 KiB for operation status and paths. The design check is model advice, not a playtest. It remains available at the conversation limit, with the result saved separately. Interrupted assistance or folder operations can take up to 150 seconds before a reopened window can recover their saved status. Handover copies selected original images as visual references, creates a minimal starter rather than a finished game, and prepares a chat that starts only on **Send**. Partial folders remain for inspection after interrupted writes; they are never silently removed or reused.
+
 ## Sessions live on one machine
 
 **A lost engine is a lost session.** A session's transcript and state are stored only on the
@@ -692,3 +721,19 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 "Tracked follow-ups". The alpha scope decisions are in
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
+
+## Native writer custody
+
+Daemon-owned Git coordination excludes ordinary Cadre agent launches in overlapping canonical
+folders, including symlink aliases. A stop request or an ended chat stream does not release a
+writer fence. The daemon requires an observed native process exit; the Claude SDK host must
+report the actual managed Claude child exit, so killing only its Node host remains uncertain.
+
+A cancelled or failed launch that returns no process handle remains fenced because its outcome
+cannot be proved. Internal coordinator errors identify the held folder; the daemon exposes
+`native_writer_fences()` for inspection and `retry_native_writer_exit(id)` to retry a known
+reaper. There is no force-clear API. Launches with no returned handle need process inspection;
+restarting the daemon is not proof that a writer stopped and does not authorize replaying an
+uncertain coordinator operation. These in-memory fences cover one daemon's managed writers;
+external editors, other daemons and arbitrary tool/background descendants remain outside this
+coordination boundary. Protected workspace isolation (G09) remains deferred.

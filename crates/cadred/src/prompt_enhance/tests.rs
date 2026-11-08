@@ -242,6 +242,8 @@ fn enhance_cmd(draft: &str) -> PromptEnhanceCmd {
         request_id: "r1".into(),
         draft: draft.to_string(),
         context: None,
+        purpose: None,
+        expected_settings_version: None,
     }
 }
 
@@ -1476,4 +1478,306 @@ async fn wire_next(
 
 fn is_enhance_result(event: &DaemonEvent) -> bool {
     matches!(event, DaemonEvent::PromptEnhanceResult(_))
+}
+
+fn plan_cmd(draft: &str) -> PromptEnhanceCmd {
+    PromptEnhanceCmd {
+        purpose: Some(PromptEnhanceCmdPurpose::Plan),
+        expected_settings_version: Some(settings_version(&settings(Vendor::Claude, "model"))),
+        ..enhance_cmd(draft)
+    }
+}
+
+#[tokio::test]
+async fn plan_review_is_an_isolated_tool_free_claude_turn_with_an_explicit_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(
+        Vendor::Claude,
+        Script::AskThenReply("<review_plan>## Steps\n1. Test first.</review_plan>".into()),
+    );
+    let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Claude]);
+    let mut chosen = settings(Vendor::Claude, "sonnet");
+    chosen.instruction = Some("REWRITE-ONLY-OWNER-INSTRUCTION".into());
+    let version = settings_version(&chosen);
+    write_settings(dir.path(), chosen, None).unwrap();
+    let result = result_of(
+        enhancer
+            .enhance(
+                "local",
+                &PromptEnhanceCmd {
+                    expected_settings_version: Some(version),
+                    ..plan_cmd("fix parser")
+                },
+                true,
+            )
+            .await,
+    );
+    assert_eq!(result.outcome, PromptEnhanceResultOutcome::Ok, "{result:?}");
+    assert_eq!(result.purpose, Some(PromptEnhanceResultPurpose::Plan));
+    assert_eq!(result.text.as_deref(), Some("## Steps\n1. Test first."));
+    let opts = adapter.opts.lock().unwrap().clone().unwrap();
+    assert_eq!(opts.permission_mode.as_deref(), Some("plan"));
+    assert_eq!(opts.args["noTools"], serde_json::json!(true));
+    assert_eq!(
+        opts.args["cliArgs"],
+        serde_json::json!(["--tools", "", "--strict-mcp-config", "--safe-mode"])
+    );
+    assert_eq!(opts.args["persistSession"], serde_json::json!(false));
+    assert!(opts.session_id.is_none());
+    assert!(opts.mcp_servers.is_empty());
+    assert!(adapter.denied.load(Ordering::SeqCst) > 0);
+    let request = adapter.sent_request();
+    assert!(request.contains("fix parser"));
+    assert!(request.contains("not repository or attachment contents"));
+    assert!(!request.contains("REWRITE-ONLY-OWNER-INSTRUCTION"));
+    settled(&enhancer).await;
+    assert!(adapter.stopped.load(Ordering::SeqCst));
+    assert!(!Path::new(&opts.cwd).exists());
+}
+
+#[tokio::test]
+async fn plan_review_refuses_other_providers_and_oversized_requests_before_starting() {
+    for (vendor, input) in [
+        (Vendor::Codex, "task".to_owned()),
+        (Vendor::Claude, "x".repeat(DRAFT_MAX_CHARS + 1)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = FakeAdapter::new(vendor, Script::Hang);
+        let enhancer = enhancer(dir.path(), &adapter, &[vendor]);
+        write_settings(dir.path(), settings(vendor, "model"), None).unwrap();
+        let result = result_of(enhancer.enhance("local", &plan_cmd(&input), true).await);
+        assert_eq!(result.outcome, PromptEnhanceResultOutcome::Error);
+        assert_eq!(result.purpose, Some(PromptEnhanceResultPurpose::Plan));
+        assert_eq!(adapter.starts.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn plan_extraction_requires_complete_bounded_nonempty_plan_tags() {
+    assert_eq!(
+        extract_plan("<review_plan>  steps  </review_plan>"),
+        Some("steps".into())
+    );
+    for invalid in [
+        "a rewrite",
+        "<enhanced_prompt>rewrite</enhanced_prompt>",
+        "<review_plan>unfinished",
+        "<review_plan> </review_plan>",
+    ] {
+        assert_eq!(extract_plan(invalid), None);
+    }
+    assert_eq!(
+        extract_plan(&format!(
+            "<review_plan>{}</review_plan>",
+            "x".repeat(DRAFT_MAX_CHARS + 1)
+        )),
+        None
+    );
+}
+
+#[tokio::test]
+async fn incomplete_plan_and_provider_errors_never_return_a_successful_plan() {
+    for script in [
+        Script::Reply("just a rewritten prompt".into()),
+        Script::Fail("planning provider unavailable".into()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = FakeAdapter::new(Vendor::Claude, script);
+        let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Claude]);
+        write_settings(dir.path(), settings(Vendor::Claude, "model"), None).unwrap();
+        let result = result_of(enhancer.enhance("local", &plan_cmd("task"), true).await);
+        assert_eq!(result.outcome, PromptEnhanceResultOutcome::Error);
+        assert!(result.text.is_none());
+        settled(&enhancer).await;
+        assert!(adapter.stopped.load(Ordering::SeqCst));
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_plan_stops_the_isolated_worker_and_echoes_its_purpose() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(Vendor::Claude, Script::Hang);
+    let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Claude]);
+    write_settings(dir.path(), settings(Vendor::Claude, "model"), None).unwrap();
+    let running = {
+        let enhancer = Arc::clone(&enhancer);
+        tokio::spawn(async move { enhancer.enhance("local", &plan_cmd("task"), true).await })
+    };
+    for _ in 0..200 {
+        if !adapter.sent.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(enhancer.cancel(
+        "local",
+        &PromptEnhanceCancelCmd {
+            r#type: PromptEnhanceCancelCmd::TYPE.into(),
+            machine_id: "m1".into(),
+            request_id: "r1".into()
+        }
+    ));
+    let result = result_of(running.await.unwrap());
+    assert_eq!(result.outcome, PromptEnhanceResultOutcome::Cancelled);
+    assert_eq!(result.purpose, Some(PromptEnhanceResultPurpose::Plan));
+    settled(&enhancer).await;
+    assert!(adapter.stopped.load(Ordering::SeqCst));
+}
+
+#[test]
+fn plan_review_capability_is_explicit_and_only_advertised_for_ready_claude() {
+    for (vendor, enabled, expected) in [
+        (Vendor::Claude, true, true),
+        (Vendor::Claude, false, false),
+        (Vendor::Codex, true, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = FakeAdapter::new(vendor, Script::Hang);
+        let enhancer = enhancer(dir.path(), &adapter, &[vendor]);
+        let mut chosen = settings(vendor, "model");
+        chosen.enabled = enabled;
+        write_settings(dir.path(), chosen, None).unwrap();
+        let DaemonEvent::MachinePromptEnhancementResult(result) =
+            enhancer.result("m1".into(), None)
+        else {
+            panic!("settings result");
+        };
+        assert_eq!(result.plan_review, Some(expected));
+        assert_eq!(result.idea_chat, Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn a_plan_requires_the_exact_settings_version_before_any_vendor_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(
+        Vendor::Claude,
+        Script::Reply("<review_plan>Review me.</review_plan>".into()),
+    );
+    let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Claude]);
+    write_settings(dir.path(), settings(Vendor::Claude, "new-model"), None).unwrap();
+    for expected in [None, Some("stale-version".to_owned())] {
+        let cmd = PromptEnhanceCmd {
+            expected_settings_version: expected,
+            ..plan_cmd("task")
+        };
+        let result = result_of(enhancer.enhance("local", &cmd, true).await);
+        assert_eq!(result.outcome, PromptEnhanceResultOutcome::Error);
+        assert!(result.error.unwrap().message.contains("settings changed"));
+        assert_eq!(adapter.starts.load(Ordering::SeqCst), 0);
+    }
+    let cmd = PromptEnhanceCmd {
+        expected_settings_version: Some(settings_version(&read_settings(dir.path()))),
+        ..plan_cmd("task")
+    };
+    let result = result_of(enhancer.enhance("local", &cmd, true).await);
+    assert_eq!(result.outcome, PromptEnhanceResultOutcome::Ok, "{result:?}");
+    assert_eq!(result.vendor, Some(Vendor::Claude));
+    assert_eq!(result.model.as_deref(), Some("new-model"));
+    settled(&enhancer).await;
+}
+
+fn idea_cmd(draft: &str) -> PromptEnhanceCmd {
+    PromptEnhanceCmd {
+        purpose: Some(PromptEnhanceCmdPurpose::Idea),
+        ..plan_cmd(draft)
+    }
+}
+
+#[tokio::test]
+async fn idea_assistance_is_separately_tagged_tool_free_and_never_a_plan_or_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FakeAdapter::new(
+        Vendor::Claude,
+        Script::AskThenReply(
+            "<idea_reply>{\"reply\":\"What should the player discover?\"}</idea_reply>".into(),
+        ),
+    );
+    let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Claude]);
+    write_settings(dir.path(), settings(Vendor::Claude, "model"), None).unwrap();
+    let result = result_of(
+        enhancer
+            .enhance("local", &idea_cmd("a rainy garden"), true)
+            .await,
+    );
+    assert_eq!(result.outcome, PromptEnhanceResultOutcome::Ok, "{result:?}");
+    assert_eq!(result.purpose, Some(PromptEnhanceResultPurpose::Idea));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(result.text.as_deref().unwrap()).unwrap()
+            ["reply"],
+        "What should the player discover?"
+    );
+    let opts = adapter.opts.lock().unwrap().clone().unwrap();
+    assert_eq!(opts.args["noTools"], serde_json::json!(true));
+    assert_eq!(
+        opts.args["cliArgs"],
+        serde_json::json!(["--tools", "", "--strict-mcp-config", "--safe-mode"])
+    );
+    assert_eq!(opts.args["persistSession"], serde_json::json!(false));
+    assert_eq!(opts.permission_mode.as_deref(), Some("plan"));
+    assert!(opts.session_id.is_none());
+    assert!(opts.mcp_servers.is_empty());
+    assert!(adapter.denied.load(Ordering::SeqCst) > 0);
+    assert!(adapter.sent_request().contains("captions only"));
+    assert!(adapter.sent_request().contains("a rainy garden"));
+    settled(&enhancer).await;
+    assert!(adapter.stopped.load(Ordering::SeqCst));
+    assert!(!Path::new(&opts.cwd).exists());
+}
+
+#[tokio::test]
+async fn idea_assistance_admits_only_current_ready_claude_settings_and_bounded_authorized_input() {
+    for (vendor, allowed, expected, draft) in [
+        (Vendor::Codex, true, Some("ignored"), "idea".to_owned()),
+        (Vendor::Claude, false, None, "idea".to_owned()),
+        (Vendor::Claude, true, None, "idea".to_owned()),
+        (Vendor::Claude, true, Some("stale"), "idea".to_owned()),
+        (
+            Vendor::Claude,
+            true,
+            Some("current"),
+            "x".repeat(DRAFT_MAX_CHARS + 1),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = FakeAdapter::new(vendor, Script::Hang);
+        let enhancer = enhancer(dir.path(), &adapter, &[vendor]);
+        let chosen = settings(vendor, "model");
+        let version = settings_version(&chosen);
+        write_settings(dir.path(), chosen, None).unwrap();
+        let cmd = PromptEnhanceCmd {
+            expected_settings_version: expected.map(|value| {
+                if value == "current" {
+                    version.clone()
+                } else {
+                    value.to_owned()
+                }
+            }),
+            ..idea_cmd(&draft)
+        };
+        let result = result_of(enhancer.enhance("local", &cmd, allowed).await);
+        assert_eq!(result.outcome, PromptEnhanceResultOutcome::Error);
+        assert_eq!(result.purpose, Some(PromptEnhanceResultPurpose::Idea));
+        assert_eq!(adapter.starts.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn idea_reply_extraction_refuses_other_purposes_incomplete_tags_and_nonobject_json() {
+    for invalid in [
+        "<review_plan>steps</review_plan>",
+        "<enhanced_prompt>text</enhanced_prompt>",
+        "<idea_reply>{\"reply\":\"ok\"}",
+        "<idea_reply>[]</idea_reply>",
+        "<idea_reply>not JSON</idea_reply>",
+        "<idea_reply>{}</idea_reply>",
+        "<idea_reply>{\"reply\":42}</idea_reply>",
+        "<idea_reply>{\"reply\":\" \"}</idea_reply>",
+    ] {
+        assert_eq!(extract_idea(invalid), None);
+    }
+    assert_eq!(
+        extract_idea("<idea_reply>{\"reply\":\"ok\"}</idea_reply>"),
+        Some("{\"reply\":\"ok\"}".into())
+    );
 }
