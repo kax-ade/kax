@@ -1910,6 +1910,16 @@ Files outside the chosen output are not inspected. Filename rules are not genera
 detection: inspect the complete included list, and avoid source/reference directory names
 for runtime assets. See the [export limits](known-limitations.md#game-export).
 
+Player saves belong to the game. Export preserves its authored `localStorage` code;
+it does not capture the desktop player's current progress or add a save service.
+Host the extracted game at a stable HTTP(S) origin to keep that browser's saves across
+visits. The game must write progress at checkpoints and during long runs, offer a
+way to continue it, handle refused storage, and clear only its own keys when the
+player chooses New Game. Pages on the same origin share browser storage, so games
+hosted together must choose distinct keys. A changed host or port has separate storage.
+Native Game Preview and automated playtests use temporary storage; their progress
+is separate from published player saves.
+
 
 ## Godot fonts before Web export
 

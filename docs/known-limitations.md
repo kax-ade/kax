@@ -717,6 +717,16 @@ iOS tap/frame budgets or save durability. A ZIP is not evidence of physical-phon
 After extraction, games that require HTTP must be served by a static server. Keep the original
 project: an export deliberately holds back development/source/reference entries.
 
+Authored web-game saves use the browser's normal origin-scoped storage. The exporter
+preserves that code; it cannot save game state held only in memory, create Continue
+behavior, migrate a game's save format, or move player progress between devices.
+Paths do not isolate `localStorage` on one origin; each game owns its key names and
+save/reset rules. A different scheme, host or port sees different storage. Private
+browsing, cleared site data, storage quota or browser eviction can remove or refuse
+saves. Native preview remains temporary. Chromium/WebKit desktop restart tests of
+an exported fixture do not certify physical-phone persistence, Safari eviction
+policy, Godot `user://`/IndexedDB, or an arbitrary game's checkpoint implementation.
+
 
 ## Godot build font optimization
 
