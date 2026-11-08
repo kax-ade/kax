@@ -33,7 +33,7 @@ Sign in to it the way you normally would, and check that it works in a terminal 
 subscription or API key it uses is what CADRE's sessions use. Gemini also appears in the app but
 is **experimental** in this alpha: see [known limitations](./known-limitations.md#vendors).
 
-**Game Build** is bundled and optional in the Plugin Store. Flow/skill authoring needs no model call. Individual packaged-skill controls require an updated daemon; prepared work uses a normal chat provider when you press Send. See [Game Build](./user-guide.md#game-build-flows-skills-and-recipes).
+**Game Build** is bundled and optional in the Plugin Store. Flow/skill authoring needs no model call. Individual packaged-skill controls require an updated daemon; prepared work uses a normal chat provider when you press Send. See [Game Build](./user-guide.md#game-build-flows-skills-and-recipes). The project-scoped **Run Game Build** editor needs an updated macOS/Linux daemon, Git, a clean named branch and your installed Claude/Codex provider. Programs run as your local account with ordinary provider approvals; choose explicit check executables and arguments before accepting an unattended run. See [coordinated execution](./user-guide.md#coordinated-build-execution).
 
 **Game Ideas** is bundled and can be enabled in the Plugin Store. Its text assistance requires an updated daemon advertising idea support and an enabled Claude model in that machine’s **Prompt enhancement** settings. Browsing/editing a brief needs no separate account. A Godot handover creates starter files without launching Godot; install Godot to run the game. See [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project).
 

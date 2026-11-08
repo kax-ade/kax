@@ -541,6 +541,58 @@ closing. **Export backup** downloads your library and frozen prompts; keep a bac
 site data. On a revision conflict, **Reload library** shows the saved version and keeps this tab's
 edits available under **Restore my unsaved edits for review**. Libraries do not sync across clients.
 
+### Coordinated build execution
+
+Enable **Game Build**, select a project and open **Run Game Build**. It requires the same local
+machine owner on macOS/Linux, an updated daemon, Git and a clean named branch without nested
+repositories. Choose a title/request, Claude or Codex and optional model, the original active-time
+ceiling, a smaller wrap reserve, 1–8 parallel workers and goal/duration completion. Enter 1–8 check
+programs with explicit argument arrays and timeouts. Select automatic landing only if you want the
+daemon to fast-forward the exact checked integration onto the unchanged accepted branch. Accept
+the frozen settings and confirm in Cadre's interface. Accepted runs continue after the tab closes.
+These are ordinary native sessions with your local account's process access and approvals.
+
+A real lead plans in its own worktree and proposes required outcomes, work parts and disjoint
+ASCII file/directory ownership. Review **Required outcomes and ownership**, then explicitly
+approve. Workers cannot start before that decision. Every task has its own retained worktree,
+immutable native session/input identity and durable receipt. The daemon observes managed native
+shutdown before checkpoint or integration. Committed changed paths, including deleted and renamed
+paths, must fit the approved ownership; dirty, nested or out-of-scope work remains retained.
+
+**Stop and pause** prevents new admissions and waits for attributed writers/check processes to
+settle. Only a clean pause offers **Resume with a fresh lead**; it preserves the original budget
+and accepted plan without replaying any previous input. **Wrap checked work** stops further
+workers and uses the remaining original ceiling to preserve/check committed integration. Resuming
+a wrapped pause keeps that cutoff: a fresh lead can inspect retained work, but no new worker or
+repair is admitted. A passing partial wrap remains incomplete. Goal mode finishes after every required part integrates,
+a settled lead reviews the same revision, and every frozen command passes. Duration mode remains
+available until wrap without generating artificial extra model turns. Parallel work counts once;
+owner plan decisions, all-native approval waits and explicit repair waits do not spend active time.
+
+The evidence view separates worker completion, integration, exact-revision command results and
+actual landing. Every check uses a fresh worktree of the same committed candidate and records its
+exit, output/command hashes, elapsed time and tracked-tree integrity. Commands need their own
+installed programs/dependencies; one command's generated files are not copied into another check.
+These results do not measure gameplay, visual quality or a judge score. First/latest passing
+commits remain referenced even if a later candidate fails. Landing refuses an original branch or
+revision that changed, uncommitted work and an incomplete/mismatched command bundle. Waiting for
+manual landing retains a clean paused budget; after restart, reconcile that pause before a fresh
+review or further landing decision.
+
+A known merge conflict pauses after writers settle. Inspect its retained integration worktree,
+resolve and commit that exact two-parent merge manually, then choose **Accept manually repaired
+merge**. Acceptance verifies the retained source/destination parents and original ownership seam.
+It never retries a merge, resets the project or edits a conflict automatically. Resume then asks a
+fresh lead to review and runs checks for the new revision. Work outside ownership stays held.
+
+After a daemon restart, active or uncertain execution requires manual process reconciliation.
+Inspect every recorded native/check process and retained worktree before recording cleanup and
+abandonment. Uncertain spending consumes at least the original ceiling and cannot be resumed.
+A previously clean pause (including a known conflict pause) can be adopted after your explicit
+cleanup assertion, preserving its known budget. This assertion cannot prove unknown descendants
+stopped. Unknown provider errors remain held; reset times are not guessed from error prose. The
+native run journal is private to the machine and remains separate from the client's build library.
+
 ### Opening a plugin from the Plugin Store
 
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
