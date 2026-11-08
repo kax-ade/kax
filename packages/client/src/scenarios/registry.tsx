@@ -1,4 +1,5 @@
 import { notificationInbox } from "../notifications/inbox.js";
+import { replyCommandScenario } from "./replyCommands.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { seedMemorySessions, SessionMemoryScenario } from "./sessionMemory.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
@@ -9103,6 +9104,31 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <div className="flex h-full gap-6 p-3"><WorkspaceRail onOpenSettings={() => {}} /><main className="flex flex-1 flex-col justify-center gap-3 p-8"><h1 className="font-display text-2xl">Garden workshop</h1><p className="text-sm text-muted-foreground">The garden is taking shape. Check notifications for questions and background work.</p></main></div>);
     },
   },
+  {
+    id:"reply-commands-transcript", title:"Reply commands in the live transcript", description:"The completed assistant message supplies execution context to its fences.",
+    render() {
+      const {store,controller,mock} = createScenarioContext({localOnly:true});
+      const sid = "reply-command-transcript";
+      const streaming = new URLSearchParams(location.search).get("streaming") === "1";
+      seedMachines(store,[{...MACHINES[0],pathStyle:"posix"}]);
+      seedSession(store,claudeSession(sid,"/workspace/cadre",{machineId:MACHINES[0].machineId,mode:"sdk",lastSeq:2}),{active:true});
+      seedTranscript(store,sid,[
+        {kind:"user_message",data:{userId:"u-1",name:"Ann",text:"Show me a command."}},
+        {kind:"assistant_text",data:{text:"Run this when ready:\n\n```sh\nprintf hello\n```"}},
+        {kind:"state_update",data:streaming ? {state:"running"} : {state:"idle",stopReason:"end_turn"}},
+      ]);
+      const send = mock.send.bind(mock);
+      mock.send = (command) => {
+        send(command);
+        if (command.type === "reply.command.run") queueMicrotask(() => {
+          mock.emit({type:"reply.command.state",run:{...command,terminalId:"reply-terminal",cwd:"/workspace/cadre",status:"exited",exitCode:0}});
+          mock.emit({type:"shell.snapshot",terminalId:"reply-terminal",dataB64:btoa("hello"),cols:100,rows:30} as never);
+        });
+      };
+      return renderComponent(store,controller,<SessionPanel sessionId={sid} />);
+    },
+  },
+  { id: "reply-commands", title: "Run commands from replies", description: "Explicit execution, folded output, stop and a shared command terminal.", render() { const {store,controller} = createScenarioContext({localOnly:true}); return replyCommandScenario(store,controller); } },
   {
     id: "plugin-sidebar-isolation",
     title: "Plugin checkout isolation",
