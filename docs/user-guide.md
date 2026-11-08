@@ -658,6 +658,10 @@ its skin joints and existing clips alongside the PBR and animation playback cont
 Expand **Offline action library · 252 free motions** and search the bundled Quaternius CC0
 collection by English motion names or supported Chinese/Japanese search words. It works offline
 without sign-in, provider keys or generation charges. Select up to 24 actions across result pages.
+Cards show the library person's body at an expressive frame, rather than your model. **Preview
+<action name>** plays that one action on the inspected model without changing your checkbox
+selection or writing a file. Thumbnails need the updated Game Design and 3D Asset Studio packages;
+older inventory replies remain usable as text.
 Review the source/target joint list, suggested map and root motion scale before previewing.
 Aliases support common humanoid names; ambiguous joints remain unmapped. Hips, head, both arms,
 hands, legs and feet must be mapped. A hand with any missing finger mapping leaves all its fingers
