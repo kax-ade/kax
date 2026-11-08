@@ -280,6 +280,9 @@ pub struct PtyHandle {
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
     exit: tokio::sync::watch::Receiver<Option<PtyExit>>,
     exited: Arc<AtomicBool>,
+    reap_gate: Arc<Mutex<()>>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    retain_pid_until_reader: bool,
 }
 
 impl PtyHandle {
@@ -316,8 +319,32 @@ impl PtyHandle {
         self.exit.clone()
     }
 
+    /// Signal a command group while the child PID is still owned and cannot be recycled.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn kill_command_group(&self) {
+        let _reap = self
+            .reap_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.retain_pid_until_reader || self.exited.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(pid) = i32::try_from(self.channel.pid())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            // spawn_command creates a new session/group. The unreaped child reserves its PID;
+            // waitid(NOWAIT) and this gate prevent the reaper freeing it before killpg returns.
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+
     /// Kill the child. Idempotent, and a no-op once it has exited.
     pub fn kill(&self) {
+        let _reap = self
+            .reap_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.exited.load(Ordering::SeqCst) {
             return;
         }
@@ -559,6 +586,19 @@ fn without_first(haystack: &[u8], needle: &[u8]) -> Option<Vec<u8>> {
 /// [`crate::pty::ClaudePtyAdapter::start`] has an approval token live at this point and retires it
 /// on failure.
 pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error> {
+    spawn_pty_inner(options, false)
+}
+
+/// Reply commands retain the child identity until all terminal output has drained.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn spawn_command_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error> {
+    spawn_pty_inner(options, true)
+}
+
+fn spawn_pty_inner(
+    options: &SpawnPtyOptions,
+    retain_pid_until_reader: bool,
+) -> Result<PtyHandle, std::io::Error> {
     if let Some(refusal) = batch_shim_refusal(&options.file, Platform::host()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -642,6 +682,8 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
     // blocking `Read` with no async form on either platform — `spawn_blocking` would occupy a
     // runtime worker for the whole life of the terminal, which is the one thing that pool must not
     // be used for.
+    let reader_done = Arc::new((Mutex::new(false), Condvar::new()));
+    let read_finished = Arc::clone(&reader_done);
     let on_reader_end = options.on_reader_end.clone();
     std::thread::Builder::new()
         .name(format!("cadre-pty-read-{pid}"))
@@ -728,6 +770,13 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
                     }
                 }
             };
+            {
+                let (done, changed) = &*read_finished;
+                *done
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                changed.notify_all();
+            }
             if let Some(sink) = on_reader_end {
                 sink.report(end);
             }
@@ -736,6 +785,8 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
 
     let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
     let reaped = Arc::clone(&exited);
+    let reap_gate = Arc::new(Mutex::new(()));
+    let reaper_gate = Arc::clone(&reap_gate);
     std::thread::Builder::new()
         .name(format!("cadre-pty-wait-{pid}"))
         .spawn(move || {
@@ -753,6 +804,61 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
             // exit is still published, because [`PtyHandle::wait`]'s callers must not hang on a
             // reaper that has stopped waiting; it is marked as CADRE's. (Raised by an independent
             // review.)
+            // Keep the command's PID reserved while descendants still hold its terminal open.
+            // After EOF, wait without reaping first: taking the gate before a blocking child.wait
+            // would prevent Stop when a running command closes stdout/stderr itself.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if retain_pid_until_reader {
+                let (done, changed) = &*reader_done;
+                let mut finished = done
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                while !*finished {
+                    finished = changed
+                        .wait(finished)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                drop(finished);
+                if let Some(pid) = i32::try_from(pid)
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    loop {
+                        match rustix::process::waitid(
+                            rustix::process::WaitId::Pid(pid),
+                            rustix::process::WaitIdOptions::EXITED
+                                | rustix::process::WaitIdOptions::NOWAIT,
+                        ) {
+                            Err(rustix::io::Errno::INTR) => continue,
+                            Ok(_) => break,
+                            Err(error) => {
+                                // A failed identity-preserving wait must not license another signal.
+                                reaped.store(true, Ordering::SeqCst);
+                                let _ = exit_tx.send(Some(PtyExit::unknown(format!(
+                                    "waiting for reply command identity failed: {error}"
+                                ))));
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            let _reap = retain_pid_until_reader.then(|| {
+                reaper_gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if retain_pid_until_reader && !reaped.load(Ordering::SeqCst) {
+                if let Some(pid) = i32::try_from(pid)
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    // The shell exited and its output drained; don't leave same-group jobs that
+                    // redirected their terminal descriptors running after the command completes.
+                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                }
+            }
             match child.wait() {
                 Ok(status) => {
                     reaped.store(true, Ordering::SeqCst);
@@ -774,6 +880,9 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
         killer: Mutex::new(killer),
         exit: exit_rx,
         exited,
+        reap_gate,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        retain_pid_until_reader,
     })
 }
 
