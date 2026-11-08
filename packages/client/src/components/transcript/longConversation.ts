@@ -33,7 +33,7 @@ function changesTheContext(data: unknown): boolean {
 }
 
 /** Status phases that mean the context was compacted, so any earlier reading no longer holds. */
-const COMPACTION_PHASES = new Set(["compacted", "compact_summary"]);
+const COMPACTION_PHASES = new Set(["compacted", "compact_summary", "compact_boundary"]);
 
 /**
  * The newest usable `usage_update`, or `undefined` when the session has reported none since its
