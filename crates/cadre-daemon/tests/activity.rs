@@ -99,6 +99,84 @@ async fn live() -> (Harness, cadre_daemon::testing::EventQueue) {
     (h, queue)
 }
 
+#[tokio::test]
+async fn active_work_follows_real_turns_and_releases_while_waiting_or_stopped() {
+    let (h, queue) = live().await;
+    assert!(
+        !h.manager.has_active_work(),
+        "an idle live process is not work"
+    );
+    h.manager
+        .handle(input("work"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .await;
+    h.settle().await;
+    assert!(h.manager.has_active_work());
+    queue.push(NormalizedEvent::new(
+        EventKind::PermissionRequest,
+        json!({"requestId":"r-1", "tool":"Bash"}),
+    ));
+    h.settle().await;
+    assert!(
+        !h.manager.has_active_work(),
+        "waiting for a human releases sleep prevention"
+    );
+    h.manager
+        .handle(allow("r-1"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .await;
+    h.settle().await;
+    assert!(h.manager.has_active_work(), "accepted answer resumes work");
+    queue.push(NormalizedEvent::new(
+        EventKind::Status,
+        json!({"phase":"result"}),
+    ));
+    h.settle().await;
+    assert!(!h.manager.has_active_work());
+    h.manager
+        .handle(input("again"), &quiet_ctx("c-1", Some(("u-1", "Ann"))))
+        .await;
+    h.settle().await;
+    assert!(h.manager.has_active_work());
+    h.manager.stop_all().await;
+    assert!(
+        !h.manager.has_active_work(),
+        "teardown releases even an active turn"
+    );
+}
+
+#[tokio::test]
+async fn active_work_survives_one_of_two_sessions_finishing_and_releases_on_stream_error() {
+    let h = Harness::build(HarnessOptions {
+        session_ids: vec!["s-1", "s-2"],
+        ..HarnessOptions::default()
+    });
+    let owner = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.spawn(&owner).await;
+    let first = h.adapter.last_session().unwrap().queue();
+    h.spawn(&owner).await;
+    let second = h.adapter.last_session().unwrap().queue();
+    for queue in [&first, &second] {
+        queue.push(NormalizedEvent::new(
+            EventKind::AssistantText,
+            json!({"text":"working"}),
+        ));
+    }
+    h.settle().await;
+    assert!(h.manager.has_active_work());
+    first.push(NormalizedEvent::new(
+        EventKind::Status,
+        json!({"phase":"result"}),
+    ));
+    h.settle().await;
+    assert!(h.manager.has_active_work(), "second session still runs");
+    second.push_error("provider failed");
+    h.settle().await;
+    assert!(
+        !h.manager.has_active_work(),
+        "stream failure cannot leave an active hold"
+    );
+    h.manager.stop_all().await;
+}
+
 // ------------------------------------------------------------------ (idle, Start)
 
 /// **The wiring, end to end.** An agent that says something moves the session to `running`, and the
@@ -622,6 +700,10 @@ async fn a_mirrored_conversation_publishes_no_activity_state() {
         states(&h.out),
         vec![],
         "a re-read transcript is not a running session"
+    );
+    assert!(
+        !h.manager.has_active_work(),
+        "reading external history cannot inhibit sleep"
     );
 
     // …and retiring it says nothing either. `stop` feeds the machine a `Stop` without consulting

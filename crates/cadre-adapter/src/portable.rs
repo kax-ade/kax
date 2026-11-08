@@ -210,7 +210,17 @@ fn gather_media(
     events: &mut Vec<PortableTranscriptEvent>,
     records: Vec<RecordMedia>,
 ) -> EventMedia {
+    gather_media_checked(events, records).0
+}
+
+/// Also reports user-media record offsets that could not be placed. Archive projections may omit
+/// an unplaceable record, but original-input recovery must refuse it rather than lose an input.
+pub(crate) fn gather_media_checked(
+    events: &mut Vec<PortableTranscriptEvent>,
+    records: Vec<RecordMedia>,
+) -> (EventMedia, Vec<u64>) {
     let mut media = EventMedia::default();
+    let mut unplaced_user = Vec::new();
     for event in events.iter_mut() {
         if event.event.kind != "tool_result" {
             continue;
@@ -300,11 +310,13 @@ fn gather_media(
                 (Some(seq), _) => seq,
                 (None, MediaRole::User) => {
                     let Ok(seq) = i64::try_from(record.offset) else {
+                        unplaced_user.push(record.offset);
                         continue;
                     };
                     if !media.synthetic.contains(&seq) {
                         if events.get(from).is_some_and(|e| e.seq == seq) {
                             // The offset is taken by an event of another kind; nothing to anchor on.
+                            unplaced_user.push(record.offset);
                             continue;
                         }
                         let ts = record
@@ -316,7 +328,10 @@ fn gather_media(
                                     .and_then(|at| events.get(at))
                                     .map(|e| e.ts.clone())
                             });
-                        let Some(ts) = ts else { continue };
+                        let Some(ts) = ts else {
+                            unplaced_user.push(record.offset);
+                            continue;
+                        };
                         events.insert(
                             from,
                             PortableTranscriptEvent {
@@ -346,7 +361,7 @@ fn gather_media(
             attachments.push(out_of_band(item));
         }
     }
-    media
+    (media, unplaced_user)
 }
 
 fn out_of_band(item: crate::media::MediaItem) -> Attachment {
@@ -578,7 +593,7 @@ fn document(
     )
 }
 
-fn portable_event(
+pub(crate) fn portable_event(
     event: SessionHistoryEvent,
     source_id: Option<String>,
 ) -> PortableTranscriptEvent {

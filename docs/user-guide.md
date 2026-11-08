@@ -1066,6 +1066,27 @@ Branching needs read access to the source chat and permission to start chats on 
 machine. If a machine is shared with you read-only, you can branch its chats onto a machine where
 you can start chats, but not onto that machine itself.
 
+### Keeping the working machine awake
+
+While a CADRE-managed agent turn is running, the engine requests that its own machine avoid
+automatic idle sleep. The request belongs to the engine, so it also covers remote work when
+the desktop app or browser disconnects. It does not keep the screen on. Several working chats
+share one request; it is released within about a second after the last chat finishes, fails,
+stops, or waits for a permission or question answer. A new turn requests it again. Engine
+shutdown or process death releases the OS request too.
+
+macOS uses a native idle-sleep assertion; Windows uses a system power request. Linux needs
+`libsystemd.so.0`, logind and permission to block idle/sleep without an authentication
+prompt. The daemon owns logind's inhibitor file descriptor directly; it starts no helper process. If unavailable, work continues and the engine log reports **keep-awake unavailable**;
+it retries at most once a minute during the same active turn. Read `cadre daemon logs` to
+check failures. This is a best-effort OS request: explicit sleep, closing a laptop lid, critical
+battery actions, administrator policy and shutdown can still suspend or end the work.
+
+To opt out, set `CADRE_KEEP_AWAKE=0` in the engine process environment and restart the engine.
+An idle chat, a scheduled loop waiting for its next turn, a mirrored external session, an open
+terminal or a separate plugin job does not hold the machine awake. Plugins with durable build
+runs and preview resource limits need their own lifecycle integration.
+
 ### Subagents
 
 When the agent hands part of the work to a **subagent** (Claude's Agent tool, Codex's spawned
