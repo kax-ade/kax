@@ -72,3 +72,12 @@ it('opens only fixed tools with the original trusted anchors and rejects arbitra
  expect(methods.has('cadre.asset-studio:cadre.asset-studio.editor:host.catalogue.open')).toBe(true);
  expect(methods.has('cadre.3d-previewer:cadre.3d-previewer.editor:host.catalogue.open')).toBe(true);
 });
+
+it('limits shelf support to the advertised local owner machine and a writable live scope', () => {
+ const f=fixture(),shelves=f.support.shelves!;
+ expect(shelves.current(identity)).toBe(true);
+ expect(shelves.current({...identity,machineId:'foreign'})).toBe(false);
+ expect(shelves.current({...identity,contextId:'relay'})).toBe(false);
+ f.store.getState().setPluginInstalled(identity.pluginId,false);
+ expect(shelves.current(identity)).toBe(false);
+});

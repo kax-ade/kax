@@ -214,6 +214,25 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
    return true;
   },
  };
+ runtime.catalogue.shelves = {
+  current: identity => store.getState().active.contextId === "local" && identity.contextId === "local"
+   && selectLocalMachineId(store.getState()) === identity.machineId && runtime.catalogue!.current(identity),
+  scope: identity => runtime.catalogue!.scope(identity),
+  libraryScope: identity => runtime.ideas!.scope(identity),
+  watch: listener => runtime.ideas!.watch(listener),
+  async openOrigin(identity, path, current, validate) {
+   const { registerPluginEditor } = await import("../../workbench/pluginPane.js");
+   const api = await registerPluginEditor();
+   await validate();
+   const opened = await openPlugin({ store, open: async (ref, machineId) => {
+    await validate();
+    if (!current()) throw new Error("The shelf search changed.");
+    return api.open(ref, machineId, ref.title);
+   } }, CATALOGUE_TARGETS.toolbox,
+    { machineId: identity.machineId, workspacePath: path }, { contextId: identity.contextId, stillWanted: current });
+   return opened === "opened";
+  },
+ };
  runtime.library = {
    ...runtime.ideas!,
    async chooseFolder(identity, signal, initialPath) {
