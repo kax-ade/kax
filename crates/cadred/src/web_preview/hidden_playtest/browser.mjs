@@ -34,6 +34,8 @@ try{
  await page.addInitScript(installProbe);
  const cdp=await context.newCDPSession(page);await cdp.send('Performance.enable');await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
  await page.goto(`${origin}/${config.entry}`,{waitUntil:'load',timeout:25000});
+ // Normalize before the first untouched phase, so captures never change zoom mid-program.
+ await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:1});
  const boundedState=()=>{try{const game=window.cadreGame;const text=JSON.stringify({source:'game-reported',controls:(()=>{const d=game?.controls?.describe?.();return d?{capabilities:d.capabilities,starts:d.starts,simulation:d.simulation,schemaRevision:d.schemaRevision,lastSequence:d.lastSequence}:null})(),state:typeof game?.getState==='function'?game.getState():typeof game?.state==='function'?game.state():null});return text.length<=1024?JSON.parse(text):{source:'game-reported',unavailable:'state too large'};}catch{return {source:'game-reported',unavailable:'state read failed'};}};
  const state=()=>page.evaluate(boundedState);
  const capture=async actionIndex=>{const png=await page.screenshot({type:'png',timeout:10000,animations:'allow',clip:{x:0,y:0,width:844,height:390},scale:'css'});if(png.length>2*1024*1024)throw Error('Game PNG exceeds 2 MiB');emit({kind:'frame',actionIndex,png:png.toString('base64')});};
