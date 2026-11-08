@@ -2385,6 +2385,7 @@ mod tests {
                 "cadre.godot-play",
                 // **Fourteen since the Perforce plugin**, the git panel's sibling for a depot.
                 "cadre.perforce",
+                "cadre.phone-check",
                 "cadre.project-coordinator",
                 "cadre.ui-studio",
                 // **Twenty-four since the Unreal family** (AlayaGear/gear-cadre-plugins#15).
