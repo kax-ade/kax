@@ -22,6 +22,10 @@ Attach, paste or drop a video reference up to 32 MiB to preview it before sendin
 receives the saved file path and source details; video analysis requires its own tools
 ([video references](./docs/user-guide.md#video-references)).
 
+The composer's lightbulb can [review a plan for one message](./docs/user-guide.md#reviewing-a-plan-before-starting).
+Approve starts the work; Make changes generates a revision for fresh approval. This uses Claude
+configured in the target machine's Prompt enhancement settings, including when the working chat uses Codex.
+
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).
