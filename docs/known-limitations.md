@@ -696,8 +696,16 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 
 Game Export currently supports the local macOS owner. It packages an existing static Web
 output without running commands or modifying the source. No upload, authentication or publish
-step runs. It preserves admitted runtime bytes without reachability pruning, GLB texture or
-font optimization. Source/reference exclusions use filenames; they can hold back runtime
+step runs. Default export preserves admitted runtime bytes. Optional slimming uses a bounded
+name/suffix scan, not runtime execution analysis: it may omit media loaded through patterns
+that the scan does not recognize. Inspect held-back paths and test the extracted game.
+Uncertain loaders, remote scripts, folder enumeration, opaque packs or unreadable/oversized
+text retain media; vendor loader code can therefore prevent pruning. Dynamic/external text
+retains whole fonts. Only supported GLB layouts and standalone TTF/OTF fonts can shrink;
+unsupported, restricted or nonshrinking transformations retain original bytes. Packed Godot
+content and WOFF fonts are unchanged. Capture limits apply before slimming, so it cannot
+rescue an output already exceeding those limits. Source/reference exclusions use filenames;
+they can hold back runtime
 assets stored under names reserved for source/reference content. Excluded directory contents
 and files outside the selected output are not inspected. Included files are not scanned for
 arbitrary secrets. A capture identifies its exact bytes, but concurrent source edits can make

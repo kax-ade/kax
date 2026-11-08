@@ -63,6 +63,59 @@ async fn exact_review_download_is_connection_context_and_permission_bound() {
 }
 
 #[tokio::test]
+async fn slim_review_download_uses_final_bytes_and_rejects_invalid_choice() {
+    let f = Fixture::new();
+    std::fs::write(f.root.join("dist/index.html"), "<img src='kept.png'>").unwrap();
+    std::fs::write(f.root.join("dist/kept.png"), b"kept").unwrap();
+    std::fs::write(f.root.join("dist/unused.png"), b"unused").unwrap();
+    assert!(f
+        .call(
+            &f.owner,
+            "export.review",
+            json!({"directory":"dist","slim":"yes"})
+        )
+        .await
+        .is_err());
+    let response = f
+        .call(
+            &f.owner,
+            "export.review",
+            json!({"directory":"dist","slim":true}),
+        )
+        .await
+        .unwrap();
+    let review = &response["review"];
+    assert_eq!(review["slim"], true);
+    assert!(review["capturedBytes"].as_u64().unwrap() > review["rawBytes"].as_u64().unwrap());
+    std::fs::write(f.root.join("dist/index.html"), "changed after review").unwrap();
+    let chunk = f
+        .call(
+            &f.owner,
+            "export.chunk",
+            json!({"id":review["id"],"offset":0}),
+        )
+        .await
+        .unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(chunk["base64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(bytes.len() as u64, review["zipBytes"].as_u64().unwrap());
+    assert_eq!(
+        crate::node_runtime::sha256_hex(&bytes),
+        review["sha256"].as_str().unwrap()
+    );
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    assert!(zip.by_name("unused.png").is_err());
+    assert!(zip.by_name("kept.png").is_ok());
+    let mut html = String::new();
+    zip.by_name("index.html")
+        .unwrap()
+        .read_to_string(&mut html)
+        .unwrap();
+    assert_eq!(html, "<img src='kept.png'>");
+}
+
+#[tokio::test]
 async fn relay_disable_disconnect_release_expiry_and_root_swap_refuse_access() {
     let f = Fixture::new();
     assert!(f
