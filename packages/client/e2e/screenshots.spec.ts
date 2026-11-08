@@ -567,3 +567,16 @@ for (const width of [390, 1280]) {
     await page.screenshot({ path: `screenshots/provider-resume-${width}.png`, animations: "disabled" });
   });
 }
+
+for (const theme of ["light", "dark"]) {
+  test(`captures reply-commands-${theme}`, async ({ page }) => {
+    await page.setViewportSize({width:1000,height:800});
+    await gotoScenario(page, "reply-commands", {query:{mode:theme}});
+    await page.getByRole("button",{name:"Run",exact:true}).first().click();
+    await page.getByText("Command output",{exact:true}).click();
+    await page.screenshot({path:`screenshots/reply-commands-${theme}.png`,animations:"disabled"});
+    await page.getByRole("button",{name:"Open terminal",exact:true}).click();
+    await expect(page.locator("[data-reply-command-terminal] .xterm")).toBeVisible();
+    await page.screenshot({path:`screenshots/reply-command-terminal-${theme}.png`,animations:"disabled"});
+  });
+}

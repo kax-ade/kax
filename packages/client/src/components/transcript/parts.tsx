@@ -1,3 +1,6 @@
+import { FOCUS_RING } from "../ui/focus.js";
+import { ReplyCommandProvider } from "./replyCommands.js";
+import { useRoundState } from "./Round.js";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { useAuiState } from "@cadre/assistant-ui-base";
 import { Bug, ChevronDown, CircleAlert, FileText, Info, ScrollText, TriangleAlert, type LucideIcon } from "lucide-react";
@@ -311,14 +314,15 @@ function Disclosure({
  * elements would otherwise paint as blank lines. The box was setting a property its only child
  * un-set.
  */
-export const TranscriptText: TextMessagePartComponent = ({ text }) => (
-  <div data-turn="assistant" className={cn(MEASURE, "min-w-0 break-words px-1 text-sm leading-relaxed text-foreground")}>
-    {/* No `BUBBLE_PROSE` here, and that is not an omission: the agent's text sits on the pane in the
-        page's own foreground, which is exactly the colour prose would pick for itself. The override
-        belongs to the one box that departs from it — a filled human bubble. */}
-    <MarkdownContent text={text} />
-  </div>
-);
+export function TranscriptText({ text, partIndex }: { text: string; partIndex?: number | undefined }) {
+  const messageId = useAuiState((state) => state.message.id);
+  const { running, settled } = useRoundState();
+  return <div data-turn="assistant" className={cn(MEASURE, "min-w-0 break-words px-1 text-sm leading-relaxed text-foreground")}>
+    <ReplyCommandProvider messageId={messageId} part={partIndex ?? -1} settled={partIndex !== undefined && settled === true && !running}>
+      <MarkdownContent text={text} />
+    </ReplyCommandProvider>
+  </div>;
+};
 
 type MessageLike = { role?: string; metadata?: { custom?: Record<string, unknown> } };
 
@@ -606,6 +610,7 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
   const fullText = useAuiState(selectSentFullText);
   const injectedChars = useAuiState(selectSentInjectedChars);
   const mentionsJson = useAuiState(selectMentionsJson);
+  const automationOrigin = useAuiState(selectAutomationOrigin);
   /*
     Non-empty means this turn was addressed to a colleague and **withheld from the agent**. Parsed
     from the serialised selector above; the `catch` is not defensive dressing, it is what keeps a
@@ -649,6 +654,10 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
     [split.paths, carriedImages],
   );
   const attachedImages = useGalleryImages(attached);
+  if (automationOrigin === "reply_command") return <details className="max-w-full rounded border border-border p-2 text-xs text-muted-foreground" data-command-result>
+    <summary className={`cursor-pointer rounded ${FOCUS_RING}`}>{t("misc.replyCommand.result")}</summary>
+    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words" tabIndex={0}>{sent}</pre>
+  </details>;
   return (
     <>
     {text.length > 0 || (attachedImages.length === 0 && carriedFiles.length === 0) ? (
@@ -1289,7 +1298,7 @@ const DataFallback: DataMessagePartComponent = ({ name }) => (
   is a different type to React, which would remount every row of the transcript on every commit — and
   with it every open/closed tool call.
 */
-const TextPart = TranscriptText as unknown as (props: { text: string }) => ReactNode;
+const TextPart = TranscriptText;
 const ToolCallPart = TranscriptToolCall as unknown as (props: {
   toolName: string;
   toolCallId?: string;
@@ -1327,10 +1336,10 @@ type RawPart = {
  * switch that knew only the converter's spelling drew nothing at all. That function is the one place
  * both shapes are understood.
  */
-export function AssistantPart({ part }: { part: unknown }): ReactNode {
+export function AssistantPart({ part, partIndex }: { part: unknown; partIndex?: number | undefined }): ReactNode {
   const raw = (part ?? {}) as RawPart;
   const type = typeof raw.type === "string" ? raw.type : "";
-  if (type === "text") return <TextPart text={typeof raw.text === "string" ? raw.text : ""} />;
+  if (type === "text") return <TextPart text={typeof raw.text === "string" ? raw.text : ""} partIndex={partIndex} />;
   if (type === "tool-call") {
     return (
       <ToolCallPart

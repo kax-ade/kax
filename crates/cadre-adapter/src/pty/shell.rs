@@ -417,6 +417,7 @@ pub struct ShellHandle {
     pub shell: String,
     pub pid: u32,
     closed: std::sync::atomic::AtomicBool,
+    command_reader: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl ShellHandle {
@@ -427,7 +428,12 @@ impl ShellHandle {
 
     /// Resolves when the shell exits.
     pub async fn wait(&self) -> super::process::PtyExit {
-        self.pty.wait().await
+        let exit = self.pty.wait().await;
+        if let Some(reader) = &self.command_reader {
+            let mut reader = reader.clone();
+            let _ = reader.wait_for(|done| *done).await;
+        }
+        exit
     }
 
     /// Kill the shell **and everything under it**, escalating if it does not go.
@@ -443,6 +449,11 @@ impl ShellHandle {
     /// they will see.
     pub fn close(&self, force: bool) {
         if self.closed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.command_reader.is_some() {
+            self.pty.kill_command_group();
             return;
         }
         // Two channels, deliberately. Killing the pty child releases the master and the console
@@ -473,6 +484,29 @@ impl ShellHandle {
 ///
 /// A PTY that could not be allocated, or a shell that could not be started.
 pub fn spawn_shell(options: &SpawnShellOptions) -> Result<ShellHandle, std::io::Error> {
+    spawn_shell_args(options, Vec::new())
+}
+
+/// Execute an explicitly requested single shell command, with the ordinary shell environment and tree cleanup.
+///
+/// # Errors
+/// Returns an error when the PTY or shell cannot start.
+pub fn spawn_shell_command(
+    options: &SpawnShellOptions,
+    command: &str,
+) -> Result<ShellHandle, std::io::Error> {
+    if cfg!(windows) {
+        return Err(std::io::Error::other(
+            "reply shell commands require a POSIX host",
+        ));
+    }
+    spawn_shell_args(options, vec!["-c".into(), command.into()])
+}
+
+fn spawn_shell_args(
+    options: &SpawnShellOptions,
+    args: Vec<String>,
+) -> Result<ShellHandle, std::io::Error> {
     let platform = Platform::host();
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let shell = options
@@ -483,29 +517,44 @@ pub fn spawn_shell(options: &SpawnShellOptions) -> Result<ShellHandle, std::io::
         .env
         .clone()
         .unwrap_or_else(|| shell_child_env(&env, platform, "xterm-256color"));
-    let pty = super::process::spawn_pty(&super::process::SpawnPtyOptions {
+    let command_reader = if args.is_empty() {
+        None
+    } else {
+        Some(tokio::sync::watch::channel(false))
+    };
+    let reader_sink = command_reader.as_ref().map(|(sender, _)| {
+        let sender = sender.clone();
+        super::process::ReaderEndSink::new(move |_| {
+            let _ = sender.send(true);
+        })
+    });
+    let pty_options = super::process::SpawnPtyOptions {
         file: shell.clone(),
-        args: Vec::new(),
+        args,
         cwd: options.cwd.clone(),
         cols: options.cols,
         rows: options.rows,
         env: Some(child_env),
         term: None,
-        // `None`, and the asymmetry with `ClaudePtyAdapter` is stated rather than left to look like
-        // an omission. A shell has none of the three things issue #222's report is wired into: no
-        // normalized event stream to emit a `status` on, no `stopped` flag, and no `send` to refuse —
-        // its only channel *is* the bytes, and a panel that stops producing them is the report. What
-        // it does share is the underlying hazard (a reader that dies under a live shell leaves a
-        // panel that looks attached and is not), so the day a shell grows a status channel this is
-        // the line to revisit.
-        on_reader_end: None,
-    })?;
+        // Interactive shells keep their existing byte-only lifecycle. Reply commands also await
+        // this drain notification: child exit alone can race the reader's final chunk.
+        on_reader_end: reader_sink,
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let pty = if command_reader.is_some() {
+        super::process::spawn_command_pty(&pty_options)?
+    } else {
+        super::process::spawn_pty(&pty_options)?
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let pty = super::process::spawn_pty(&pty_options)?;
     let pid = pty.channel().pid();
     Ok(ShellHandle {
         pty,
         shell,
         pid,
         closed: std::sync::atomic::AtomicBool::new(false),
+        command_reader: command_reader.map(|(_, reader)| reader),
     })
 }
 
