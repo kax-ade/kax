@@ -60,8 +60,13 @@ accepted; skins, morph targets, animations and extensions are refused. Simplify/
 reviewable file. They do not bind a thing, update code or establish game-runtime correctness.
 Blender runs with the owner's OS access, with fixed scripts, factory startup and auto-execution
 disabled; no OS memory/network sandbox is provided. Direct-child cancellation and time/output
-limits are not descendant-process isolation. Private results expire after 15 minutes, plugin
-disable or daemon restart; they are not durable job history. No automatic installation, general
+limits are not descendant-process isolation. Private results last seven days and local receipts
+thirty days, including restart; eight outputs/32 MiB and 64 receipts are the global limits.
+Restart/disable revoke access leases; retained history needs explicit confirmed restore with
+fresh root/source/result checks. Interrupted jobs never replay. Lost import acknowledgements
+remain uncertain and require explicit reconciliation with a duplicate-asset warning. Receipts
+are local evidence, not signed attestations or an exactly-once import transaction. Unknown or
+damaged private storage fails closed. No automatic installation, general
 scripts, agent tool, make-from-text, `.blend` round trip or rigged-model processing is included.
 This is partial Gear Zero Blender parity. Imported files remain managed by Game Assets.
 

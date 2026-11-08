@@ -135,12 +135,12 @@ impl Router {
     pub fn new(authorizer: StudioAuthorizer, state: PathBuf) -> Self {
         Self(Arc::new(Inner {
             authorizer,
+            blender: crate::blender_tools::Results::new(state.clone()),
             state,
             enabled: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
             serial: tokio::sync::Semaphore::new(1),
-            blender: Default::default(),
         }))
     }
     fn admitted(&self, generation: u64, cancelled: &AtomicBool) -> StudioResult<()> {
@@ -259,15 +259,29 @@ impl Router {
             };
             #[cfg(not(unix))]
             let physical = (0u64, 0u64);
-            let scope = serde_json::to_string(&(
-                ctx.connection_id(),
-                instance,
+            let root_key = serde_json::to_string(&(
                 physical,
                 blender::hash(root.as_os_str().as_encoded_bytes()),
             ))
             .map_err(io)?;
-            if matches!(call.method.as_str(), "blender.page" | "blender.discard") {
-                return self.0.blender.call(&scope, generation, &call.method, &p);
+            let scope = serde_json::to_string(&(ctx.connection_id(), instance)).map_err(io)?;
+            if matches!(
+                call.method.as_str(),
+                "blender.page"
+                    | "blender.discard"
+                    | "blender.history"
+                    | "blender.restore"
+                    | "blender.forget"
+                    | "blender.imported"
+                    | "blender.importing"
+                    | "blender.importEnded"
+                    | "blender.storage"
+                    | "blender.forgetStored"
+            ) {
+                return self
+                    .0
+                    .blender
+                    .call(&root_key, &scope, generation, &call.method, &p, &root);
             }
             if call.method == "blender.run" {
                 self.0.blender.admit()?;
@@ -290,36 +304,42 @@ impl Router {
                     "The selected model changed. Inspect it before running Blender.",
                 ));
             }
-            let (bytes, report) =
-                blender::run(&engine, scratch.path(), &input, &options, &check).await?;
-            self.admitted(generation, &cancelled)?;
-            let current = self
+            let id = self
                 .0
-                .authorizer
-                .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
-                .await?;
-            if current.role != Role::Owner
-                || PathBuf::from(current.root).canonicalize().map_err(io)? != root
-            {
-                return Err(error("Workspace permission changed."));
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                let now = std::fs::metadata(&root).map_err(io)?;
-                if now.dev() != root_identity.dev() || now.ino() != root_identity.ino() {
-                    return Err(error(
-                        "The workspace directory changed during Blender execution.",
-                    ));
+                .blender
+                .begin(root_key, &p, source_hash, options.clone(), version)?;
+            let execution = async {
+                let (bytes, report) =
+                    blender::run(&engine, scratch.path(), &input, &options, &check).await?;
+                self.admitted(generation, &cancelled)?;
+                let current = self
+                    .0
+                    .authorizer
+                    .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
+                    .await?;
+                if current.role != Role::Owner
+                    || PathBuf::from(current.root).canonicalize().map_err(io)? != root
+                {
+                    return Err(error("Workspace permission changed."));
                 }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    let now = std::fs::metadata(&root).map_err(io)?;
+                    if now.dev() != root_identity.dev() || now.ino() != root_identity.ino() {
+                        return Err(error(
+                            "The workspace directory changed during Blender execution.",
+                        ));
+                    }
+                }
+                self.admitted(generation, &cancelled)?;
+                self.0.blender.finish(&id, scope, generation, bytes, report)
             }
-            self.admitted(generation, &cancelled)?;
-            let size = bytes.len();
-            let sha256 = blender::hash(&bytes);
-            let id = self.0.blender.put(scope, generation, bytes)?;
-            return Ok(
-                json!({"id":id,"size":size,"sha256":sha256,"report":report,"sourceVersion":source_hash,"version":version,"expiresSeconds":900}),
-            );
+            .await;
+            if execution.is_err() {
+                let _ = self.0.blender.fail(&id);
+            }
+            return execution;
         }
         let project_id = text(&p, "projectId")?;
         let project = projects::project(&root, project_id)?;
@@ -835,16 +855,16 @@ mod tests {
         std::fs::create_dir(root.join("assets")).unwrap();
         std::fs::write(root.join("assets/source.glb"), &original).unwrap();
         let grant = root.to_string_lossy().into_owned();
-        let authorizer = FsAuthorizer::new(
+        let authorizer = Arc::new(FsAuthorizer::new(
             Arc::new(move || vec![FsRootGrant::new("game", FsRootKind::Project, &grant)]),
             Arc::new(|_| Some(Role::Owner)),
-        );
+        ));
         let router = Router::new(
-            StudioAuthorizer::new(Arc::new(Sessions), Arc::new(authorizer)),
+            StudioAuthorizer::new(Arc::new(Sessions), authorizer.clone()),
             root.join("state"),
         );
         crate::plugins::ServicePlugin::set_enabled(&router, true);
-        let mut call: PluginCall = serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root},"method":"blender.run","params":{"executable":executable,"operation":"fit","height":1.5,"turn":90,"path":"assets/source.glb","expectedVersion":expected}})).unwrap();
+        let mut call: PluginCall = serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root},"method":"blender.run","params":{"executable":executable,"operation":"fit","height":1.5,"turn":90,"path":"assets/source.glb","expectedGameId":"real-blender-game","expectedVersion":expected}})).unwrap();
         let result = router
             .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
             .await
@@ -883,7 +903,7 @@ mod tests {
             .await
             .unwrap_err()
             .message
-            .contains("another workspace/tab"));
+            .contains("current workspace/tab"));
         crate::plugins::ServicePlugin::set_enabled(&router, false);
         assert!(router
             .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
@@ -891,6 +911,44 @@ mod tests {
             .unwrap_err()
             .message
             .contains("cancelled"));
+        // Recreate the native router, not Blender: no old connection/tab lease is restored.
+        let restarted = Router::new(
+            StudioAuthorizer::new(Arc::new(Sessions), authorizer),
+            root.join("state"),
+        );
+        crate::plugins::ServicePlugin::set_enabled(&restarted, true);
+        call.method = "blender.history".into();
+        call.params = Some(json!({}));
+        let history = restarted
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        assert_eq!(history["receipts"][0]["id"], result["id"]);
+        assert_eq!(history["receipts"][0]["sha256"], hash(&bytes));
+        call.method = "blender.page".into();
+        call.params = Some(json!({"id":result["id"],"offset":0}));
+        assert!(restarted
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .is_err());
+        call.method = "blender.restore".into();
+        call.params = Some(json!({"id":result["id"],"expectedGameId":"real-blender-game"}));
+        let restored = restarted
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        assert_eq!(restored["report"], result["report"]);
+        call.method = "blender.page".into();
+        call.params = Some(json!({"id":result["id"],"offset":0}));
+        let recovered = restarted
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        assert_eq!(recovered["sha256"], hash(&bytes));
+        println!(
+            "REAL_FIXED_BLENDER_DURABILITY {}",
+            json!({"version":result["version"],"sourceSha256":expected,"outputSha256":hash(&bytes),"outputBytes":bytes.len(),"report":restored["report"],"restartHistoryRetained":true,"oldLeaseDenied":true,"explicitRestoreVerified":true})
+        );
     }
 
     /// The helper is staged from `plugins/` by `build.rs`. With the submodule checked out it must be
