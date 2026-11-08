@@ -57,6 +57,25 @@ wrapping made the narrow assertion fail; restoring it passes 3/3. Extra source-p
 CSS was unnecessary and removed. The [wide](wide.png) and [narrow](narrow.png) renders were
 inspected. Own production client output was built before the broad browser run.
 
-Full Rust workspace, both Clippy/fmt checks and broad TS/Go/browser results remain pending
-shared-machine execution slots. They are not claimed as green here. Tests use local/fake
-service responses and do not establish production Gear Zero writes or real phone behavior.
+Repository-wide `pnpm test` passes with real local Postgres: all preceding TS/plugin/Go
+packages pass, followed by 557 client files with 8,130 passed and 32 skipped tests. Go
+formatting/staticcheck also pass.
+
+Full Chromium with this worktree's production output and exact native CLI reported 1,126
+passed, four failed, five skipped and one serial successor not run. The three planner cases
+passed. Two existing tab-header double-click cases timed out; existing plugin restore and
+scene-read cases failed during dynamic imports (duplicate editor serializer / missing file
+system fixture). All 11 cases across those three whole files passed in a one-worker retry.
+That retry does not establish the original failures' cause, and the full run is not recorded
+as green. Failure traces were retained before the retry.
+
+After removing the redundant CSS, the production client was rebuilt and all production
+app-boot/CSP checks passed: 32 passed, one skipped. The isolated timing project passed 1/1
+at 11.6ms per title frame against its 30ms ceiling.
+
+Full Rust workspace passes with a freshly built real Go relay: 5,245 passed, zero failed,
+50 ignored across 171 test targets. Workspace and Tauri formatting checks and all-target,
+all-feature Clippy with warnings denied pass. The exact CLI was rebuilt after these checks;
+no Rust changes followed. Own plugin dependencies were restored after the serialized run.
+Tests use local/fake service responses and do not establish production Gear Zero writes or
+real phone behavior.
