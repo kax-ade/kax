@@ -679,8 +679,28 @@ A few platform limits apply too:
 ## Game Preview
 
 The optional player currently requires the local Mac desktop and machine owner.
-It plays an already built public static HTML export; it does not install packages,
-run build hooks, start Vite, publish to the LAN, or run hidden automated playtests.
+It plays a public static HTML export. Its explicit **Build and preview** action
+can run the project’s existing package-manager build script after fresh desktop
+confirmation. It does not offer dependency installation, a development server,
+LAN publishing or hidden automated playtests.
+
+Builds execute owner-access code without an OS sandbox. Project scripts and
+package managers can modify arbitrary accessible files, use the network and
+download or install code. A filtered environment and temporary HOME do not
+confine that access. Review binds the manifest, recognized lockfile contents,
+selected executable identity and output fields; it does not freeze the rest of
+the project, dependencies or tool code. Stop nonparticipating writers first.
+The five-minute execution deadline requests termination; exit confirmation and
+filesystem work can take longer. The 64 KiB limit bounds retained diagnostics,
+not script resource use or filesystem writes. Process groups can contain
+ordinary descendants, but escaped processes and daemon-crash orphans are not
+contained. Export assets need relative URLs (Vite `base: "./"`); absolute-root
+asset paths are outside the private serving path and can leave a built game blank.
+An unconfirmed child exit holds the build/writer fence until daemon
+restart. Builds are not rolled back, and restart is not proof that all project
+processes have exited. A failed build/capture keeps the previous player; a native
+attachment failure or a lost finish reply after publication follows the existing
+player teardown and does not restore the prior player. No automatic retry is made.
 Windows, Linux, browser and relay connections explicitly report unavailable.
 
 Game output is frozen until explicit reload. A tab/document becoming hidden stops

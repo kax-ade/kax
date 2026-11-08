@@ -7,9 +7,19 @@ mod native;
 #[cfg(target_os = "macos")]
 pub use native::*;
 
+#[cfg(target_os = "macos")]
+mod build;
+#[cfg(target_os = "macos")]
+pub use build::*;
+
 #[cfg(not(target_os = "macos"))]
 mod unavailable {
     use serde_json::Value;
+    #[tauri::command]
+    pub async fn game_preview_build_start(identity: Value) -> Result<Value, String> {
+        let _ = identity;
+        Err("Build and preview requires the local Mac desktop".into())
+    }
     #[tauri::command]
     pub async fn game_preview_attach(identity: Value) -> Result<(), String> {
         let _ = identity;

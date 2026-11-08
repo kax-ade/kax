@@ -473,6 +473,7 @@ fn main() {
             game_preview::game_preview_control,
             game_preview::game_preview_source_prepare,
             game_preview::game_preview_source_save,
+            game_preview::game_preview_build_start,
             game_preview::game_preview_input,
             game_preview::game_preview_capture,
             loopback_token::cadre_loopback_token,

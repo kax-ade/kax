@@ -65,6 +65,34 @@ pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     tokio::process::Command::from(command(program))
 }
 
+/// Start in an already retained macOS directory, including after its pathname
+/// is renamed or replaced. Later `current_dir` calls do not override this hook.
+/// The descriptor is closed on exec and is never handed to the new program.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // pre_exec and fchdir are isolated here for safe callers.
+pub fn tokio_command_in_directory(
+    program: impl AsRef<OsStr>,
+    directory: &std::fs::File,
+) -> std::io::Result<tokio::process::Command> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let pinned = directory.try_clone()?;
+    let mut command = command(program);
+    // SAFETY: the cloned File owns a CLOEXEC descriptor, preserved by the
+    // earlier inherited-descriptor scrub and closed by exec. The hook captures
+    // ownership in the parent and runs only fchdir in the child; no allocation,
+    // locks or pathname lookup occurs between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fchdir(pinned.as_raw_fd()) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    Ok(tokio::process::Command::from(command))
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 fn close_inherited_descriptors_on_spawn(command: &mut std::process::Command) {

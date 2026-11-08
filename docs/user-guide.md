@@ -1496,8 +1496,34 @@ Enable **Game Preview** in the Plugin Store, then open it from the project's or
 chat's plugin menu on the local Mac desktop. Enter a relative built-output folder
 (default `dist`) and HTML entry (default `index.html`). **Inspect build** reports
 its captured revision and size. **Play** captures the current public export and
-renders it in a separate native game view. No install scripts or build commands
-run. Only the local machine owner can use the player.
+renders it in a separate native game view. Inspect, Play and Reload capture
+existing files. Only the local machine owner can use the player.
+
+**Build and preview** first shows a desktop confirmation with the project, fixed
+package-manager command, complete build script and chosen output folder/entry.
+It requires a `package.json` build script, an installed package manager and the
+project’s dependencies. Lockfiles select pnpm, yarn, bun, then npm. Review the
+script before approving: it runs with your owner access, can change files and
+use the network, and has no OS sandbox. Cadre offers no dependency-install step,
+but scripts and package managers can download or install code themselves.
+Approval expires after one minute and applies once; changed manifest, lockfiles
+or executable require another review. Other source files and dependencies can
+still change after review. Output assets need relative URLs; for Vite set
+`base: "./"` in the project’s configuration. Absolute `/assets/...` paths do not
+resolve inside the player’s private serving path.
+
+The build requests termination after five minutes and shows up to 64 KiB of
+untrusted diagnostic text. Exit confirmation and filesystem cleanup may take
+longer. **Cancel build** requests termination. Build or capture failure before
+publication keeps the current player; successful output is captured before
+replacing it. A lost finish reply or native attachment failure after publication
+can stop the new player and does not restore the old one. Reopen explicitly
+when completion is unknown. Build source
+changes are not rolled back. Keep external writers stopped: the native writer
+fence coordinates participating operations on this daemon, not every process.
+If process exit is unconfirmed, custody stays held until daemon restart; inspect
+the project and remaining processes before retrying. No build retries or hidden
+playtests run automatically.
 
 The revision shown while playing stays fixed. A source-change hint means the
 current files differ from that capture. **Reload build** stops the old player,
@@ -1552,8 +1578,8 @@ game-reported observations are shown separately; they are not playtest scores.
 Only public static exports are supported. Keep credentials and private material
 out of the output folder. This player uses fresh temporary WebKit storage,
 restricted navigation, CSP and denied OS permissions; it has no OS network sandbox
-or CPU/memory quota. Trusted build/Vite execution and hidden automated playtests
-remain separate work. See [limitations](known-limitations.md#game-preview).
+or CPU/memory quota. Build scripts run separately with owner access. Development
+servers, hot reload and hidden automated playtests remain separate work. See [limitations](known-limitations.md#game-preview).
 
 ## 3. Working with other people
 
