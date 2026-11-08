@@ -12,7 +12,7 @@ for (const width of [1280, 720]) test(`cloud merge review applies and undoes wit
   await view.locator("#merge").click();
   await expect(view.locator("#merge-summary")).toHaveText("Added 1 · Modified 1 · Deleted 1");
   expect(await page.evaluate(() => window.__gearZeroMergeCalls!.map(call => call.method))).toEqual(["task.start"]);
-  await view.locator("#merge-review summary").click();
+  await view.getByText("View merge files", { exact: true }).click();
   await expect(view.locator("#merge-files")).toContainText("<img src=x>.txt");
   await expect(view.locator("#merge-files img")).toHaveCount(0);
   await view.locator("#merge-apply").click();
