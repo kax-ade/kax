@@ -702,6 +702,35 @@ Only the machine's **owner** can change these settings. On a shared machine, the
 **collaborators** can use Enhance prompt (it spends the owner's credits the way starting a session
 does); **observers** cannot, and do not see the button.
 
+### Reviewing a plan before starting
+
+Use the lightbulb beside Send to review a plan for **one message** in a new-chat draft or an idle,
+writable chat. Enter your task, enable **Review next plan**, then Send. The request
+runs in an isolated assistant turn; it does not start a chat or send anything into your working
+session. The Markdown card offers **Approve and start**, **Make changes**, and **Cancel plan**.
+Only Approve sends the original request together with the approved plan. Make changes generates
+a new revision and requires another explicit approval. Cancel preserves the original text and
+held attachments. Attachments are uploaded to the working folder only after approval.
+
+Plan assistance currently requires **Claude** selected and enabled in that machine's **Prompt
+enhancement** settings, with a recent Claude CLI supporting `--safe-mode`. The working chat may
+use another provider, including Codex. The card names the assistance provider and model, which
+can differ from the working chat. An older daemon, unsupported provider, missing configuration,
+provider error or incomplete result shows an unavailable/error message and starts no work.
+If assistance is unavailable, review stays armed; turn the lightbulb off to send normally.
+It uses the machine's provider sign-in and credits. The custom prompt-rewriting instruction is
+not used for plans.
+
+This is a plan of the **written request only**: the isolated assistant has no tools, repository
+access or attachment contents. Describe any context it needs in the request and review assumptions.
+Requests and revisions are limited to 20,000 characters, and generation times out after 120 seconds.
+Oversized input is refused rather than shortened. Plans stay in this mounted composer; unmounting or closing it, or relaunching does not save a pending review. Changes to the request, target,
+attachments, assistance configuration or write access invalidate approval.
+
+The existing **Plan only** permission mode remains Claude's native session mode. Approving this
+one-message review does not change the working session's permission mode or grant tool permissions;
+if you selected Plan only, the approved message still runs in that native mode.
+
 ### Reading what the agent did
 
 Code blocks in chat replies and Markdown documents have a **Copy** button. It copies the
