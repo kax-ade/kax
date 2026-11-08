@@ -9,6 +9,7 @@
   "mcpServers",
   "model",
   "permissionMode",
+  "persistSession",
   "resume",
   "resumeSessionAt",
   "sessionId",

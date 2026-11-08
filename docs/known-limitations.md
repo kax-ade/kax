@@ -26,6 +26,18 @@ the file. The prompt retains the original filename and byte size as source prove
 preview is local to the composer; a sent video is represented in the transcript by its reference
 text and staged path. See [Video references](./user-guide.md#video-references).
 
+## Composer plan review
+
+The [one-message plan review](./user-guide.md#reviewing-a-plan-before-starting) uses only Claude
+configured in the target machine's Prompt enhancement settings; Codex/Gemini assistance is
+unavailable, although either can execute an approved message. It requires an updated daemon and
+a Claude CLI that accepts `--safe-mode`; older CLIs fail visibly. Generation has no tools or
+repository/media access, is bounded to 120 seconds and 20,000 characters per request/revision,
+and spends that machine's provider credits. The plan is local to the mounted composer, with no
+pending-review persistence across closing, navigation or relaunch. Approval sends the original
+request and reviewed plan through the existing session path and leaves native permission mode
+unchanged.
+
 ## Sessions live on one machine
 
 **A lost engine is a lost session.** A session's transcript and state are stored only on the
