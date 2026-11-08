@@ -399,7 +399,7 @@ fn projects() -> Arc<cadre_daemon_support::projects::ProjectManager> {
 fn search(manager: &SessionManager) -> Arc<crate::search::SearchService> {
     crate::search::SearchService::new(
         manager.clone(),
-        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::new(crate::transcripts::VendorTranscripts::default()),
         crate::search::MirrorIndex::new(),
     )
 }
@@ -407,7 +407,7 @@ fn search(manager: &SessionManager) -> Arc<crate::search::SearchService> {
 fn history(manager: &SessionManager) -> Arc<crate::history::HistoryService> {
     crate::history::HistoryService::new(
         manager.clone(),
-        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::new(crate::transcripts::VendorTranscripts::default()),
         crate::search::MirrorIndex::new(),
     )
 }

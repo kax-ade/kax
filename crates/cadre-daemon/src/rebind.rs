@@ -1003,6 +1003,7 @@ impl SessionManager {
             .start(crate::adapter::SpawnOptions {
                 session_id: Some(session_id.to_owned()),
                 owner_local,
+                native_account_authorized: false,
                 cwd: plan.cwd.clone(),
                 args,
                 model: plan.next.model.clone(),
