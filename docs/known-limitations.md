@@ -724,3 +724,19 @@ Sprite Actions samples local video and splits local/generated image grids; it do
 [Toolbox](./user-guide.md#toolbox-drafts-and-local-result-versions) implements part of G23: bound-machine studio discovery, durable validated request drafts/retries, unsent chat handoff and game-scoped immutable local result snapshots. Studio availability does not establish provider readiness or cost. Saving or retrying a draft does not execute a job. Actual quotes, consent and job histories remain in existing studios. Model/video/audio generation, automatic result callbacks, provider orchestration, direct subscription execution and shared remote shelves are not implemented here. Cross-game browsing reads metadata from listed games in the current local owner’s Game Library only. It reports partial failures, does not fingerprint result bytes and cannot import foreign results into the loaded game. Opening the origin requires an existing registered project or project subfolder; no project registration is performed. Searches expire after five minutes and invalidate on library/connection changes.
 
 Snapshots are explicit copies of selected local bytes, bounded to 4 MiB each, 64 entries and 64 MiB per game. They are not media conversion or runtime integration proof. Models must be self-contained GLB; sidecar-based GLTF/FBX and GLB external references are refused. Reference recording stays outside assets; importing a version is a separate confirmation and creates a unique asset file. Thing changes use whole-file fingerprints; late conflicts retain copied files and return recovery paths. There is no shelf deletion/garbage-collection UI yet; keep external backups and inspect `.cadre/toolbox/` recovery files before manual cleanup.
+Native Codex images in Asset Studio use an existing native Codex ChatGPT sign-in, with a
+capability check before generation. This route currently supports macOS and Linux and one
+static PNG per request; Windows is unavailable. It does not sign in to Gear Zero or fall back
+to an image API. Included Codex limits apply, and image generations use those limits 3–5 times
+faster on average. Cancelling cannot refund usage already consumed. Requests interrupted by a
+daemon restart are retained as uncertain and never automatically replayed.
+
+Native image results are retained separately from the project, up to 16 requests per workspace
+and 32 MiB per PNG (4096 pixels per side, 16 million pixels). Discard a retained request to free its Cadre slot and retained copy. Native Codex also keeps
+originals in its own `generated_images` directory; Cadre does not delete or bound those originals,
+including outputs from cancelled or failed requests. Manage that storage through native Codex. Explicit reference placement uses `references/generated`; explicit asset import uses
+`assets/imported` and the catalogue's 4 MiB limit. Importing a result does not bind requirements,
+mark it Final or establish that the game uses it. This is not a protected workspace: Codex runs
+with the machine owner's access, and filesystem isolation remains deferred.
+A native image thread that still advertises external MCP servers is refused before its
+image turn starts. Use a native Codex setup without those external servers for this route.

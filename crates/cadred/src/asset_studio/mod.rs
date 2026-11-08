@@ -8,6 +8,9 @@ use serde::Serialize;
 
 pub mod authz;
 pub mod credentials;
+mod native_files;
+mod native_images;
+mod native_process;
 pub mod router;
 pub mod supervisor;
 pub mod tokens;
