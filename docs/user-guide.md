@@ -1874,6 +1874,18 @@ few controls that are visible but do nothing. [Troubleshooting](./troubleshootin
 symptoms and fixes: a stale build, an agent CLI CADRE cannot find, a relay that will not answer,
 and a session stuck on `starting`.
 
+To prepare feedback, open **Settings → About → Prepare feedback**. Enter a subject and
+what happened, optionally include the current diagnostics, and choose a screenshot from your
+computer. **Review report** shows the redacted text; changing any field or attachment requires
+another review. Screenshots are decoded and saved as PNG without the original filename or
+metadata, but their visible contents are not redacted. Check the image before sharing it.
+PNG, JPEG and WebP inputs are limited to 5 MiB and 16 million pixels.
+
+**Save report (.json)** exports the reviewed text and selected image locally. **Open issue
+tracker** opens GitHub without sending the report; attach the saved file yourself. Nothing is
+uploaded automatically. Closing the dialog discards its draft. Diagnostics arriving after review
+are included only if you press **Review report** again.
+
 When you report a problem, include the diagnostics bundle: **Settings → About → Copy
 diagnostics**, or the same button on an error screen. It shows you everything it will copy, and
 lets you edit it, before anything reaches the clipboard. Common token shapes and paths under your
