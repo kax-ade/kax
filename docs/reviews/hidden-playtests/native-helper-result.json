@@ -1,0 +1,485 @@
+{
+  "route": "compiled-in helper source invoked with frozen fixture slots directly; not yet Rust supervisor end-to-end",
+  "chrome": "156.0.8078.80",
+  "actualDurationMs": 8745.001875,
+  "errors": [],
+  "phaseMarks": [
+    {
+      "kind": "opening",
+      "startId": null,
+      "atMs": 442.28062500000004,
+      "requestedSeed": null,
+      "seedResult": null
+    },
+    {
+      "kind": "play",
+      "startId": null,
+      "atMs": 1551.090208,
+      "requestedSeed": 7,
+      "seedResult": {
+        "source": "game-reported",
+        "supported": true,
+        "accepted": true,
+        "requestedSeed": 7,
+        "appliedSeed": 7,
+        "startId": null,
+        "before": {
+          "source": "game-reported",
+          "controls": {
+            "capabilities": {
+              "pause": true,
+              "rates": [
+                1,
+                2,
+                4
+              ],
+              "starts": true,
+              "values": true,
+              "reset": true,
+              "clearRuntimeSaves": true
+            },
+            "starts": [
+              {
+                "id": "near-finish",
+                "label": "Near the finish"
+              }
+            ],
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 67,
+              "timeMs": 1116.6666666666667,
+              "seed": 123,
+              "startId": null,
+              "faulted": false,
+              "droppedMs": 0
+            },
+            "schemaRevision": "sample-1",
+            "lastSequence": 0
+          },
+          "state": {
+            "eventCounts": {
+              "keys": 0,
+              "touches": 0
+            },
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 67,
+              "timeMs": 1116.6666666666667,
+              "seed": 123,
+              "startId": null,
+              "faulted": false,
+              "droppedMs": 0
+            }
+          }
+        },
+        "after": {
+          "source": "game-reported",
+          "controls": {
+            "capabilities": {
+              "pause": true,
+              "rates": [
+                1,
+                2,
+                4
+              ],
+              "starts": true,
+              "values": true,
+              "reset": true,
+              "clearRuntimeSaves": true
+            },
+            "starts": [
+              {
+                "id": "near-finish",
+                "label": "Near the finish"
+              }
+            ],
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 0,
+              "timeMs": 0,
+              "seed": 7,
+              "startId": null,
+              "faulted": false,
+              "droppedMs": 0
+            },
+            "schemaRevision": "sample-1",
+            "lastSequence": 1
+          },
+          "state": {
+            "eventCounts": {
+              "keys": 0,
+              "touches": 0
+            },
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 0,
+              "timeMs": 0,
+              "seed": 7,
+              "startId": null,
+              "faulted": false,
+              "droppedMs": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "start",
+      "startId": "near-finish",
+      "atMs": 4616.203415999999,
+      "requestedSeed": 7,
+      "seedResult": {
+        "source": "game-reported",
+        "supported": true,
+        "accepted": true,
+        "requestedSeed": 7,
+        "appliedSeed": 7,
+        "startId": "near-finish",
+        "before": {
+          "source": "game-reported",
+          "controls": {
+            "capabilities": {
+              "pause": true,
+              "rates": [
+                1,
+                2,
+                4
+              ],
+              "starts": true,
+              "values": true,
+              "reset": true,
+              "clearRuntimeSaves": true
+            },
+            "starts": [
+              {
+                "id": "near-finish",
+                "label": "Near the finish"
+              }
+            ],
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 182,
+              "timeMs": 3033.3333333333335,
+              "seed": 7,
+              "startId": null,
+              "faulted": false,
+              "droppedMs": 0
+            },
+            "schemaRevision": "sample-1",
+            "lastSequence": 1
+          },
+          "state": {
+            "eventCounts": {
+              "keys": 5,
+              "touches": 0
+            },
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 182,
+              "timeMs": 3033.3333333333335,
+              "seed": 7,
+              "startId": null,
+              "faulted": false,
+              "droppedMs": 0
+            }
+          }
+        },
+        "after": {
+          "source": "game-reported",
+          "controls": {
+            "capabilities": {
+              "pause": true,
+              "rates": [
+                1,
+                2,
+                4
+              ],
+              "starts": true,
+              "values": true,
+              "reset": true,
+              "clearRuntimeSaves": true
+            },
+            "starts": [
+              {
+                "id": "near-finish",
+                "label": "Near the finish"
+              }
+            ],
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 0,
+              "timeMs": 0,
+              "seed": 7,
+              "startId": "near-finish",
+              "faulted": false,
+              "droppedMs": 0
+            },
+            "schemaRevision": "sample-1",
+            "lastSequence": 2
+          },
+          "state": {
+            "eventCounts": {
+              "keys": 5,
+              "touches": 0
+            },
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 0,
+              "timeMs": 0,
+              "seed": 7,
+              "startId": "near-finish",
+              "faulted": false,
+              "droppedMs": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "long",
+      "startId": "near-finish",
+      "atMs": 5683.228083,
+      "requestedSeed": 7,
+      "seedResult": {
+        "source": "game-reported",
+        "supported": true,
+        "accepted": true,
+        "requestedSeed": 7,
+        "appliedSeed": 7,
+        "startId": "near-finish",
+        "before": {
+          "source": "game-reported",
+          "controls": {
+            "capabilities": {
+              "pause": true,
+              "rates": [
+                1,
+                2,
+                4
+              ],
+              "starts": true,
+              "values": true,
+              "reset": true,
+              "clearRuntimeSaves": true
+            },
+            "starts": [
+              {
+                "id": "near-finish",
+                "label": "Near the finish"
+              }
+            ],
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 62,
+              "timeMs": 1033.3333333333335,
+              "seed": 7,
+              "startId": "near-finish",
+              "faulted": false,
+              "droppedMs": 0
+            },
+            "schemaRevision": "sample-1",
+            "lastSequence": 2
+          },
+          "state": {
+            "eventCounts": {
+              "keys": 7,
+              "touches": 0
+            },
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 62,
+              "timeMs": 1033.3333333333335,
+              "seed": 7,
+              "startId": "near-finish",
+              "faulted": false,
+              "droppedMs": 0
+            }
+          }
+        },
+        "after": {
+          "source": "game-reported",
+          "controls": {
+            "capabilities": {
+              "pause": true,
+              "rates": [
+                1,
+                2,
+                4
+              ],
+              "starts": true,
+              "values": true,
+              "reset": true,
+              "clearRuntimeSaves": true
+            },
+            "starts": [
+              {
+                "id": "near-finish",
+                "label": "Near the finish"
+              }
+            ],
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 0,
+              "timeMs": 0,
+              "seed": 7,
+              "startId": "near-finish",
+              "faulted": false,
+              "droppedMs": 0
+            },
+            "schemaRevision": "sample-1",
+            "lastSequence": 3
+          },
+          "state": {
+            "eventCounts": {
+              "keys": 7,
+              "touches": 0
+            },
+            "simulation": {
+              "paused": false,
+              "rate": 1,
+              "tick": 0,
+              "timeMs": 0,
+              "seed": 7,
+              "startId": "near-finish",
+              "faulted": false,
+              "droppedMs": 0
+            }
+          }
+        }
+      }
+    }
+  ],
+  "inputs": 13,
+  "samples": 11,
+  "frames": 6,
+  "lastFrame": {
+    "sha256": "168c1ec32db00228529c6d0169172f48a7582a350979cb44b8898eb5a7da0ff1",
+    "bytes": 9335,
+    "actionIndex": 13
+  },
+  "lastAction": {
+    "kind": "key",
+    "key": "KeyZ",
+    "holdMs": 373.62262499999997,
+    "atMs": 8686.425666,
+    "before": {
+      "source": "game-reported",
+      "controls": {
+        "capabilities": {
+          "pause": true,
+          "rates": [
+            1,
+            2,
+            4
+          ],
+          "starts": true,
+          "values": true,
+          "reset": true,
+          "clearRuntimeSaves": true
+        },
+        "starts": [
+          {
+            "id": "near-finish",
+            "label": "Near the finish"
+          }
+        ],
+        "simulation": {
+          "paused": false,
+          "rate": 1,
+          "tick": 156,
+          "timeMs": 2600,
+          "seed": 7,
+          "startId": "near-finish",
+          "faulted": false,
+          "droppedMs": 0
+        },
+        "schemaRevision": "sample-1",
+        "lastSequence": 3
+      },
+      "state": {
+        "eventCounts": {
+          "keys": 11,
+          "touches": 1
+        },
+        "simulation": {
+          "paused": false,
+          "rate": 1,
+          "tick": 156,
+          "timeMs": 2600,
+          "seed": 7,
+          "startId": "near-finish",
+          "faulted": false,
+          "droppedMs": 0
+        }
+      }
+    },
+    "after": {
+      "source": "game-reported",
+      "controls": {
+        "capabilities": {
+          "pause": true,
+          "rates": [
+            1,
+            2,
+            4
+          ],
+          "starts": true,
+          "values": true,
+          "reset": true,
+          "clearRuntimeSaves": true
+        },
+        "starts": [
+          {
+            "id": "near-finish",
+            "label": "Near the finish"
+          }
+        ],
+        "simulation": {
+          "paused": false,
+          "rate": 1,
+          "tick": 178,
+          "timeMs": 2966.666666666667,
+          "seed": 7,
+          "startId": "near-finish",
+          "faulted": false,
+          "droppedMs": 0
+        },
+        "schemaRevision": "sample-1",
+        "lastSequence": 3
+      },
+      "state": {
+        "eventCounts": {
+          "keys": 12,
+          "touches": 1
+        },
+        "simulation": {
+          "paused": false,
+          "rate": 1,
+          "tick": 178,
+          "timeMs": 2966.666666666667,
+          "seed": 7,
+          "startId": "near-finish",
+          "faulted": false,
+          "droppedMs": 0
+        }
+      }
+    },
+    "source": "browser-input-dispatch"
+  },
+  "growth": {
+    "peakBytes": 1994408,
+    "longPlayGrowthBytes": null,
+    "growthMeaning": "JS heap trend only; no leak verdict"
+  }
+}

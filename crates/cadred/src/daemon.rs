@@ -695,6 +695,24 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     );
     plugins_shared.set_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play));
     #[cfg(target_os = "macos")]
+    let hidden_store = crate::web_preview::hidden_playtest::Store::new(&config_dir);
+    #[cfg(target_os = "macos")]
+    let hidden_playtests = crate::web_preview::hidden_playtest::Router::new(
+        crate::asset_studio::StudioAuthorizer::new(
+            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+        ),
+        hidden_store.clone(),
+        node_runtime.clone(),
+        {
+            let weak = Arc::downgrade(&plugins_shared);
+            Arc::new(move || weak.upgrade()?.service_entry("cadre.phone-check"))
+        },
+        stamped_machine_id.clone(),
+    );
+    #[cfg(target_os = "macos")]
+    plugins_shared.set_service("cadre.phone-check", Arc::new(hidden_playtests.clone()));
+    #[cfg(target_os = "macos")]
     plugins_shared.set_service(
         crate::web_preview::PLUGIN_ID,
         Arc::new(
@@ -702,7 +720,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
                 crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
             ))
-            .with_writer_manager(manager.clone()),
+            .with_writer_manager(manager.clone())
+            .with_hidden_playtests(hidden_playtests.clone()),
         ),
     );
     #[cfg(unix)]

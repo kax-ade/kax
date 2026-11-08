@@ -47,6 +47,20 @@ function fixture() {
 afterEach(()=>{for(const off of cleanups.splice(0))off();resetPluginConfirm();resetGamePreviewFrames();resetPluginBridgeMethods();resetPluginHostRuntime();document.body.replaceChildren();vi.useRealTimers();vi.restoreAllMocks();});
 
 describe("explicit Game Preview builds",()=>{
+  it("binds the explicit private-checkout request to the quoted source commit",async()=>{
+    const f=fixture(), q={...quote(),exactSource:"c".repeat(40)};f.setQuote(q);
+    await f.handle("host.build",{...source,exactSource:true});
+    expect(f.call).toHaveBeenCalledWith(identity,"build.prepare",{...source,exactSource:true});
+    expect(f.start).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(f.confirm.mock.calls)).toContain("private detached checkout");
+    expect(JSON.stringify(f.confirm.mock.calls)).toContain(q.exactSource);
+  });
+  it.each([undefined,"f".repeat(39),"g".repeat(40)])("rejects an unbound exact-source quote %s",async exactSource=>{
+    const f=fixture();f.setQuote({...quote(),...(exactSource===undefined?{}:{exactSource})});
+    await f.handle("host.build",{...source,exactSource:true});
+    expect(f.confirm).not.toHaveBeenCalled();expect(f.start).not.toHaveBeenCalled();
+  });
+
   it("shows the complete host quote as a single-use gesture and denial executes nothing",async()=>{
     const f=fixture(), q=quote();q.plan.script="<script>untrusted</script>"+"x".repeat(3000);f.setQuote(q);f.confirm.mockResolvedValue(false);
     expect(await f.handle("host.build",source)).toMatchObject({result:{ok:false,error:{code:"BUILD_DECLINED"}}});
