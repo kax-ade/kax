@@ -121,6 +121,8 @@ export const MachinePromptEnhancementResult = z.object({
   ready: z.boolean(),
   /** This daemon can draft tool-free plans with the configured model. Absent on older daemons. */
   planReview: z.boolean().optional(),
+  /** This daemon also supports the separate text-only game-idea conversation purpose. */
+  ideaChat: z.boolean().optional(),
   /** Why `ready` is false. Absent when it is true. */
   blocked: PromptEnhanceErrorCode.optional(),
 });
@@ -139,9 +141,9 @@ export const PromptEnhanceCmd = z.object({
   machineId: MachineId,
   requestId: RequestId,
   draft: z.string().min(1).max(PROMPT_ENHANCE_WIRE_MAX),
-  /** Absent keeps the existing editor behavior. Plan requests require advertised planReview. */
-  purpose: z.literal("plan").optional(),
-  /** Plans are admitted only against this machine settings version. */
+  /** Absent keeps prompt rewriting. Structured assistance requires its advertised planReview or ideaChat capability. */
+  purpose: z.enum(["plan", "idea"]).optional(),
+  /** Plan and idea requests are admitted only against this machine settings version. */
   expectedSettingsVersion: z.string().max(200).optional(),
   /**
    * Optional context about where the prompt is going, e.g. "Claude Code session in ~/src/app".
@@ -168,8 +170,8 @@ export const PromptEnhanceResult = z.object({
   machineId: MachineId,
   requestId: RequestId,
   outcome: z.enum(["ok", "cancelled", "error"]),
-  /** Echoed for plans, so an old daemon's rewrite can never be mistaken for a plan. */
-  purpose: z.literal("plan").optional(),
+  /** Echoed for structured assistance, so a rewrite or another purpose cannot be mistaken for its response. */
+  purpose: z.enum(["plan", "idea"]).optional(),
   /** The rewritten prompt. Present exactly when `outcome` is `ok`. */
   text: z.string().optional(),
   /**
