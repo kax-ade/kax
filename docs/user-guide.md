@@ -649,38 +649,50 @@ Existing code references and requirement bindings remain in project files and ma
 imports and trash remain on disk; discard staged imports explicitly and inspect interrupted unknown
 parts outside the editor. No project files are deleted automatically.
 
-### Matching-rig model actions
+### Offline and imported model actions
 
-Enable **Game Design** and **3D Asset Studio**, then open the game root itself as the studio's
-workspace. Select a self-contained `.glb` under `assets/` or `public/assets/`. **Model actions**
-inspects its skin joints and clips while keeping the existing PBR and animation playback controls.
-Enter a workspace-relative action GLB path under `assets/` or `public/assets/` and choose **Inspect action file**. Expand **Inspect bones and clips**
-to compare source and target node indices, choose clips and review the source-to-target joint map.
-The map uses source node indices as keys and target node indices as values. Name matches are only
-suggestions. Every animated joint and its joint ancestors must be mapped with matching local rest
-transforms and hierarchy.
+Enable **Game Design** and **3D Asset Studio**, open the game root as the studio workspace,
+and select a self-contained `.glb` in `assets/` or `public/assets/`. **Model actions** inspects
+its skin joints and existing clips alongside the PBR and animation playback controls.
 
-Choose the exact non-Final game thing already bound to this model and **Apply actions to game
-thing**, then accept the host confirmation. This creates a new hash-named GLB under
-`assets/imported/models/`, retaining the original target and action files. It updates only that
-thing's file binding in `data/things.json`; scripts and code references stay as they were. A changed
-model, game identity or things document refuses stale proposals. Preview the retained model and
-its clips with the existing playback controls; playback does not establish game runtime integration.
+Expand **Offline action library · 252 free motions** and search the bundled Quaternius CC0
+collection by English motion names or supported Chinese/Japanese search words. It works offline
+without sign-in, provider keys or generation charges. Select up to 24 actions across result pages.
+Review the source/target joint list, suggested map and root motion scale before previewing.
+Aliases support common humanoid names; ambiguous joints remain unmapped. Hips, head, both arms,
+hands, legs and feet must be mapped. A hand with any missing finger mapping leaves all its fingers
+unanimated. Existing clips stay in the model; adding an identically named clip is refused.
 
-**Retained model versions** shows recent receipts. **Roll back game thing** confirms an exact
-binding restoration and keeps both model files. If a rollback restored the binding but its receipt
-update failed, refresh the original model and choose **Reconcile rollback receipt**. Prepared
-receipts require manual inspection; they are never automatically applied. An error can leave an
-immutable output or prepared receipt even when no binding changed. Inspect `.cadre/model-action-versions.json`
-and the thing's actual binding after interruption. These writes are individually checked, not a
-multi-file transaction.
+**Preview selected offline actions** renders a generated GLB in memory. Use the viewer's clip,
+play/pause and speed controls to inspect it. Preview creates no project files or thing bindings.
+Select the original model again or refresh to leave the preview. To keep the result, choose
+**Keep as a separate asset** or an exact current non-Final game thing, then **Apply selected offline
+actions** and accept host confirmation. This retains an immutable hash-named GLB in
+`assets/imported/models/`. Only the chosen thing's file binding changes; code references need
+separate integration. Reopen a retained model to add other actions deliberately.
 
-Actions support GLB 2 files up to 4 MiB, up to 24 selected clips, 64 resulting clips and 64 retained
-receipts. Only finite float linear/step translation, rotation and scale tracks are accepted; sparse
-tracks, decoder extensions, external resources and matrix nodes are refused. Model inspection
-replies are limited to 48 KiB. There is no automatic rigging, arbitrary rest-pose retargeting,
-bundled licensed motion pack or pose tuning. Use a compatible local action file that you have
-permission to use. Transfer performs no provider call or paid generation.
+For a local action GLB, enter its path and choose **Inspect action file**. Compare both rigs under
+**Inspect bones and clips**, choose clips and review the explicit source-index to target-index map.
+Choose **Exact matching rest transforms** or **World-rest pose retarget**. The latter samples
+linear/step motion at 30 Hz, preserves target proportions, tolerates unmapped helper bones and
+transfers only reviewed root displacement. Mapped ancestor order must agree and every animated
+source joint needs a mapping. Uniform positive scale is required; changing bone lengths and animated
+scale are refused. Preview and **Apply imported actions** use the same explicit retain/bind flow.
+
+**Retained model versions** shows recent receipts. **Roll back game thing** restores an exact
+binding and keeps both files. A separate asset has no binding to roll back. If binding restoration
+succeeded but its receipt write failed, refresh the original and choose **Reconcile rollback receipt**.
+Prepared receipts require manual inspection. After interruption, inspect
+`.cadre/model-action-versions.json` and the actual thing binding before retrying. Output, receipt
+and catalogue writes are individually checked; they are not a multi-file transaction.
+
+Models and preview outputs are limited to 4 MiB, with up to 24 selected actions, 64 resulting clips
+and 64 retained receipts. Retargeting allows at most 120 seconds and 4,000 sampled frames per clip,
+200,000 bone samples per request, and 4,096 accessors/views. Sparse accessors, required decoder
+extensions, external resources, matrix nodes and nonfinite transforms are refused. Inspection replies
+are limited to 48 KiB. Automatic rig creation, editable pose tuning, per-motion thumbnail cards and
+FBX-to-GLB action conversion are separate features. Playback is evidence of viewer animation;
+verify the generated file in the game's engine before claiming runtime integration.
 
 ### Fixed local Blender mesh tools
 

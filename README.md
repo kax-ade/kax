@@ -16,6 +16,15 @@ your agents say; a relay whose operator turns on relay-held keys can, for truste
 Switching provider in the chat composer opens a saved fork draft with the conversation's history.
 The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
 
+The composer's lightbulb can [review a plan for one message](./docs/user-guide.md#reviewing-a-plan-before-starting).
+Approve starts the work; Make changes generates a revision for fresh approval. This uses Claude
+configured in the target machine's Prompt enhancement settings, including when the working chat uses Codex.
+
+**Game Library** organizes games with covers, pins and search, creates original Godot/Web 2D/3D starters, and [reviews existing folders](./docs/user-guide.md#game-library-starters-and-existing-folders) before adoption. Rename and unlist retain game files and history.
+
+**Game Design** edits project-backed notes, names, art direction, values, leaderboard plans and reference images. Its **Game Assets** catalogue groups things/needs requirements, file descriptions, explicit Final declarations and static usage evidence; reviewed make requests stay unsent. The existing 3D Asset Studio includes [fixed local Blender mesh tools with retained review receipts](./docs/user-guide.md#fixed-local-blender-mesh-tools) and supports [offline and imported humanoid actions](./docs/user-guide.md#offline-and-imported-model-actions). [Open a game design](./docs/user-guide.md#game-design-in-project-files) to save files that people and agents share.
+
+**Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).
