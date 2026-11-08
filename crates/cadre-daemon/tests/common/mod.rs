@@ -215,6 +215,7 @@ pub struct HarnessOptions {
     pub session_scoped_request_prefix: Option<String>,
     pub respond_permission_error: Option<String>,
     pub send_error: Option<String>,
+    pub stop_error: Option<String>,
     pub stall: Option<Arc<cadre_daemon::testing::StallGate>>,
     pub max_live_mirrors: usize,
     /// Whether the sessions this adapter starts can change model in place — the T0/T1 difference.
@@ -268,6 +269,7 @@ impl Default for HarnessOptions {
             session_scoped_request_prefix: None,
             respond_permission_error: None,
             send_error: None,
+            stop_error: None,
             stall: None,
             max_live_mirrors: 8,
             can_set_model: false,
@@ -303,6 +305,7 @@ impl Harness {
             session_scoped_request_prefix: options.session_scoped_request_prefix.clone(),
             respond_permission_error: options.respond_permission_error.clone(),
             send_error: options.send_error.clone(),
+            stop_error: options.stop_error.clone(),
             stall: options.stall.clone(),
             can_set_model: options.can_set_model,
             can_refresh_mcp: options.can_refresh_mcp,

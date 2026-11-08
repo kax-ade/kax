@@ -16,7 +16,7 @@ for(const theme of ["light","dark"])test(`finite grant, generation, revoke and e
  await view.getByLabel("Image generation prompt").fill("A small forest sprite");
  await expect(view.getByRole("button",{name:"Generate image · 10 coins",exact:true})).toBeDisabled();
  await view.getByRole("button",{name:"Review +50 coins",exact:true}).click();
- const dialog=page.getByRole("dialog");await expect(dialog).toContainText("Confirm Gear Zero Assets chat allowance");
+ const dialog=page.getByRole("dialog");await expect(dialog).toContainText("Confirm Gear Zero Assets generation allowance");
  await expect(dialog).toContainText("Account: admin");await expect(dialog).toContainText("total allowance to 50");
  await expect(dialog.getByRole("note")).toContainText("Future generations can use this allowance");
  await expect(dialog.getByRole("button",{name:"Allow for this chat",exact:true})).toHaveCount(0);

@@ -1,0 +1,13 @@
+1. **High — authorization is not atomic with the native capture, so the exact-handle and protected-path checks can go stale.**
+   `StudioAuthorizer::resolve_pinned_context` performs the final `role_of`, `authorize`, path, and inode checks, then returns. `Capture::create` later consumes the already-open handle without revalidating the role, grants, protected-root floor, or session context. A directory can be renamed into a protected root, or permissions can be revoked/changed, between those calls while the pinned FD remains usable. Bind the authorization to the capture operation (or issue a short-lived authorization token and consume it immediately) rather than returning an independently usable `Workspace`.
+   Anchors: `crates/cadred/src/asset_studio/authz.rs:resolve_pinned_context`; `crates/cadred/src/web_preview/snapshot.rs:Capture::create`.
+
+2. **Medium — cancellation is cooperative but not actually bounded at syscall boundaries.**
+   `Capture::create` and `SourceWatch::changed` check `cancelled` between operations, but `read`, `openat`, and directory iteration can block indefinitely on a network/FUSE filesystem. `O_NONBLOCK` does not make regular-file reads interruptible. The comments promise a bounded blocking job with cancellation, but this API supplies neither a timeout nor an interruptible worker contract. A cancelled request can therefore retain a blocking-pool worker indefinitely.
+   Anchors: `snapshot.rs:Capture::create` and `snapshot/source.rs:SourceWatch::changed`.
+
+3. **Medium — the native isolation probe may not be a valid Tauri build/test fixture.**
+   `app.add_capability(r#"{"identifier":...}"#)` passes raw JSON text. Tauri 2’s runtime API normally accepts a `Capability` value (or builder), not a JSON string; if this version has no string overload, the probe does not compile. The negative-control capability should be constructed/deserialized explicitly so the probe exercises the intended runtime behavior.
+   Anchor: `packages/client/src-tauri/examples/ipc_isolation_probe.rs:setup`.
+
+No defect is inferred from the absence of web-preview registration; that integration is explicitly outside this prerequisite.

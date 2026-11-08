@@ -48,6 +48,8 @@ import { setPluginFrameLoaderForTest, type PluginFrameLoaderState } from "../wor
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installPluginDataFixture } from "./pluginDataFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
+import { installPhoneCheckFixture } from "./phoneCheckFixture.js";
+import { installGamePreviewFixture } from "./gamePreviewFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installPerforceFixture } from "./perforceFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
@@ -57,6 +59,9 @@ import { createRegistryClient } from "../plugins/registryClient.js";
 import { pluginDataRegistration, type PluginDataDeps } from "../plugins/pluginDataBridge.js";
 import type { PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
 import { installGameLibraryFixture } from "./gameLibraryFixture.js";
+import { installProjectCoordinatorFixture } from "./projectCoordinatorFixture.js";
+import { installGameBuildExecutionFixture } from "./gameBuildExecutionFixture.js";
+import { installGameBuildFixture } from "./gameBuildFixture.js";
 import { installGameIdeasFixture } from "./gameIdeasFixture.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
@@ -3458,6 +3463,11 @@ function WorkbenchBoot({
           const { openPlugin: openAssets } = await import("../components/openPlugin.js");
           await openAssets({ store }, { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", title: target.title },
             { machineId: WORKBENCH_PROJECT.machineId, ...(gearZeroGeneration ? { sessionId: store.getState().activeSessionId ?? "session-editor" } : store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
+        } else if (openPlugin === "cadre.phone-check") {
+          const { openPlugin: openCheck } = await import("../components/openPlugin.js");
+          const outcome = await openCheck({ store }, { pluginId: "cadre.phone-check", contributionId: "cadre.phone-check.editor", title: target.title },
+            { machineId: WORKBENCH_PROJECT.machineId, ...(store.getState().sessions.has("session-editor") ? { sessionId: "session-editor" } : { workspacePath: WORKBENCH_PROJECT.path }) });
+          if (outcome !== "opened") throw new Error(`Phone Check did not open: ${JSON.stringify(outcome)}`);
         } else if (openPlugin === "gear-zero-delivery") {
           // Delivery is reached from a downloaded task, not offered in the store.
           const { openPlugin: openDelivery } = await import("../components/openPlugin.js");
@@ -4121,6 +4131,9 @@ function workbenchScenario(
      * being seen (#1103).
      */
     corePluginEnabled?: boolean;
+    phoneCheckEnabled?: boolean;
+    gamePreviewEnabled?: boolean;
+    gamePreviewUnsupported?: boolean;
     godotPlayEnabled?: boolean;
     /** Enable the Perforce plugin and answer its service in the page (`perforceFixture.ts`). */
     perforceEnabled?: boolean;
@@ -4133,6 +4146,9 @@ function workbenchScenario(
     toolboxEnabled?: boolean;
     gameAssetsEnabled?: boolean;
     gearZeroGeneration?: boolean;
+    gameBuildEnabled?: boolean;
+    gameBuildExecutionEnabled?: boolean;
+    projectCoordinatorEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -4224,11 +4240,15 @@ function workbenchScenario(
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "cadre.zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
+        || (options.phoneCheckEnabled === true && plugin.manifest.id === "cadre.phone-check")
+        || (options.gamePreviewEnabled === true && plugin.manifest.id === "cadre.game-preview")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
         || ((options.gameDesignEnabled === true || options.gameAssetsEnabled === true || options.toolboxEnabled === true) && plugin.manifest.id === "cadre.game-design")
         || (options.gameLibraryEnabled === true && plugin.manifest.id === "cadre.game-library")
+        || (options.projectCoordinatorEnabled === true && plugin.manifest.id === "cadre.project-coordinator")
+        || (options.gameBuildEnabled === true && plugin.manifest.id === "cadre.game-build")
         || (options.gameIdeasEnabled === true && plugin.manifest.id === "cadre.game-ideas")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
         || (options.gitPanelEnabled === true && plugin.manifest.id === "cadre.git-panel")
@@ -4254,6 +4274,8 @@ function workbenchScenario(
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
+    if (options.phoneCheckEnabled) installPhoneCheckFixture();
+    if (options.gamePreviewEnabled) installGamePreviewFixture(options.gamePreviewUnsupported);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
@@ -4262,6 +4284,9 @@ function workbenchScenario(
     if (options.toolboxEnabled) installToolboxFixture(store,controller);
     if (options.gameLibraryEnabled) installGameLibraryFixture(store);
     if (options.gameIdeasEnabled) installGameIdeasFixture(store);
+    if (options.gameBuildEnabled) installGameBuildFixture(store);
+    if (options.gameBuildExecutionEnabled) installGameBuildExecutionFixture();
+    if (options.projectCoordinatorEnabled) installProjectCoordinatorFixture();
     if (options.perforceEnabled === true) {
       installPerforceFixture();
       // Offered only when installed; `seedPluginRoster` has already written the set on this path.
@@ -5685,6 +5710,11 @@ const PLUGIN_OPEN_TARGETS = {
   "cadre.game-design.assets": { action: "cadre.game-design:cadre.game-design.assets", title: "Game Assets", openTitle: "Game Assets" },
   "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
   "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
+  "cadre.phone-check": { action: "cadre.phone-check:cadre.phone-check.editor", title: "Phone Check" },
+  "cadre.game-preview": { action: "cadre.game-preview:cadre.game-preview.editor", title: "Game Preview" },
+  "cadre.project-coordinator": { action: "cadre.project-coordinator:cadre.project-coordinator.editor", title: "Project Coordinator", openTitle: "Project Coordinator" },
+  "coordinated-build": { action: "cadre.game-build:cadre.game-build.execution-editor", title: "Run Game Build", openTitle: "Run Game Build" },
+  "cadre.game-build": { action: "cadre.game-build:cadre.game-build.editor", title: "Game Build", openTitle: "Game Build" },
   "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
   "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
@@ -9123,6 +9153,24 @@ export const SCENARIOS: Scenario[] = [
     description: "Product library frame/actions with real IndexedDB and explicit machine disk doubles.",
     render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameLibraryEnabled: true,
       noSession: true, noProject: true, openPlugin: "cadre.game-library" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `project-coordinator-${themeMode}`, title: `Project Coordinator ${themeMode}`,
+    description: "Product coordinator frame, host permissions and preserved results with deterministic daemon replies.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, projectCoordinatorEnabled: true,
+      openPlugin: "cadre.project-coordinator" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `coordinated-build-${themeMode}`, title: `Coordinated build execution ${themeMode}`,
+    description: "Real execution frame and host confirmation with explicit daemon reply doubles; no native build runs.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameBuildEnabled: true,
+      gameBuildExecutionEnabled: true, openPlugin: "coordinated-build" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-build-${themeMode}`, title: `Game Build library ${themeMode}`,
+    description: "Real Game Build frame, actions and durable library with explicit host custody and packaged-skill doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameBuildEnabled: true,
+      noSession: true, noProject: true, openPlugin: "cadre.game-build" }); },
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-ideas-${themeMode}`, title: `Projectless Game Ideas ${themeMode}`,
@@ -17768,6 +17816,30 @@ export const SCENARIOS: Scenario[] = [
     title: "Gear Zero Sync - private staged version",
     description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-sync" }); },
+  },
+  {
+    id: "buddy-phone-check-report",
+    title: "Phone Check · saved desktop report",
+    description: "Project-scope desktop simulation report; Chrome service is a browser fixture.",
+    render() { return workbenchScenario({themeMode: "dark", layoutMode: "buddy", noSession: true, pluginEnabled: true, phoneCheckEnabled: true, openPlugin: "cadre.phone-check"}); },
+  },
+  {
+    id: "buddy-phone-check",
+    title: "Phone Check · desktop simulation",
+    description: "A persisted desktop performance report, its limits and an explicit agent fix request. Chrome service is a fixture.",
+    render() { return workbenchScenario({themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, phoneCheckEnabled: true, openPlugin: "cadre.phone-check"}); },
+  },
+  {
+    id: "buddy-game-preview",
+    title: "Game Preview · frozen build controls",
+    description: "Packaged optional frame with explicit daemon/native test doubles.",
+    render() { return workbenchScenario({themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, noSession: true, gamePreviewEnabled: true, openPlugin: "cadre.game-preview"}); },
+  },
+  {
+    id: "buddy-game-preview-unsupported",
+    title: "Game Preview · unavailable desktop",
+    description: "Truthful local Mac requirement in the optional preview frame.",
+    render() { return workbenchScenario({themeMode: "light", layoutMode: "buddy", pluginEnabled: true, noSession: true, gamePreviewEnabled: true, gamePreviewUnsupported: true, openPlugin: "cadre.game-preview"}); },
   },
   {
     id: "buddy-godot-play",

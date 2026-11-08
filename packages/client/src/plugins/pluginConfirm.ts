@@ -39,6 +39,8 @@ export interface PluginConfirmPending extends PluginConfirmRequest {
    * names and this module holds no store.
    */
   readonly effectLabel: string;
+  /** Fixed host-only evidence; never taken from a frame request. */
+  readonly vision?: { text: string; images: { label: string; png: string }[] };
   /**
    * Settle the question. Idempotent — a second call is a no-op, which is what makes the nonce
    * single-use.
@@ -78,6 +80,12 @@ const standingConsents = new Map<string, true>();
 
 /** How many standing grants to remember before the oldest is dropped. */
 export const MAX_STANDING_CONSENTS = 64;
+
+/** A host-generated build quote must be reviewed whole, without generic payload truncation. */
+export const VISION_CONFIRM_EFFECT = "plugin.confirm.effectVisionJudge";
+export const BUILD_CONFIRM_EFFECT = "plugin.confirm.effectBuildPreview";
+export const BUILD_QUOTE_LIMIT = 32_768;
+export const BUILD_WARNING = "Project scripts run with your access. They can modify files and use the network. This is not sandboxed. The package manager may run lifecycle hooks such as prebuild and postbuild, and scripts may install or download things.";
 
 /** Whether this plugin already holds a standing grant for this chat. */
 export function hasStandingConsent(pluginId: string, sessionId: string | undefined): boolean {
@@ -142,7 +150,7 @@ export const PLUGIN_CONFIRM_TIMEOUT_MS = 300_000;
  */
 export function confirmPluginAction(
   request: PluginConfirmRequest,
-  label: { pluginName: string; effectLabel: string },
+  label: { pluginName: string; effectLabel: string; vision?: PluginConfirmPending["vision"] },
   signal?: AbortSignal,
 ): Promise<boolean> {
   // A grant the person already gave, and gave about *this* plugin in *this* chat. Read before

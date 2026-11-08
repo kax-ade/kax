@@ -1,0 +1,11 @@
+1. **P2 — Valid HTML entries containing `#` cannot load.**
+   `snapshot.rs::Capture::create` accepts `index#1.html`, and `server.rs::StaticPreview::start` correctly encodes it as `index%231.html`. However, `server.rs::parse` rejects `#` **after decoding**, returning 400 for the generated URL. Reject literal fragments before decoding; allow encoded `#` in asset names.
+
+2. **P2 — Assets at the documented directory-depth limit are captured but inaccessible.**
+   `snapshot.rs::Builder::visit` accepts files inside 32 nested directories. Their paths contain 33 components, which `snapshot.rs::relative` rejects when called by `server.rs::parse`. A successful capture can therefore contain assets that always return 400. Align capture and request path limits, and test this boundary through HTTP.
+
+3. **P3 — Unknown range units incorrectly produce 416.**
+   `server.rs::byte_range` rejects `Range: items=0-1`, and `respond` converts that into 416. RFC 9110 requires an origin server to ignore unsupported range units, so this GET should return the complete representation with 200. The test `invalid_multiple_overflow_and_empty_ranges_return_416_without_bytes` currently asserts the incorrect behavior.
+
+4. **P3 — The expiry test does not verify automatic lease expiration.**
+   In `server/tests.rs::stop_drop_and_lease_expiry_close_listener_and_pending_connections`, the `"expire"` branch calls `refresh_lease()` after aging the lease. That function sends cancellation itself. The test would still pass if the expiry sweep never stopped anything. Age the lease and await shutdown without calling `refresh_lease`; test refusal to renew separately.
