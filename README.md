@@ -177,5 +177,7 @@ The optional **Game Preview** plugin plays an existing public HTML export inside
 the local Mac desktop, with explicit revision reload, game state observations
 and game-only snapshots. Opt-in cooperative games also expose temporary Live
 controls for simulation pause, speed, seeded starts and typed tuning. See
-[Game Preview](docs/user-guide.md#game-preview).
+[Game Preview](docs/user-guide.md#game-preview). Games with a matching authored
+values binding can explicitly preview and save tuning to source, then rebuild
+and reload.
 Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).

@@ -706,14 +706,27 @@ that simulation; already-scheduled arbitrary work cannot be canceled. A callback
 failure faults progression until explicit reset; arbitrary callback rollback is
 not promised. Command failures may have partially changed an untrusted game.
 
-Live value edits do not persist back to source. Runtime saves are bounded memory
+Apply changes values temporarily. Optional source bindings add a separate
+explicit preview/save flow. Runtime saves are bounded memory
 for one player; ordinary reset preserves them, scoped clearing requires a fresh
 explicit confirmation and reload discards the whole temporary player. The seeded
 random algorithm is versioned, but seed/start alone are not a replay recording:
 initial values, saves, callbacks, input and step sequence also matter. Moment
 observations and control receipts are game-reported, not independently verified
 success, phone performance or automated pacing evidence. Engine adapters,
-persistent source tuning and automatic pacing playtests remain separate work.
+generic source adapters and automatic pacing playtests remain separate work.
+
+Optional Live source persistence accepts only a complete matching grouped JSON
+values file at `data/values.json` or `public/data/values.json` (256 KiB maximum).
+The runtime's source hash is a cooperative declaration. Saving marks the captured
+game stale; it neither rebuilds nor reloads. Single-use previews are never retried
+automatically. Native-process/exclusive custody does not fence generic fs, sync,
+shell or external writers. Retained no-follow handles and final checks refuse
+observed file/ancestor replacement, but nonparticipants can race the final
+destination or temporary-candidate comparison/rename, or move a parent after its
+last check. Negative-zero values are unsupported for source persistence. An
+unknown native save closes its player so later controls cannot overlap the
+unobserved write. Read the file before retrying. Stop other writers first.
 
 ## Where these come from
 

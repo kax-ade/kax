@@ -10,6 +10,8 @@
 pub mod router;
 mod server;
 mod snapshot;
+mod values;
+mod values_file;
 
 pub use router::{Router, PLUGIN_ID};
 pub use server::StaticPreview;

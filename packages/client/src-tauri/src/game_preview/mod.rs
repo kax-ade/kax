@@ -50,6 +50,16 @@ mod unavailable {
         let _ = (run_id, command);
         Err("Native Live controls are unavailable".into())
     }
+    #[tauri::command]
+    pub async fn game_preview_source_prepare(run_id: String) -> Result<Value, String> {
+        let _ = run_id;
+        Err("Source values require the local Mac desktop".into())
+    }
+    #[tauri::command]
+    pub async fn game_preview_source_save(run_id: String, token: String) -> Result<Value, String> {
+        let _ = (run_id, token);
+        Err("Source values require the local Mac desktop".into())
+    }
     pub fn window_closed(_: &str) {}
 }
 #[cfg(not(target_os = "macos"))]

@@ -65,6 +65,7 @@ struct Fixture {
     root: std::path::PathBuf,
     role: Arc<Mutex<Option<Role>>>,
     router: Router,
+    manager: cadre_daemon::SessionManager,
     owner: Caller,
 }
 impl Fixture {
@@ -96,16 +97,28 @@ impl Fixture {
                 })
             },
         );
+        let adapter =
+            cadre_daemon::testing::FakeAdapter::new(cadre_daemon::testing::FakeAdapterOptions {
+                id: "fake".into(),
+                keep_open: true,
+                ..Default::default()
+            });
+        let mut registry = cadre_daemon::AdapterRegistry::new();
+        registry.register(adapter);
+        let manager =
+            cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(Arc::new(registry)));
         let router = Router::new(StudioAuthorizer::new(
             Arc::new(Sessions(root.to_string_lossy().into_owned())),
             Arc::new(fs),
-        ));
+        ))
+        .with_writer_manager(manager.clone());
         router.set_enabled(true);
         Self {
             temp,
             root,
             role,
             router,
+            manager,
             owner: Caller::owner("owner"),
         }
     }
@@ -147,6 +160,165 @@ impl Fixture {
     fn run(&self, result: &Value) -> Arc<Run> {
         self.router.0.runs.lock().unwrap()[result["run"]["id"].as_str().unwrap()].clone()
     }
+}
+
+fn source_snapshot(root: &std::path::Path, value: bool) -> Value {
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    let bytes = br#"{"motion":{"values":{"grid":true}}}"#;
+    std::fs::write(root.join("data/values.json"), bytes).unwrap();
+    json!({"schemaRevision":"schema-1","lastSequence":0,"sourceValues":{"path":"data/values.json","version":values_file::hash(bytes)},"values":[{"kind":"boolean","id":"motion.grid","label":"Grid","value":value}]})
+}
+
+#[tokio::test]
+async fn source_requires_native_attachment_and_explicit_preview_then_marks_capture_stale() {
+    let fixture = Fixture::new();
+    let snapshot = source_snapshot(&fixture.root, false);
+    let started = fixture.start().await;
+    let run = fixture.run(&started);
+    let native = Caller::native();
+    let params = json!({"runId":run.id,"snapshot":snapshot});
+    assert!(fixture
+        .call(&fixture.owner, "values.prepare", params.clone())
+        .await
+        .is_err());
+    assert!(fixture
+        .call(&native, "values.prepare", params.clone())
+        .await
+        .is_err());
+    fixture
+        .call(&native, "run.attach", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.save",
+                json!({"runId":run.id,"snapshot":snapshot,"token":"missing"})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_PREVIEW_REQUIRED"
+    );
+    let preview = fixture
+        .call(&native, "values.prepare", params)
+        .await
+        .unwrap();
+    assert_eq!(preview["status"], "prepared");
+    assert_eq!(
+        preview["changes"],
+        json!([{"id":"motion.grid","before":true,"after":false}])
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("data/values.json")).unwrap(),
+        r#"{"motion":{"values":{"grid":true}}}"#
+    );
+    let saved = fixture
+        .call(
+            &native,
+            "values.save",
+            json!({"runId":run.id,"snapshot":snapshot,"token":preview["token"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(saved["stale"], true);
+    assert!(run.stale.load(Ordering::SeqCst));
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("data/values.json")).unwrap(),
+        r#"{"motion":{"values":{"grid":false}}}"#
+    );
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_STALE"
+    );
+    run.stop().await;
+}
+
+#[tokio::test]
+async fn source_preview_is_single_use_binds_full_snapshot_and_refuses_writer_custody() {
+    let fixture = Fixture::new();
+    let snapshot = source_snapshot(&fixture.root, false);
+    let started = fixture.start().await;
+    let run = fixture.run(&started);
+    let native = Caller::native();
+    fixture
+        .call(&native, "run.attach", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    let exclusive = fixture
+        .manager
+        .exclusive_worktree(&fixture.root)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_BUSY"
+    );
+    drop(exclusive);
+    let preview = fixture
+        .call(
+            &native,
+            "values.prepare",
+            json!({"runId":run.id,"snapshot":snapshot}),
+        )
+        .await
+        .unwrap();
+    let mut changed = snapshot.clone();
+    changed["values"][0]["value"] = json!(true);
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.save",
+                json!({"runId":run.id,"snapshot":changed,"token":preview["token"]})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_PREVIEW_CHANGED"
+    );
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.save",
+                json!({"runId":run.id,"snapshot":snapshot,"token":preview["token"]})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_PREVIEW_REQUIRED"
+    );
+    let noop = fixture
+        .call(
+            &native,
+            "values.prepare",
+            json!({"runId":run.id,"snapshot":changed}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(noop["status"], "unchanged");
+    assert!(noop.get("token").is_none());
+    assert!(!run.stale.load(Ordering::SeqCst));
+    run.stop().await;
 }
 
 #[tokio::test]
@@ -351,26 +523,28 @@ async fn root_substitution_and_permission_loss_cancel_instead_of_serving_new_fil
 
 #[tokio::test]
 async fn permission_loss_while_starting_a_listener_prevents_publication() {
-    let fixture = Fixture::new();
-    let barrier = Arc::new(Pause::default());
-    *fixture.router.0.after_listener.lock().unwrap() = Some(barrier.clone());
-    let start = fixture.call(
-        &fixture.owner,
-        "run.start",
-        json!({"directory":"dist","entry":"index.html"}),
-    );
-    let revoke = async {
-        barrier.entered.notified().await;
-        *fixture.role.lock().unwrap() = None;
-        barrier.proceed.notify_one();
-    };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(start, revoke)
-    })
-    .await
-    .expect("listener race fixture timed out");
-    assert!(result.is_err(), "listener start must recheck its authority");
-    assert!(fixture.router.0.runs.lock().unwrap().is_empty());
+    for role in [None, Some(Role::Collaborator), Some(Role::Observer)] {
+        let fixture = Fixture::new();
+        let barrier = Arc::new(Pause::default());
+        *fixture.router.0.after_listener.lock().unwrap() = Some(barrier.clone());
+        let start = fixture.call(
+            &fixture.owner,
+            "run.start",
+            json!({"directory":"dist","entry":"index.html"}),
+        );
+        let revoke = async {
+            barrier.entered.notified().await;
+            *fixture.role.lock().unwrap() = role;
+            barrier.proceed.notify_one();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(start, revoke)
+        })
+        .await
+        .expect("listener race fixture timed out");
+        assert!(result.is_err(), "listener start must recheck its authority");
+        assert!(fixture.router.0.runs.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -676,5 +850,237 @@ async fn relay_nonowners_and_outside_paths_cannot_capture() {
             )
             .await
             .is_err());
+    }
+}
+
+#[tokio::test]
+async fn source_cancellation_before_admission_never_writes_and_after_commit_keeps_stale_bookkeeping(
+) {
+    for after_commit in [false, true] {
+        let fixture = Fixture::new();
+        let snapshot = source_snapshot(&fixture.root, false);
+        let started = fixture.start().await;
+        let run = fixture.run(&started);
+        let native = Arc::new(Caller::native());
+        fixture
+            .call(native.as_ref(), "run.attach", json!({"runId":run.id}))
+            .await
+            .unwrap();
+        let preview = fixture
+            .call(
+                native.as_ref(),
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot}),
+            )
+            .await
+            .unwrap();
+        let barrier = Arc::new(Pause::default());
+        *(if after_commit {
+            &fixture.router.0.after_values_commit
+        } else {
+            &fixture.router.0.before_values_commit
+        })
+        .lock()
+        .unwrap() = Some(barrier.clone());
+        let mut call = fixture.command(
+            "values.save",
+            json!({"runId":run.id,"snapshot":snapshot,"token":preview["token"]}),
+        );
+        call.contribution_id = "cadre.game-preview.service".into();
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        let future = fixture.router.handle_cancellable(
+            call,
+            native.clone(),
+            fixture.router.generation(),
+            cancel.clone(),
+        );
+        let task = tokio::spawn(future);
+        barrier.entered.notified().await;
+        assert!(fixture
+            .manager
+            .exclusive_worktree(&fixture.root)
+            .await
+            .is_err());
+        cancel.notify_one();
+        task.await.unwrap();
+        assert!(serde_json::to_string(&*native.replies.lock().unwrap())
+            .unwrap()
+            .contains("VALUES_COMPLETION_UNKNOWN"));
+        barrier.proceed.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(guard) = fixture.manager.exclusive_worktree(&fixture.root).await {
+                    drop(guard);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let bytes = std::fs::read_to_string(fixture.root.join("data/values.json")).unwrap();
+        assert_eq!(bytes.contains("false"), after_commit);
+        assert_eq!(run.stale.load(Ordering::SeqCst), after_commit);
+        run.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_live_native_agent_blocks_source_preview_until_observed_stop() {
+    let fixture = Fixture::new();
+    let snapshot = source_snapshot(&fixture.root, false);
+    let started = fixture.start().await;
+    let run = fixture.run(&started);
+    let native = Caller::native();
+    fixture
+        .call(&native, "run.attach", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    let command=serde_json::from_value(json!({"type":"session.spawn","machineId":"machine","vendor":"claude","cwd":fixture.root.to_string_lossy(),"args":{"adapterId":"fake"}})).unwrap();
+    fixture
+        .manager
+        .handle(command, &cadre_daemon::ReplyContext::direct())
+        .await;
+    let fences = fixture.manager.native_writer_fences();
+    assert_eq!(fences.len(), 1);
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_BUSY"
+    );
+    fixture
+        .manager
+        .stop_checked(&fences[0].session_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot})
+            )
+            .await
+            .unwrap()["status"],
+        "prepared"
+    );
+    run.stop().await;
+}
+
+#[tokio::test]
+async fn source_authorization_generation_and_connection_loss_do_not_publish_late_success() {
+    for after_commit in [false, true] {
+        for interruption in ["role", "generation", "disconnect"] {
+            let fixture = Fixture::new();
+            let snapshot = source_snapshot(&fixture.root, false);
+            let started = fixture.start().await;
+            let run = fixture.run(&started);
+            let native = Caller::native();
+            fixture
+                .call(&native, "run.attach", json!({"runId":run.id}))
+                .await
+                .unwrap();
+            let preview = fixture
+                .call(
+                    &native,
+                    "values.prepare",
+                    json!({"runId":run.id,"snapshot":snapshot}),
+                )
+                .await
+                .unwrap();
+            let barrier = Arc::new(Pause::default());
+            *(if after_commit {
+                &fixture.router.0.after_values_commit
+            } else {
+                &fixture.router.0.before_values_commit
+            })
+            .lock()
+            .unwrap() = Some(barrier.clone());
+            let save = fixture.call(
+                &native,
+                "values.save",
+                json!({"runId":run.id,"snapshot":snapshot,"token":preview["token"]}),
+            );
+            let revoke = async {
+                barrier.entered.notified().await;
+                match interruption {
+                    "role" => *fixture.role.lock().unwrap() = None,
+                    "generation" => fixture.router.set_enabled(false),
+                    _ => fixture.router.on_disconnect(native.connection_id()),
+                };
+                barrier.proceed.notify_one();
+            };
+            let (answer, ()) = tokio::join!(save, revoke);
+            assert!(
+                answer.is_err(),
+                "{interruption} after_commit={after_commit}"
+            );
+            if after_commit {
+                assert_eq!(answer.unwrap_err().code, "VALUES_COMPLETION_UNKNOWN");
+            }
+            assert_eq!(run.stale.load(Ordering::SeqCst), after_commit);
+            assert_eq!(
+                std::fs::read_to_string(fixture.root.join("data/values.json"))
+                    .unwrap()
+                    .contains("false"),
+                after_commit
+            );
+            run.stop().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn stopping_a_run_during_final_source_authorization_cannot_publish_success() {
+    for save in [false, true] {
+        let fixture = Fixture::new();
+        let snapshot = source_snapshot(&fixture.root, false);
+        let started = fixture.start().await;
+        let run = fixture.run(&started);
+        let native = Caller::native();
+        fixture
+            .call(&native, "run.attach", json!({"runId":run.id}))
+            .await
+            .unwrap();
+        let preview = fixture
+            .call(
+                &native,
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot}),
+            )
+            .await
+            .unwrap();
+        let barrier = Arc::new(Pause::default());
+        *fixture.router.0.after_values_authorization.lock().unwrap() = Some(barrier.clone());
+        let params = if save {
+            json!({"runId":run.id,"snapshot":snapshot,"token":preview["token"]})
+        } else {
+            json!({"runId":run.id,"snapshot":snapshot})
+        };
+        let operation = fixture.call(
+            &native,
+            if save {
+                "values.save"
+            } else {
+                "values.prepare"
+            },
+            params,
+        );
+        let stop = async {
+            barrier.entered.notified().await;
+            run.stop().await;
+            barrier.proceed.notify_one();
+        };
+        let (answer, ()) = tokio::join!(operation, stop);
+        assert!(answer.is_err());
+        assert_eq!(run.stale.load(Ordering::SeqCst), save);
+        assert!(run.prepared_values.lock().unwrap().is_none());
     }
 }

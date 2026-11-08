@@ -6,14 +6,16 @@ import type { GodotNativeApi } from "./godotPlayNative.js";
 type Options = { isLocal(identity: PluginMachineBridgeIdentity): boolean; native?: GodotNativeApi;
   observe?(runId: string): Promise<unknown>; capture?(runId: string): Promise<unknown>;
   controls?(runId: string): Promise<unknown>; control?(runId: string, command: Record<string, unknown>): Promise<unknown>;
+  sourcePrepare?(runId: string): Promise<unknown>; sourceSave?(runId: string, token: string): Promise<unknown>;
   input?(runId: string, actions: unknown[]): Promise<unknown> };
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 4096 && !value.includes("\0");
 function paramsFor(method: string, value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || !value || Array.isArray(value)) throw new Error("Invalid game preview parameters");
   const params = value as Record<string, unknown>;
-  const keys = ["inspect", "run.start"].includes(method) ? ["directory", "entry"] : method === "host.capabilities" ? [] : method === "game.input" ? ["runId", "actions"] : method === "game.control" ? ["runId", "command"] : ["runId"];
+  const keys = ["inspect", "run.start"].includes(method) ? ["directory", "entry"] : method === "host.capabilities" ? [] : method === "game.input" ? ["runId", "actions"] : method === "game.control" ? ["runId", "command"] : method === "game.source.save" ? ["runId", "token"] : ["runId"];
   if (Object.keys(params).some(key => !keys.includes(key)) || keys.some(key => !["actions", "command"].includes(key) && !text(params[key]))) throw new Error("Invalid game preview parameters");
   if (method === "game.control") validateControl(params.command);
+  if (method === "game.source.save" && (typeof params.token !== "string" || !/^[a-f0-9-]{36}$/.test(params.token))) throw new Error("Invalid source preview token");
   if (method === "game.input") {
     if (!Array.isArray(params.actions) || params.actions.length < 1 || params.actions.length > 32) throw new Error("Invalid game input");
     for (const action of params.actions) {
@@ -74,7 +76,7 @@ export function registerGamePreviewBridge(options: Options): () => void {
         reason: !supported(identity) ? "Game Preview requires a direct connection to this Mac's desktop." : !context.canWrite ? "Only the local machine owner can play a build." : undefined };
     },
   }));
-  for (const method of ["inspect", "run.start", "run.poll", "run.stop", "game.observe", "game.capture", "game.input", "game.controls", "game.control"]) {
+  for (const method of ["inspect", "run.start", "run.poll", "run.stop", "game.observe", "game.capture", "game.input", "game.controls", "game.control", "game.source.prepare", "game.source.save"]) {
     disposers.push(registerMachinePluginBridgeMethod(GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, method, {
       requiresWrite: true,
       handler: async (params, identity, context) => {
@@ -104,6 +106,12 @@ export function registerGamePreviewBridge(options: Options): () => void {
           } else if (method === "game.control") {
             const control = options.control ?? (async (id: string, command: Record<string, unknown>) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_control", { runId: id, command }); });
             answer = await control(runId, payload.command as Record<string, unknown>);
+          } else if (method === "game.source.prepare") {
+            const prepare = options.sourcePrepare ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_source_prepare", {runId:id}); });
+            answer = await prepare(runId);
+          } else if (method === "game.source.save") {
+            const save = options.sourceSave ?? (async (id: string, token: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_source_save", {runId:id,token}); });
+            answer = await save(runId,payload.token as string);
           } else {
             const input = options.input ?? (async (id: string, actions: unknown[]) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_input", { runId: id, actions }); });
             answer = await input(runId, payload.actions as unknown[]);
