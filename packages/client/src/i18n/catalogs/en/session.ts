@@ -1325,6 +1325,10 @@ export const session = {
     placeholder: "Type a message...",
     sendAria: "Send message",
     attachAria: "Attach a file",
+    videoPreview: "Preview {{name}}",
+    videoPreviewUnavailable: "This video cannot be previewed in this browser. You can still send the file.",
+    videoSource: "Source: {{name}} · {{bytes}} bytes · user-supplied file",
+    videoPathOnly: "Sent as a file path. No native video input or frames are sent; the agent needs tools to analyze it.",
     /**
      * The model picker on the composer's footer row. `spawn.draft.model*` says the same words for
      * the new-chat card and is deliberately *not* reused: these belong to a live session, the
