@@ -1,5 +1,10 @@
 //! Untrusted game WebViews. Only the main host can address these commands.
 #[cfg(any(target_os = "macos", test))]
+pub(crate) mod guard;
+#[cfg(target_os = "macos")]
+mod pressure;
+
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod policy;
 
 #[cfg(target_os = "macos")]

@@ -168,5 +168,7 @@ OpenAI.
 The optional **Game Preview** plugin plays an existing public HTML export inside
 the local Mac desktop, with explicit revision reload, game state observations
 and game-only snapshots. Opt-in cooperative games also expose temporary Live
-controls for simulation pause, speed, seeded starts and typed tuning. See
+controls for simulation pause, speed, seeded starts and typed tuning. Document console
+output is bounded before game code runs; unresponsive or flooding previews close
+and require explicit reload. See
 [Game Preview](docs/user-guide.md#game-preview).

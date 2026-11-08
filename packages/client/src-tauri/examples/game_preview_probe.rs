@@ -98,6 +98,23 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 let run_test = async {
                     let identity = Identity {machine_id:machine,session_id:None,workspace_path:Some(project),instance_id:"native-fixture-tab".into(),run_id:run.clone()};
+                    if mode == "early-hang" {
+                        use tauri::Listener;
+                        let messages=std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+                        let recorded=messages.clone();
+                        let listener=handle.listen("game-preview:native-error",move |event|{recorded.lock().unwrap().push(event.payload().to_string());});
+                        let started=std::time::Instant::now();
+                        if game_preview::game_preview_attach(handle.clone(),main.as_ref().clone(),identity.clone()).await.is_ok() {return Err("a first-script infinite loop attached successfully".into());}
+                        handle.unlisten(listener);
+                        if started.elapsed()>=Duration::from_secs(6) {return Err("first-script hang reached the loading timeout instead of native liveness supervision".into());}
+                        if !messages.lock().unwrap().iter().any(|message|message.contains("stopped responding")) {return Err("first-script hang did not report liveness failure".into());}
+                        if handle.webviews().keys().any(|label|label.starts_with("game-")) {return Err("first-script hung WebView survived".into());}
+                        let (tx,rx)=tokio::sync::oneshot::channel();
+                        let tx=std::sync::Mutex::new(Some(tx));
+                        main.eval_with_callback("document.querySelector('h1').textContent",move |value|{if let Some(tx)=tx.lock().unwrap().take(){let _=tx.send(value);}}).map_err(|_| "main host stopped answering")?;
+                        if tokio::time::timeout(Duration::from_secs(2),rx).await.map_err(|_| "first-script guard damaged main host responsiveness")?.map_err(|_| "main host response lost")? != "\"HOST ONLY\"" {return Err("main host was changed by first-script guard".into());}
+                        return Ok(());
+                    }
                     game_preview::game_preview_attach(handle.clone(),main.as_ref().clone(),identity.clone()).await?;
                     game_preview::game_preview_viewport(handle.clone(),run.clone(),serde_json::from_value(json!({"x":40,"y":70,"width":320,"height":240,"visible":true})).unwrap()).await?;
                     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -117,6 +134,36 @@ fn main() {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     if ipc_answer.as_deref()!=Some("This run already has a native surface") {return Err(format!("host attach IPC extraction failed: {ipc_answer:?}"));}
+                    if mode.starts_with("console-flood") || mode == "native-hang" {
+                        use tauri::Listener;
+                        let messages=std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+                        let recorded=messages.clone();
+                        let listener=handle.listen("game-preview:native-error",move |event|{recorded.lock().unwrap().push(event.payload().to_string());});
+                        // The traffic variant must not starve native sampling with individually
+                        // successful UI calls; the other variants send no game requests at all.
+                        let traffic = if mode == "console-flood-requests" {
+                            let handle=handle.clone(); let run=run.clone();
+                            Some(tauri::async_runtime::spawn(async move {
+                                loop { let _=game_preview::game_preview_observe(handle.clone(),run.clone()).await; tokio::task::yield_now().await; }
+                            }))
+                        } else {None};
+                        tokio::time::timeout(Duration::from_secs(12),async {
+                            loop {
+                                if !handle.webviews().keys().any(|label|label.starts_with("game-")) {break;}
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                        }).await.map_err(|_| "independent preview guard did not close the actual WebKit surface")?;
+                        if let Some(traffic)=traffic {traffic.abort();}
+                        handle.unlisten(listener);
+                        let expected=if mode.starts_with("console-flood") {"console flood"} else {"stopped responding"};
+                        if !messages.lock().unwrap().iter().any(|message|message.contains(expected)) {return Err(format!("native guard did not report {expected}"));}
+                        if game_preview::game_preview_observe(handle.clone(),run.clone()).await.is_ok() {return Err("stopped guard surface still answers".into());}
+                        let (tx,rx)=tokio::sync::oneshot::channel();
+                        let tx=std::sync::Mutex::new(Some(tx));
+                        main.eval_with_callback("document.querySelector('h1').textContent",move |value|{if let Some(tx)=tx.lock().unwrap().take(){let _=tx.send(value);}}).map_err(|_| "main host stopped answering")?;
+                        if tokio::time::timeout(Duration::from_secs(2),rx).await.map_err(|_| "guard damaged main host responsiveness")?.map_err(|_| "main host response lost")? != "\"HOST ONLY\"" {return Err("main host was changed by preview guard".into());}
+                        return Ok(());
+                    }
                     if mode == "live-controls" {
                         live_controls_probe::verify(&handle,&run,&output).await?;
                         game_preview::game_preview_detach(handle.clone(),run.clone()).await?;
@@ -124,7 +171,7 @@ fn main() {
                         return Ok(());
                     }
                     let before = game_preview::game_preview_observe(handle.clone(),run.clone()).await?;
-                    if before["loaded"] != true || before["observation"]["state"]["count"] != 0 || before["observation"]["state"]["rtcBlocked"] != true || before["observation"]["state"]["ipcDenied"] != true || before["observation"]["state"]["coreDenied"] != true || SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) != 0 {return Err(format!("unexpected initial state: {before}"));}
+                    if before["loaded"] != true || before["observation"]["state"]["count"] != 0 || before["observation"]["state"]["guardAtFirstScript"] != true || before["observation"]["state"]["rtcBlocked"] != true || before["observation"]["state"]["ipcDenied"] != true || before["observation"]["state"]["coreDenied"] != true || SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) != 0 {return Err(format!("unexpected initial state: {before}"));}
                     let shot = game_preview::game_preview_capture(handle.clone(),run.clone()).await?;
                     pixels(&shot,false)?;
                     let png = base64::engine::general_purpose::STANDARD.decode(shot["base64"].as_str().unwrap()).unwrap();
@@ -151,7 +198,9 @@ fn main() {
                         let mut stopped=false;
                         for _ in 0..80 {
                             tokio::time::sleep(Duration::from_millis(100)).await;
-                            if game_preview::game_preview_observe(handle.clone(),run.clone()).await.is_err() {stopped=true;break;}
+                            // A busy request slot is not teardown. Wait for the actual native
+                            // child to disappear without sending any game requests.
+                            if !handle.webviews().keys().any(|label|label.starts_with("game-")) {stopped=true;break;}
                         }
                         if !stopped {return Err("daemon loss retained the native game".into());}
                     } else if mode == "window-close" {
@@ -161,7 +210,13 @@ fn main() {
                         game_preview::game_preview_detach(handle.clone(),run.clone()).await?;
                     }
                     if game_preview::game_preview_observe(handle.clone(),run.clone()).await.is_ok() {return Err("stopped game still answers".into());}
-                    if handle.webviews().keys().any(|label|label.starts_with("game-")) {return Err("stopped game retained a native WebView".into());}
+                    // Closing a child is dispatched through the native main loop. Observe can
+                    // reject as soon as logical teardown starts, before the manager removes it.
+                    tokio::time::timeout(Duration::from_secs(2),async {
+                        while handle.webviews().keys().any(|label|label.starts_with("game-")) {
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                    }).await.map_err(|_| "stopped game retained a native WebView")?;
                     Ok::<(),String>(())
                 };
                 match tokio::time::timeout(Duration::from_secs(35),run_test).await {
