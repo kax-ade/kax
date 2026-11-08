@@ -22,6 +22,7 @@ pub const PLUGIN_ID: &str = "cadre.game-build";
 const METHODS: &[&str] = &[
     "run.list",
     "run.read",
+    "run.report",
     "run.start",
     "run.approve",
     "run.stop",
@@ -203,7 +204,7 @@ impl Router {
         {
             return Err(failure("Unknown build execution operation."));
         }
-        if !matches!(call.method.as_str(), "run.list" | "run.read")
+        if !matches!(call.method.as_str(), "run.list" | "run.read" | "run.report")
             && call.contribution_id != "cadre.game-build.execution-editor"
         {
             return Err(failure("Open Run Game Build and accept this decision in the owner's interface. Model-facing service tools cannot accept settings, plans or execution controls."));
@@ -221,7 +222,7 @@ impl Router {
             .resolve_context(
                 &call.context,
                 &requester_of(ctx.as_ref()),
-                if matches!(call.method.as_str(), "run.list" | "run.read") {
+                if matches!(call.method.as_str(), "run.list" | "run.read" | "run.report") {
                     FsAccess::Read
                 } else {
                     FsAccess::Write
@@ -268,6 +269,18 @@ impl Router {
             return serde_json::to_value(result).map_err(|e| failure(&err(e)));
         }
         let id = uuid(&params, "id").map_err(|e| failure(&e))?;
+        if call.method == "run.report" {
+            return self
+                .report(
+                    &services,
+                    id,
+                    &root,
+                    &owner,
+                    &call.context.machine_id,
+                    generation,
+                )
+                .map_err(|e| failure(&e));
+        }
         let record = services.store.read(id).map_err(|e| failure(&e))?;
         if record.root.canonical != root || record.owner != owner {
             return Err(failure("This run belongs to another project or owner."));
@@ -320,7 +333,7 @@ impl crate::plugins::ServicePlugin for Router {
     fn writes(&self, method: &str) -> Option<bool> {
         METHODS
             .contains(&method)
-            .then_some(!matches!(method, "run.list" | "run.read"))
+            .then_some(!matches!(method, "run.list" | "run.read" | "run.report"))
     }
     fn handle_authorized(
         &self,
