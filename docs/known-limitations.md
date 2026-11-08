@@ -703,7 +703,7 @@ Uncertain loaders, remote scripts, folder enumeration, opaque packs or unreadabl
 text retain media; vendor loader code can therefore prevent pruning. Dynamic/external text
 retains whole fonts. Only supported GLB layouts and standalone TTF/OTF fonts can shrink;
 unsupported, restricted or nonshrinking transformations retain original bytes. Packed Godot
-content and WOFF fonts are unchanged. Capture limits apply before slimming, so it cannot
+content, CFF/CFF2 outline fonts and WOFF fonts are unchanged. Capture limits apply before slimming, so it cannot
 rescue an output already exceeding those limits. Source/reference exclusions use filenames;
 they can hold back runtime
 assets stored under names reserved for source/reference content. Excluded directory contents

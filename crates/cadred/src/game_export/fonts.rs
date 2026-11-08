@@ -42,6 +42,13 @@ pub fn subset(data: &[u8], kept: &BTreeSet<u32>) -> Result<Option<Vec<u8>>, &'st
             return Err("font layout retained unchanged");
         }
     }
+    // Skera 0.9 does not implement CFF/CFF2 outline subsetting and drops
+    // those tables as unrecognized. Preserve the entire original font.
+    if font.data_for_tag(Tag::new(b"CFF ")).is_some()
+        || font.data_for_tag(Tag::new(b"CFF2")).is_some()
+    {
+        return Err("CFF/CFF2 outlines are unsupported; whole font retained");
+    }
     let unicodes: IntSet<u32> = kept.iter().copied().collect();
     // Keep legacy kerning byte-for-byte with stable glyph IDs. Removed glyphs
     // become empty; the old kern pairs cannot point at a different character.
@@ -96,6 +103,29 @@ mod tests {
         assert!(cmap.map_codepoint('B' as u32).is_none());
         assert!(out.len() < original.len());
         assert_eq!(&original[..4], &[0, 1, 0, 0]);
+    }
+    #[test]
+    fn cff_and_cff2_outline_fonts_are_retained_whole() {
+        let original = include_bytes!("fixtures/NotoSansCJKsc-Regular-Subset.otf");
+        assert!(FontRef::new(original)
+            .unwrap()
+            .data_for_tag(Tag::new(b"CFF "))
+            .is_some());
+        assert!(subset(original, &BTreeSet::from(['掷' as u32]))
+            .unwrap_err()
+            .contains("CFF/CFF2"));
+        // Exercise the same guard for CFF2 without pretending this modified
+        // directory is a valid CFF2 font: rejection must happen before subsetting.
+        let mut cff2 = original.to_vec();
+        let count = u16::from_be_bytes(cff2[4..6].try_into().unwrap()) as usize;
+        let table = (0..count)
+            .map(|i| 12 + i * 16)
+            .find(|i| &cff2[*i..*i + 4] == b"CFF ")
+            .unwrap();
+        cff2[table..table + 4].copy_from_slice(b"CFF2");
+        assert!(subset(&cff2, &BTreeSet::from(['掷' as u32]))
+            .unwrap_err()
+            .contains("CFF/CFF2"));
     }
     #[test]
     fn embedding_and_no_subset_permissions_preserve_the_original() {

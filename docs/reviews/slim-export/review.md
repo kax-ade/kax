@@ -88,3 +88,29 @@ plugin node_modules while this worktree held its own 17 top-level plugin node_mo
 source or cache was changed. All 17 local dependency directories were restored after the
 sequential checks, and the native lease was handed off. This was setup overhead, not a test
 failure or a reason to omit lint.
+
+## CFF corruption repair follow-up
+
+Real CJK/Godot testing in the font-build follow-up exposed that Skera 0.9 drops
+unrecognized CFF/CFF2 tables while leaving cmap entries. Slim exports using CFF
+fonts could therefore contain missing outlines. The helper now rejects both outline
+tables before subsetting, so the existing caller retains the original bytes and logs
+the unsupported reason. No partial table assembly is used. A pinned real CFF fixture
+and a synthetic CFF2-tag early-guard test cover the repair; the latter is not CFF2
+conformance evidence. Only supported TrueType outlines are eligible for shrinking.
+
+The implementer reviewed the small helper/caller diff; an independent fresh Codex
+agent reviewed the exact pasted helper, caller and diff and found no concrete defect.
+This was an inline review without compiler/runtime access. Disabling the identical CFF
+rejection in the child helper made the actual-CFF guard and byte-exact/report regressions
+fail; restoration passes. The repaired parent passes 32 focused exporter tests and a full
+workspace run of 5,274 passed, zero failed, 50 ignored across 171 targets with a fresh actual
+Go relay. Workspace/Tauri formatting and all-target/all-feature Clippy with warnings denied,
+notices, documentation links (327 files) and a fresh exact CLI build pass.
+
+A dependency-verification invocation recreated the parent's held plugin node_modules;
+all checks completed, but the wrapper's final rename correctly refused an existing
+directory. The recreated dependencies were moved aside, and all 17 original owned
+module directories were restored and verified. No source edits or another worktree's
+dependencies were touched. This cleanup exception is distinct from the ten successful
+native/build steps.
