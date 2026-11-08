@@ -115,6 +115,13 @@ Related:
   had to force is also logged, before the kill. An engine whose event loop stops running for 10
   seconds or more logs *the daemon has stopped responding*, and logs again when it recovers.
 
+Idle-sleep prevention is a best-effort request on the machine executing managed agent turns;
+it does not override explicit sleep, laptop-lid or critical-battery policy. It releases while
+waiting for a human and does not cover external mirrors, terminal commands, scheduled idle
+intervals or separate plugin jobs. Linux needs `libsystemd.so.0` and logind permission; failures
+appear in the engine log. Preview console floods and CPU/memory pressure are not managed by
+this feature. See [sleep prevention](./user-guide.md#keeping-the-working-machine-awake).
+
 ## Vendors
 
 Provider switching creates a new chat with history supplied as context; it does not transplant
