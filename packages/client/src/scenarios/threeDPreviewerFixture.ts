@@ -274,10 +274,17 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
   const sceneMethod = (method:string, handler:(params:unknown)=>unknown) => sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{handler}));
   if (modelActions) {
     let history: {id:string;status:string;thing:string;before:string;after:string}[] = [];
+    const retainedBlender = { id:"22222222-2222-4222-8222-222222222222", status:"ready", gameId:"fixture-game", sourcePath:THREE_D_PREVIEWER_FIXTURE_GLB, sourceVersion:"fixture-model", size:buildCubeGlb().byteLength, sha256:"b".repeat(64), createdAt:1794182400, expiresAt:1794787200, options:{operation:"repair"}, report:{before:{triangles:12,height:1},after:{triangles:12,height:1}} };
+    let blenderReceipts = [retainedBlender, {...retainedBlender,id:"33333333-3333-4333-8333-333333333333",status:"interrupted"}, {...retainedBlender,id:"44444444-4444-4444-8444-444444444444",status:"import-uncertain"}];
     // Deliberate frontend double: real native Blender output is checked separately.
-    for (const method of ["blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
-      requiresWrite:true, effect:["blender.probe","blender.run","blender.import"].includes(method)?"confirm":"read",
+    for (const method of ["blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel", "blender.history", "blender.restore", "blender.forget", "blender.storage", "blender.forgetStored"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
+      requiresWrite:true, effect:["blender.probe","blender.run","blender.import","blender.restore","blender.forget","blender.forgetStored"].includes(method)?"confirm":"read",
       handler(raw) {
+        if (method === "blender.storage") return {ok:true,value:{totalReceipts:64,receipts:[{id:"55555555-5555-4555-8555-555555555555",createdAt:1794182400,status:"retained-unverified"}]}};
+        if (method === "blender.forgetStored") return {ok:true,value:{forgotten:true}};
+        if (method === "blender.history") return {ok:true,value:{receipts:blenderReceipts}};
+        if (method === "blender.restore") { const input=raw as {id:string;reconcileUncertain?:boolean}; const row=blenderReceipts.find(r=>r.id===input.id); if(!row || !["ready","import-uncertain"].includes(row.status) || (row.status==="import-uncertain" && !input.reconcileUncertain)) throw new Error("Explicit restore/reconciliation required.");return {ok:true,value:{...row,status:"ready"}}; }
+        if (method === "blender.forget") {blenderReceipts=blenderReceipts.filter(r=>r.id!==(raw as {id:string}).id);return {ok:true,value:{forgotten:true}};}
         if (method === "blender.probe") return {ok:true,value:{version:"Blender 4.5.3 LTS (scenario double)"}};
         if (method === "blender.run") {
           const input = raw as { path?: string; operation?: string };

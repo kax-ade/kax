@@ -8,13 +8,13 @@ function value<T>(answer: unknown): T {
   return reply.value as T;
 }
 export function registerBlenderToolsBridge(): () => void {
-  const disposers = ['blender.probe', 'blender.run', 'blender.page', 'blender.discard', 'blender.cancel'].map(method =>
+  const disposers = ['blender.probe', 'blender.run', 'blender.page', 'blender.discard', 'blender.cancel', 'blender.history', 'blender.restore', 'blender.forget', 'blender.storage', 'blender.forgetStored'].map(method =>
     registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', method, {
       requiresWrite: true,
-      effect: ['blender.probe', 'blender.run'].includes(method) ? 'confirm' : 'read',
+      effect: ['blender.probe', 'blender.run', 'blender.restore', 'blender.forget', 'blender.forgetStored'].includes(method) ? 'confirm' : 'read',
       async handler(params, identity, context) {
         const runtime = requirePluginHostRuntime();
-        const off = method === 'blender.run' ? context.registerCleanup(() => { void runtime.call(identity, 'blender.cancel', {}).catch(() => undefined); }) : undefined;
+        const off = ['blender.run', 'blender.probe'].includes(method) ? context.registerCleanup(() => { void runtime.call(identity, 'blender.cancel', {}).catch(() => undefined); }) : undefined;
         try { return await runtime.call(identity, method, params ?? {}); } finally { off?.(); }
       },
     }));
@@ -31,6 +31,7 @@ export function registerBlenderToolsBridge(): () => void {
       const runtime = requirePluginHostRuntime();
       const design = { ...identity, pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets' };
       let upload: string | undefined;
+      let attemptId: string | undefined;
       try {
         // Download once into bounded host memory, verify the exact bytes, then use the existing
         // Game Design import custody. The frame supplies neither paths nor file bytes.
@@ -50,6 +51,9 @@ export function registerBlenderToolsBridge(): () => void {
         } while (offset < size);
         const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes!.slice().buffer))].map(n => n.toString(16).padStart(2, '0')).join('');
         current(); if (digest !== hash) throw new Error('Blender result integrity check failed.');
+        const attempt = value<{ attemptId: string }>(await runtime.call(identity, 'blender.importing', { id: input.id, expectedGameId: input.expectedGameId }));
+        attemptId = attempt.attemptId;
+        current();
         upload = value<{ id: string }>(await runtime.call(design, 'catalogue.import.begin', { expectedGameId: input.expectedGameId, name: 'blender-model.glb', size })).id;
         for (let start = 0; start < size; start += 24576) {
           current();
@@ -61,14 +65,16 @@ export function registerBlenderToolsBridge(): () => void {
         // Finish may already have committed when the originating tab closes. Preserve that
         // receipt; a late cancellation must not report a committed asset as a failed import.
         upload = undefined;
-        // The checked import owns the completed asset now. Best-effort release keeps successful
-        // imports from filling the private eight-result quota; cleanup cannot lose its receipt.
-        try { if (!cancelled) await runtime.call(identity, 'blender.discard', { id: input.id }); }
-        catch { /* A disconnected result remains bounded by native expiry. */ }
+        // Native code verifies the committed asset before recording its durable import receipt.
+        // A lost acknowledgement leaves a ready/uncertain result, never an automatic retry.
+        try { if (!cancelled) { value(await runtime.call(identity, 'blender.imported', { id: input.id, path: result.path, version: result.version, attemptId: attempt.attemptId, expectedGameId: input.expectedGameId })); attemptId = undefined; } }
+        catch { /* A committed receipt still returns; retained history explains import uncertainty. */ }
         return { ok: true, value: result };
       } finally {
-        off();
-        if (upload && !cancelled) { try { await runtime.call(design, 'catalogue.import.discard', { expectedGameId: input.expectedGameId, id: upload }); } catch { /* Keep checked import recovery evidence. */ } }
+        try {
+          if (upload && !cancelled) { try { await runtime.call(design, 'catalogue.import.discard', { expectedGameId: input.expectedGameId, id: upload }); } catch { /* Keep checked import recovery evidence. */ } }
+          if (attemptId && !cancelled) { try { await runtime.call(identity, 'blender.importEnded', { id: input.id, attemptId }); } catch { /* Remain conservatively in progress until daemon restart if acknowledgement is unavailable. */ } }
+        } finally { off(); }
       }
     },
   }));

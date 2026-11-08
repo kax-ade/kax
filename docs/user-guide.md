@@ -626,10 +626,39 @@ the separate host confirmation. The host verifies its SHA-256, then uses Game De
 checked import path. It creates a new hash-prefixed file under `assets/imported/` and opens it in
 the existing PBR viewer. Inspect it visually before using it. No game thing binding or code
 reference changes automatically; this is separate from matching-rig action swaps and rollback.
-Successful import releases the private result copy; the imported asset remains on disk.
-**Discard private Blender result** removes only the private result. Results expire after 15 minutes,
-plugin disable or daemon restart; at most eight results are retained. Import errors may retain a
-checked Game Assets import receipt for explicit recovery/discard. Imported files stay on disk.
+The host records the checked imported path and digest, then releases the private copy. If the
+acknowledgement is lost, the committed asset still remains on disk and the import returns its
+receipt when available. **Discard private Blender result** removes only the private result.
+
+**Refresh retained Blender history** reads local receipts after reconnecting, closing the panel,
+disabling the plugin or restarting the daemon. Outputs are retained for seven days and receipts
+for thirty days in private daemon storage. At most eight outputs (32 MiB total) and 64 receipts
+are retained. Capacity refuses new work instead of evicting an unreviewed output. Explicitly
+**Forget private Blender receipt and output** to free history capacity; sources and imported
+assets are kept. **Review private Blender storage capacity** also lists minimal private custody IDs
+from other workspaces, including deleted/replaced roots. Its separately confirmed **Forget
+other-workspace private Blender custody** frees quota without reading their paths/reports,
+restoring their results or deleting their source/imported assets.
+Expired private outputs and receipts are cleaned on the next history or job
+operation. Unknown storage refuses operations and reports the problem. Recognizable damaged UUID receipts
+and orphan outputs have private-only cleanup in the capacity view; arbitrary unknown filenames
+and an overfull custody directory require owner inspection.
+
+History shows ready, interrupted, stale, missing, modified, expired and imported evidence.
+**Restore retained Blender result for review** asks for fresh confirmation and verifies the
+current workspace, game, unchanged source and actual result digest. It grants access only to the
+current tab/connection/plugin generation, followed by a separate explicit import. History alone
+cannot import or rerun anything. Previous running jobs become interrupted after restart and are
+never replayed. A modified or missing imported asset is identified in its retained receipt.
+
+An import attempt is recorded before Game Assets writes anything. A lost acknowledgement stays
+**import-uncertain**, even across restart. Inspect existing assets first, then use **Reconcile
+uncertain import and restore (may duplicate)** only if you intend to restore review access. This
+requires a separate confirmation and can lead to another imported asset if the earlier commit
+already succeeded. An in-progress import protects its evidence until the host settles; if its
+host disappears before acknowledging completion, restart the daemon to mark the attempt
+uncertain. Active evidence is not removed by expiry cleanup. No automatic replay or import retry
+occurs.
 General Blender scripting, make-from-text, rigged processing, `.blend` round trips, automatic
 installation and agent Blender tools remain unavailable.
 

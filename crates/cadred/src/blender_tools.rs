@@ -1,13 +1,10 @@
-//! Fixed Blender jobs: private static GLB snapshots, bounded processes and ephemeral results.
+//! Fixed Blender jobs: private static GLB snapshots, bounded processes and durable private receipts.
 use crate::asset_studio::{StudioError, StudioResult};
-use base64::Engine;
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::io::Read;
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
-    sync::Mutex,
     time::{Duration, Instant},
 };
 use tokio::io::AsyncReadExt;
@@ -21,6 +18,14 @@ pub const METHODS: &[&str] = &[
     "blender.page",
     "blender.discard",
     "blender.cancel",
+    "blender.history",
+    "blender.restore",
+    "blender.forget",
+    "blender.imported",
+    "blender.importing",
+    "blender.importEnded",
+    "blender.storage",
+    "blender.forgetStored",
 ];
 fn error(message: impl Into<String>) -> StudioError {
     StudioError::recoverable("BLENDER_TOOL", message)
@@ -32,83 +37,9 @@ pub fn hash(bytes: &[u8]) -> String {
     crate::node_runtime::sha256_hex(bytes)
 }
 
-struct ResultFile {
-    scope: String,
-    generation: u64,
-    bytes: Vec<u8>,
-    expires: Instant,
-}
-#[derive(Default)]
-pub struct Results(Mutex<HashMap<String, ResultFile>>);
-impl Results {
-    pub fn clear(&self) {
-        self.0.lock().unwrap().clear();
-    }
-    pub fn admit(&self) -> StudioResult<()> {
-        let mut results = self.0.lock().unwrap();
-        results.retain(|_, result| result.expires > Instant::now());
-        if results.len() >= 8 {
-            Err(error(
-                "Discard or import retained Blender results first (eight-result limit).",
-            ))
-        } else {
-            Ok(())
-        }
-    }
-    pub fn put(&self, scope: String, generation: u64, bytes: Vec<u8>) -> StudioResult<String> {
-        if bytes.is_empty() || bytes.len() > LIMIT {
-            return Err(error("The Blender result exceeds its file limit."));
-        }
-        let mut results = self.0.lock().unwrap();
-        results.retain(|_, result| result.expires > Instant::now());
-        if results.len() >= 8 {
-            return Err(error(
-                "Discard or import retained Blender results first (eight-result limit).",
-            ));
-        }
-        let id = uuid::Uuid::new_v4().to_string();
-        results.insert(
-            id.clone(),
-            ResultFile {
-                scope,
-                generation,
-                bytes,
-                expires: Instant::now() + Duration::from_secs(900),
-            },
-        );
-        Ok(id)
-    }
-    pub fn call(
-        &self,
-        scope: &str,
-        generation: u64,
-        method: &str,
-        params: &Value,
-    ) -> StudioResult<Value> {
-        let mut results = self.0.lock().unwrap();
-        results.retain(|_, result| result.expires > Instant::now());
-        let id = params["id"]
-            .as_str()
-            .ok_or_else(|| error("Missing result identity."))?;
-        let result = results
-            .get(id)
-            .filter(|r| r.scope == scope && r.generation == generation)
-            .ok_or_else(|| error("This result expired or belongs to another workspace/tab."))?;
-        if method == "blender.discard" {
-            results.remove(id);
-            return Ok(json!({"discarded":true}));
-        }
-        let offset = params["offset"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|n| *n < result.bytes.len() && n.is_multiple_of(24576))
-            .ok_or_else(|| error("Invalid result offset."))?;
-        let end = (offset + 24576).min(result.bytes.len());
-        Ok(
-            json!({"offset":offset,"size":result.bytes.len(),"sha256":hash(&result.bytes),"base64":base64::engine::general_purpose::STANDARD.encode(&result.bytes[offset..end]),"next":if end < result.bytes.len() {Some(end)} else {None}}),
-        )
-    }
-}
+#[path = "blender_receipts.rs"]
+mod receipts;
+pub use receipts::Results;
 
 pub fn executable(params: &Value) -> StudioResult<PathBuf> {
     let selected = params["executable"]
@@ -625,36 +556,6 @@ mod tests {
         assert!(snapshot(root.path(), "assets/out/a.glb").is_err());
         assert!(snapshot(root.path(), "assets/../assets/a.glb").is_err());
         assert!(snapshot(root.path(), "/assets/a.glb").is_err());
-    }
-    #[test]
-    fn result_capabilities_are_scoped_bounded_and_invalidated_by_generation() {
-        let results = Results::default();
-        let id = results.put("one".into(), 1, vec![7; 30000]).unwrap();
-        assert!(results
-            .call("two", 1, "blender.page", &json!({"id":id,"offset":0}))
-            .is_err());
-        assert!(results
-            .call("one", 2, "blender.page", &json!({"id":id,"offset":0}))
-            .is_err());
-        let page = results
-            .call("one", 1, "blender.page", &json!({"id":id,"offset":0}))
-            .unwrap();
-        assert_eq!(page["next"], 24576);
-        assert!(results
-            .call("one", 1, "blender.page", &json!({"id":id,"offset":1}))
-            .is_err());
-        assert_eq!(
-            results
-                .call("one", 1, "blender.page", &json!({"id":id,"offset":24576}))
-                .unwrap()["next"],
-            Value::Null
-        );
-        results
-            .call("one", 1, "blender.discard", &json!({"id":id}))
-            .unwrap();
-        assert!(results
-            .call("one", 1, "blender.page", &json!({"id":id,"offset":0}))
-            .is_err());
     }
     fn fake(folder: &Path, program: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
