@@ -740,3 +740,31 @@ mark it Final or establish that the game uses it. This is not a protected worksp
 with the machine owner's access, and filesystem isolation remains deferred.
 A native image thread that still advertises external MCP servers is refused before its
 image turn starts. Use a native Codex setup without those external servers for this route.
+## Gear Zero API parity
+
+Gear Zero Asset Library supports server-granted browsing and known-ID access for generation-enabled
+accounts. Purchase-aware account lookup uses `libraryPurchases=1`; Gear Zero still authorizes
+browsing and each asset. Accounts with coin billing can read wallet/ledger and explicitly buy an
+asset at a fresh exact price through host confirmation. Buying ownership and importing bytes are
+separate. A failed import does not refund a purchase; refunds and wallet movements belong to the
+server. Servers omitting `downloadCoinCost` remain preview-only.
+
+Cadre flushes a local intent before purchase submission. An uncertain result is never automatically
+retried, even after restart. If ownership is still not confirmed by Gear Zero, another POST for
+that account/origin/asset is conservatively refused, including rejected requests recorded as
+uncertain. The journal permanently retains up to 256 intents across accounts/environments,
+including successful purchases. There is no retirement or cleanup UI; full or unreadable storage
+refuses further paid purchases.
+If permission or quote expiry changes while the intent is being flushed, no POST is sent and the
+intent remains retained, so a later purchase attempt is also refused conservatively.
+The wallet/library-purchase path does not buy coin balances or refund library purchases.
+Finite chat generation allowance and refund accounting are described below; build allowances remain unavailable. The owner-only native service
+trusts direct calls by the machine owner; plugin frames use host confirmation. OAuth sign-in is
+handled separately.
+
+Current Gear Zero source-update parity is incomplete: Cadre Sync retains its existing explicit
+managed-file overwrite workflow and head/version conflict checks; it does not provide the newer
+line/value merge editor or durable mine/cloud conflict resolution. The account/asset update does
+not change source download, upload or recovery semantics.
+
+Gear Zero chat generation is a partial G28 slice: finite manually reviewed chat allowances and one text-only image operation. Build purses, default/spoken grants, unlimited or unattended payment, uploads/references, model/video/audio generation, and automatic recovery of an ambiguous submission without a known job ID are unavailable. Agent tool approvals remain. Server prices, balances, capability grants and refund facts are authoritative. Validation uses fake server/fixture billing; no production paid generation is claimed.
