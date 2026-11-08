@@ -106,6 +106,11 @@ Machine settings also let you choose the Node.js executable and restart Codex's 
 app-server daemon under **Machine settings → Agents → Codex** (the sidebar's **Machine settings**
 row, for the machine picked in the switcher).
 
+Windows sandbox controls are in **Settings → Daemon → Setup this machine → Daemon**:
+**Enable sandbox** provisions it through UAC; **Uninstall sandbox** confirms removal of the
+shared runtime setup, which also affects Gear Zero. Agents require setup again after removal.
+Sandboxed Windows agents use SDK or ACP mode; the runtime does not support PTY terminal handles.
+
 ## Documentation
 
 | | |

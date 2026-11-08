@@ -127,6 +127,42 @@ Finishing the full tutorial records completion. Reopening rechecks the actual ma
 it does not reinstall resources or create duplicate projects. A configured agent whose test
 fails keeps its warning, and remains unavailable for New chat until the test succeeds.
 
+### Agent process sandbox
+
+Desktop launches run agent-originated child processes inside CADRE's OS process sandbox by default.
+The sandbox gives the agent's working folder and a temporary directory write access, blocks common
+credential locations such as `.ssh`, `.aws` and `.git-credentials`, and limits network access to
+the provider and package hosts CADRE needs. The restriction follows the whole child process tree,
+so a shell command that starts another program keeps the same boundary.
+
+On Windows, the first run needs one elevated setup step to provision the sandbox account and its
+network filter. The **Enable sandbox** button on the Windows **Daemon** page of Quick Setup opens
+the UAC prompt and checks the result when it completes. The button is shown again whenever setup
+is missing. A failed or missing setup is reported instead of silently launching an unsandboxed
+agent. `CADRE_SANDBOX=off` is reserved for local diagnostics and test doubles.
+
+Windows sandboxed agents use the SDK or ACP stdio adapters. PTY mode refuses to start because
+the runtime does not preserve terminal handles. Configured environment settings are forwarded
+without replacing the isolated account's profile or the sandbox's proxy settings. Provider API
+keys use runtime credential sentinels scoped to their provider endpoint, including a configured
+Anthropic or OpenAI base URL. Other configured keys/tokens require explicit destination hosts
+in `CADRE_SANDBOX_CREDENTIAL_HOSTS`, a JSON object such as
+`{"CUSTOM_API_KEY":["provider.example.com"]}`. Those hosts must also be permitted by
+`CADRE_SANDBOX_ALLOWED_DOMAINS` (comma-separated). This does not copy a provider login profile.
+
+To remove the Windows sandbox, use **Uninstall sandbox** on the same Quick Setup page or run
+`cadre sandbox uninstall`. Stop running agents first. Removal opens a UAC prompt and removes the
+shared sandbox account, its profile, group, registry setup, and network filters. This also affects
+Gear Zero and other apps using the same runtime. Runtime CA files in `%ProgramData%\sandbox-runtime`
+and `%LOCALAPPDATA%\sandbox-runtime` remain. Cadre keeps requiring the sandbox after removal;
+use **Enable sandbox** before starting agents again. macOS and Linux have no provisioned sandbox
+account to uninstall.
+
+The process sandbox and CADRE's `fs.*` authorization serve different callers. `fs.*` remains
+enabled because the desktop webview, browser clients, relay peers and plugins access files through
+the daemon, outside the agent child process. The daemon still checks every request against project
+roots, roles and protected roots; the OS sandbox adds a boundary around the agent itself.
+
 Daemon shows state, version, process and storage details; its small connection
 settings button opens the WebSocket address. Node runtime shows status, version and executable.
 Agents selection and connection settings share
@@ -652,8 +688,9 @@ kept out of the chat at the default detail level; set **Settings > Appearance > 
 detail** to **Debug** to see each one.
 
 A Codex chat in **Full access** runs Codex's own equivalent: approval policy `never` with the
-`danger-full-access` sandbox, so Codex asks nobody and runs without a sandbox, including network
-access and `git commit`. Codex can change this only when a new reply starts, so in a running chat:
+`danger-full-access` sandbox, so Codex asks nobody and removes its own restrictions, including on
+network access and `git commit`. Desktop launches still apply CADRE's outer process sandbox.
+Codex can change its own mode only when a new reply starts, so in a running chat:
 
 - **Switching to Full access during a reply** takes Codex's own mode from the next reply. Until
   then CADRE approves what the current reply asks for, as above.
