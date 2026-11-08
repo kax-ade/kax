@@ -106,5 +106,10 @@
     "plugin": "cadre.game-build",
     "entry": "game-build-execution.html",
     "package": "@cadre/game-build-plugin"
+  },
+  "cadre.phone-check.editor": {
+    "plugin": "cadre.phone-check",
+    "entry": "phone-check.html",
+    "package": "@cadre/phone-check-plugin"
   }
 }
