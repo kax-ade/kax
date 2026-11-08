@@ -384,6 +384,7 @@ export function installThreeDPreviewerFixture(
             return {ok:true,value:{...motionFixture.library,targetVersion:input.path===retained?motionFixture.preview.sha256:motionFixture.info.version}};
           }
           if (method === "model.preview" || method === "model.apply") {
+            if (method === "model.preview" && input.mode === "library" && JSON.stringify(input.actions) === JSON.stringify(["ual1-sword-attack"])) return modelPreviewBytes({ok:true,value:motionFixture.singlePreview});
             if (input.mode !== "library" || JSON.stringify(input.actions) !== JSON.stringify(["ual1-sword-attack","ual2-sword-aerial-combo-loop"])) throw new Error("Select Sword Attack and Sword Aerial Combo Loop for this fixed real-service byte fixture.");
             if (method === "model.preview") return modelPreviewBytes({ok:true,value:motionFixture.preview});
             history=[{id:"motion-fixture-receipt",status:"applied",thing:"humanoid",before:humanoidPath,after:retained}];return {ok:true,value:{path:retained}};
