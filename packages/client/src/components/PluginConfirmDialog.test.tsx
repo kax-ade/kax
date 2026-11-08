@@ -49,6 +49,17 @@ it("describes a purchase and future-spending boundary in the host dialog", () =>
   expect(screen.queryByRole("button",{name:"Allow for this chat"})).toBeNull();
 });
 
+it("states that finite allowance grants permit future generation while keeping agent approvals", () => {
+  mount();
+  act(() => { void confirmPluginAction(question({pluginId:"cadre.gear-zero-assets",method:"generation.grant",params:{text:"Set total to 50 coins"}}), {pluginName:"Gear Zero Assets",effectLabel:"plugin.confirm.effectAllowance"}); });
+  expect(screen.getByText("Confirm Gear Zero Assets chat allowance")).toBeTruthy();
+  expect(screen.getByRole("button",{name:"Set allowance"})).toBeTruthy();
+  expect(screen.queryByRole("button",{name:"Allow once"})).toBeNull();
+  expect(screen.getByRole("note").textContent).toMatch(/Future generations can use this allowance/);
+  expect(screen.getByRole("note").textContent).toMatch(/already admitted requests may still charge/);
+  expect(screen.queryByRole("button",{name:"Allow for this chat"})).toBeNull();
+});
+
 describe("the open-a-web-address confirmation", () => {
   it("shows the exact destination, host first, and opens only on the host's own button", async () => {
     mount();
