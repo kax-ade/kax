@@ -1,4 +1,4 @@
-//! The owner's finite chat allowance and provider-backed image/model/video/audio generation.
+//! The owner's finite generation allowance and provider-backed image/model/video/audio generation.
 //! All paid admission and refund facts live in `gear_zero_allowance`, never frame storage.
 use super::*;
 use crate::{gear_zero_allowance as allowance, gear_zero_wallet as wallet};
@@ -41,6 +41,39 @@ impl Generations {
         self.grants.lock().unwrap().clear();
     }
 }
+struct GenerationScope {
+    purse: allowance::Scope,
+    cwd: String,
+    invoking_session: Option<String>,
+    #[cfg(unix)]
+    funding: Option<crate::build_execution::funding::Funding>,
+}
+impl std::ops::Deref for GenerationScope {
+    type Target = allowance::Scope;
+    fn deref(&self) -> &Self::Target {
+        &self.purse
+    }
+}
+impl GenerationScope {
+    fn check_funding(&self, admit: bool) -> Result<()> {
+        #[cfg(unix)]
+        if let Some(funding) = &self.funding {
+            funding
+                .check(admit)
+                .map_err(|e| fail("BUILD_ALLOWANCE_UNAVAILABLE", &e))?;
+        }
+        #[cfg(not(unix))]
+        let _ = admit;
+        Ok(())
+    }
+    fn descriptor(&self) -> Value {
+        #[cfg(unix)]
+        if let Some(funding) = &self.funding {
+            return json!({"id":funding.identity.run,"owner":funding.identity.owner,"machineId":funding.identity.machine,"project":self.purse.root,"title":funding.title});
+        }
+        Value::Null
+    }
+}
 pub(super) struct GenerationCall<'a> {
     pub call: &'a PluginCall,
     pub ctx: &'a dyn ReplyContext,
@@ -51,7 +84,7 @@ pub(super) struct GenerationCall<'a> {
     pub credential: &'a str,
 }
 impl GenerationCall<'_> {
-    fn check(&self, router: &Router, scope: &allowance::Scope) -> Result<()> {
+    fn check(&self, router: &Router, scope: &GenerationScope) -> Result<()> {
         if let Some(view) = self.view {
             router.check(self.generation, self.owner, view)?;
         } else if !router.0.enabled.load(Ordering::SeqCst) || router.generation() != self.generation
@@ -67,10 +100,29 @@ impl GenerationCall<'_> {
         if self.call.method != "generation.revoke" {
             router.same_credential(self.server, self.credential)?;
         }
-        router
-            .0
-            .authorizer
-            .check_session_root(&scope.session, &requester_of(self.ctx), &scope.root)
+        if let Some(session) = &scope.invoking_session {
+            router
+                .0
+                .authorizer
+                .check_session_root(session, &requester_of(self.ctx), &scope.cwd)?;
+        } else {
+            if router.0.authorizer.role_of(&requester_of(self.ctx)) != Some(Role::Owner) {
+                return Err(fail(
+                    "OWNER_UI_REQUIRED",
+                    "Build allowances require this machine's owner.",
+                ));
+            }
+            let actual = Path::new(&scope.cwd)
+                .canonicalize()
+                .map_err(|_| fail("WORKSPACE_CHANGED", "The build project is unavailable."))?;
+            if actual != Path::new(&scope.cwd) {
+                return Err(fail("WORKSPACE_CHANGED", "The build project changed."));
+            }
+        }
+        scope.check_funding(matches!(
+            self.call.method.as_str(),
+            "generation.submit" | GRANT_QUOTE | GRANT_CONFIRM
+        ))
     }
 }
 pub(super) fn uncertain() -> StudioError {
@@ -115,19 +167,20 @@ impl Router {
         &self,
         invocation: &GenerationCall<'_>,
         account: &str,
-    ) -> Result<allowance::Scope> {
+        params: &Value,
+    ) -> Result<GenerationScope> {
         let session = invocation
             .call
             .context
             .session_id
             .as_deref()
-            .filter(|s| !s.is_empty() && s.len() <= 256)
-            .ok_or_else(|| {
-                fail(
-                    "SESSION_REQUIRED",
-                    "Open the Asset Library from the chat whose allowance you want to use.",
-                )
-            })?;
+            .filter(|s| !s.is_empty() && s.len() <= 256);
+        if session.is_none() && params.get("buildId").is_none() {
+            return Err(fail(
+                "SESSION_REQUIRED",
+                "Open a chat or select a native build for this allowance.",
+            ));
+        }
         let workspace = self
             .0
             .authorizer
@@ -139,24 +192,150 @@ impl Router {
             .await?;
         let root = Path::new(&workspace.root)
             .canonicalize()
-            .map_err(|_| fail("WORKSPACE_CHANGED", "The chat workspace is unavailable."))?;
-        let root = root
+            .map_err(|_| fail("WORKSPACE_CHANGED", "The native workspace is unavailable."))?;
+        let cwd = root
             .to_str()
             .filter(|root| root.len() <= 4096)
             .ok_or_else(|| {
                 fail(
                     "WORKSPACE_CHANGED",
-                    "The chat workspace cannot be represented safely.",
+                    "The workspace cannot be represented safely.",
                 )
-            })?;
-        let scope = allowance::Scope {
+            })?
+            .to_owned();
+        let selected = if let Some(value) = params.get("buildId") {
+            if invocation.view.is_none() {
+                return Err(fail("OWNER_UI_REQUIRED", "An agent's native session selects its build purse; buildId cannot override it."));
+            }
+            Some(
+                value
+                    .as_str()
+                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                    .filter(|id| !id.is_nil())
+                    .ok_or_else(|| fail("INVALID_PARAMS", "Choose a retained native build."))?,
+            )
+        } else {
+            None
+        };
+        #[cfg(unix)]
+        let funding = if let Some(builds) = &self.0.builds {
+            if is_relay_connection(invocation.ctx.connection_id()) {
+                return Err(fail(
+                    "OWNER_UI_REQUIRED",
+                    "Native build funding requires a local owner connection.",
+                ));
+            }
+            let owner = invocation
+                .ctx
+                .identity()
+                .map(|identity| identity.user_id.as_str())
+                .ok_or_else(|| {
+                    fail("OWNER_UI_REQUIRED", "Reconnect as the local machine owner.")
+                })?;
+            builds
+                .funding(
+                    &root,
+                    session,
+                    owner,
+                    &invocation.call.context.machine_id,
+                    selected,
+                )
+                .map_err(|e| fail("BUILD_ALLOWANCE_UNAVAILABLE", &e))?
+        } else {
+            if selected.is_some() {
+                return Err(fail(
+                    "BUILD_ALLOWANCE_UNAVAILABLE",
+                    "Native build funding is unavailable.",
+                ));
+            }
+            None
+        };
+        #[cfg(not(unix))]
+        if selected.is_some() {
+            return Err(fail(
+                "BUILD_ALLOWANCE_UNAVAILABLE",
+                "Native build funding requires macOS or Linux.",
+            ));
+        }
+        let purse = allowance::Scope {
             server: invocation.server.into(),
             account: account.into(),
-            session: session.into(),
-            root: root.into(),
+            session: session.unwrap_or("").into(),
+            root: cwd.clone(),
+            build: None,
+        };
+        #[cfg(unix)]
+        let purse = if let Some(funding) = &funding {
+            allowance::Scope {
+                session: format!("build:{}", funding.identity.run),
+                root: funding
+                    .project
+                    .to_str()
+                    .ok_or_else(|| {
+                        fail(
+                            "WORKSPACE_CHANGED",
+                            "The build project path is unsupported.",
+                        )
+                    })?
+                    .into(),
+                build: Some(funding.identity.clone()),
+                ..purse
+            }
+        } else {
+            purse
+        };
+        if purse.session.is_empty() {
+            return Err(fail(
+                "SESSION_REQUIRED",
+                "Open a chat or select a native build for this allowance.",
+            ));
+        }
+        let scope = GenerationScope {
+            purse,
+            cwd,
+            invoking_session: session.map(str::to_owned),
+            #[cfg(unix)]
+            funding,
         };
         invocation.check(self, &scope)?;
         Ok(scope)
+    }
+    async fn generation_builds(&self, invocation: &GenerationCall<'_>) -> Result<Value> {
+        if invocation.view.is_none() || is_relay_connection(invocation.ctx.connection_id()) {
+            return Err(fail(
+                "OWNER_UI_REQUIRED",
+                "Build allowance selection is an owner interface control.",
+            ));
+        }
+        let workspace = self
+            .0
+            .authorizer
+            .resolve_context(
+                &invocation.call.context,
+                &requester_of(invocation.ctx),
+                FsAccess::Read,
+            )
+            .await?;
+        #[cfg(unix)]
+        if let Some(builds) = &self.0.builds {
+            let owner = invocation
+                .ctx
+                .identity()
+                .map(|identity| identity.user_id.as_str())
+                .ok_or_else(|| {
+                    fail("OWNER_UI_REQUIRED", "Reconnect as the local machine owner.")
+                })?;
+            let rows = builds
+                .funding_builds(
+                    Path::new(&workspace.root),
+                    owner,
+                    &invocation.call.context.machine_id,
+                )
+                .map_err(|e| fail("BUILD_ALLOWANCE_UNAVAILABLE", &e))?;
+            return Ok(json!({"builds":rows}));
+        }
+        let _ = workspace;
+        Ok(json!({"builds":[]}))
     }
     async fn generation_account(&self, server: &str, needs_generation: bool) -> Result<Value> {
         let account = self
@@ -204,11 +383,11 @@ impl Router {
         let price = operations::price(&wallet, operation)?;
         Ok((wallet, price))
     }
-    fn allowance_answer(&self, scope: &allowance::Scope, credential: &str) -> Result<Value> {
+    fn allowance_answer(&self, scope: &GenerationScope, credential: &str) -> Result<Value> {
         let view = self.0.generations.journal.view(scope)?;
         let current = view.authorization.as_deref() == Some(digest(credential.as_bytes()).as_str());
         Ok(
-            json!({"sessionId":scope.session,"accountId":scope.account,"server":scope.server,"authorizationCurrent":current,"allowance":view}),
+            json!({"sessionId":scope.session,"build":scope.descriptor(),"accountId":scope.account,"server":scope.server,"authorizationCurrent":current,"allowance":view}),
         )
     }
     pub(super) async fn generation_answer(
@@ -224,7 +403,7 @@ impl Router {
             if account.len() > 256 {
                 return Err(fail("INVALID_PARAMS", "Invalid account."));
             }
-            let scope = self.generation_scope(&invocation, account).await?;
+            let scope = self.generation_scope(&invocation, account, params).await?;
             let result = self.0.generations.journal.revoke(&scope)?;
             return Ok(json!({"revoked":true,"allowance":result}));
         }
@@ -232,11 +411,19 @@ impl Router {
         let account = self
             .generation_account(
                 invocation.server,
-                !matches!(method, "generation.allowance" | "generation.job"),
+                !matches!(
+                    method,
+                    "generation.allowance" | "generation.job" | "generation.builds"
+                ),
             )
             .await?;
         let account_id = wallet::require_billing(&account)?;
-        let scope = self.generation_scope(&invocation, account_id).await?;
+        if method == "generation.builds" {
+            return self.generation_builds(&invocation).await;
+        }
+        let scope = self
+            .generation_scope(&invocation, account_id, params)
+            .await?;
         match method {
             "generation.allowance" => self.allowance_answer(&scope, invocation.credential),
             "generation.operations" => {
@@ -294,7 +481,7 @@ impl Router {
                     .ok_or_else(|| {
                         fail(
                             "INVALID_PARAMS",
-                            "Choose a finite chat allowance from 0 to 200 coins.",
+                            "Choose a finite generation allowance from 0 to 200 coins.",
                         )
                     })?;
                 let allowance = self.0.generations.journal.view(&scope)?;
@@ -312,7 +499,7 @@ impl Router {
                         owner: invocation.owner.into(),
                         credential: invocation.credential.into(),
                         view,
-                        scope: scope.clone(),
+                        scope: scope.purse.clone(),
                         revision: allowance.revision,
                         limit,
                         spent: allowance.spent,
@@ -321,7 +508,7 @@ impl Router {
                     },
                 );
                 Ok(
-                    json!({"token":token,"limit":limit,"spent":allowance.spent,"held":allowance.held,"remaining":limit.saturating_sub(allowance.spent+allowance.held),"coins":wallet["coins"],"revision":allowance.revision,"server":scope.server,"accountId":account_id,"accountName":account["name"],"sessionId":scope.session,"expiresIn":90}),
+                    json!({"token":token,"limit":limit,"spent":allowance.spent,"held":allowance.held,"remaining":limit.saturating_sub(allowance.spent+allowance.held),"coins":wallet["coins"],"revision":allowance.revision,"server":scope.server,"accountId":account_id,"accountName":account["name"],"sessionId":scope.session,"build":scope.descriptor(),"expiresIn":90}),
                 )
             }
             GRANT_CONFIRM => {
@@ -331,10 +518,11 @@ impl Router {
                         "Use the desktop allowance confirmation.",
                     )
                 })?;
-                let grant = self.0.generations.grants.lock().unwrap().remove(string(params, "token")?).filter(|q| q.owner == invocation.owner && q.credential == invocation.credential && q.view == view && q.scope == scope && q.expires > Instant::now())
+                let grant = self.0.generations.grants.lock().unwrap().remove(string(params, "token")?).filter(|q| q.owner == invocation.owner && q.credential == invocation.credential && q.view == view && q.scope == scope.purse && q.expires > Instant::now())
                     .ok_or_else(|| fail("QUOTE_EXPIRED", "The allowance review expired or its chat/account changed. Review it again."))?;
                 wallet::read(&self.0.client, invocation.server).await?;
-                self.generation_scope(&invocation, account_id).await?;
+                self.generation_scope(&invocation, account_id, params)
+                    .await?;
                 if grant.expires <= Instant::now() {
                     return Err(fail(
                         "QUOTE_EXPIRED",
@@ -342,6 +530,22 @@ impl Router {
                     ));
                 }
                 invocation.check(self, &scope)?;
+                #[cfg(unix)]
+                let _build_lease = if let Some(funding) = &scope.funding {
+                    Some(
+                        funding
+                            .lease()
+                            .await
+                            .map_err(|e| fail("BUILD_ALLOWANCE_UNAVAILABLE", &e))?,
+                    )
+                } else {
+                    None
+                };
+                #[cfg(unix)]
+                let _dispatch_guard = scope
+                    .funding
+                    .as_ref()
+                    .map(|funding| funding.dispatch_guard());
                 self.0.generations.journal.set_limit(
                     &scope, grant.revision, grant.limit,
                     &digest(invocation.credential.as_bytes()),
@@ -367,11 +571,11 @@ impl Router {
                         "The reviewed Gear Zero account changed. Review again.",
                     ));
                 }
-                crate::toolbox_custody::check(Path::new(&scope.root), params)?;
+                crate::toolbox_custody::check(Path::new(&scope.cwd), params)?;
                 let (id, mut body, expected_cost) = operations::input(params)?;
                 let operation = body["operation"].as_str().unwrap().to_owned();
-                let local = operations::local_input(Path::new(&scope.root), params, &operation)?;
-                let references = operations::local_references(Path::new(&scope.root), params)?;
+                let local = operations::local_input(Path::new(&scope.cwd), params, &operation)?;
+                let references = operations::local_references(Path::new(&scope.cwd), params)?;
                 let mut fingerprint_body = body.clone();
                 if let Some(local) = &local {
                     fingerprint_body["localInput"] =
@@ -388,7 +592,7 @@ impl Router {
                 if view.authorization.as_deref()
                     != Some(digest(invocation.credential.as_bytes()).as_str())
                 {
-                    return Err(fail("ALLOWANCE_REQUIRED", "Review a finite allowance for this chat and current account login before generating."));
+                    return Err(fail("ALLOWANCE_REQUIRED", "Review a finite allowance for this budget and current account login before generating."));
                 }
                 let (wallet, price) = self
                     .generation_price(invocation.server, &operation, &body["parameters"])
@@ -405,7 +609,19 @@ impl Router {
                         "The Gear Zero balance does not cover this generation.",
                     ));
                 }
-                self.generation_scope(&invocation, account_id).await?;
+                self.generation_scope(&invocation, account_id, params)
+                    .await?;
+                #[cfg(unix)]
+                let reserve_lease = if let Some(funding) = &scope.funding {
+                    Some(
+                        funding
+                            .lease()
+                            .await
+                            .map_err(|e| fail("BUILD_ALLOWANCE_UNAVAILABLE", &e))?,
+                    )
+                } else {
+                    None
+                };
                 let pending = self.0.generations.journal.reserve(
                     &scope,
                     allowance::Request {
@@ -423,6 +639,8 @@ impl Router {
                     },
                     wallet["coins"].as_u64().unwrap(),
                 )?;
+                #[cfg(unix)]
+                drop(reserve_lease);
                 let mut uploads = Vec::new();
                 if let Some(local) = local {
                     uploads.push((None, local));
@@ -435,9 +653,10 @@ impl Router {
                 for (reference_index, local) in uploads {
                     // An input upload cannot charge for generation. Only a still-Reserved
                     // entry may be cancelled if upload fails; a paid POST never follows it.
-                    if let Err(error) = invocation.check(self, &scope).and_then(|()| {
-                        crate::toolbox_custody::check(Path::new(&scope.root), params)
-                    }) {
+                    if let Err(error) = invocation
+                        .check(self, &scope)
+                        .and_then(|()| crate::toolbox_custody::check(Path::new(&scope.cwd), params))
+                    {
                         let _ = self
                             .0
                             .generations
@@ -491,10 +710,34 @@ impl Router {
                         }
                     }
                 }
-                if let Err(error) = self.0.generations.journal.dispatch(&scope, id, || {
+                #[cfg(unix)]
+                let _build_lease = if let Some(funding) = &scope.funding {
+                    match funding.lease().await {
+                        Ok(lease) => Some(lease),
+                        Err(error) => {
+                            let _ = self
+                                .0
+                                .generations
+                                .journal
+                                .cancel_before_dispatch(&scope, id);
+                            return Err(fail("BUILD_ALLOWANCE_UNAVAILABLE", &error));
+                        }
+                    }
+                } else {
+                    None
+                };
+                #[cfg(unix)]
+                let dispatch_guard = scope
+                    .funding
+                    .as_ref()
+                    .map(|funding| funding.dispatch_guard());
+                let dispatch = self.0.generations.journal.dispatch(&scope, id, || {
                     invocation.check(self, &scope)?;
-                    crate::toolbox_custody::check(Path::new(&scope.root), params)
-                }) {
+                    crate::toolbox_custody::check(Path::new(&scope.cwd), params)
+                });
+                #[cfg(unix)]
+                drop(dispatch_guard);
+                if let Err(error) = dispatch {
                     // Only a still-Reserved entry may be released; a flush error may already
                     // have persisted Dispatched and must conservatively keep its hold.
                     let _ = self
@@ -545,7 +788,7 @@ impl Router {
                     .ok_or_else(|| {
                         fail(
                             "REQUEST_UNKNOWN",
-                            "That request is not retained for this chat/account. No job was read.",
+                            "That request is not retained for this budget/account. No job was read.",
                         )
                     })?;
                 let Some(job) = request.job_id.as_deref() else {

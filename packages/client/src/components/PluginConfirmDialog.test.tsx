@@ -160,3 +160,24 @@ describe("destinationOf", () => {
     expect(destinationOf(undefined)).toBeUndefined();
   });
 });
+
+describe("the build-and-preview confirmation", () => {
+  const label = {pluginName: "Game Preview", effectLabel: "plugin.confirm.effectBuildPreview"};
+  it("shows a complete long quote as text, warns about hooks and downloads, and grants once", async () => {
+    mount();
+    const quote = "<script>untrusted</script>" + "x".repeat(4096) + " END OF BUILD SCRIPT";
+    let answer: Promise<boolean> | undefined;
+    act(() => {answer = confirmPluginAction(question({method:"host.build",params:{text:quote}}),label);});
+    expect(screen.getByText(quote).textContent).toBe(quote);
+    expect(document.querySelector("[role=dialog] script")).toBeNull();
+    expect(screen.getByText(/package manager may run lifecycle hooks/).textContent).toMatch(/install or download/);
+    expect(screen.getByRole("note").textContent).toBe("Cadre asks before every build. This approval applies only to the project, command and script shown above.");
+    expect(screen.queryByRole("button",{name:"Allow for this chat"})).toBeNull();
+    await userEvent.click(screen.getByRole("button",{name:"Build and preview"}));
+    await expect(answer).resolves.toBe(true);
+  });
+  it.each([{text:"x".repeat(32_769)},{text:"review",command:"hidden"},{text:""}])("disables approval for a quote it cannot show whole", params => {
+    mount();act(() => {void confirmPluginAction(question({method:"host.build",params}),label);});
+    expect((screen.getByRole("button",{name:"Build and preview"}) as HTMLButtonElement).disabled).toBe(true);
+  });
+});

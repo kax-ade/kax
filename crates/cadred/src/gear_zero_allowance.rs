@@ -31,6 +31,16 @@ pub(super) struct Scope {
     pub account: String,
     pub session: String,
     pub root: String,
+    // Omission preserves the exact serialized key of existing v1 chat purses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<Build>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Build {
+    pub run: uuid::Uuid,
+    pub owner: String,
+    pub machine: String,
 }
 impl Scope {
     pub fn key(&self) -> String {
@@ -42,6 +52,13 @@ impl Scope {
             .all(|v| !v.is_empty() && v.len() <= 256)
             && !self.root.is_empty()
             && self.root.len() <= 4096
+            && self.build.as_ref().is_none_or(|build| {
+                !build.run.is_nil()
+                    && self.session == format!("build:{}", build.run)
+                    && [&build.owner, &build.machine]
+                        .iter()
+                        .all(|value| !value.is_empty() && value.len() <= 256)
+            })
     }
 }
 
@@ -452,8 +469,8 @@ impl Journal {
         self.transact(true, |state| {
             if Self::find_prior(state, scope, &request.request_id, &request.fingerprint)?.is_some() { return Err(fail("REQUEST_REUSED", "This request already has a retained result or reservation. It will not be submitted again.")); }
             let view = state.view(scope);
-            if !view.active || view.revision != request.revision { return Err(fail("ALLOWANCE_CHANGED", "The chat allowance is disabled or changed. Nothing was submitted.")); }
-            if request.cost > view.remaining { return Err(fail("ALLOWANCE_REQUIRED", "This chat's remaining allowance does not cover the generation.")); }
+            if !view.active || view.revision != request.revision { return Err(fail("ALLOWANCE_CHANGED", "The generation allowance is disabled or changed. Nothing was submitted.")); }
+            if request.cost > view.remaining { return Err(fail("ALLOWANCE_REQUIRED", "This budget's remaining allowance does not cover the generation.")); }
             let account_holds: u64 = state.requests.iter().filter(|r| matches!(r.phase, Phase::Reserved | Phase::Dispatched) && state.purses.iter().find(|p| p.key == r.purse).is_some_and(|p| p.scope.server == scope.server && p.scope.account == scope.account)).map(|r| r.cost).sum();
             if account_holds + request.cost > wallet_balance { return Err(fail("GENERATION_BALANCE_HELD", "The server balance after this account's unresolved generation holds does not cover the request. Read existing requests before starting different work.")); }
             if state.requests.len() >= MAX_REQUESTS { return Err(fail("ALLOWANCE_FULL", "Generation request storage is full. Existing requests can still be reconciled or revoked.")); }
@@ -549,6 +566,7 @@ mod tests {
     use super::*;
     fn scope() -> Scope {
         Scope {
+            build: None,
             server: "https://gearzero.ai".into(),
             account: "one".into(),
             session: "session-one".into(),
@@ -588,6 +606,52 @@ mod tests {
                 },
             )
             .unwrap()
+    }
+    #[test]
+    fn legacy_chat_keys_and_uncertain_holds_survive_new_build_scope_support() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = r#"{"server":"https://gearzero.ai","account":"one","session":"session-one","root":"/game"}"#;
+        let chat: Scope = serde_json::from_str(legacy).unwrap();
+        assert_eq!(serde_json::to_string(&chat).unwrap(), legacy);
+        assert_eq!(chat.key(), digest(legacy.as_bytes()));
+        let journal = Journal::new(root.path());
+        journal
+            .set_limit(&chat, 0, 50, &digest(b"credential"), |_| Ok(()))
+            .unwrap();
+        journal.reserve(&chat, request(1, 10, 1), 100).unwrap();
+        journal
+            .dispatch(&chat, &request(1, 10, 1).request_id, || Ok(()))
+            .unwrap();
+        let identity = Build {
+            run: uuid::Uuid::new_v4(),
+            owner: "owner".into(),
+            machine: "machine".into(),
+        };
+        let mut build = chat.clone();
+        build.session = format!("build:{}", identity.run);
+        build.build = Some(identity);
+        assert_ne!(chat.key(), build.key());
+        assert_eq!(journal.view(&build).unwrap().remaining, 0);
+        journal
+            .set_limit(&build, 0, 20, &digest(b"credential"), |_| Ok(()))
+            .unwrap();
+        accepted(&journal, &build, 2, 10, 1);
+        drop(journal);
+        let journal = Journal::new(root.path());
+        assert_eq!(journal.view(&chat).unwrap().held, 10);
+        assert_eq!(journal.view(&chat).unwrap().remaining, 40);
+        assert_eq!(journal.view(&build).unwrap().spent, 10);
+        assert_eq!(journal.view(&build).unwrap().remaining, 10);
+        let mut other = build.clone();
+        other.build.as_mut().unwrap().run = uuid::Uuid::new_v4();
+        other.session = format!("build:{}", other.build.as_ref().unwrap().run);
+        assert_eq!(journal.view(&other).unwrap().remaining, 0);
+        // A tagged scope cannot masquerade as the legacy key/session or omit its owner.
+        other.session = chat.session;
+        assert!(!other.valid());
+        other = build;
+        other.build.as_mut().unwrap().owner.clear();
+        assert!(!other.valid());
     }
     #[test]
     fn reservations_and_accepted_jobs_survive_reopen_without_replay() {

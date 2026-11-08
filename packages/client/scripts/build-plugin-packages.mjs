@@ -88,6 +88,7 @@ export function sharedModules(dir) {
  */
 const SERVICES = {
   "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "catalogue.mjs", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [] },
+  "cadre.phone-check": { files: ["browser-dependencies.mjs"], required: () => [join("node_modules", "playwright-core", "package.json")] },
   "cadre.asset-studio": {
     files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
     shared: { dir: "game-design", files: ["catalogue.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs"] },

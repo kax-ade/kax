@@ -68,15 +68,21 @@ export function installGearZeroAssetsFixture() {
       if (params.viewGeneration !== views.get(owner)) return {ok:false,error:{code:"REQUEST_CHANGED",message:"View is closed."}};
       if (method === "status" && ["status-error","revoked"].includes(fixture.mode)) return {ok:false,error:{code:fixture.mode === "revoked" ? "desktop_login_required" : "NETWORK",message:"Test: connection temporarily interrupted"}};
       if (method === "status") return ok({connected:fixture.mode !== "logged-out",accountId:"admin",name:"Staging Admin",server:params.environment || "https://zero-staging.alayalab.ai",canBrowseGeneratedAssets:!["denied", "generator"].includes(fixture.mode),canGenerateAssets:fixture.mode === "generator" || !!identity.sessionId,capabilities:fixture.mode === "old-server" ? {} : {generatedAssets:1,...(fixture.mode === "coins" || !!identity.sessionId ? {coinBilling:1,assetGenerations:1} : {})}});
+      const buildRows=[{id:"10000000-0000-4000-8000-000000000001",title:"Forest game",phase:"working",admitting:true},{id:"20000000-0000-4000-8000-000000000002",title:"Ocean game",phase:"working",admitting:true}];
+      if (method === "generation.builds") return ok({builds:buildRows});
       if (method.startsWith("generation.") || method.startsWith("cadre-plugin-bridge.gearZero.allowance.")) {
-        if (!identity.sessionId) return {ok:false,error:{code:"SESSION_REQUIRED",message:"Open from a native chat."}};
-        const key=JSON.stringify([params.environment,identity.sessionId]);
+        const selected=typeof params.buildId==="string"?buildRows.find(row=>row.id===params.buildId):undefined;
+        if(params.buildId!==undefined&&!selected)return{ok:false,error:{code:"BUILD_ALLOWANCE_UNAVAILABLE",message:"Unknown native build."}};
+        if (!identity.sessionId&&!selected) return {ok:false,error:{code:"SESSION_REQUIRED",message:"Open from a native chat or select a build."}};
+        const build=selected?{id:selected.id,title:selected.title,owner:"native-owner",machineId:identity.machineId,project:"/native/forest-game"}:null;
+        const sessionId=build?`build:${build.id}`:identity.sessionId;
+        const key=JSON.stringify([params.environment,sessionId]);
         const purse=purses.get(key) ?? {active:false,limit:0,requests:[]};purses.set(key,purse);
         const usage=()=>{const spent=purse.requests.filter(r=>r.phase==="accepted").reduce((n,r)=>n+r.cost,0),held=purse.requests.filter(r=>r.phase==="dispatched").reduce((n,r)=>n+r.cost,0);return{spent,held,remaining:purse.active ? Math.max(0,purse.limit-spent-held):0};};
-        const answer=()=>({accountId:"admin",sessionId:identity.sessionId,server:params.environment,authorizationCurrent:purse.active,allowance:{...purse,...usage()}});
+        const answer=()=>({accountId:"admin",sessionId,build,server:params.environment,authorizationCurrent:purse.active,allowance:{...purse,...usage()}});
         if(method==="generation.allowance")return ok(answer());
         if(method==="generation.capabilities")return ok({cost:10,coins:100,operation:"gemini.generate"});
-        if(method==="cadre-plugin-bridge.gearZero.allowance.quote") {const token=crypto.randomUUID().replaceAll("-","");grants.set(token,{key,owner,limit:Number(params.limit)});return ok({token,limit:params.limit,...usage(),remaining:Math.max(0,Number(params.limit)-usage().spent-usage().held),coins:100,server:params.environment,sessionId:identity.sessionId,accountId:"admin"});}
+        if(method==="cadre-plugin-bridge.gearZero.allowance.quote") {const token=crypto.randomUUID().replaceAll("-","");grants.set(token,{key,owner,limit:Number(params.limit)});return ok({token,limit:params.limit,...usage(),remaining:Math.max(0,Number(params.limit)-usage().spent-usage().held),coins:100,server:params.environment,sessionId,build,accountId:"admin"});}
         if(method==="cadre-plugin-bridge.gearZero.allowance.confirm"){const grant=grants.get(String(params.token));grants.delete(String(params.token));if(!grant||grant.key!==key||grant.owner!==owner)return{ok:false,error:{code:"QUOTE_EXPIRED",message:"Review expired."}};purse.limit=grant.limit;purse.active=true;return ok(answer());}
         if(method==="generation.revoke"){purse.active=false;return ok(answer());}
         if(method==="generation.submit"){

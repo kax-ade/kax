@@ -121,6 +121,8 @@ struct Inner {
     pending: Mutex<HashMap<String, Pending>>,
     purchases: purchases::Purchases,
     generations: generations::Generations,
+    #[cfg(unix)]
+    builds: Option<crate::build_execution::router::Router>,
 }
 #[derive(Clone)]
 pub struct Router(Arc<Inner>);
@@ -132,6 +134,8 @@ impl Router {
     ) -> Self {
         Self(Arc::new(Inner {
             generations: generations::Generations::new(&client.state_dir),
+            #[cfg(unix)]
+            builds: None,
             authorizer,
             client,
             auth_lock,
@@ -142,6 +146,13 @@ impl Router {
             pending: Mutex::new(HashMap::new()),
             purchases: purchases::Purchases::default(),
         }))
+    }
+    #[cfg(unix)]
+    pub(crate) fn with_builds(mut self, builds: crate::build_execution::router::Router) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("attach build funding before sharing assets")
+            .builds = Some(builds);
+        self
     }
     fn check(&self, generation: u64, owner: &str, view: u64) -> Result<()> {
         if !self.0.enabled.load(Ordering::SeqCst) || self.generation() != generation {
@@ -897,7 +908,10 @@ impl ServicePlugin for Router {
     fn writes(&self, method: &str) -> Option<bool> {
         Some(!matches!(
             method,
-            "generation.allowance" | "generation.capabilities" | "generation.operations"
+            "generation.allowance"
+                | "generation.capabilities"
+                | "generation.operations"
+                | "generation.builds"
         ))
     }
     fn on_disconnect(&self, connection_id: &str) {

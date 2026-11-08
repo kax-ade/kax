@@ -42,8 +42,8 @@ export const workspace = {
   },
   pluginConfirm: {
     setAllowance: "设置额度",
-    titleAllowance: "确认 {{plugin}} 聊天额度",
-    effectAllowance: "为此聊天和账号授权显示的有限生成总额度。",
+    titleAllowance: "确认 {{plugin}} 生成额度",
+    effectAllowance: "为所示的生成预算和账号授权显示的有限生成总额度。",
     limitAllowance: "后续生成可使用此额度，代理工具审批仍然适用。撤销会阻止新请求；已经受理的请求仍可能扣费。",
 
     titlePurchase: "确认 {{plugin}} 购买",
