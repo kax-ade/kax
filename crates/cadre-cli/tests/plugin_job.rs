@@ -32,7 +32,7 @@ const timer = setInterval(() => {
         Self { dir, child: None }
     }
     fn node(&self) -> PathBuf {
-        let output = Command::new("node")
+        let output = cadre_process::command("node")
             .args(["-p", "process.execPath"])
             .output()
             .expect("Node is required for the plugin runner tests");
@@ -150,7 +150,7 @@ fn malformed_helper_does_not_fall_through_to_daemon_start() {
 
 #[cfg(target_os = "macos")]
 fn assertion_present(pid: u32) -> bool {
-    let output = Command::new("/usr/bin/pmset")
+    let output = cadre_process::command("/usr/bin/pmset")
         .args(["-g", "assertions"])
         .output()
         .unwrap();
@@ -201,7 +201,7 @@ const child = spawn(helper, ['--plugin-job-runner', process.execPath, script, di
 child.once('spawn', () => { process.stdout.write(String(child.pid)); child.unref(); });
 child.once('error', () => process.exit(1));
 "#).unwrap();
-    let output = Command::new(fixture.node())
+    let output = cadre_process::command(fixture.node())
         .arg(starter)
         .arg(env!("CARGO_BIN_EXE_cadre"))
         .arg(fixture.dir.join("runner.mjs"))
