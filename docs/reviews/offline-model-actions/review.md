@@ -74,7 +74,7 @@ test path. Binary SHA-256: `4b4b29c8a53886e795b101d921e69231394545d2ea336f836810
 Rust source-set SHA-256: `544b7d600ec4a2d451607934b7490181fa4dd8ddc849339afeb99a8ebf0a2498`.
 The interactive development daemon, desktop and Vite processes were reused and left running.
 
-Browser validation continues below. Earlier focused browser attempts
+Browser validation is recorded below. Earlier focused browser attempts
 included one large-preview transport failure and diagnostic repeats; only the corrected rerun
 passed. Inspected preview/application screenshots show actual skinned mannequin animation,
 two real clips, playback controls and retained-version rollback UI. The browser scenario doubles
@@ -84,5 +84,5 @@ physical-engine or production-provider end-to-end test. No paid calls or registr
 The expanded 14-case scene/model/Blender browser batch initially had 12 passes and two thumbnail
 failures. Those failures identified the scene-hook regression above; low free memory was observed
 but was not treated as the cause. The corrected batch passed **14/14** in 49.2 seconds. The full
-client suite was rerun after that correction: **8,240 passed, 32 skipped**. A broad browser run is
-in progress when this draft checkpoint is published; it has no completed broad-browser claim yet.
+client suite was rerun after that correction: **8,240 passed, 32 skipped**. The complete standard
+broad browser run passed **1,147 tests, with five skips and zero failures**, in 20.5 minutes. The roster timing case measured 11.6 ms per title frame against its 30 ms ceiling.
