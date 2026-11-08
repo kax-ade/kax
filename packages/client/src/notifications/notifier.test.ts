@@ -33,6 +33,7 @@ function harness(options: { connected?: boolean } = {}) {
   const handlers = new Set<(e: DaemonEventMsg) => void>();
   let clock = T0;
   const timers: { at: number; fn: () => void }[] = [];
+  const activity: NotificationRequest[] = [];
   const posted: { request: NotificationRequest; onlyInBackground: boolean }[] = [];
   const clicks = new Set<(id: string) => void>();
   const navigated: NotificationTarget[] = [];
@@ -50,12 +51,14 @@ function harness(options: { connected?: boolean } = {}) {
       onActivated(handler) { clicks.add(handler); return () => { clicks.delete(handler); }; },
     },
     navigate: (target) => { navigated.push(target); },
+    onNotification: (request) => activity.push(request),
     now: () => clock,
     setTimer: (fn, ms) => { timers.push({ at: clock + ms, fn }); },
   });
   return {
     store,
     posted,
+    activity,
     navigated,
     dispose,
     fire: (e: DaemonEventMsg) => { for (const h of handlers) h(e); },
@@ -73,6 +76,35 @@ function ev(seq: number, kind: string, data: unknown, at = T0, sessionId = "s1")
 }
 
 describe("notifier", () => {
+  it("does not deliver a held approval after the notifier was disposed", () => {
+    const h = harness();
+    h.fire(ev(5, "permission_request", { requestId: "late", tool: "Bash" }));
+    h.dispose();
+    h.advance(SETTLE_MS);
+    expect(h.posted).toHaveLength(0);
+    expect(h.activity).toHaveLength(0);
+  });
+  it("gives activity a durable identity across fresh notifier instances", () => {
+    const first = harness();
+    first.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }));
+    first.dispose();
+    const restarted = harness();
+    restarted.advance(1000);
+    restarted.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(restarted.activity[0].id).toBe(first.activity[0].id);
+    expect(restarted.posted[0].request.id).not.toBe(first.posted[0].request.id);
+  });
+  it("records activity with OS notifications off without announcing replay", () => {
+    const h = harness();
+    h.store.setState({ notificationMode: "off" });
+    h.fire(ev(4, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.activity).toHaveLength(0);
+    h.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.activity).toMatchObject([{ kind: "done" }]);
+    expect(h.posted).toHaveLength(0);
+    h.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }));
+    expect(h.activity).toHaveLength(1);
+  });
   it("posts a finished turn with the agent's last words, and routes its click to the session", () => {
     const h = harness();
     h.fire(ev(5, "assistant_text", { text: "All tests\npass now." }));
