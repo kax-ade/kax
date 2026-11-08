@@ -182,6 +182,11 @@ impl Router {
                 .as_str()
                 .ok_or_else(|| error("Choose an output directory."))?
                 .to_string();
+            let slim = match params.get("slim") {
+                None | Some(Value::Bool(false)) => false,
+                Some(Value::Bool(true)) => true,
+                _ => return Err(error("Choose whether to slim this output.")),
+            };
             capture::relative(&directory).map_err(|e| error(&e.to_string()))?;
             let workspace = self.authorize(&call.context, ctx, None).await?;
             self.current(generation, admission)?;
@@ -216,7 +221,9 @@ impl Router {
             }
             let capture_root = root.clone();
             let cancel = admission.cancel.clone();
-            let archive=self.job(move || capture::Archive::create(&capture_root,&directory,&cancel).map_err(|e| {
+            let archive=self.job(move || capture::Archive::create(&capture_root,&directory,&cancel).and_then(|archive| {
+                if slim { super::slim::apply(archive, &cancel) } else { Ok(archive) }
+            }).map_err(|e| {
                 if e.kind()==std::io::ErrorKind::InvalidInput { error(&e.to_string()) } else { error("Output could not be read safely. Symlinks and special files are unsupported.") }
             })).await?;
             self.authorize(&call.context, ctx, Some(root.clone()))

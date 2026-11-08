@@ -1886,6 +1886,15 @@ Enter the existing public Web output directory relative to the workspace (`dist`
 an intentionally prepared static root). It must contain `index.html`; build the game first
 using its normal build workflow.
 
+Leave **Slim captured output** unchecked to preserve admitted runtime files. Enable it to
+omit media whose names are absent from bounded local text, reduce eligible embedded GLB
+JPEG/PNG pictures to at most 2048 pixels, and subset eligible standalone TTF/OTF fonts.
+Only the captured copy changes. Review captured/final sizes, each optimized copy and every
+held-back path; test the extracted game. Directory enumeration, uncertain loaders, remote
+scripts, opaque packs or unreadable/oversized text retain media. Dynamic/external text
+retains whole fonts. Unsupported layouts and nonshrinking transformations retain originals.
+Packed Godot content and WOFF fonts are unchanged. Capture limits apply before slimming.
+
 Choose **Review output**, inspect every included file and the held-back entries, acknowledge
 the review, then choose **Save reviewed ZIP**. The host save dialog chooses the destination;
 a cancelled dialog is reported as cancelled. The ZIP contains the exact captured review bytes,

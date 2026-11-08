@@ -69,6 +69,25 @@ fn reviewed_zip_keeps_exact_runtime_bytes_and_names_held_back_entries() {
     );
 }
 #[test]
+fn vendored_runtime_libraries_are_public_output_not_source_directories() {
+    let root = root();
+    let dir = root.path().join("dist/vendor");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("three.js"), "export const THREE = {};").unwrap();
+    std::fs::write(dir.join("LICENSE.txt"), "library license").unwrap();
+    let archive = capture(&root).unwrap();
+    assert!(archive
+        .review
+        .included
+        .iter()
+        .any(|e| e.path == "vendor/three.js"));
+    assert!(archive
+        .review
+        .included
+        .iter()
+        .any(|e| e.path == "vendor/LICENSE.txt"));
+}
+#[test]
 fn refuses_missing_entry_traversal_symlink_hardlink_and_case_collisions() {
     let root = root();
     let dist = root.path().join("dist");

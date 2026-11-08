@@ -10,7 +10,7 @@ test("reviews exact bytes and held-back entries before enabling save", async ({ 
   await expect(view.getByText("Raw: 1,064,960 bytes · ZIP: 1,065,344 bytes")).toBeVisible();
   const save = view.getByRole("button", { name: "Save reviewed ZIP" });
   await expect(save).toBeDisabled();
-  await view.getByRole("checkbox").check(); await expect(save).toBeEnabled();
+  await view.getByRole("checkbox", { name: "I reviewed the included and held-back entries." }).check(); await expect(save).toBeEnabled();
   await page.screenshot({ path: "screenshots/game-export-review.png" });
   await view.getByRole("textbox").fill("missing");await expect(save).toBeDisabled();
   await view.getByRole("button", { name: "Review output" }).click();

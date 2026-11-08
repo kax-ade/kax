@@ -37,6 +37,18 @@ pub struct Review {
     pub raw_bytes: u64,
     pub zip_bytes: u64,
     pub sha256: String,
+    pub slim: bool,
+    pub captured_bytes: u64,
+    pub optimizations: Vec<Optimization>,
+    pub warnings: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Optimization {
+    pub path: String,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub reason: String,
 }
 pub struct Archive {
     pub review: Review,
@@ -123,7 +135,6 @@ fn exclusion(name: &str, directory: bool) -> Option<&'static str> {
             name.as_str(),
             "node_modules"
                 | "target"
-                | "vendor"
                 | "src"
                 | "source"
                 | "references"
@@ -253,6 +264,10 @@ impl Archive {
                 raw_bytes,
                 zip_bytes,
                 sha256,
+                slim: false,
+                captured_bytes: raw_bytes,
+                optimizations: Vec::new(),
+                warnings: Vec::new(),
             },
             file: output,
         })
