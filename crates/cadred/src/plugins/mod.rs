@@ -1141,9 +1141,11 @@ impl PluginsShared {
             .cloned()
             .collect();
         // Sample all services so an active agent or earlier plugin cannot mask expiry warnings.
-        services
-            .iter()
-            .fold(false, |active, service| service.has_active_work() || active)
+        let mut active = false;
+        for service in &services {
+            active |= service.has_active_work();
+        }
+        active
     }
 
     /// Attach one service plugin's router under its id.
@@ -3524,6 +3526,8 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         generation: std::sync::atomic::AtomicU64,
+        active: std::sync::atomic::AtomicBool,
+        activity_samples: std::sync::atomic::AtomicUsize,
         /// Every `set_enabled`, in order: what a roster write settles.
         enabled: std::sync::Mutex<Vec<bool>>,
         /// Every routed call, as `(method, generation)`.
@@ -3533,6 +3537,12 @@ mod tests {
     }
 
     impl ServicePlugin for Arc<Recorder> {
+        fn has_active_work(&self) -> bool {
+            self.activity_samples
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.active.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
         fn generation(&self) -> u64 {
             self.generation.load(std::sync::atomic::Ordering::SeqCst)
         }
@@ -4656,6 +4666,31 @@ mod tests {
             roots,
             cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry)),
         ))
+    }
+
+    #[test]
+    fn active_work_sampling_visits_every_service_even_when_one_is_active() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let state = tempfile::tempdir().unwrap();
+        let shared = shared_for(packages::PackageRoots {
+            bundled: None,
+            state_dir: state.path().into(),
+            builtin: None,
+        });
+        let first = Arc::new(Recorder::default());
+        let second = Arc::new(Recorder::default());
+        first.active.store(true, SeqCst);
+        second.active.store(true, SeqCst);
+        shared.set_service("first", Arc::new(first.clone()));
+        shared.set_service("second", Arc::new(second.clone()));
+        assert!(shared.has_active_work());
+        assert_eq!(first.activity_samples.load(SeqCst), 1);
+        assert_eq!(second.activity_samples.load(SeqCst), 1);
+        first.active.store(false, SeqCst);
+        second.active.store(false, SeqCst);
+        assert!(!shared.has_active_work());
+        assert_eq!(first.activity_samples.load(SeqCst), 2);
+        assert_eq!(second.activity_samples.load(SeqCst), 2);
     }
 
     /// A frame document comes back in 256 KiB `seq`-numbered frames, the last marked `final`, typed
