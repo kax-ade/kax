@@ -41,6 +41,30 @@ pub struct StudioAuthorizer {
 }
 
 impl StudioAuthorizer {
+    /// A synchronous final session identity fence after asynchronous authorization.
+    /// The role and canonical native cwd must still match the authorized workspace.
+    pub(crate) fn check_session_root(
+        &self,
+        session_id: &str,
+        requester: &FsRequester,
+        expected_root: &str,
+    ) -> StudioResult<()> {
+        if self.fs.role_of(requester) != Some(Role::Owner)
+            || self
+                .sessions
+                .cwd_of(session_id)
+                .and_then(|cwd| std::fs::canonicalize(cwd).ok())
+                .as_deref()
+                != Some(std::path::Path::new(expected_root))
+        {
+            return Err(StudioError::recoverable(
+                "WORKSPACE_CHANGED",
+                "The native chat or its workspace changed. No generation was admitted.",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn role_of(&self, requester: &FsRequester) -> Option<Role> {
         self.fs.role_of(requester)
     }

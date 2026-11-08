@@ -70,6 +70,11 @@ export const workspace = {
    because the alternative is an exemption nobody can find.
   */
   pluginConfirm: {
+    setAllowance: "Set allowance",
+    titleAllowance: "Confirm {{plugin}} chat allowance",
+    effectAllowance: "Authorize the finite total shown for generation in this chat and account.",
+    limitAllowance: "Future generations can use this allowance. Agent tool approvals still apply. Revoking blocks new admission; already admitted requests may still charge.",
+
     titlePurchase: "Confirm {{plugin}} purchase",
     effectPurchase: "Buy account ownership of this asset at the exact coin price shown.",
     limitPurchase: "CADRE asks for every purchase, whatever your settings. This does not approve future spending.",
