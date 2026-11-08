@@ -62,6 +62,11 @@ describe("Japanese catalog", () => {
         !placeholders(source).includes(token) && !(key.endsWith("_one") && token === "{{count}}"));
       if (missing.length || extra.length) defects.push(`${key}: missing ${missing}; extra ${extra}`);
       if (JSON.stringify(tags(source)) !== JSON.stringify(tags(target))) defects.push(`${key}: rich-text tags differ`);
+      // Paired tags are rich text; command grammar such as <condition> is literal text.
+      if (source.includes("</")) {
+        const document = new DOMParser().parseFromString(`<root>${target.replaceAll("&", "&amp;")}</root>`, "application/xml");
+        if (document.querySelector("parsererror")) defects.push(`${key}: rich-text tags are not balanced`);
+      }
     }
     expect(defects).toEqual([]);
   });
@@ -89,6 +94,12 @@ describe("Japanese catalog", () => {
     expect(t("notifications.mentionTitle", { name: "O'Reilly & 桜", session: "ゲーム <v2>" }))
       .toBe("ゲーム <v2>でO'Reilly & 桜があなたにメンションしました");
     expect(t("settings.appearance.fontAria", { role: t("settings.appearance.fontDisplay") })).toBe("見出しフォント");
+  });
+
+  it("explains that remote native file actions cannot run from this window", async () => {
+    await changeLocale("ja");
+    expect(t("session.transcript.fileActionNotLocal", { machine: "Tokyo" }))
+      .toBe("Tokyo はこのコンピューターではないため、ここからは開けません。そちらのマシンで操作してください。");
   });
 });
 

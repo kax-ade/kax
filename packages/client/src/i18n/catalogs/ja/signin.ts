@@ -1,5 +1,14 @@
 /** Japanese signin strings. Shape is checked against English in ./index.ts. */
 export const signin = {
+  clerk: {
+    checking: "サインイン方法を確認中…",
+    continue: "AlayaLabアカウントで続行",
+    openBrowser: "ブラウザーを開く",
+    waiting: "ブラウザーでのサインインを待っています…",
+    failed: "サインインが完了しませんでした。再試行してください。",
+    unavailable: "サインイン方法を取得できません。再試行してください。",
+    retry: "再試行",
+  },
   dialog: {
     aria: "サーバーに参加",
     titleRelay: "サーバーに参加",

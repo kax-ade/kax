@@ -70,6 +70,7 @@ import { RailHost } from "./chrome/RailHost.js";
 import { cn } from "../lib/utils.js";
 import { EditorChromeLayers } from "./chrome/EditorChromeLayers.js";
 import { SidebarHead } from "./chrome/SidebarHead.js";
+import { MacTitleBar } from "./chrome/MacTitleBar.js";
 import { TAB_HEIGHT } from "../workbench/chrome.js";
 import { startWindowChrome, useWindowChrome } from "../platform/windowChrome.js";
 
@@ -843,6 +844,7 @@ export function AppShell() {
     // time, and a stylesheet that reads it cannot get into the state where two modes' rules both
     // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
     <AppProvider value={{ store, controller: backgroundController }}><div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
+      {windowChrome.native && !setup ? <MacTitleBar editorColumn={editorColumn} pageOpen={workspaceRoute !== undefined} /> : null}
       <BundledPluginNotices />
       {/*
         Above the workbench and outside it, because it explains the state of everything below: the
@@ -871,23 +873,23 @@ export function AppShell() {
       */}
       <div className={cn("relative flex min-h-0 flex-1 gap-1.5 bg-background p-1.5", flushTopRight && "pr-0 pt-0")}>
         {/*
-          The rail as a card - fill and radius, like the two panels beside it - or, auto-hidden,
-          an overlay that slides in from the window's left edge (`RailHost`). Its hot zone and
+          The rail sits on the window background or, auto-hidden, slides in as an overlay from
+          the window's left edge (`RailHost`). Its hot zone and
           overlay start below the top row - the sidebar's head row, or the editor strip while the
           list is hidden - so the rail never covers the window controls or the chat-list toggle.
         */}
         <RailHost top={(flushTopRight ? 0 : 6) + TAB_HEIGHT}>
-          <WorkspaceRail onOpenSettings={() => openSettings()} />
+          <WorkspaceRail onOpenSettings={() => openSettings()} openNotificationEditor={openSessionEditor} />
         </RailHost>
         {/* A definite width - the stored one, or the drag's - so the sidebar part has a box to lay
             out into. Dragged by its right edge and hidden from the rail; see `SessionSidebarFrame`. */}
         <SessionSidebarFrame>
           {/*
-            The column's head row, on every platform (owner, 2026-10-28): the left window controls
-            where there are any, the chat-list toggle and the Gear Cadre lockup, and somewhere to drag
-            the window by. The machine switcher is the second row.
+            The column's head row: left-hand drawn window controls where present, the sidebar
+            toggle and the Gear Cadre lockup. macOS hosts the controls and toggle in the title bar.
+            The machine switcher is the second row.
           */}
-          <SidebarHead />
+          <SidebarHead hideWindowControls={!!setup || windowChrome.native} />
           <MachineSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.

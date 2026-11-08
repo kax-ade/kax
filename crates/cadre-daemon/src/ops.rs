@@ -1419,6 +1419,12 @@ impl SessionManager {
     }
 
     async fn start_deferred_mirror(&self, session_id: &str) -> Result<(), AgentError> {
+        let vendor = self
+            .inner
+            .with_state(|state| state.summaries.get(session_id).map(|s| s.vendor));
+        if vendor.is_some_and(|vendor| self.provider_refusal(vendor).is_some()) {
+            return Ok(());
+        }
         let plan = self.inner.with_state(|state| {
             let has_summary = state.summaries.contains_key(session_id);
             // The ring is **cloned**, not taken. A factory that fails leaves the mirror deferred so
@@ -1448,10 +1454,15 @@ impl SessionManager {
         // later attach can retry, rather than stranding a listed summary whose every attach answers
         // `unknown session`.
         let started = factory(start_offset).await?;
-        self.inner.with_state(|state| {
+        let refused = self.inner.with_state(|state| {
             let Some(summary) = state.summaries.get(session_id).cloned() else {
-                return;
+                return Some(started);
             };
+            // The factory awaited disk I/O. A disable may already have settled while this mirror
+            // was still deferred, so it must not publish a new live tailer afterwards.
+            if self.provider_refusal(summary.vendor).is_some() {
+                return Some(started);
+            }
             state.deferred_mirrors.remove(session_id);
             state.mirror_tick += 1;
             let tick = state.mirror_tick;
@@ -1474,7 +1485,11 @@ impl SessionManager {
                 binding_id,
                 Some((start_seq, seed)),
             );
+            None
         });
+        if let Some(started) = refused {
+            let _ = started.session.stop().await;
+        }
         Ok(())
     }
 
@@ -1542,6 +1557,46 @@ impl SessionManager {
     /// a cap.
     pub async fn sweep_live_mirrors(&self) {
         self.evict_live_mirrors().await;
+    }
+
+    /// Apply provider plugin changes without retiring conversations or their replay buffers.
+    pub async fn settle_provider_plugins(&self) {
+        let (off, resume) = self.inner.with_state(|state| {
+            let off: Vec<(String, bool)> = state
+                .summaries
+                .values()
+                .filter(|s| self.provider_refusal(s.vendor).is_some())
+                .map(|s| {
+                    (
+                        s.session_id.clone(),
+                        state.live_mirrors.contains_key(&s.session_id),
+                    )
+                })
+                .collect();
+            let resume: Vec<String> = state
+                .deferred_mirrors
+                .keys()
+                .into_iter()
+                .filter(|id| {
+                    state.has_viewers(id)
+                        && state
+                            .summaries
+                            .get(id)
+                            .is_some_and(|s| self.provider_refusal(s.vendor).is_none())
+                })
+                .collect();
+            (off, resume)
+        });
+        for (id, mirror) in off {
+            if mirror {
+                self.evict_mirror(&id).await;
+            } else {
+                self.end_agent(&id).await;
+            }
+        }
+        for id in resume {
+            let _ = self.materialise_mirror(&id).await;
+        }
     }
 
     /// Free live tailers until one more fits under the cap. Only mirrors with zero attached
@@ -1657,12 +1712,16 @@ impl SessionManager {
                     .map(|summary| (summary.vendor, summary.cwd.clone()))
             });
             match key {
-                Some((vendor, cwd)) => self.inner.disk_commands.get(vendor, &cwd).await,
-                None => Vec::new(),
+                Some((vendor, cwd)) if self.provider_refusal(vendor).is_none() => {
+                    self.inner.disk_commands.get(vendor, &cwd).await
+                }
+                _ => Vec::new(),
             }
         };
         self.inner.with_state(|state| {
-            if !state.sessions.contains_key(session_id) {
+            if !state.sessions.contains_key(session_id)
+                && !state.deferred_mirrors.contains_key(session_id)
+            {
                 // Replied to the requester only: a broadcast would tell every client about one
                 // connection's mistake.
                 state.reply_error(
@@ -1698,6 +1757,16 @@ impl SessionManager {
                 .sessions
                 .get(session_id)
                 .map(|s| s.buffered(from_seq))
+                .or_else(|| {
+                    state.deferred_mirrors.get(session_id).map(|mirror| {
+                        mirror
+                            .seed
+                            .iter()
+                            .filter(|entry| entry.event.seq >= from_seq)
+                            .map(|entry| entry.event.clone())
+                            .collect()
+                    })
+                })
                 .unwrap_or_default();
             for event in replay {
                 state.reply(
@@ -1746,6 +1815,50 @@ impl SessionManager {
 
     // ----------------------------------------------------------- write intent
 
+    /// A daemon-owned result. Attribution is internal, so session.input cannot forge this origin.
+    pub async fn submit_reply_command_result(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        epoch: u64,
+        text: String,
+        ctx: &ReplyContext,
+    ) {
+        let command: SessionInput = serde_json::from_value(json!({
+            "type": "session.input", "sessionId": session_id,
+            "userId": ctx.identity.as_ref().map(|i| i.user_id.as_str()).unwrap_or(""),
+            "text": text, "clientMsgId": format!("reply-command:{run_id}"),
+            "queueWhenBusy": true,
+        }))
+        .expect("internal session.input shape");
+        self.input_attributed(command, ctx, true, Some((run_id.into(), epoch)))
+            .await;
+    }
+
+    /// Resolve only a live SDK binding: results never become keystrokes or awaken another agent.
+    pub fn reply_command_target(
+        &self,
+        session_id: &str,
+        user_id: &str,
+    ) -> Result<(String, u64), String> {
+        self.inner.with_state(|state| {
+            if state.effective_role(session_id, user_id) == Role::Observer
+                || state.provider_suspended(session_id)
+            {
+                return Err("reply commands need a live writable SDK session".into());
+            }
+            let session = state
+                .sessions
+                .get(session_id)
+                .ok_or("reply commands need a live writable SDK session")?;
+            if session.agent.pty().is_some() || state.state_of(session_id) != SessionState::Alive {
+                return Err("reply commands need a live writable SDK session".into());
+            }
+            let summary = state.summaries.get(session_id).ok_or("unknown session")?;
+            Ok((summary.cwd.clone(), session.epoch))
+        })
+    }
+
     /// `session.input` — **write intent**, the trigger that replaced the take-over ritual.
     ///
     /// Sending the first message to a `dead` conversation *awakens* it and then delivers the
@@ -1764,7 +1877,25 @@ impl SessionManager {
         ctx: &'a ReplyContext,
         awakened: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        self.input_attributed(command, ctx, awakened, None)
+    }
+
+    fn input_attributed<'a>(
+        &'a self,
+        command: SessionInput,
+        ctx: &'a ReplyContext,
+        awakened: bool,
+        reply_command: Option<(String, u64)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
+            // `/compact` is an operation, including for vendors whose CLI has no slash parser.
+            // Never submit it as an ordinary prompt and claim compaction happened.
+            if command.text.split_whitespace().next() == Some("/compact") {
+                self.inner.with_state(|state| state.reply_error(ctx, &command.session_id,
+                    "use the explicit session.context compact action; /compact cannot be sent as an ordinary prompt",
+                    Some(&command.client_msg_id)));
+                return;
+            }
             /*
               **A plugin prompt becomes its text here, before anything else reads it** -- the
               `user_message` logged below, a queue that holds it, the turn that delivers it. See
@@ -1778,7 +1909,11 @@ impl SessionManager {
               line breaks would submit it a paragraph at a time.
             */
             let mut command = command;
-            if !awakened && command.mentions.is_empty() && !self.has_terminal(&command.session_id) {
+            if reply_command.is_none()
+                && !awakened
+                && command.mentions.is_empty()
+                && !self.has_terminal(&command.session_id)
+            {
                 if let Some(expanded) = self
                     .inner
                     .deps
@@ -1788,6 +1923,14 @@ impl SessionManager {
                 {
                     command.text = expanded;
                 }
+            }
+            // `/compact` is an operation, including for vendors whose CLI has no slash parser.
+            // Never submit it as an ordinary prompt and claim compaction happened.
+            if command.text.split_whitespace().next() == Some("/compact") {
+                self.inner.with_state(|state| state.reply_error(ctx, &command.session_id,
+                    "use the explicit session.context compact action; /compact cannot be sent as an ordinary prompt",
+                    Some(&command.client_msg_id)));
+                return;
             }
             let session_id = command.session_id.clone();
             let msg_id = command.client_msg_id.clone();
@@ -1862,6 +2005,12 @@ impl SessionManager {
             // persisted once the state lock has dropped. See `State::unfile_on_write`.
             let mut unfiled = false;
             let next = self.inner.with_state(|state| {
+                if let Some((_, epoch)) = &reply_command {
+                    if !state.sessions.get(&session_id).is_some_and(|s| s.epoch == *epoch && s.agent.pty().is_none()) {
+                        state.reply_error(ctx, &session_id, "command result was not submitted: the session ended or its binding changed", Some(&msg_id));
+                        return Next::Done;
+                    }
+                }
                 // An id nobody has heard of is **unknown**, not dead — checked first so it keeps
                 // answering with the `clientMsgId` echo that lets a client hand the typed message
                 // back, rather than being routed into an awakening that has nothing to awaken.
@@ -1966,6 +2115,7 @@ impl SessionManager {
                         &command.text,
                         command.plugin_origin.as_ref(),
                         Some(&command.client_msg_id),
+                        reply_command.as_ref().map(|(id, _)| id.as_str()),
                     );
                     data["mentions"] = json!(usable);
                     let seq = state.emit_session_event(&session_id, EventKind::UserMessage, data);
@@ -2025,6 +2175,7 @@ impl SessionManager {
                                 command.plugin_origin.clone(),
                                 Some(command.client_msg_id.clone()),
                                 crate::session::TurnChoices {
+                                    reply_command_run_id: reply_command.as_ref().map(|(id, _)| id.clone()),
                                     effort: effort.clone(),
                                     reply_language: reply_language.clone(),
                                 },
@@ -2364,6 +2515,7 @@ impl SessionManager {
                     &command.text,
                     command.plugin_origin.as_ref(),
                     Some(&command.client_msg_id),
+                    reply_command.as_ref().map(|(id, _)| id.as_str()),
                 );
                 /*
                   **Where the attribution is true.** A plugin acts over the signed-in person's own
@@ -2703,7 +2855,8 @@ impl SessionManager {
                         .inner
                         .with_state(|state| state.state_of(&session_id) == SessionState::Alive);
                     if alive {
-                        self.input(command, ctx, true).await;
+                        self.input_attributed(command, ctx, true, reply_command)
+                            .await;
                     } else {
                         self.inner.with_state(|state| {
                             state.emit_error(
@@ -3594,6 +3747,12 @@ impl SessionManager {
     /// front of itself. Both re-read under the state lock, so whichever arrives second finds it
     /// empty and returns.
     pub(crate) async fn flush_queue(&self, session_id: &str) {
+        let vendor = self
+            .inner
+            .with_state(|state| state.summaries.get(session_id).map(|s| s.vendor));
+        if vendor.is_some_and(|vendor| self.provider_refusal(vendor).is_some()) {
+            return;
+        }
         if self
             .inner
             .with_state(|state| state.provider_suspended(session_id))
@@ -5503,6 +5662,7 @@ fn queued_attribution(message: &QueuedMessage) -> Option<String> {
         &message.text,
         message.plugin_origin.as_ref(),
         None,
+        message.reply_command_run_id.as_deref(),
     ))
 }
 

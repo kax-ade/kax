@@ -1,3 +1,5 @@
+import { SessionContext } from "./context-controls.js";
+import { ReplyCommandInput, ReplyCommandResize, ReplyCommandRun, ReplyCommandAttach, ReplyCommandStop, ReplyCommandDetach } from "./reply-command.js";
 import { z } from "./zod.js";
 import { PluginTurnOrigin } from "./events.js";
 import { BinaryEnvelope } from "./binary.js";
@@ -1340,6 +1342,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // fresh `mcp_status` back learns this machine cannot re-query — which is the safe way round,
   // because the roster it could not refresh is the one it was already showing.
   SessionMcpRefresh,
+  SessionContext,
   SessionInput,
   // Additive: a daemon that predates them drops what it cannot parse, and a client whose
   // `queueWhenBusy` was likewise ignored never has a queue to remove anything from.
@@ -1380,6 +1383,12 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // A plain shell terminal: its own family, because a shell is not a session and every one of these
   // is authorized independently. Additive — a daemon that predates them drops what it cannot parse,
   // and a client that gets no answer learns shells are unsupported there.
+  ReplyCommandInput,
+  ReplyCommandResize,
+  ReplyCommandRun,
+  ReplyCommandAttach,
+  ReplyCommandStop,
+  ReplyCommandDetach,
   ShellOpen,
   ShellList,
   ShellAttach,

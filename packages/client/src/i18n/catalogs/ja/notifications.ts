@@ -1,5 +1,17 @@
 /** Japanese notifications strings. Shape is checked against English in ./index.ts. */
 export const notifications = {
+  inbox: "通知",
+  inboxAria: "通知（{{count}}件の対応が必要）",
+  inboxDescription: "このワークスペースで受信した、あなたの対応を待つ要求とセッションの動作履歴。",
+  empty: "通知はまだありません。",
+  markRead: "すべて既読にする",
+  clearRead: "既読の動作履歴を消去",
+  waiting: "あなたの対応待ち",
+  unread: "未読",
+  unavailable: "セッションを利用できません",
+  openFailed: "このセッションを開けませんでした。",
+  planTitle: "計画：{{session}}",
+  taskTitle: "バックグラウンドタスク：{{session}}",
   doneTitle: "完了：{{session}}",
   doneBody: "エージェントが作業を終え、あなたの操作を待っています。",
   errorTitle: "停止：{{session}}",

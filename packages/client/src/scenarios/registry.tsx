@@ -1,4 +1,8 @@
+import { notificationInbox } from "../notifications/inbox.js";
+import { ContextControlsContent } from "../components/transcript/ContextControls.js";
+import { replyCommandScenario } from "./replyCommands.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
+import { seedMemorySessions, SessionMemoryScenario } from "./sessionMemory.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
 import { openPanelViewForFrame } from "../components/openPlugin.js";
@@ -19,7 +23,7 @@ import {
 import type { ArchiveContentsResponse, EnvironmentIssueMsg, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ClientCommandMsg } from "@cadre/protocol";
-import { PROTOCOL_VERSION } from "@cadre/protocol";
+import { PROTOCOL_VERSION, builtinProviderManifest } from "@cadre/protocol";
 import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -1689,6 +1693,12 @@ function registryCatalogScenarios(): Scenario[] {
       {
         ...controller,
         readMachinePlugins: async () => ({ plugins: options.plugins, broken: [], unreadable: [], installing: [] }),
+        setMachinePluginEnabled: async (machineId, pluginId, enabled) => {
+          const plugins = (store.getState().machines.get(machineId)?.plugins ?? options.plugins)
+            .map((plugin) => plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin);
+          store.getState().setMachinePlugins(machineId, plugins);
+          return { plugins, broken: [], unreadable: [], installing: [] };
+        },
         /*
           Recorded, and answered with a roster that now contains the package -- which is what lets a
           spec assert the *outcome* of a Get rather than the call. The `installed` field is the
@@ -2535,6 +2545,7 @@ const ENHANCEMENT_ON = {
   settings: { enabled: true, vendor: "claude" as const, model: "claude-sonnet-5", instruction: "Prefer numbered steps." },
   version: "v1",
   ready: true,
+  planReview: true,
 };
 
 /** The machine this window's scenarios run on, with the model list its provider advertised. */
@@ -2580,7 +2591,7 @@ function scenarioEnhancePrompt(delayMs: number): Controller["enhancePrompt"] {
   return (machineId, _draft, options) =>
     new Promise((resolve) => {
       const timer = setTimeout(() => {
-        resolve({ type: "prompt.enhance.result", machineId, requestId: "scenario", outcome: "ok", text: ENHANCED_PROMPT, vendor: "claude", model: "claude-sonnet-5" });
+        resolve({ type: "prompt.enhance.result", machineId, requestId: "scenario", outcome: "ok", text: options?.purpose === "plan" ? (_draft.includes("Requested revision:") ? "## Revised plan\n\n1. Test the parser.\n2. Implement the fix.\n3. Roll back if validation fails." : "## Proposed plan\n\nAssumption: the written task identifies the parser failure. No files have been inspected.\n\n" + Array.from({ length: 12 }, (_, i) => `${i + 1}. Add a regression case, make the smallest parser change, and verify the affected behavior.`).join("\n") + "\n\n### Validation\nRun focused parser tests and lint.\n\n### Risks\nConfirm ambiguous input formats before implementation.") : ENHANCED_PROMPT, ...(options?.purpose === "plan" ? { purpose: "plan" as const } : {}), vendor: "claude", model: "claude-sonnet-5" });
       }, delayMs);
       options?.signal?.addEventListener("abort", () => {
         clearTimeout(timer);
@@ -9073,6 +9084,88 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 
 export const SCENARIOS: Scenario[] = [
   {
+    id: "notification-inbox",
+    title: "Notification inbox",
+    description: "Waiting requests, an unfinished plan, background work and read activity in the workspace rail.",
+    render() {
+      const { store, controller } = createScenarioContext({ localOnly: true });
+      const sessionId = "inbox-garden";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(store, claudeSession(sessionId, "/projects/garden", { name: "Garden workshop", machineId: MACHINES[0].machineId }), { active: false });
+      seedTranscript(store, sessionId, [
+        { kind: "agent_question", data: { requestId: "garden-q", questions: [{ id: "flower", prompt: "Which flowers should grow beside the pond?", kind: "select", options: [], allowOther: true }], allowNotes: true } },
+        { kind: "permission_request", data: { requestId: "garden-p", tool: "Bash" } },
+        { kind: "plan", data: { entries: [{ content: "Add the pond and flower beds", status: "in_progress", priority: "medium" }] } },
+        { kind: "tool_call", data: { toolCallId: "garden-c", name: "mcp__cadre__assets__generate" } },
+        { kind: "tool_result", data: { toolCallId: "garden-c", output: { id: "garden-art", status: "running", label: "Paint the water lilies" } } },
+      ]);
+      const inbox = notificationInbox(store);
+      inbox.activity({ id: "garden-done", kind: "done", title: "Finished: Garden workshop", body: "The paths are ready to explore." }, { contextId: "local", sessionId });
+      inbox.activity({ id: "garden-missing", kind: "error", title: "Stopped: Earlier sketch", body: "This session is no longer available." }, { contextId: "local", sessionId: "missing-session" });
+      installStreamHook(store, sessionId);
+      return renderComponent(store, controller, <div className="flex h-full gap-6 p-3"><WorkspaceRail onOpenSettings={() => {}} /><main className="flex flex-1 flex-col justify-center gap-3 p-8"><h1 className="font-display text-2xl">Garden workshop</h1><p className="text-sm text-muted-foreground">The garden is taking shape. Check notifications for questions and background work.</p></main></div>);
+    },
+  },
+  {
+    id: "session-context-controls-popover",
+    title: "Session context controls popover",
+    description: "Live composer controls read capabilities, refresh limits and request compaction.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", roundsTranscriptSample());
+      const send = mock.send.bind(mock);
+      mock.send = (command) => {
+        send(command);
+        if (command.type !== "session.context") return;
+        queueMicrotask(() => mock.emit({
+          type: "session.context.result", requestId: command.requestId, sessionId: command.sessionId,
+          ok: true, canCompact: true, canReadQuota: true,
+          ...(command.action === "quota" ? { quota: { measuredAt: new Date().toISOString(), available: true,
+            windows: [{ id: "5h", minutes: 300, usedPercent: 37 }] } } : {}),
+        }));
+      };
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-context-controls",
+    title: "Context and provider limits",
+    description: "Explicit compaction, measured 5-hour/weekly limits, unknown usage and a stale reading.",
+    startsWorkbench: false,
+    render() { return <div className="mx-auto my-10 w-80 rounded-md border border-border bg-background p-4 text-foreground"><ContextControlsContent writable busy={false} request={async (action) => ({
+      type: "session.context.result", requestId: "scenario-context", sessionId: "scenario-session", ok: true, canCompact: true, canReadQuota: true,
+      ...(action === "quota" ? { quota: { measuredAt: new Date(Date.now() - 90_000).toISOString(), available: true, windows: [
+        { id: "5h", minutes: 300, usedPercent: 37, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+        { id: "week", minutes: 10_080 },
+      ] } } : {}),
+    })} /></div>; },
+  },
+  {
+    id:"reply-commands-transcript", title:"Reply commands in the live transcript", description:"The completed assistant message supplies execution context to its fences.",
+    render() {
+      const {store,controller,mock} = createScenarioContext({localOnly:true});
+      const sid = "reply-command-transcript";
+      const streaming = new URLSearchParams(location.search).get("streaming") === "1";
+      seedMachines(store,[{...MACHINES[0],pathStyle:"posix"}]);
+      seedSession(store,claudeSession(sid,"/workspace/cadre",{machineId:MACHINES[0].machineId,mode:"sdk",lastSeq:2}),{active:true});
+      seedTranscript(store,sid,[
+        {kind:"user_message",data:{userId:"u-1",name:"Ann",text:"Show me a command."}},
+        {kind:"assistant_text",data:{text:"Run this when ready:\n\n```sh\nprintf hello\n```"}},
+        {kind:"state_update",data:streaming ? {state:"running"} : {state:"idle",stopReason:"end_turn"}},
+      ]);
+      const send = mock.send.bind(mock);
+      mock.send = (command) => {
+        send(command);
+        if (command.type === "reply.command.run") queueMicrotask(() => {
+          mock.emit({type:"reply.command.state",run:{...command,terminalId:"reply-terminal",cwd:"/workspace/cadre",status:"exited",exitCode:0}});
+          mock.emit({type:"shell.snapshot",terminalId:"reply-terminal",dataB64:btoa("hello"),cols:100,rows:30} as never);
+        });
+      };
+      return renderComponent(store,controller,<SessionPanel sessionId={sid} />);
+    },
+  },
+  { id: "reply-commands", title: "Run commands from replies", description: "Explicit execution, folded output, stop and a shared command terminal.", render() { const {store,controller} = createScenarioContext({localOnly:true}); return replyCommandScenario(store,controller); } },
+  {
     id: "plugin-sidebar-isolation",
     title: "Plugin checkout isolation",
     description: "Private editor tabs survive chat and project switches with separate drafts.",
@@ -9610,6 +9703,28 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "draft-plan-review",
+    title: "New chat — one-message plan review",
+    description: "A tool-free plan is reviewed before this draft can spawn. Only Approve starts work.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedEnhancementMachine(store);
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default", text: "Fix the parser and add regression coverage.", permissionMode: "plan", runIn: "project" });
+      return renderComponent(store, { ...controller, enhancePrompt: scenarioEnhancePrompt(500) }, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "session-plan-review",
+    title: "Chat — one-message plan review",
+    description: "Claude assists a Codex working chat; the native permission mode is preserved.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedEnhancementMachine(store);
+      seedSession(store, claudeSession("session-plan-review", SIDEBAR_PROJECT.path, { machineId: SIDEBAR_PROJECT.machineId, vendor: "codex", model: "gpt-5.6-luna", status: "running" }), { active: true });
+      return renderComponent(store, { ...controller, enhancePrompt: scenarioEnhancePrompt(500) }, <SessionPanel sessionId="session-plan-review" kind="chat" onOpenView={() => {}} />);
+    },
+  },
+  {
     /**
      * **Enhance prompt in the new-chat composer (#1001)**, beside Send, where #114's reference puts it.
      * The draft is the one from #114. Its stand-in answers after a second, so a spec can see the busy
@@ -9698,6 +9813,16 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <UserProfile userId="user-elsewhere" fallbackName="Someone Else" />,
       );
+    },
+  },
+  {
+    id: "session-memory",
+    title: "Session Memory",
+    description: "Open, close and revisit long conversations through the real pane lifecycle.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      seedMemorySessions(store, mock);
+      return renderComponent(store, controller, <SessionMemoryScenario />);
     },
   },
   {
@@ -10146,7 +10271,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Session - fixed gutters across empty, short and long conversations",
     description: "Switch between conversations without changing the transcript or composer column.",
     render() {
-      const { store, controller } = createScenarioContext();
+      const { store, controller, mock } = createScenarioContext();
       const ids = ["empty", "short", "long"].map((kind) => seedActiveTranscript(store, `gutter-${kind}`,
         kind === "empty" ? [] : [
           { kind: "user_message", data: { text: "Check the column edges." } },
@@ -10154,6 +10279,17 @@ export const SCENARIOS: Scenario[] = [
             Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1}: a longer answer with the same column edges.`).join("\n\n") } },
           { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
         ]));
+      // The fixture daemon keeps history after a pane releases its client-side payloads.
+      const history = new Map(ids.map((id) => [id, store.getState().transcripts.get(id) ?? []]));
+      const send = mock.send.bind(mock);
+      mock.send = (command) => {
+        send(command);
+        if (command.type === "session.history" && history.has(command.sessionId)) {
+          queueMicrotask(() => mock.emit({ type: "session.history.result", requestId: command.requestId,
+            sessionId: command.sessionId, machineId: command.machineId,
+            events: history.get(command.sessionId)!, hasMore: false }));
+        }
+      };
       function Switcher() {
         const [selected, select] = useState(0);
         return <div className="flex h-full min-h-0 flex-col">
@@ -14678,6 +14814,28 @@ export const SCENARIOS: Scenario[] = [
         },
         <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
       );
+    },
+  },
+  {
+    id: "session-provider-plugin-disabled",
+    title: "Session - provider plugin disabled",
+    description: "Saved CADRE history stays readable while the provider and composer are disabled.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setMachinePlugins("machine-studio", [{ manifest: builtinProviderManifest("claude"), enabled: false }], true);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "machine-settings-providers-plugin-disabled",
+    title: "Machine settings - disabled provider plugin",
+    description: "A disabled provider offers one status line and an Enable button.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      store.getState().setMachinePlugins("machine-studio", [{ manifest: builtinProviderManifest("claude"), enabled: false }], true);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />);
     },
   },
   {

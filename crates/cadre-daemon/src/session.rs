@@ -242,6 +242,7 @@ pub(crate) struct QueuedMessage {
     /// the person whose connection it arrived on, which is exactly the failure the protocol field
     /// exists to prevent.
     pub plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
+    pub reply_command_run_id: Option<String>,
     /// The `clientMsgId` of the `session.input` that queued this message, echoed on the
     /// `user_message` it becomes — drained or steered — so the sender can confirm it by id (#1503).
     /// Separate from `id` for the reason `id` gives.
@@ -262,6 +263,7 @@ pub(crate) struct QueuedMessage {
 /// with it when it is queued.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TurnChoices {
+    pub reply_command_run_id: Option<String>,
     /// See [`QueuedMessage::effort`].
     pub effort: Option<String>,
     /// See [`QueuedMessage::reply_language`].
@@ -679,6 +681,7 @@ impl Session {
             text: text.to_string(),
             at: at.to_string(),
             plugin_origin,
+            reply_command_run_id: choices.reply_command_run_id,
             client_msg_id,
             effort: choices.effort,
             reply_language: choices.reply_language,

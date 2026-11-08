@@ -17,6 +17,36 @@
  *   a bare verb phrase cannot be translated on its own.
  */
 export const session = {
+  contextControls: {
+    title: "コンテキストとプロバイダーの使用上限",
+    explanation: "圧縮はエージェントのコンテキストを要約します。会話ログは保持されます。",
+    compact: "今すぐ圧縮",
+    compacting: "圧縮を要求中…",
+    compactUnavailable: "実行中のエージェントは手動の圧縮に対応していません。",
+    wait: "現在のターンが終了してから圧縮してください。",
+    requested: "圧縮を要求しました。結果はエージェントの会話ログに表示されます。",
+    quota: "プロバイダーの使用上限",
+    refresh: "使用上限を更新",
+    refreshing: "更新中…",
+    fiveHour: "5時間の使用上限",
+    weekly: "週の使用上限",
+    minutes: "{{count}}分の使用上限",
+    window: "使用上限の集計期間",
+    unknown: "使用量不明",
+    used: "{{percent}}%使用済み",
+    resetUnknown: "リセット時刻不明",
+    resets: "{{at}}にリセット",
+    stale: "前回の情報は古くなっています。更新して現在の使用上限を確認してください。",
+    notRead: "使用上限は未取得です。更新すると、このセッションのプロバイダーに問い合わせます。",
+    quotaUnavailable: "このプロバイダーまたはサインイン方式は、プランの使用上限を報告しません。",
+    measured: "{{at}}に取得",
+    retry: "再試行",
+    timeout: "コンテキスト操作がタイムアウトしました。エージェントは結果を確認していません。",
+    notSent: "このマシンに接続していないため、コンテキスト操作は送信されませんでした。",
+    invalidResponse: "コンテキスト操作の応答が別のセッションを指定しています。",
+    refused: "コンテキスト操作が拒否されました。",
+    connectedApps: "接続済みアプリ",
+  },
   /** #1383: suggested once the conversation fills much of the model's context window. */
   /** The context meter on the composer's model line (`ContextMeter.tsx`): exact counts on hover. */
   contextMeter: {
@@ -1268,7 +1298,7 @@ export const session = {
     fileActionCopied: "パスをコピーしました",
     fileActionCopyFailed: "パスをコピーできませんでした",
     /** Why the two native actions are greyed out: the file is on a machine this window is not on. */
-    fileActionNotLocal: "{{machine}} はこのコンピューターではないため、ファイルはそちらで開きます",
+    fileActionNotLocal: "{{machine}} はこのコンピューターではないため、ここからは開けません。そちらのマシンで操作してください。",
     /** The same pair while the window is connected through a server: even this computer's daemon refuses a relay caller. */
     fileActionViaServer: "ローカルモードのみ対応しています。サーバー経由では、他のアプリでファイルを開けません",
     fileRunTitle: "{{name}} を実行しますか？",
@@ -1306,6 +1336,10 @@ export const session = {
     placeholder: "メッセージを入力…",
     sendAria: "メッセージを送信",
     attachAria: "ファイルを添付",
+    videoPreview: "{{name}}をプレビュー",
+    videoPreviewUnavailable: "このブラウザーでは動画をプレビューできません。ファイルは引き続き送信できます。",
+    videoSource: "出典：{{name}} · {{bytes}}バイト · ユーザーが提供したファイル",
+    videoPathOnly: "ファイルパスとして送信します。ネイティブの動画入力やフレームは送信しません。エージェントによる解析にはツールが必要です。",
     /**
      * The model picker on the composer's footer row. `spawn.draft.model*` says the same words for
      * the new-chat card and is deliberately *not* reused: these belong to a live session, the
@@ -2084,5 +2118,25 @@ export const session = {
     errorTargetOffline: "そのマシンに接続していません",
     pickTarget: "チャットを開始できるマシンと、そこで実行できるプロバイダーを選択してください。",
     truncated: "このモデルのコンテキストに収めるため、古いメッセージを短縮しました。",
+  },
+  planReview: {
+    cannotSend: "計画のレビューには、書き込み可能で待機中の入力欄が必要です。",
+    unavailable: "このマシンの「プロンプトの改善」設定でClaudeを設定してください。計画のレビューには更新済みのデーモンも必要です。",
+    needsTask: "計画する作業を文章で入力してください。スラッシュコマンドは計画としてレビューできません。",
+    noPlan: "完全な計画が返されませんでした。作業セッションには何も送信していません。",
+    changed: "依頼、送信先、添付ファイル、またはアクセス権が変わりました。承認する前に計画を再生成してください。",
+    toggleHint: "このメッセージを送信する前に計画をレビュー",
+    toggle: "次の計画をレビュー",
+    armed: "送信すると、このメッセージの計画を生成します。承認するまで作業は始まりません。",
+    title: "計画をレビュー",
+    scope: "支援：{{provider}} · {{model}}。文章の依頼のみを使用し、リポジトリや添付ファイルは確認しません。",
+    defaultModel: "既定のモデル",
+    planning: "計画を生成中… 作業セッションには何も送信していません。",
+    revisionLabel: "どこを変更しますか？",
+    approve: "承認して開始",
+    requestRevision: "修正した計画を生成",
+    revise: "変更する",
+    retry: "再試行",
+    cancel: "計画をキャンセル",
   },
 };

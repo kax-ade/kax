@@ -126,6 +126,7 @@ pub struct DaemonHandle {
     projects: Option<Arc<ProjectManager>>,
     shells: Arc<ShellManager>,
     discovery: Option<Arc<MirrorDiscovery<crate::mirror::Tail>>>,
+    provider_watch: tokio::task::JoinHandle<()>,
     /// The relay uplinks, and the reconcile loop that keeps adding to them. `None` for a daemon
     /// started with `relay: false`, which is every test that does not want a relay.
     uplinks: Option<Arc<crate::bindings::BindingUplinks>>,
@@ -192,6 +193,7 @@ impl DaemonHandle {
 
     /// Stop everything, in the reverse of the order it came up.
     pub async fn stop(&self) {
+        self.provider_watch.abort();
         // The watch first, and that ordering matters: a sweep or a filesystem event landing between
         // the two loops below would start a *new* uplink into a daemon that is shutting down, and
         // nothing after this point would stop it again.
@@ -451,6 +453,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     }
 
     let mut deps = Deps::new(Arc::clone(&registry));
+    deps.provider_refusal = Some({
+        let gate = Arc::clone(&provider_gate);
+        Arc::new(move |vendor| gate.turned_off(vendor))
+    });
     deps.plugin_prompts = Some(Arc::clone(&agent_prompts) as Arc<dyn cadre_daemon::PluginPrompts>);
     /*
         A session's cwd becomes an `fs.*` grant, so one started in the state directory used to hand
@@ -1159,11 +1165,17 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .with_model_refresh({
             let registry = Arc::clone(&registry);
             let providers = Arc::clone(&providers);
+            let gate = Arc::clone(&provider_gate);
             Arc::new(move |vendor| {
                 let registry = Arc::clone(&registry);
                 let providers = Arc::clone(&providers);
+                let gate = Arc::clone(&gate);
                 Box::pin(async move {
-                    let asked = registry.harvesters(vendor);
+                    let asked: Vec<_> = registry
+                        .harvesters(vendor)
+                        .into_iter()
+                        .filter(|adapter| gate.turned_off(adapter.vendor()).is_none())
+                        .collect();
                     // **The version probe is refreshed here too**, and this is the deterministic
                     // half of `read_executables`' lazy arrangement: the memo is keyed on the
                     // binary's size and mtime, so a `claude` that upgraded itself in place turns
@@ -1266,9 +1278,14 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     */
     {
         let registry = Arc::clone(&registry);
+        let gate = Arc::clone(&provider_gate);
         tokio::spawn(async move {
             crate::providers::warm_executables(
-                &registry.harvesters(None),
+                &registry
+                    .harvesters(None)
+                    .into_iter()
+                    .filter(|adapter| gate.turned_off(adapter.vendor()).is_none())
+                    .collect::<Vec<_>>(),
                 cadre_adapter::version::version_probe(),
             )
             .await;
@@ -1292,8 +1309,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     {
         let providers = Arc::clone(&providers);
         let registry = Arc::clone(&registry);
+        let gate = Arc::clone(&provider_gate);
         tokio::spawn(async move {
             for adapter in registry.harvesters(None) {
+                if gate.turned_off(adapter.vendor()).is_some() {
+                    continue;
+                }
                 crate::models::harvest_with_endpoint(
                     &providers,
                     crate::discovery::shared_transport(),
@@ -1341,6 +1362,18 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     ));
     crate::boot::enter(boot, "binding the loopback port");
     server.start().await?;
+    let provider_watch = {
+        let manager = manager.clone();
+        let mut changes = provider_gate.subscribe();
+        tokio::spawn(async move {
+            loop {
+                manager.settle_provider_plugins().await;
+                if changes.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+    };
     crate::boot::enter(boot, "starting mirror discovery and relay uplinks");
     bound_port.store(server.port(), Ordering::SeqCst);
     // (2) Only now: a client must never dial a bound-but-not-serving port (§7.4).
@@ -1427,6 +1460,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         projects: Some(projects),
         shells,
         discovery,
+        provider_watch,
         uplinks,
         watch,
         lock,

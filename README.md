@@ -3,6 +3,9 @@
 **CADRE · Agents · Daemons · Remote Engineers** — a desktop app for running Claude Code and Codex
 sessions across several machines, with several people watching and steering them live.
 
+The workspace rail’s notification bell keeps unanswered requests and recent activity across restarts;
+[the user guide](./docs/user-guide.md#being-told-when-a-session-needs-you) explains read state and app badges.
+
 Think "Claude Desktop for distributed teams". Each machine runs a small background engine that
 starts and supervises agent sessions in your folders. From one window you can see every session
 on every machine you have access to, type into them, and answer their permission prompts. A
@@ -15,9 +18,24 @@ your agents say; a relay whose operator turns on relay-held keys can, for truste
 Switching provider in the chat composer opens a saved fork draft with the conversation's history.
 The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
 
+Attach, paste or drop a video reference up to 32 MiB to preview it before sending. The agent
+receives the saved file path and source details; video analysis requires its own tools
+([video references](./docs/user-guide.md#video-references)).
+
+The composer's lightbulb can [review a plan for one message](./docs/user-guide.md#reviewing-a-plan-before-starting).
+Approve starts the work; Make changes generates a revision for fresh approval. This uses Claude
+configured in the target machine's Prompt enhancement settings, including when the working chat uses Codex.
+
+The session composer's gauge button offers supported agents **Compact now** and shows measured
+provider plan limits. See [context and provider limits](docs/user-guide.md#reply-language-and-long-conversations)
+for supported routes and stale or unavailable readings.
+
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).
+
+Completed local SDK replies can [run a single shell command](docs/user-guide.md#reading-what-the-agent-did)
+with Run, Stop, folded output and a terminal view on macOS and Linux.
 
 > **This is an alpha.** It works, it is rough, and some things are missing. Read
 > [known limitations](./docs/known-limitations.md) before you rely on it. In particular, **a
@@ -66,8 +84,11 @@ Then:
 4. **Sign in to a relay.** The desktop app is local-only out of the box: switch on
    **Settings → Experiments → Remote workspaces** first, which brings the server button and **+**
    to the workspace rail. Then open **Join a server** and choose **Sign in with the official relay**
-   (or **Use a custom relay** for one you host). Create an account; your password is enough to
-   sign in on your other machines. Then press **Add this machine** so your sessions are reachable
+   (or **Use a custom relay** for one you host). The official relay uses **Continue with AlayaLab
+   account** to sign in through Clerk in your browser. Save the recovery code shown on your first
+   device; a new device needs that code, an exported recovery key, or another device's approval.
+   Self-hosted relays can keep local passwords or optionally enable Clerk.
+   Then press **Add this machine** so your sessions are reachable
    through the relay.
 5. **Invite a teammate.** Open the machine switcher at the top of the sidebar and choose
    **Invite people…** (or **Workspace settings…**, then **Invite**), choose a role and
@@ -100,7 +121,8 @@ row, for the machine picked in the switcher).
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Building, testing and sending a change |
 
 Found a bug? [Open an issue](https://github.com/AlayaGear/gear-cadre/issues). Include the version
-from **Settings → About**. Everyone taking part is expected to follow the
+from **Settings → About**. You can also prepare a redacted feedback report there,
+choose its screenshot and diagnostics, and save it locally before sharing. Everyone taking part is expected to follow the
 [Code of Conduct](./CODE_OF_CONDUCT.md).
 
 ## Security

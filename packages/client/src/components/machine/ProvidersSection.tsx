@@ -447,7 +447,32 @@ export function harvestNotice(
  * The token is the one field that does not round-trip, and it must not: the read shape has no
  * `token` at all, so a profile sent back without one keeps whatever the machine stored.
  */
-export function ProvidersSection({
+export function ProvidersSection(props: { machineId: string; machineName: string; vendor?: Vendor; probePending?: boolean }) {
+  const vendor = props.vendor ?? "claude";
+  const plugin = useSessionState((s) => s.machines.get(props.machineId)?.plugins?.find((p) => p.manifest.id === `cadre.${vendor}`));
+  const controller = useController();
+  const writable = useMachineWritable(props.machineId);
+  const online = useSessionState((s) => s.machines.get(props.machineId)?.online !== false);
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  if (!plugin || plugin.enabled) return <EnabledProvidersSection {...props} />;
+  return <div className="flex flex-col gap-2 text-sm">
+    <div className="flex min-w-0 flex-wrap items-center gap-3">
+      <span>{t("machine.providers.pluginOff", { vendor: VENDOR_LABELS[vendor] })}</span>
+      <Button variant="outline" size="sm" disabled={busy || !writable || !online} onClick={() => {
+        setBusy(true);
+        setError(undefined);
+        void controller.setMachinePluginEnabled(props.machineId, plugin.manifest.id, true)
+          .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
+          .finally(() => setBusy(false));
+      }}>{t("machine.providers.enablePlugin")}</Button>
+    </div>
+    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+  </div>;
+}
+
+function EnabledProvidersSection({
   machineId,
   machineName,
   vendor = "claude",
