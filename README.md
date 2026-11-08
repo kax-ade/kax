@@ -78,6 +78,8 @@ Then:
    automatically (**Auto register**, on for a new install) or only the ones you import. **Set up later** keeps applied changes;
    reopen the tutorial with the setup button in **Settings → This machine → General**.
    Set your local display name under **Settings → Account → Local workspace**.
+   The interface supports English, Simplified Chinese and Japanese (日本語), with a System option
+   that follows the device language. Agent reply language is a separate preference.
 3. **Start a chat.** Press **New chat**. Pick the **Folder** and **Provider** (Claude or Codex),
    type what you want, and send. With the default **Ask for approval** approval mode, every tool call
    waits for you to allow it. No account and no CADRE server are involved yet. The only
