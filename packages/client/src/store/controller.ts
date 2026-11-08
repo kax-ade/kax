@@ -1,3 +1,4 @@
+import { ReplyCommandClient } from "../replyCommands/client.js";
 import type { StoreApi } from "zustand/vanilla";
 import type {
   MachineProviderCliPlanMsg,
@@ -419,6 +420,7 @@ export interface BranchRequest {
 export class BranchPendingError extends Error {}
 
 export interface Controller {
+  readonly replyCommands?: ReplyCommandClient;
   connect(): Promise<void>;
   connectRelay(machineId: string): Promise<void>;
   connectRelayFanout(): Promise<void>;
@@ -1745,6 +1747,7 @@ export function keyAccessHandlers(
 }
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
+  const replyCommands = new ReplyCommandClient(engine);
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
   const branchTimeoutMs = options.branchTimeoutMs ?? 60_000;
   // Two minutes: the daemon's own worst case is three 30s vendor turns in sequence plus their cold
@@ -6660,6 +6663,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   async function switchContext(scope: ActiveScope): Promise<void> {
+    replyCommands.reset();
     await disconnectEngine();
     store.getState().setActiveScope(scope);
     // By server id, which is what a relay context is keyed by: matching on the relay url would
@@ -6844,6 +6848,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (!server) return;
       await refreshMachineAccess(server);
     },
+    replyCommands,
     disconnect: disconnectEngine,
     async forgetRelayCache(serverId) {
       await snapshots?.clear(serverId);
@@ -8177,6 +8182,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       await refreshOrgTree();
     },
     dispose() {
+      replyCommands.dispose();
       // `disposed` first: an in-flight dial can still resolve after this returns, and without the
       // flag its `connectSucceeded` would repopulate `lastConnect` and start the redial loop again
       // on a controller nobody is using.

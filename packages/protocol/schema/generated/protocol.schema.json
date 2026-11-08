@@ -1403,7 +1403,8 @@
       "x-open-enum": [
         "goal_continuation",
         "loop_fire",
-        "plugin"
+        "plugin",
+        "reply_command"
       ]
     },
     "AutomationSource": {
@@ -1967,6 +1968,24 @@
         },
         {
           "$ref": "#/$defs/PtyResize"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandInput"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandResize"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandRun"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandAttach"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandStop"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandDetach"
         },
         {
           "$ref": "#/$defs/ShellOpen"
@@ -2623,6 +2642,12 @@
         },
         {
           "$ref": "#/$defs/PtyActivity"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandState"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandError"
         },
         {
           "$ref": "#/$defs/ShellOpened"
@@ -10912,6 +10937,9 @@
         "pluginOrigin": {
           "$ref": "#/$defs/PluginTurnOrigin"
         },
+        "replyCommandRunId": {
+          "type": "string"
+        },
         "steering": {
           "type": "boolean"
         },
@@ -11664,6 +11692,237 @@
         "machineId",
         "sessionId",
         "userId"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandAttach": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.attach"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "type",
+        "runId"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandDetach": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.detach"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "type",
+        "runId"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandError": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.error"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "message"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandInfo": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "$ref": "#/$defs/TerminalId"
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "exited",
+            "stopped"
+          ]
+        },
+        "exitCode": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "runId",
+        "sessionId",
+        "sourceId",
+        "terminalId",
+        "command",
+        "cwd",
+        "status"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandInput": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.input"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "dataB64": {
+          "type": "string",
+          "maxLength": 65536
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "dataB64"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandResize": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.resize"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "cols",
+        "rows"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandRun": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.run"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "sessionId",
+        "sourceId",
+        "command"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandState": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.state"
+        },
+        "run": {
+          "$ref": "#/$defs/ReplyCommandInfo"
+        }
+      },
+      "required": [
+        "type",
+        "run"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandStop": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.stop"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "type",
+        "runId"
       ],
       "additionalProperties": true
     },
@@ -15055,6 +15314,9 @@
         },
         "origin": {
           "$ref": "#/$defs/AutomationOrigin"
+        },
+        "replyCommandRunId": {
+          "type": "string"
         },
         "pluginOrigin": {
           "$ref": "#/$defs/PluginTurnOrigin"
