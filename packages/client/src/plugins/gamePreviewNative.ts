@@ -1,0 +1,68 @@
+import type { PluginBridgeIdentity } from "../workbench/pluginBridge.js";
+import { samePluginScope } from "../workbench/pluginContext.js";
+import { GodotPlayFrame, type GodotNativeApi } from "./godotPlayNative.js";
+
+export const GAME_PREVIEW_ID = "cadre.game-preview";
+export const GAME_PREVIEW_EDITOR = "cadre.game-preview.editor";
+export const gamePreviewNative: GodotNativeApi = {
+  supported: () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window && /Mac/i.test(navigator.platform),
+  async attach(identity) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("game_preview_attach", { identity }); },
+  async viewport(runId, viewport) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("game_preview_viewport", { runId, viewport }); },
+  async detach(runId) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("game_preview_detach", { runId }); },
+  async onError(listener) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<{runId: string; message: string}>("game-preview:native-error", event => listener(event.payload));
+  },
+};
+
+/** Reuses the existing host clipping/occlusion controller, never a plugin URL. */
+export class GamePreviewFrame extends GodotPlayFrame {
+  private readonly document: Document;
+  private observed = true;
+  private visibilityGeneration = 0;
+  constructor(iframe: HTMLIFrameElement, pane: HTMLElement, identity: PluginBridgeIdentity) {
+    super(iframe, pane, identity, "Game Preview");
+    this.document = iframe.ownerDocument;
+    this.document.addEventListener("visibilitychange", this.visibility);
+    this.document.defaultView!.addEventListener("pagehide", this.pageHidden);
+  }
+  override setVisible(visible: boolean): void {
+    this.observed = visible;
+    if (!visible) this.pageHidden();
+    super.setVisible(visible);
+  }
+  /** Returning to a tab cannot authorize a start requested before it was hidden. */
+  startEligibility(): () => boolean {
+    const generation = this.visibilityGeneration;
+    return () => generation === this.visibilityGeneration && this.observed
+      && this.document.visibilityState !== "hidden" && !this.disposed && !this.revoked;
+  }
+  private readonly pageHidden = (): void => {
+    this.visibilityGeneration += 1;
+    this.stopAndDetach();
+  };
+  private readonly visibility = (): void => {
+    if (this.document.visibilityState === "hidden") this.pageHidden();
+  };
+  override dispose(): void {
+    this.document.removeEventListener("visibilitychange", this.visibility);
+    this.document.defaultView!.removeEventListener("pagehide", this.pageHidden);
+    super.dispose();
+    if (frames.get(this.identity.instanceId) === this) frames.delete(this.identity.instanceId);
+  }
+}
+const frames = new Map<string, GamePreviewFrame>();
+export function registerGamePreviewFrame(iframe: HTMLIFrameElement, pane: HTMLElement, identity: PluginBridgeIdentity): GamePreviewFrame | undefined {
+  if (identity.pluginId !== GAME_PREVIEW_ID || identity.contributionId !== GAME_PREVIEW_EDITOR) return undefined;
+  frames.get(identity.instanceId)?.dispose();
+  const frame = new GamePreviewFrame(iframe, pane, identity);
+  frames.set(identity.instanceId, frame);
+  return frame;
+}
+export function gamePreviewFrame(identity: PluginBridgeIdentity): GamePreviewFrame | undefined {
+  const frame = frames.get(identity.instanceId);
+  return frame && !frame.disposed && !frame.revoked && frame.identity.machineId === identity.machineId
+    && frame.identity.pluginId === identity.pluginId && frame.identity.contributionId === identity.contributionId
+    && samePluginScope(frame.identity, identity) ? frame : undefined;
+}
+export function resetGamePreviewFrames(): void { for (const frame of frames.values()) frame.dispose(); }

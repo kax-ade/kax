@@ -1,0 +1,39 @@
+import type {Run} from "@cadre/game-preview-plugin/contract";
+import {registerGamePreviewBridge} from "../plugins/gamePreviewBridge.js";
+import type {GodotNativeApi} from "../plugins/godotPlayNative.js";
+import {pluginHostRuntime,setPluginHostRuntime,type PluginHostRuntime} from "../plugins/hostRuntime.js";
+
+/** Real packaged frame/bridge; daemon and native rendering are explicit test doubles. */
+export function installGamePreviewFixture(unsupported=false):void {
+  const previous=pluginHostRuntime(),runs=new Map<string,Run>();
+  let revision=1,counter=0;
+  const calls:{method:string;params:unknown}[]=[],nativeCalls:{method:string;runId:string;visible?:boolean}[]=[];
+  const capture=()=>({revision:String(revision).repeat(64),directory:"dist",entry:"index.html",files:3,bytes:18320});
+  const runtime:PluginHostRuntime={
+    canWrite:(...scope)=>previous?.canWrite(...scope)??true,
+    async call(identity,method,params){
+      if(identity.pluginId!=="cadre.game-preview"){if(previous)return previous.call(identity,method,params);throw new Error("No scenario service")}
+      calls.push({method,params});const input=params as Record<string,unknown>;
+      if(method==="inspect")return {ok:true,value:{capture:capture()}};
+      if(method==="run.start"){const run:Run={id:`preview-${++counter}`,state:"running",capture:capture(),stale:false};runs.set(run.id,run);return {ok:true,value:{run:{...run}}}}
+      const run=runs.get(input.runId as string);if(!run)return {ok:false,error:{code:"MISSING",message:"Unknown fixture run"}};
+      if(method==="run.stop")run.state="stopped";
+      return {ok:true,value:{run:{...run}}};
+    },
+    async upload(...args){if(previous)return previous.upload(...args);throw new Error("No fixture uploads")},
+    async download(...args){if(previous)return previous.download(...args);throw new Error("No fixture downloads")},
+    sendInput:(...args)=>previous?.sendInput(...args)??false,
+  };
+  setPluginHostRuntime(runtime);
+  const native:GodotNativeApi={supported:()=>!unsupported,
+    async attach(identity){nativeCalls.push({method:"attach",runId:identity.runId})},
+    async viewport(runId,rect){nativeCalls.push({method:"viewport",runId,visible:rect.visible})},
+    async detach(runId){nativeCalls.push({method:"detach",runId})},async onError(){return ()=>{}},
+  };
+  registerGamePreviewBridge({native,isLocal:()=>!unsupported,
+    observe:async()=>({source:"untrusted-game",loaded:true,observation:{schemaVersion:1,contract:"available",gameReady:false,state:{score:12,note:"<img src=x onerror=alert(1)>"}}}),
+    capture:async()=>({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
+  });
+  window.__cadreGamePreviewFixture={calls,nativeCalls,changeSource(){revision++;for(const run of runs.values())run.stale=true}};
+}
+declare global {interface Window{__cadreGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];changeSource():void}}}
