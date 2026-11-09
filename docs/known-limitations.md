@@ -909,6 +909,15 @@ submits an already running command's result when its originating UI disconnects.
 normal session role, lease and queue rules; a refused result is reported as a session error, with
 no automatic retry. A queued result has the same in-memory lifetime as the ordinary input queue.
 
+## Coordinated build prerequisites
+
+Coordinated build execution is not registered. Its journal prerequisite currently
+requires Unix directory synchronization; Windows public construction refuses with
+an unsupported-platform error before creating storage. Windows state-machine and
+cross-process lock tests use a test-only constructor and do not establish durable
+custody across a machine crash. Native execution, deadlines, process reconciliation
+and Windows durable publication remain prerequisites for enabling this workflow.
+
 ## Game Assets catalogue
 
 [Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence) supports bounded arrays
