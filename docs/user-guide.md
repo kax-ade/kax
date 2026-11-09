@@ -1513,6 +1513,13 @@ axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
 The optional contract also accepts validated key, normalized pointer and reset
 actions through its fixed input method; it receives no arbitrary script API.
 
+**Record input** starts an explicit tape of trusted keyboard and pointer events
+for the attached run. **Stop recording** returns at most 256 events over 10
+seconds; **Replay input** dispatches that tape in order as synthetic events.
+The tape is bounded and discarded on Stop, Reload, hiding the tab or closing
+the preview. Its timestamps are retained for context, while replay makes no
+timing, determinism, score or game-state claim.
+
 After the native game attaches, **Read controls** inspects the optional
 `window.cadreGame.controls` v1 descriptor. Supported games expose simulation
 pause/resume, 1×/2×/4× speed, named seeded starts and typed value edits. These
@@ -1521,11 +1528,25 @@ other game code may continue. The plugin bundles an original runtime and small
 static sample in its `live-controls` agent skill for games that opt in. The skill
 does not authorize installation, builds or automatic game-source changes.
 
-Values are temporary until reload. Each explicit command binds the captured run
+Apply changes values temporarily until reload. Each explicit command binds the captured run
 and current schema, and the panel refreshes the game's reported state. An
 acknowledgment alone does not prove the command's effect. Stale/invalid controls
 become unavailable without stopping ordinary play; an ambiguous command is never
 retried automatically. Read again before choosing another action.
+
+Games may additionally declare an authored `data/values.json` or
+`public/data/values.json` and its exact build-time file hash. **Read source
+changes** compares the complete typed runtime values with that file and shows
+old/new literals. **Save current values to source** saves only the previewed
+changes, preserving the rest of the file. Missing, changed or unsupported source
+leaves temporary controls available. A no-op preview offers no Save action.
+
+Saving preserves the captured game and marks it stale. Rebuild the export with
+the new source hash, then explicitly reload before saving source again. There is
+no automatic build, reload or retry. If completion is unknown, read the source
+file before another attempt. Stop external editors, shell jobs and sync writers
+before saving; the shared custody fence coordinates native agent processes and
+participating exclusive operations, not every filesystem writer.
 
 **Reset, keep runtime saves** preserves the runtime's temporary save map.
 **Reset and clear runtime saves** additionally requires explicit confirmation
@@ -1935,3 +1956,44 @@ A native build coordinator can reserve a folder while it changes Git state and p
 result. Starting or awakening a Cadre agent in that folder, its parents or its children refuses
 until custody is released. A session whose shutdown cannot be confirmed keeps the folder
 fenced even after its chat stream ends. See [native writer custody limitations](./known-limitations.md#native-writer-custody) before retrying an uncertain operation.
+
+### Godot pacing measurements
+
+In **Game Preview → Godot pacing**, choose a Godot project folder relative to the
+registered workspace (`.` means its root). **Read pace targets** reads
+`data/pace.json`, falling back to `public/data/pace.json`. It captures the project
+as data without executing it. Targets contain up to 24 named moments, with
+`seconds` or `minutes` and `from: "start"` or `from: "round"`.
+
+**Measure three profiles** opens a host confirmation naming the folder and exact
+captured revision. Measuring runs the project's own `res://pace_bot.gd` and
+`Pace` autoload with local owner access. A private copy keeps ordinary Godot
+imports and bot saves out of the source project; this is not an OS sandbox and
+project scripts can access other files or the network. Run only projects you
+intend to execute. A changed capture requires another inspection and confirmation.
+
+The bot is a Node with `player` (`busy`, `normal`, `casual`) and `seed` properties,
+and an optional no-argument `finished` signal. `Pace.reset()` clears `marks`;
+`Pace.step` is set to `1 / 60`. Report moments as
+`marks[id] = {"at": secondsSinceStart, "round": secondsSinceRoundStart}`. Each
+profile starts from a fresh captured copy and uses seed 123, fixed 60 fps and a
+600 simulated second limit. An official stable Godot 4.7 editor is required;
+installation is separate. There are no provider calls or automatic value edits.
+
+The table compares each game/bot-reported time with its authored target: within
+20% is **met**, otherwise **early** or **late**. A complete outcome without that
+moment is **unreached**; missing/invalid timing or target is **unknown**. A valid
+`minutes` value can supply a target when `seconds` is missing or invalid;
+targets beyond six hours are treated as unknown.
+A failed or incomplete run supplies no invented result. These reports do not
+establish human play quality or device performance. The result identifies the
+captured project revision, engine version, seed and simulation cap.
+
+**Cancel measurement** stops the managed process group. Disabling the plugin,
+disconnecting or losing owner access also cancels it; an abandoned tab loses its
+10 second polling lease. A measurement has a 90 second total wall limit, a 30
+second CPU limit per managed Godot process, a 16 MiB per-file output limit, a
+256 descriptor limit and a 1 MiB limit for each stdout/stderr stream. These are
+execution limits, not containment against malicious project code. The initial
+capture permits up to 4,096 files and 256 MiB, rejects links, special files and dependency trees, and
+excludes hidden entries.

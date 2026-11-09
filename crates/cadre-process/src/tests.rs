@@ -2,6 +2,35 @@
 
 use super::{command, tokio_command};
 
+#[cfg(target_os = "macos")]
+#[test]
+fn resource_limits_apply_to_the_child_without_changing_the_parent() {
+    let script = "ulimit -t; ulimit -f; ulimit -n";
+    let before = command("/bin/sh").args(["-c", script]).output().unwrap();
+    let mut child = command("/bin/sh");
+    child.args(["-c", script]);
+    super::set_child_resource_limits(
+        &mut child,
+        super::ChildResourceLimits {
+            cpu_seconds: 3,
+            file_bytes: 1024 * 1024,
+            open_files: 64,
+        },
+    );
+    let result = child.output().unwrap();
+    assert!(result.status.success());
+    // macOS /bin/sh reports the file-size cap in 1 KiB blocks.
+    assert_eq!(String::from_utf8(result.stdout).unwrap(), "3\n1024\n64\n");
+    let after = command("/bin/sh").args(["-c", script]).output().unwrap();
+    let before = String::from_utf8(before.stdout).unwrap();
+    let after = String::from_utf8(after.stdout).unwrap();
+    let before: Vec<_> = before.lines().collect();
+    let after: Vec<_> = after.lines().collect();
+    assert_eq!(&before[..2], &after[..2]);
+    // The concurrent high-descriptor tests may raise the parent's soft limit.
+    assert!(after[2].parse::<u64>().unwrap() >= before[2].parse::<u64>().unwrap());
+}
+
 /// What a child sees at descriptor `fd`: `inherited` when it is an open socket, `closed` otherwise.
 /// `[` is a shell builtin, so the `stat` of `/dev/fd/N` is the shell's own table, not a helper's.
 #[cfg(target_os = "macos")]
