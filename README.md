@@ -34,6 +34,8 @@ The engine asks its machine to stay awake during active agent turns, even after 
 app. It releases the request while idle or waiting for your answer; see
 [sleep prevention](./docs/user-guide.md#keeping-the-working-machine-awake) for limits and opt-out.
 
+**Game Library** organizes games with covers, pins and search, creates original Godot/Web 2D/3D starters, and [reviews existing folders](./docs/user-guide.md#game-library-starters-and-existing-folders) before adoption. Rename and unlist retain game files and history.
+
 **Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the

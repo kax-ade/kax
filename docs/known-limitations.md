@@ -45,6 +45,16 @@ pending-review persistence across closing, navigation or relaunch. Approval send
 request and reviewed plan through the existing session path and leaves native permission mode
 unchanged.
 
+## Game Library
+
+[Game Library](./user-guide.md#game-library-starters-and-existing-folders) stores organization, covers and the default games directory in this client's IndexedDB, separated by connection/machine/viewer. There is no cross-device sync; clearing browser data loses that organization while retaining machine game files/manifests. Up to 200 entries and 512 KiB metadata are stored. Covers accept PNG/JPEG/WebP up to 512 KiB, 4096 pixels per side and 16 megapixels. Mutations require Web Locks; arbitrary folder inspection requires an updated daemon and machine-owner access.
+
+Inspection scans selected/immediate-child game roots and bounds nested-repository/configuration discovery to 4,000 entries and 6 levels, reporting incomplete trees. Explicit trust covers the whole named scope, not a frozen content signature; normal Send/tool approvals still govern agent execution. Inspection uses the existing Git/Perforce detection probes and shows their warnings. The existing filesystem check-then-use symlink race remains; exclusive creation prevents replacement of existing target files. Adoption performs no Git conversion, dependency install or project-hook execution. Partial folders are retained for manual inspection, with no automatic repair/cleanup. Resolve a retained-folder notice by inspecting and explicitly adopting/restoring that folder before another creation or adoption can write into a different path. Copied duplicate manifest IDs and replaced/missing retained manifests are refused; there is no fork-ID UI yet. An authorized Open may leave its non-destructive project registration after the frame closes or connection changes; it will not create a stale draft. If storage remains unavailable during failure recording, the saved operation can remain marked as interrupted or running; its retained folder path is still shown. Original starters are minimal starting points; Godot launch and gameplay are separate from creating files.
+
+An unresolved folder notice can be explicitly dismissed with **Dismiss notice and keep files**.
+This forgets its recovery notice only; it never deletes, repairs or changes the folder. Copy
+the shown path before dismissing it if you want to inspect the retained files later.
+
 ## Game Ideas
 
 Chat assistance reserves space for its largest accepted reply before using provider credits, so it can refuse before the saved conversation reaches 256 KiB. Retry a failed reply with **Retry idea reply** to reuse its saved question. Incomplete project paths are retained across handover retries; if the path history fills operation storage, further project creation is refused before any folder is created.

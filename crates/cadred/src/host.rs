@@ -960,6 +960,17 @@ impl SessionHost for DaemonHost {
             // The import page's question about its folders (#1382). Read-only, and the local socket
             // is the person at the keyboard. Off the read loop, because it touches the disk once per
             // path and a path on a sleeping network drive can take seconds to answer.
+            ClientCommand::ProjectInspectCmd(cmd) => {
+                if let Some(projects) = &self.projects {
+                    let projects = Arc::clone(projects);
+                    let cmd = cmd.clone();
+                    let ctx = Arc::clone(ctx);
+                    tokio::spawn(async move {
+                        ctx.reply(&crate::game_inspect::answer(&projects, &cmd).await);
+                    });
+                    return;
+                }
+            }
             ClientCommand::ProjectVetFoldersCmd(cmd) => {
                 let cmd = cmd.clone();
                 let ctx = Arc::clone(ctx);

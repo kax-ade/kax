@@ -1539,6 +1539,8 @@ pub enum ClientCommand {
     ShellClose(ShellClose),
     /// `type`: `project.list`
     ProjectListCmd(ProjectListCmd),
+    /// `type`: `project.inspect`
+    ProjectInspectCmd(ProjectInspectCmd),
     /// `type`: `project.add`
     ProjectAddCmd(ProjectAddCmd),
     /// `type`: `project.vetFolders`
@@ -1867,6 +1869,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("project.list") => serde_json::from_value(value)
                 .map(Self::ProjectListCmd)
+                .map_err(D::Error::custom),
+            Some("project.inspect") => serde_json::from_value(value)
+                .map(Self::ProjectInspectCmd)
                 .map_err(D::Error::custom),
             Some("project.add") => serde_json::from_value(value)
                 .map(Self::ProjectAddCmd)
@@ -2486,6 +2491,8 @@ pub enum DaemonEvent {
     ShellError(ShellError),
     /// `type`: `project.list.result`
     ProjectListResult(ProjectListResult),
+    /// `type`: `project.inspect.result`
+    ProjectInspectResult(ProjectInspectResult),
     /// `type`: `project.lifecycle`
     ProjectLifecycle(ProjectLifecycle),
     /// `type`: `worktree.list.result`
@@ -2678,6 +2685,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("project.list.result") => serde_json::from_value(value)
                 .map(Self::ProjectListResult)
+                .map_err(D::Error::custom),
+            Some("project.inspect.result") => serde_json::from_value(value)
+                .map(Self::ProjectInspectResult)
                 .map_err(D::Error::custom),
             Some("project.lifecycle") => serde_json::from_value(value)
                 .map(Self::ProjectLifecycle)
@@ -8878,6 +8888,84 @@ pub struct ProjectInfo {
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,
     pub vcs: VcsDescriptor,
+}
+
+/// `#/$defs/ProjectInspectCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectInspectCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub path: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl ProjectInspectCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "project.inspect";
+}
+
+/// `#/$defs/ProjectInspectResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectInspectResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub inspection: Option<ProjectInspection>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl ProjectInspectResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "project.inspect.result";
+}
+
+/// `#/$defs/ProjectInspection`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectInspection {
+    pub candidates: Vec<ProjectInspectionCandidatesItem>,
+    #[serde(rename = "configurationPaths")]
+    pub configuration_paths: Vec<String>,
+    pub incomplete: bool,
+    #[serde(rename = "nestedRepositories")]
+    pub nested_repositories: Vec<String>,
+    pub path: String,
+    #[serde(rename = "registrationRoot")]
+    pub registration_root: String,
+    pub vcs: String,
+    pub warnings: Vec<String>,
+}
+
+/// `ProjectInspection.candidates[]`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectInspectionCandidatesItem {
+    pub engine: ProjectInspectionCandidatesItemEngine,
+    pub markers: Vec<String>,
+    pub path: String,
+}
+
+/// `ProjectInspection.candidates[].engine`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ProjectInspectionCandidatesItemEngine {
+    #[serde(rename = "godot")]
+    Godot,
+    #[serde(rename = "web")]
+    Web,
+    #[serde(rename = "unknown")]
+    Unknown,
 }
 
 /// `#/$defs/ProjectLifecycle`
