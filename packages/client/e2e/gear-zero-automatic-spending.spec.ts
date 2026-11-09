@@ -16,7 +16,7 @@ for(const theme of ["light","dark"])test(`Settings alone enables and disables au
 test("narrow Settings cancellation authorizes nothing and fits the panel",async({page})=>{
  await page.setViewportSize({width:430,height:932});await gotoScenario(page,"settings-gear-zero-automatic-light");
  const settings=page.getByRole("region",{name:"Gear Zero automatic spending"});await settings.getByRole("button",{name:"Review unlimited automatic spending"}).click();
- const review=page.getByRole("dialog").filter({hasText:"NO TOTAL COIN LIMIT"});await review.getByRole("button",{name:"Don't allow",exact:true}).click();await expect(review).toHaveCount(0);
+ const review=page.getByRole("dialog").filter({hasText:"NO TOTAL COIN LIMIT"});await review.getByRole("button",{name:"Don't allow",exact:true}).click();await expect(review).toHaveCount(0);await expect(page.getByRole("dialog").filter({has:settings})).toBeVisible();await expect(page.getByRole("dialog")).toHaveCount(1);
  expect(await page.evaluate(()=>window.__automaticSpendingFixture!.confirms)).toBe(0);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await settings.scrollIntoViewIfNeeded();await page.screenshot({path:"/tmp/cadre-automatic-spending-narrow-cancel.png"});
 });
