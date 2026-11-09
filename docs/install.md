@@ -592,3 +592,7 @@ Mac desktop, then open it from a project or chat. It needs an existing static
 HTML export; no extra engine, build tool or development server is installed.
 Browser, relay, Windows and Linux connections show an unavailable state. See
 [the player guide](user-guide.md#game-preview) for controls and limits.
+
+Cooperative Live controls require the game to integrate the plugin's bundled
+`live-controls` runtime/skill or the matching versioned contract. This installs
+no engine or build tool and never starts a build or wipes saves automatically.
