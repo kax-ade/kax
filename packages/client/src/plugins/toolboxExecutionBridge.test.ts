@@ -288,6 +288,21 @@ it('free-first chooses ChatGPT before Gear Zero without a paid confirmation', as
     expect(confirm).not.toHaveBeenCalled();
 });
 
+it('free-first treats malformed native readiness as unavailable', async () => {
+    const f = fixture();
+    const implementation = call.getMockImplementation()!;
+    call.mockImplementation(async (who, method, params) => method === 'nativeImages.readiness'
+        ? ({ ok: true, value: { ready: true } } as never)
+        : implementation(who, method, params));
+    confirm.mockResolvedValueOnce(false);
+    const result = await f.actions.freeFirst({ operation: 'image-generate', candidates: [
+        { provider: 'chatgpt', available: true, free: true, model: 'gpt-image' },
+        { provider: 'gear-zero', available: true, free: false, model: 'gemini' },
+    ] }, identity, signal);
+    expect(result).toEqual({ cancelled: true, kind: 'image' });
+    expect(confirm).toHaveBeenCalledOnce();
+});
+
 it('retains finite and message funding identities across later native funding changes', async () => {
     for (const messageId of [undefined,'44444444-4444-4444-8444-444444444444']) {
         const f=fixture(),impl=call.getMockImplementation()!;f.request.operation='tripo.text';
