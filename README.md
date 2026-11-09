@@ -240,3 +240,5 @@ Game Preview also offers explicit **Godot pacing** measurements: read authored
 moment targets, then confirm running the project's own bot for busy, normal and
 casual profiles. Results carry a captured revision and are labelled game/bot
 reports. This local Mac workflow requires an official Godot 4.7 editor.
+
+Phone Check adds an optional plugin for a bounded desktop Chrome performance simulation of a public game export. It reports measured callback cadence, errors, JS heap and workload proxies with explicit limits; it is not real-phone or temperature evidence. See [the user guide](docs/user-guide.md#phone-check-desktop-simulation).
