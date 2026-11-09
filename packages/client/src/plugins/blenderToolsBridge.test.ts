@@ -44,3 +44,43 @@ it('a lost commit acknowledgement remains durable uncertainty after the host set
 it('tab revocation while failed-upload cleanup settles prevents a later native acknowledgement',async()=>{
  setup();await mockResult(new Uint8Array(20));const base=call.getMockImplementation()!;call.mockImplementation(async(...args)=>{if(args[1]==='catalogue.import.chunk')throw new Error('upload failed');if(args[1]==='catalogue.import.discard'){for(const fn of callbacks)fn();return ok({});}return base(...args);});await expect(run()).rejects.toThrow('upload failed');expect(call.mock.calls[call.mock.calls.length-1]?.[1]).toBe('catalogue.import.discard');expect(call.mock.calls.some(c=>c[1]==='blender.importEnded')).toBe(false);expect(callbacks.size).toBe(0);
 });
+
+const editor = { gameId: 'g', thing: 'crate', sourcePath: 'assets/crate.glb', sourceVersion: 'a'.repeat(64), savedVersion: 'b'.repeat(64) };
+async function putBackFixture() {
+ setup(); const bytes=new Uint8Array(20); await mockResult(bytes); const base=call.getMockImplementation()!;
+ const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes.buffer))].map(n=>n.toString(16).padStart(2,'0')).join('');
+ const review={thing:editor.thing,sourcePath:editor.sourcePath,sourceVersion:editor.sourceVersion,savedVersion:editor.savedVersion,resultSha256:digest};
+ call.mockImplementation(async(...args)=>{
+  if(args[1]==='blender.history')return ok({receipts:[{id,status:'ready',gameId:'g',sha256:digest,options:{operation:'editor-export'},report:{editor}}]});
+  if(args[1]==='model.replace')return ok({id:'replacement',path:'assets/imported/models/edited.glb',version:digest});
+  return base(...args);
+ });
+ return {id,expectedGameId:'g',expectedThingsVersion:'c'.repeat(64),review};
+}
+it('retained editor open/export/forget and put-back require separate host confirmations',()=>{setup();for(const method of ['blender.editor.open','blender.editor.export','blender.editor.forget','blender.putBack'])expect(methods.get(method)).toMatchObject({requiresWrite:true,effect:'confirm'});expect(methods.get('blender.editor.history')).toMatchObject({requiresWrite:true,effect:'read'});expect(methods.has('blender.bindIntent')).toBe(false);});
+it('put-back persists its complete intent before import and binds native receipt anchors',async()=>{
+ const input=await putBackFixture();await expect(methods.get('blender.putBack')!.handler(input,identity,context)).resolves.toMatchObject({ok:true,value:{bound:true}});
+ const order=call.mock.calls.map(c=>c[1]);expect(order.indexOf('blender.bindIntent')).toBeLessThan(order.indexOf('catalogue.import.begin'));expect(order.indexOf('model.replace')).toBeGreaterThan(order.indexOf('blender.imported'));
+ expect(call).toHaveBeenCalledWith(identity,'blender.bindIntent',input);
+ expect(call).toHaveBeenCalledWith({...identity,pluginId:'cadre.game-design',contributionId:'cadre.game-design.assets'},'model.replace',{expectedGameId:'g',path:editor.sourcePath,expectedVersion:editor.sourceVersion,thing:'crate',expectedThingsVersion:input.expectedThingsVersion,source:'assets/imported/result.glb',expectedSourceVersion:input.review.resultSha256});
+});
+it('a changed saved revision or result refuses before intent and project writes',async()=>{
+ const input=await putBackFixture();input.review.savedVersion='f'.repeat(64);await expect(methods.get('blender.putBack')!.handler(input,identity,context)).rejects.toThrow('revision or result changed');expect(call.mock.calls.some(c=>c[1]==='blender.bindIntent'||c[1].startsWith('catalogue.'))).toBe(false);
+});
+it('a failed durable put-back intent prevents upload',async()=>{
+ const input=await putBackFixture(),base=call.getMockImplementation()!;call.mockImplementation(async(...args)=>args[1]==='blender.bindIntent'?{ok:false,error:{message:'disk full'}}:base(...args));await expect(methods.get('blender.putBack')!.handler(input,identity,context)).rejects.toThrow('disk full');expect(call.mock.calls.some(c=>c[1].startsWith('catalogue.'))).toBe(false);
+});
+it('a catalogue binding conflict returns the committed asset instead of failing or retrying import',async()=>{
+ const input=await putBackFixture(),base=call.getMockImplementation()!;call.mockImplementation(async(...args)=>args[1]==='model.replace'?{ok:false,error:{message:'things changed'}}:base(...args));await expect(methods.get('blender.putBack')!.handler(input,identity,context)).resolves.toMatchObject({ok:true,value:{path:'assets/imported/result.glb',bound:false,bindError:'things changed'}});expect(call.mock.calls.filter(c=>c[1]==='catalogue.import.finish')).toHaveLength(1);
+});
+it('navigation after import preserves its receipt and prevents a later binding',async()=>{
+ const input=await putBackFixture(),base=call.getMockImplementation()!;call.mockImplementation(async(...args)=>{const result=await base(...args);if(args[1]==='catalogue.import.finish')for(const callback of callbacks)callback();return result;});await expect(methods.get('blender.putBack')!.handler(input,identity,context)).resolves.toMatchObject({ok:true,value:{bound:false,path:'assets/imported/result.glb'}});expect(call.mock.calls.some(c=>c[1]==='model.replace')).toBe(false);
+});
+it.each(['blender.editor.open','blender.editor.export'])('retained %s checks the exact non-Final thing in the file service before native process calls',async method=>{
+ setup();call.mockResolvedValue(ok({gameId:'g',path:'assets/crate.glb',version:editor.sourceVersion,things:[{id:'crate',file:'assets/crate.glb',final:true}]}));await expect(methods.get(method)!.handler({path:'assets/crate.glb',thing:'crate',expectedGameId:'g',expectedVersion:editor.sourceVersion},identity,context)).rejects.toThrow('non-Final');expect(call.mock.calls.some(c=>c[1]===method)).toBe(false);
+});
+it('closing the original editor tab during inspection prevents launching Blender',async()=>{
+ setup();call.mockImplementation(async(_target,method)=>{if(method==='blender.cancel')return ok({cancelled:true});for(const fn of callbacks)fn();return ok({gameId:'g',path:editor.sourcePath,version:editor.sourceVersion,things:[{id:'crate',file:editor.sourcePath,final:false}]});});await expect(methods.get('blender.editor.open')!.handler({path:editor.sourcePath,thing:'crate',expectedGameId:'g',expectedVersion:editor.sourceVersion},identity,context)).rejects.toThrow('tab changed');expect(call.mock.calls.some(c=>c[1]==='blender.editor.open')).toBe(false);
+});
+
+it('recovery confirms a retained editor reopen without requiring the public model service',async()=>{setup();call.mockResolvedValue(ok({id}));expect(methods.get('blender.editor.reopen')).toMatchObject({requiresWrite:true,effect:'confirm'});const params={id,expectedGameId:'g',executable:'/Applications/Blender.app/Contents/MacOS/Blender'};await methods.get('blender.editor.reopen')!.handler(params,identity,context);expect(call).toHaveBeenCalledWith(identity,'blender.editor.reopen',params);expect(call.mock.calls.some(c=>c[1]==='model.read')).toBe(false);});

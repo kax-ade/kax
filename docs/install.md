@@ -545,3 +545,5 @@ more depth, including why a relay you hand keys out for needs TLS.
 When something breaks, start at [troubleshooting.md](./troubleshooting.md). When you are done with
 it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login auto-start entry,
 `~/.cadre` and what stays on the relay.
+
+For [retained Blender editing](./user-guide.md#retained-editing-in-blender), update the client, daemon, Game Design and 3D Asset Studio together. The selected executable must belong to a Blender.app bundle; editing remains local-owner macOS. Private `.blend` files stay in daemon state outside game exports.

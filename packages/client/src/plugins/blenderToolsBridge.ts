@@ -8,17 +8,29 @@ function value<T>(answer: unknown): T {
   return reply.value as T;
 }
 export function registerBlenderToolsBridge(): () => void {
-  const disposers = ['blender.probe', 'blender.run', 'blender.page', 'blender.discard', 'blender.cancel', 'blender.history', 'blender.restore', 'blender.forget', 'blender.storage', 'blender.forgetStored'].map(method =>
+  const disposers = ['blender.editor.storage', 'blender.editor.forgetStored', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.editor.history', 'blender.editor.forget', 'blender.probe', 'blender.run', 'blender.page', 'blender.discard', 'blender.cancel', 'blender.history', 'blender.restore', 'blender.forget', 'blender.storage', 'blender.forgetStored'].map(method =>
     registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', method, {
       requiresWrite: true,
-      effect: ['blender.probe', 'blender.run', 'blender.restore', 'blender.forget', 'blender.forgetStored'].includes(method) ? 'confirm' : 'read',
+      effect: ['blender.editor.forgetStored', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.editor.forget', 'blender.probe', 'blender.run', 'blender.restore', 'blender.forget', 'blender.forgetStored'].includes(method) ? 'confirm' : 'read',
       async handler(params, identity, context) {
         const runtime = requirePluginHostRuntime();
-        const off = ['blender.run', 'blender.probe'].includes(method) ? context.registerCleanup(() => { void runtime.call(identity, 'blender.cancel', {}).catch(() => undefined); }) : undefined;
+        if (method === 'blender.editor.open' || method === 'blender.editor.export') {
+          if (!machinePlugin(identity.machineId, 'cadre.game-design')?.enabled) throw new Error('Enable Game Design for retained Blender editing.');
+          const input = structuredClone(params) as Record<string, unknown>;
+          let cancelled = false;
+          const stop = context.registerCleanup(() => { cancelled = true; void runtime.call(identity, 'blender.cancel', {}).catch(() => undefined); });
+          try {
+            const model = value<{ gameId: string; path: string; version: string; things: { id: string; file: string | null; final: boolean }[] }>(await runtime.call({ ...identity, pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets' }, 'model.read', { path: input.path }));
+            if (cancelled) throw new Error('The original Blender tab changed.');
+            if (model.gameId !== input.expectedGameId || model.path !== input.path || model.version !== input.expectedVersion || !model.things.some(row => row.id === input.thing && row.file === model.path && !row.final)) throw new Error('Choose the exact non-Final game thing currently wearing this model.');
+            return await runtime.call(identity, method, input);
+          } finally { stop(); }
+        }
+        const off = ['blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.run', 'blender.probe'].includes(method) ? context.registerCleanup(() => { void runtime.call(identity, 'blender.cancel', {}).catch(() => undefined); }) : undefined;
         try { return await runtime.call(identity, method, params ?? {}); } finally { off?.(); }
       },
     }));
-  disposers.push(registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', 'blender.import', {
+  const importMethod: Parameters<typeof registerMachinePluginBridgeMethod>[3] = {
     requiresWrite: true, effect: 'confirm',
     async handler(params, identity, context) {
       if (!machinePlugin(identity.machineId, 'cadre.game-design')?.enabled) throw new Error('Enable Game Design to import the reviewed result.');
@@ -76,6 +88,40 @@ export function registerBlenderToolsBridge(): () => void {
           if (attemptId && !cancelled) { try { await runtime.call(identity, 'blender.importEnded', { id: input.id, attemptId }); } catch { /* Remain conservatively in progress until daemon restart if acknowledgement is unavailable. */ } }
         } finally { off(); }
       }
+    },
+  };
+  disposers.push(registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', 'blender.import', importMethod));
+  disposers.push(registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', 'blender.putBack', {
+    requiresWrite: true, effect: 'confirm',
+    async handler(params, identity, context) {
+      const input = structuredClone(params) as { id?: unknown; expectedGameId?: unknown; expectedThingsVersion?: unknown; review?: unknown };
+      if (!input || typeof input.id !== 'string' || typeof input.expectedGameId !== 'string'
+        || !(input.expectedThingsVersion === null || (typeof input.expectedThingsVersion === 'string' && /^[a-f0-9]{64}$/.test(input.expectedThingsVersion)))) throw new Error('Inspect the current game thing before putting back Blender edits.');
+      let cancelled = false;
+      const off = context.registerCleanup(() => { cancelled = true; });
+      try {
+        const runtime = requirePluginHostRuntime();
+        const history = value<{ receipts: { id: string; status: string; gameId: string; sha256: string; options: { operation: string }; report: { editor?: { thing: string; sourcePath: string; sourceVersion: string; savedVersion: string; gameId: string } } }[] }>(await runtime.call(identity, 'blender.history', {}));
+        if (cancelled) throw new Error('The original Blender tab changed.');
+        const receipt = history.receipts.find(row => row.id === input.id && row.gameId === input.expectedGameId && row.status === 'ready' && row.options.operation === 'editor-export');
+        const editor = receipt?.report.editor;
+        if (!editor || editor.gameId !== input.expectedGameId || typeof editor.thing !== 'string' || typeof editor.sourcePath !== 'string' || !/^[a-f0-9]{64}$/.test(editor.sourceVersion)) throw new Error('Choose a reviewed saved-editor export for this game.');
+        const review = { thing: editor.thing, sourcePath: editor.sourcePath, sourceVersion: editor.sourceVersion, savedVersion: editor.savedVersion, resultSha256: receipt!.sha256 };
+        if (JSON.stringify(input.review) !== JSON.stringify(review)) throw new Error('The confirmed saved revision or result changed. Review the saved export again.');
+        value(await runtime.call(identity, 'blender.bindIntent', { id: input.id, expectedGameId: input.expectedGameId, expectedThingsVersion: input.expectedThingsVersion, review }));
+        if (cancelled) throw new Error('The original Blender tab changed.');
+        const imported = value<{ path: string; version: string }>(await importMethod.handler({ id: input.id, expectedGameId: input.expectedGameId }, identity, context));
+        // Import may have committed even after navigation or before a catalogue conflict.
+        // Preserve the immutable asset receipt and never retry its binding automatically.
+        if (cancelled) return { ok: true, value: { ...imported, bound: false, bindError: 'The original tab changed after import. The imported asset was kept.' } };
+        try {
+          const bound = value<{ id: string; path: string; version: string }>(await runtime.call({ ...identity, pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets' }, 'model.replace', {
+            expectedGameId: editor.gameId, path: editor.sourcePath, expectedVersion: editor.sourceVersion,
+            thing: editor.thing, expectedThingsVersion: input.expectedThingsVersion, source: imported.path, expectedSourceVersion: imported.version,
+          }));
+          return { ok: true, value: { ...bound, bound: true } };
+        } catch (error) { return { ok: true, value: { ...imported, bound: false, bindError: error instanceof Error ? error.message : 'Game binding failed; imported asset kept.' } }; }
+      } finally { off(); }
     },
   }));
   return () => { for (const dispose of disposers) dispose(); };

@@ -276,10 +276,18 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
     let history: {id:string;status:string;thing:string;before:string;after:string}[] = [];
     const retainedBlender = { id:"22222222-2222-4222-8222-222222222222", status:"ready", gameId:"fixture-game", sourcePath:THREE_D_PREVIEWER_FIXTURE_GLB, sourceVersion:"fixture-model", size:buildCubeGlb().byteLength, sha256:"b".repeat(64), createdAt:1794182400, expiresAt:1794787200, options:{operation:"repair"}, report:{before:{triangles:12,height:1},after:{triangles:12,height:1}} };
     let blenderReceipts = [retainedBlender, {...retainedBlender,id:"33333333-3333-4333-8333-333333333333",status:"interrupted"}, {...retainedBlender,id:"44444444-4444-4444-8444-444444444444",status:"import-uncertain"}];
-    // Deliberate frontend double: real native Blender output is checked separately.
-    for (const method of ["blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel", "blender.history", "blender.restore", "blender.forget", "blender.storage", "blender.forgetStored"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
-      requiresWrite:true, effect:["blender.probe","blender.run","blender.import","blender.restore","blender.forget","blender.forgetStored"].includes(method)?"confirm":"read",
+    let editorOpened=false;
+    const savedEditor={id:"66666666-6666-4666-8666-666666666666",gameId:"fixture-game",thing:"hero",sourcePath:THREE_D_PREVIEWER_FIXTURE_GLB,sourceVersion:"fixture-model",savedVersion:"c".repeat(64),savedAt:1794192000,watchUntil:1794235200,revision:1,available:true};
+    // Deliberate frontend double: real native Blender output and save custody are checked separately.
+    for (const method of ["blender.editor.open","blender.editor.history","blender.editor.export","blender.editor.forget","blender.editor.storage","blender.editor.forgetStored","blender.putBack","blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel", "blender.history", "blender.restore", "blender.forget", "blender.storage", "blender.forgetStored"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
+      requiresWrite:true, effect:["blender.editor.open","blender.editor.export","blender.editor.forget","blender.editor.forgetStored","blender.putBack","blender.probe","blender.run","blender.import","blender.restore","blender.forget","blender.forgetStored"].includes(method)?"confirm":"read",
       handler(raw) {
+        if(method==="blender.editor.history")return {ok:true,value:{editors:editorOpened?[savedEditor]:[]}};
+        if(method==="blender.editor.storage")return {ok:true,value:{editors:editorOpened?[{id:savedEditor.id,status:"retained-unverified"}]:[],limit:16}};
+        if(method==="blender.editor.open"){editorOpened=true;return {ok:true,value:savedEditor};}
+        if(method==="blender.editor.forget"||method==="blender.editor.forgetStored"){editorOpened=false;return {ok:true,value:{forgotten:true}};}
+        if(method==="blender.editor.export")return {ok:true,value:{id:"77777777-7777-4777-8777-777777777777",gameId:"fixture-game",sourceVersion:"fixture-model",size:buildCubeGlb().byteLength,sha256:"d".repeat(64),report:{editor:savedEditor,vertices:24,triangles:12,operation:"export"}}};
+        if(method==="blender.putBack"){history=[{id:"blender-edit-fixture",status:"applied",thing:"hero",before:THREE_D_PREVIEWER_FIXTURE_GLB,after:"assets/imported/models/blender-fixture.glb"}];return {ok:true,value:{path:"assets/imported/models/blender-fixture.glb",bound:true}};}
         if (method === "blender.storage") return {ok:true,value:{totalReceipts:64,receipts:[{id:"55555555-5555-4555-8555-555555555555",createdAt:1794182400,status:"retained-unverified"}]}};
         if (method === "blender.forgetStored") return {ok:true,value:{forgotten:true}};
         if (method === "blender.history") return {ok:true,value:{receipts:blenderReceipts}};
