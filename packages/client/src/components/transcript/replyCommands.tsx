@@ -24,7 +24,7 @@ export function ReplyCommandActions({ code, language, line }: { code: string; la
   const available = useOptionalSessionState((state) => {
     const session = state.sessions.get(sessionId);
     const role = (state.presence.get(sessionId) ?? []).find((viewer) => viewer.userId === selectViewerUserId(state))?.role;
-    return (session === undefined || state.machines.get(session.machineId)?.pathStyle !== "windows") && state.active.contextId === "local" && session?.state === "alive" && session.mode !== "pty" && role !== "observer";
+    return state.active.contextId === "local" && session?.state === "alive" && session.mode !== "pty" && role !== "observer";
   }, false);
   const sourceId = JSON.stringify([reply?.messageId, reply?.part, line]);
   const run = useSyncExternalStore(client?.subscribe ?? never, () => client?.get(sessionId, sourceId));
