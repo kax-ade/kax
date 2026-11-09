@@ -64,3 +64,28 @@ Frozen install and a fresh plugin package build passed. Regeneration measured
 658 definitions and715 Rust types, with no generated-source drift. Workspace
 typecheck, ESLint, Go lint and production build passed. Full suites and actual
 frame validation are still running; none is claimed complete here.
+
+The pre-rewind broad native run passed5255 cases with1 stale roster assertion
+failure and59 ignored. That assertion expected27 while the observed roster was28;
+it is corrected to28. The broad package run had24 passing commands and6 failing,
+including the protocol's stale657 census assertions (generation measured658),
+plus UI Studio, Asset Studio, Gear Zero Sync, Godot Play and Perforce. Go/Postgres
+passed in that run, including loadgen. Documentation reported152 anchor failures.
+All3 lint commands, typecheck, production build, CLI build and notices passed.
+These original red aggregates remain recorded rather than replaced by reruns.
+
+Actual product frames passed8 browser cases using the fresh own CLI/packages:
+the authored lesson/skill/focus snapshot and explicit unsent draft, serialized
+IndexedDB scopes, failure recipes,2 pending-transaction cancellation cases,
+2 phone-width editor cases, and real sandboxed backup download/content plus
+Keep/confirmed deletion. Both desktop and both390px phone captures were inspected.
+The independent browser-test followup found no concrete defect. Plugin38 merged
+first as a67919b8 with a verified GitHub signature and is now the parent pin.
+
+Current rewind main798da24f integrated without text conflicts. Fresh regeneration
+measured659 definitions and719 Rust types; the Go embedded copy and census
+tests/README were updated to those measured artifacts. The corrected protocol
+suite passed600 cases and Go conformance. The final independent integration pass
+found no concrete defect in the supplied production diff; generated artifacts
+and the separately reviewed plugin were outside that pass. Current combined
+native/package/client/browser checks and dev-pair restart remain pending.

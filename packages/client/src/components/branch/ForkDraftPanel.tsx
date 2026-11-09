@@ -44,8 +44,10 @@ export function ForkDraftPanel({ id }: { id: string }) {
   const [restoreTick, setRestoreTick] = useState(0);
   const restoring = useRef<{ key: string; promise: Promise<SessionRewindResultMsg> } | undefined>(undefined);
   const recoveryId = draft?.rewind?.requestId;
+  const confirmationKey = JSON.stringify([contextId, id, recoveryId]);
+  const [confirmedRecovery, setConfirmedRecovery] = useState<string>();
   const needsRecovery = draft?.rewind !== undefined && draft.rewind.recovery === undefined;
-  const needsConfirmation = draft?.rewind?.applyPending === false && restoreTick === 0;
+  const needsConfirmation = draft?.rewind?.applyPending === false && confirmedRecovery !== confirmationKey;
   useEffect(() => {
     if (!needsRecovery || needsConfirmation || draft?.contextId !== contextId || connection !== "connected" || !draft.rewind) {
       setRecovering(false);
@@ -58,11 +60,12 @@ export function ForkDraftPanel({ id }: { id: string }) {
       persistSettingsNow(store);
       if (!await configWritesSettled()) throw new Error(t("session.rewind.saveFailed"));
       if (!mounted.current || store.getState().active.contextId !== contextId || store.getState().connection !== "connected"
+        || (store.getState().machineAccess.get(draft.source.machineId) !== undefined && store.getState().machineAccess.get(draft.source.machineId) !== "write")
         || store.getState().forkDrafts[id]?.rewind?.requestId !== frozen.requestId) {
         throw new Error(t("session.rewind.unavailable"));
       }
       return controller.rewindSession({ sessionId: draft.source.sessionId, machineId: draft.source.machineId,
-        requestId: frozen.requestId, action: "apply", at: frozen.at, expectedVersion: frozen.version });
+        requestId: frozen.requestId, action: "apply", at: frozen.at, expectedVersion: frozen.version, fileSelection: frozen.fileSelection });
     })() };
     setRecovering(true);
     void restoring.current.promise.then((result) => {
@@ -174,12 +177,18 @@ export function ForkDraftPanel({ id }: { id: string }) {
           at: draft.rewind.at, action: "discard" });
         if (result.outcome !== "discarded") throw new Error(result.error ?? t("session.rewind.unavailable"));
       }
+      const current = store.getState().forkDrafts[id];
+      if (!mounted.current || store.getState().active.contextId !== contextId || current?.contextId !== draft.contextId
+        || current?.rewind?.requestId !== draft.rewind?.requestId || current?.requestId !== draft.requestId) return;
       if (draft.rewind || draft.requestId === undefined || draft.sessionId !== undefined) store.getState().setForkDraft(id, undefined);
       await closeDraftPane(id);
-      controller.openSession(draft.sessionId ?? draft.source.sessionId);
+      if (mounted.current && store.getState().active.contextId === contextId && store.getState().forkDrafts[id] === undefined) controller.openSession(draft.sessionId ?? draft.source.sessionId);
     } catch (cause) {
       const current = store.getState().forkDrafts[id];
-      if (current) store.getState().setForkDraft(id, { ...current, error: cause instanceof Error ? cause.message : String(cause) });
+      if (mounted.current && store.getState().active.contextId === contextId && current?.contextId === draft.contextId
+        && current?.rewind?.requestId === draft.rewind?.requestId && current?.requestId === draft.requestId) {
+        store.getState().setForkDraft(id, { ...current, error: cause instanceof Error ? cause.message : String(cause) });
+      }
     } finally { setBusy(false); }
   }
   return <section data-testid="provider-fork-draft" className="flex h-full min-h-0 flex-col">
@@ -196,7 +205,7 @@ export function ForkDraftPanel({ id }: { id: string }) {
       <TranscriptThread />
     </TranscriptRuntimeProvider>}
     <div className="shrink-0 px-4 pb-3">
-      <p role="note" className="mb-2 text-xs text-muted-foreground">{t(draft.rewind ? "session.rewind.filesUnavailable" : draft.sessionId === undefined ? "session.providerFork.virtual" : "session.providerFork.created")}</p>
+      <p role="note" className="mb-2 text-xs text-muted-foreground">{draft.rewind ? (needsRecovery ? t("session.rewind.filesUncertain") : draft.rewind.recovery?.restoredFiles?.length ? t("session.rewind.filesRestored", { count: draft.rewind.recovery.restoredFiles.length }) : t("session.rewind.filesKept")) : t(draft.sessionId === undefined ? "session.providerFork.virtual" : "session.providerFork.created")}</p>
       {draft.rewind && <p role="note" className="mb-2 text-xs text-muted-foreground">{t(completed ? "session.rewind.completed" : "session.rewind.unsent")}</p>}
       {recoveredInput && <div className="mb-2 text-xs text-muted-foreground">
         <p>{t("session.rewind.attribution", { name: recoveredInput.name ?? recoveredInput.userId ?? "", media: recoveredInput.attachments.length })}</p>
@@ -206,7 +215,7 @@ export function ForkDraftPanel({ id }: { id: string }) {
         {draft.rewind.recovery.followUps.map((input, index) => <p key={index} className="mt-1 whitespace-pre-wrap break-words">{index + 1}. {input.text || t("session.rewind.mediaOnly")}{input.name ? ` — ${input.name}` : ""}</p>)}
         <p>{t("session.rewind.retained", { count: draft.rewind.recovery.retainedQueueCount })}</p>
       </details>}
-      {needsRecovery && !recovering && !busy && <Button variant="outline" size="sm" onClick={() => setRestoreTick((value) => value + 1)}>{t(needsConfirmation ? "session.rewind.confirm" : "session.rewind.retry")}</Button>}
+      {needsRecovery && !recovering && !busy && <Button variant="outline" size="sm" onClick={() => { setConfirmedRecovery(confirmationKey); setRestoreTick((value) => value + 1); }}>{t(needsConfirmation ? "session.rewind.confirm" : "session.rewind.retry")}</Button>}
       {uncertainInput && !needsRecovery && !busy && draft.contextId === contextId && connection === "connected" && <div className="mb-2 flex flex-wrap gap-2">
         <p className="w-full text-xs text-muted-foreground">{t("session.rewind.reconcile")}</p>
         <Button variant="outline" size="sm" onClick={() => {
