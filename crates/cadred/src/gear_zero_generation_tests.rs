@@ -327,6 +327,7 @@ async fn exact_price_once_receipt_restart_and_known_refund() {
     let s = crate::gear_zero_allowance::Scope {
         build: None,
         message: None,
+        automatic: None,
         server: SERVER.into(),
         account: "account-one".into(),
         session: "chat-one".into(),
@@ -867,3 +868,6 @@ async fn native_build_stop_or_disable_during_price_read_prevents_a_paid_post() {
         assert_eq!(retained["allowance"]["remaining"], 50);
     }
 }
+
+#[path = "gear_zero_auto_runtime_tests.rs"]
+mod automatic;

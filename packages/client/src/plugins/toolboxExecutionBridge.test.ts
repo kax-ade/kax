@@ -231,3 +231,51 @@ it('flushes the copy recovery destination before a file write with a lost finish
  await expect(f.actions.copy({...scope,id:f.rows[0]!.id},identity,signal)).rejects.toThrow(f.rows[0]!.copies![0]!.path);
  expect(call.mock.calls.filter(row=>row[1]==='catalogue.import.finish')).toHaveLength(1);
 });
+
+it('uses automatic funding with zero finite remainder and retains it for reads after Settings disable', async () => {
+    const f = fixture(), impl = call.getMockImplementation()!;
+    f.request.operation = 'seedance.text';
+    const automaticId = '33333333-3333-4333-8333-333333333333';
+    let enabled = true;
+    call.mockImplementation(async (who, method, params) => {
+        if (method === 'generation.allowance') {
+            if (!enabled) expect(params.automaticId).toBe(automaticId);
+            return {ok:true,value:{server:'local',accountId:'account',automaticId,authorizationCurrent:enabled,allowance:{active:true,unlimited:true,remaining:0}}};
+        }
+        return impl(who, method, params);
+    });
+    await f.actions.start({...scope,id,route:'gear-zero'},identity,signal);
+    expect(f.rows[0]!.funding).toEqual({automaticId});
+    expect(call.mock.calls.find(row=>row[1]==='generation.submit')![2].expectedFunding).toEqual({automaticId});
+    enabled=false;
+    await f.actions.refresh({...scope,id:f.rows[0]!.id},identity,signal);
+    expect(call.mock.calls.filter(row=>row[1]==='generation.job').at(-1)![2].automaticId).toBe(automaticId);
+    expect(confirm).toHaveBeenCalledOnce();
+});
+
+it('retains finite and message funding identities across later native funding changes', async () => {
+    for (const messageId of [undefined,'44444444-4444-4444-8444-444444444444']) {
+        const f=fixture(),impl=call.getMockImplementation()!;f.request.operation='tripo.text';
+        call.mockImplementation(async(who,method,params)=>{
+            const result=await impl(who,method,params);
+            if(method==='generation.allowance' && messageId)result.value.messageId=messageId;
+            return result;
+        });
+        await f.actions.start({...scope,id,route:'gear-zero'},identity,signal);
+        const funding=messageId?{messageId}:{originalFinite:true};
+        expect(f.rows[0]!.funding).toEqual(funding);
+        await f.actions.refresh({...scope,id:f.rows[0]!.id},identity,signal);
+        expect(call.mock.calls.filter(row=>row[1]==='generation.job').at(-1)![2]).toMatchObject(funding);
+    }
+});
+it('uses the original native request for legacy receipts without a funding field', async () => {
+ const f=fixture(),impl=call.getMockImplementation()!;f.request.operation='tripo.text';
+ await f.actions.start({...scope,id,route:'gear-zero'},identity,signal);
+ delete f.rows[0]!.funding;
+ call.mockImplementation(async(who,method,params)=>{
+  if(method==='generation.allowance'||method==='generation.job')expect(params.originalRequestId).toBe(f.rows[0]!.id.replaceAll('-',''));
+  return impl(who,method,params);
+ });
+ await f.actions.refresh({...scope,id:f.rows[0]!.id},identity,signal);
+ expect(f.rows[0]!.status).toBe('completed');
+});
