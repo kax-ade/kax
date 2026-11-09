@@ -216,6 +216,8 @@ this machine**: Engine, then Node.js, then Agent, then Folder. The [README's qui
 start](../README.md#quick-start-about-five-minutes) and the [user guide](./user-guide.md) take
 it from there.
 
+The desktop window opens at 1440 × 900 pixels and can be resized down to 1080 × 680.
+
 The engine **keeps running after you close the window**, so that sessions keep working. It
 stores its state in `~/.cadre` (`%USERPROFILE%\.cadre` on Windows). That directory holds your
 signing keys and account keys in plain files, protected by file permissions only:
