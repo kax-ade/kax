@@ -597,6 +597,44 @@ replies are limited to 48 KiB. There is no automatic rigging, arbitrary rest-pos
 bundled licensed motion pack or pose tuning. Use a compatible local action file that you have
 permission to use. Transfer performs no provider call or paid generation.
 
+### Fixed local Blender mesh tools
+
+On a local Mac connection as the workspace owner, enable **3D Asset Studio** and **Game Design**,
+open the game root, and select a self-contained static GLB in `assets/` or `public/assets/`.
+Expand **Local Blender mesh tools**. Install Blender 4.2–5.x from blender.org yourself; Cadre
+checks `/Applications/Blender.app/Contents/MacOS/Blender` by default. Enter another absolute
+Blender executable path if needed. **Check Blender** asks for host confirmation before running
+its version probe. Cadre does not download or install Blender.
+
+**Inspect model with Blender** asks for confirmation and returns bounded triangle, vertex and height
+measurements without retaining an output or changing the game. Choose **Fewer triangles**, **Repair mesh**,
+or **Height and facing** for a retained result. The triangle target is
+12–50,000; height is 0.05–50 metres and facing turns in 90-degree steps. Only fields used by the
+chosen operation affect its job. **Run fixed Blender tool** asks for confirmation, copies the
+inspected source into private temporary storage and runs the fixed operation. A changed source
+fingerprint refuses execution. Blender runs with your OS access; protected workspace isolation
+is deferred. Factory startup and disabled auto-execution avoid loading project scripts and user
+add-ons. These tools do not accept scripts or `.blend` files. They currently refuse animations,
+skins, morph targets, extensions, external resources and models larger than 4 MiB.
+
+Review the before/after triangle, vertex and height report. Simplification can change UV seams,
+materials and topology; repair is heuristic. Fit checks height and puts the measured minimum on
+the ground. **Cancel Blender job** requests direct-child termination. Jobs stop at 60 seconds and
+64 KiB per output stream; there is no OS memory or network sandbox. Disable, disconnect or a
+changed tab invalidates pending work. A failed job leaves the original model untouched.
+
+A successful result is private until you choose **Import Blender result as new asset** and accept
+the separate host confirmation. The host verifies its SHA-256, then uses Game Design's existing
+checked import path. It creates a new hash-prefixed file under `assets/imported/` and opens it in
+the existing PBR viewer. Inspect it visually before using it. No game thing binding or code
+reference changes automatically; this is separate from matching-rig action swaps and rollback.
+Successful import releases the private result copy; the imported asset remains on disk.
+**Discard private Blender result** removes only the private result. Results expire after 15 minutes,
+plugin disable or daemon restart; at most eight results are retained. Import errors may retain a
+checked Game Assets import receipt for explicit recovery/discard. Imported files stay on disk.
+General Blender scripting, make-from-text, rigged processing, `.blend` round trips, automatic
+installation and agent Blender tools remain unavailable.
+
 ### Game Ideas before creating a project
 
 Enable **Game Ideas** in the Plugin Store on an online machine you can write to, then open it at the machine level. **New idea** creates no game files. Chat about the design, choose **Godot 4** or **Web**, and fill the eight-field brief. **Save brief** stores edits; switching ideas saves them too. Ideas and original reference images are saved in this client, scoped to the connection, machine and viewer. They do not sync to another device. Delete a saved idea only after its inline confirmation; created game folders are kept. If another tab changed an idea, **Reload saved idea** loads its saved version and preserves this tab’s brief edits under **Restore my unsaved edits** for review before saving.
