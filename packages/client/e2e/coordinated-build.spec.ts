@@ -34,3 +34,24 @@ test("light narrow acceptance form revokes acceptance immediately when a setting
   await acceptance.scrollIntoViewIfNeeded();
   await page.screenshot({ path: "screenshots/coordinated-build-light.png" });
 });
+
+for (const width of [390, 1280]) test(`landing repair keeps exact parents and fresh-check boundaries visible at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 1100 });
+  await gotoScenario(page, "coordinated-build-dark");
+  await page.getByRole("button", { name: /^Maximize (Top|Right) Pane/ }).click();
+  const view = page.frameLocator('iframe[title="Run Game Build"]');
+  await view.getByRole("button", { name: "Improve player movement · ready-to-land", exact: true }).click();
+  await view.getByRole("button", { name: "Prepare merge with newer project changes", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Allow once", exact: true }).click();
+  await expect(view.getByRole("heading", { name: "Landing repair", exact: true })).toBeVisible();
+  await expect(view.locator("pre").filter({ hasText: "/games/worktrees/landing-repair" })).toBeVisible();
+  await expect(view.getByText(/The merged revision is unchecked/)).toBeVisible();
+  await expect(view.getByRole("button", { name: "Resume with a fresh lead", exact: true })).toHaveCount(0);
+  await expect(view.getByRole("button", { name: "Land exact checked integration", exact: true })).toHaveCount(0);
+  await view.getByRole("heading", { name: "Landing repair", exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `screenshots/build-landing-repair-${width}.png` });
+  await view.getByRole("button", { name: "Accept exact committed landing repair", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Allow once", exact: true }).click();
+  await expect(view.getByRole("button", { name: "Resume with a fresh lead", exact: true })).toBeVisible();
+  await expect(view.getByRole("button", { name: "Land exact checked integration", exact: true })).toHaveCount(0);
+});

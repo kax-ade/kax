@@ -20,6 +20,15 @@ unchanged.
 
 ## Game Build
 
+Finished-build landing repairs use a separate actual Git merge, with manual owner
+conflict resolution and explicit acceptance. Old checks never establish the new
+merge: fresh review/checks consume the original remaining ceiling, and landing
+needs another owner action. Only the original clean named branch can be adopted;
+up to eight exact handoffs are retained. Interrupted preparation is not replayed.
+Git filters/external merge drivers, replacement/grafted/shallow history and
+unreconciled writers require manual handling. The delivery-verification receipt
+observes ancestry; it does not run checks on the containing project commit.
+
 [Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
 IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
 switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
