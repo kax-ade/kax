@@ -95,11 +95,23 @@ export class ToolboxExecutionActions {
         if (!Array.isArray(candidates) || candidates.length > 8) throw new Error('Supply a bounded provider availability list.');
         // The frame may report discovery hints, but Gear Zero is always a paid route.
         // Never let an untrusted candidate mark it free and bypass the owner gesture.
-        const normalized = candidates.map(candidate => {
+        let normalized = candidates.map(candidate => {
             if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return candidate as FreeFirstCandidate;
             const value = candidate as Partial<FreeFirstCandidate>;
             return value.provider === 'gear-zero' ? { ...value, free: false } as FreeFirstCandidate : candidate as FreeFirstCandidate;
         });
+        // ChatGPT availability is a host capability, not a frame hint. Probe the bound
+        // native provider so generic plugin service text cannot create false positives or
+        // false negatives in the free-first decision.
+        if (normalized.some(candidate => candidate && typeof candidate === 'object' && (candidate as FreeFirstCandidate).provider === 'chatgpt')) {
+            let available = false;
+            try {
+                this.check(identity, signal, original, 'native');
+                const ready = await this.call<ObjectValue>(target(identity, 'native'), 'nativeImages.readiness');
+                available = ready.ready === true && typeof ready.accountRevision === 'string';
+            } catch { /* native provider is unavailable on this machine */ }
+            normalized = normalized.map(candidate => candidate && typeof candidate === 'object' && (candidate as FreeFirstCandidate).provider === 'chatgpt' ? { ...candidate as FreeFirstCandidate, available } : candidate);
+        }
         const decision = chooseFreeFirst(kind, normalized);
         if ('code' in decision) {
             if (decision.code !== 'OWNER_CONSENT_REQUIRED') throw new Error(decision.message);
