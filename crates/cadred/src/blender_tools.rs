@@ -17,6 +17,7 @@ const LIMIT: usize = 4 * 1024 * 1024;
 const HELPER: &str = include_str!(concat!(env!("OUT_DIR"), "/blender-tools.py"));
 pub const METHODS: &[&str] = &[
     "blender.probe",
+    "blender.inspect",
     "blender.run",
     "blender.page",
     "blender.discard",
@@ -147,6 +148,7 @@ fn version(bytes: &[u8]) -> StudioResult<String> {
 }
 pub fn options(params: &Value) -> StudioResult<Value> {
     match params["operation"].as_str() {
+        Some("inspect") => Ok(json!({"operation":"inspect"})),
         Some("repair") => Ok(json!({"operation":"repair"})),
         Some("simplify") => {
             let triangles = params["triangles"]
@@ -382,6 +384,26 @@ async fn capture(pipe: impl tokio::io::AsyncRead + Unpin) -> StudioResult<Vec<u8
         Ok(bytes)
     }
 }
+#[cfg(unix)]
+fn bounded(path: &Path, limit: u64) -> StudioResult<Vec<u8>> {
+    use rustix::fs::{open, Mode, OFlags};
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io)?;
+    let file = std::fs::File::from(fd);
+    if !file.metadata().map_err(io)?.is_file() {
+        return Err(error("Blender returned a special file."));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(io)?;
+    if bytes.len() as u64 > limit {
+        return Err(error("Blender returned an oversized file."));
+    }
+    Ok(bytes)
+}
 async fn process(
     engine: &Path,
     job: &Path,
@@ -495,31 +517,70 @@ pub async fn run(
         check,
     )
     .await?;
-    fn bounded(path: &Path, limit: u64) -> StudioResult<Vec<u8>> {
-        use rustix::fs::{open, Mode, OFlags};
-        let fd = open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io)?;
-        let file = std::fs::File::from(fd);
-        if !file.metadata().map_err(io)?.is_file() {
-            return Err(error("Blender returned a special file."));
-        }
-        let mut bytes = Vec::new();
-        file.take(limit + 1).read_to_end(&mut bytes).map_err(io)?;
-        if bytes.len() as u64 > limit {
-            return Err(error("Blender returned an oversized file."));
-        }
-        Ok(bytes)
-    }
     let output = bounded(&scratch.join("output.glb"), LIMIT as u64)?;
     validate(&output)?;
     let report: Value =
         serde_json::from_slice(&bounded(&scratch.join("report.json"), 4096)?).map_err(io)?;
     check()?;
     Ok((output, report))
+}
+
+/// Run the fixed helper in report-only mode. It never retains an output asset.
+#[cfg(unix)]
+pub async fn inspect(
+    engine: &Path,
+    scratch: &Path,
+    input: &[u8],
+    options: &Value,
+    check: &(dyn Fn() -> StudioResult<()> + Send + Sync),
+) -> StudioResult<Value> {
+    if HELPER.is_empty() {
+        return Err(error(
+            "This daemon was built without the Blender helper package.",
+        ));
+    }
+    validate(input)?;
+    std::fs::write(scratch.join("input.glb"), input).map_err(io)?;
+    std::fs::write(scratch.join("blender-tools.py"), HELPER).map_err(io)?;
+    std::fs::write(
+        scratch.join("request.json"),
+        serde_json::to_vec(options).map_err(io)?,
+    )
+    .map_err(io)?;
+    process(
+        engine,
+        scratch,
+        &[
+            "-b",
+            "--factory-startup",
+            "--disable-autoexec",
+            "-noaudio",
+            "--python-exit-code",
+            "1",
+            "--python",
+            "blender-tools.py",
+            "--",
+            "request.json",
+        ],
+        60,
+        check,
+    )
+    .await?;
+    let report =
+        serde_json::from_slice(&bounded(&scratch.join("report.json"), 4096)?).map_err(io)?;
+    check()?;
+    Ok(report)
+}
+
+#[cfg(not(unix))]
+pub async fn inspect(
+    _: &Path,
+    _: &Path,
+    _: &[u8],
+    _: &Value,
+    _: &(dyn Fn() -> StudioResult<()> + Send + Sync),
+) -> StudioResult<Value> {
+    Err(error("Fixed Blender tools currently require macOS."))
 }
 
 #[cfg(not(unix))]
@@ -588,6 +649,10 @@ mod tests {
     #[test]
     fn options_are_fixed_and_numeric() {
         assert!(options(&json!({"operation":"script","script":"os.system(...)"})).is_err());
+        assert_eq!(
+            options(&json!({"operation":"inspect","script":"ignored"})).unwrap(),
+            json!({"operation":"inspect"})
+        );
         assert!(options(&json!({"operation":"simplify","triangles":11})).is_err());
         assert!(options(&json!({"operation":"fit","height":1,"turn":45})).is_err());
         assert_eq!(
@@ -668,7 +733,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let scratch = tempfile::tempdir().unwrap();
         // Apple's /usr/bin/python3 launcher adds SDK/locale variables after env_clear.
-        let engine=fake(root.path(), "import sys,os,json,shutil\nif '--version' in sys.argv:\n print('Blender 4.5.0');sys.exit(0)\nassert '--factory-startup' in sys.argv and '--disable-autoexec' in sys.argv\nassert os.path.realpath(os.environ.get('HOME')) == os.getcwd()\nassert set(os.environ) <= {'HOME','TMPDIR','PATH','BLENDER_USER_RESOURCES','LC_CTYPE','__CF_USER_TEXT_ENCODING','SDKROOT','CPATH','LIBRARY_PATH','MANPATH'}\nassert json.load(open('request.json')) == {'operation':'repair'}\nshutil.copyfile('input.glb','output.glb')\njson.dump({'before':{'height':1},'after':{'height':1}},open('report.json','w'))");
+        let engine=fake(root.path(), "import sys,os,json,shutil\nif '--version' in sys.argv:\n print('Blender 4.5.0');sys.exit(0)\nassert '--factory-startup' in sys.argv and '--disable-autoexec' in sys.argv\nassert os.path.realpath(os.environ.get('HOME')) == os.getcwd()\nassert set(os.environ) <= {'HOME','TMPDIR','PATH','BLENDER_USER_RESOURCES','LC_CTYPE','__CF_USER_TEXT_ENCODING','SDKROOT','CPATH','LIBRARY_PATH','MANPATH'}\nrequest=json.load(open('request.json'))\nif request == {'operation':'inspect'}:\n json.dump({'before':{'height':1},'after':{'height':1},'warning':'read-only'},open('report.json','w'))\nelse:\n assert request == {'operation':'repair'}\n shutil.copyfile('input.glb','output.glb')\n json.dump({'before':{'height':1},'after':{'height':1}},open('report.json','w'))");
         assert_eq!(
             probe(&engine, scratch.path(), &|| Ok(())).await.unwrap(),
             "Blender 4.5.0"
@@ -683,6 +748,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(output, static_model());
+        let inspect_scratch = tempfile::tempdir().unwrap();
+        let report = inspect(
+            &engine,
+            inspect_scratch.path(),
+            &static_model(),
+            &options(&json!({"operation":"inspect"})).unwrap(),
+            &|| Ok(()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report["warning"], "read-only");
+        assert!(!inspect_scratch.path().join("output.glb").exists());
     }
     #[tokio::test]
     async fn process_output_and_cancellation_are_bounded() {
