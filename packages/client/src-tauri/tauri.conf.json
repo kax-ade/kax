@@ -15,10 +15,10 @@
       {
         "label": "main",
         "title": "Gear Cadre",
-        "width": 1440,
-        "height": 900,
-        "minWidth": 1080,
-        "minHeight": 680,
+        "width": 1100,
+        "height": 720,
+        "minWidth": 800,
+        "minHeight": 500,
         "decorations": false,
         "dragDropEnabled": false
       }
