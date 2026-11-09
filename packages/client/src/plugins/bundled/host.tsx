@@ -7,7 +7,13 @@
 import { selectLocalMachineId, selectViewerUserId } from "../../store/context.js";
 import { pluginTargetWritable } from "../hostInstall.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
+import { registerProjectCoordinatorBridge } from "../projectCoordinatorBridge.js";
+import { registerGameBuildProofBridge } from "../gameBuildProofBridge.js";
+import { registerGameBuildExecutionBridge } from "../gameBuildExecutionBridge.js";
 import { registerGameBuildBridge } from "../gameBuildBridge.js";
+import { observeBuildProject } from "../gameBuildObservations.js";
+import { observeNativeBuild } from "../gameBuildNativeObservations.js";
+import { requirePluginHostRuntime } from "../hostRuntime.js";
 import { readPluginAssetText } from "../../workbench/pluginAssets.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
@@ -19,6 +25,7 @@ import { registerAssetStudioBridge } from "../assetStudioBridge.js";
 import { registerThreeDPreviewerBridge } from "../threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "../uiStudioBridge.js";
 import { registerGodotPlayBridge } from "../godotPlayBridge.js";
+import { registerPhoneCheckBridge } from "../phoneCheckBridge.js";
 import { registerGamePreviewBridge } from "../gamePreviewBridge.js";
 import { registerGearZeroSyncBridge } from "../gearZeroSyncBridge.js";
 import { registerGearZeroAssetsBridge } from "../gearZeroAssetsBridge.js";
@@ -29,8 +36,12 @@ import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
 
 export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, build }) => {
+  const unregisterCoordinator = registerProjectCoordinatorBridge();
+  const unregisterProof = registerGameBuildProofBridge();
+  const unregisterExecution = registerGameBuildExecutionBridge();
   const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
+  const unregisterPhoneCheck = registerPhoneCheckBridge();
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
   const unregisterPbr = registerThreeDPreviewerBridge({
@@ -47,8 +58,12 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   });
   const unregister = () => {
     unregisterGamePreview();
+    unregisterCoordinator();
+    unregisterExecution();
+    unregisterProof();
     unregisterBuild();
     unregisterIdeas();
+    unregisterPhoneCheck();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
@@ -111,18 +126,28 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
       const draft = store.getState().drafts[machineId];
       return !draft?.path && !draft?.text?.trim();
     },
-    async openDraft(identity, path, prompt, signal) {
+    async openDraft(identity, path, prompt, signal, beforeCommit) {
       const owner = selectViewerUserId(store.getState());
       const current = () => !signal.aborted && owner === selectViewerUserId(store.getState())
         && runtime.ideas!.current(identity);
       if (!current()) throw new Error("The game connection changed.");
       if (store.getState().drafts[identity.machineId]?.path || store.getState().drafts[identity.machineId]?.text?.trim()) throw new Error("An unsent chat already exists.");
       await controller.addDaemonProject(identity.machineId, path);
+      await beforeCommit?.();
       if (!current() || store.getState().drafts[identity.machineId]?.path || store.getState().drafts[identity.machineId]?.text?.trim()) throw new Error("An unsent chat appeared or the connection changed.");
       store.getState().setDraft(identity.machineId, { path, text: prompt });
       await openDraftPane(identity.machineId);
     },
   },
+    async openBuildProofPlayer(identity, target) {
+      const current = () => store.getState().active.contextId === "local" && (identity.contextId ?? "local") === "local"
+        && selectLocalMachineId(store.getState()) === identity.machineId;
+      if (!current()) throw new Error("Exact builds require the local desktop.");
+      const opened = await openPlugin({ store }, { pluginId: "cadre.game-preview", contributionId: "cadre.game-preview.editor", title: "Exact captured build" },
+        { machineId: identity.machineId, workspacePath: target.workspacePath, ...(target.sessionId ? { sessionId: target.sessionId } : {}) },
+        { contextId: identity.contextId, input: `native-build-proof:${target.nonce}`, exact: true, stillWanted: current });
+      if (opened !== "opened") throw new Error("The exact captured build player could not be opened.");
+    },
     chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
   async chooseSyncFolder(identity, flow, environment, signal) {
     if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
@@ -170,6 +195,8 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
  };
  const ideas = runtime.ideas!;
  runtime.build = {
+   observeNative: (identity, project, selectedRunId) => observeNativeBuild({ getState: store.getState, current: ideas.current, watch: ideas.watch, contributionEnabled: machine => pluginContributionStatus(machine, "cadre.game-build", "cadre.game-build.execution-service") === "enabled", call: (target, method, params) => requirePluginHostRuntime().call(target, method, params) }, identity, project, selectedRunId),
+   observe: (identity, project, selectedSessionId) => observeBuildProject({ getState: store.getState, readVcsSummary: sessionId => controller.readVcsSummary(sessionId) }, identity, project, selectedSessionId),
    scope: ideas.scope, current: ideas.current, watch: ideas.watch, draftAvailable: ideas.draftAvailable, openDraft: ideas.openDraft,
    async chooseProject(identity, signal) {
      return await choosePluginTarget({ link: "project", pluginTitle: "Choose a game project for this prepared work", options: [],

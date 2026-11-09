@@ -365,6 +365,21 @@ impl dm::AgentAdapter for BridgedAdapter {
         let tool_session = opts.session_id.clone();
         let owner_local = opts.owner_local;
         let mut opts = to_adapter_options(opts);
+        // A paid internal image judge quotes the active provider route before owner consent.
+        // Consume this host-only fence here; it is not a vendor CLI argument.
+        let expected_provider = opts.args.remove("expectedProviderVersion");
+        if let Some(expected) = &expected_provider {
+            let Some(providers) = &self.providers else {
+                return Err(dm::AgentError::new(
+                    "The quoted provider route is unavailable.",
+                ));
+            };
+            if expected.as_str() != Some(providers.version(self.inner.vendor()).as_str()) {
+                return Err(dm::AgentError::new(
+                    "The provider changed after the judge quote. Review a fresh quote.",
+                ));
+            }
+        }
         if let Some(providers) = &self.providers {
             /*
               **The machine default, and only when the spawn named no model at all.**
@@ -399,6 +414,13 @@ impl dm::AgentAdapter for BridgedAdapter {
             // Read per spawn rather than cached: a profile edited in the settings page has to
             // apply to the next session without a daemon restart, and this is one small JSON file.
             let mut env = providers.session_env(self.inner.vendor());
+            if expected_provider.as_ref().is_some_and(|expected| {
+                expected.as_str() != Some(providers.version(self.inner.vendor()).as_str())
+            }) {
+                return Err(dm::AgentError::new(
+                    "The provider changed while preparing the judge. No turn was submitted.",
+                ));
+            }
             if displaces_profile(&env, &opts.env) {
                 env.clear();
             }
@@ -553,6 +575,13 @@ struct BridgedSession {
 impl dm::AgentSession for BridgedSession {
     async fn send(&self, text: &str) -> Result<(), dm::AgentError> {
         self.inner.send(text).await.map_err(|e| agent_error(&e))
+    }
+
+    async fn send_pngs(&self, text: &str, images: &[&[u8]]) -> Result<(), dm::AgentError> {
+        self.inner
+            .send_pngs(text, images)
+            .await
+            .map_err(|e| agent_error(&e))
     }
 
     async fn respond_permission(
@@ -1752,6 +1781,35 @@ mod tests {
             .expect("started");
         let seen = inner.starts.lock().unwrap().clone();
         assert_eq!(seen[0].model.as_deref(), Some("claude-sonnet-5"));
+    }
+
+    #[tokio::test]
+    async fn paid_image_judge_requires_the_quoted_provider_route_without_forwarding_its_fence() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::providers::ProvidersStore::new(directory.path()));
+        let inner = Arc::new(RecordingAdapter::default());
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(store.clone());
+        let mut options = dm::SpawnOptions {
+            model: Some("explicit-vision-model".into()),
+            ..Default::default()
+        };
+        options.args.insert(
+            "expectedProviderVersion".into(),
+            serde_json::json!("stale-route"),
+        );
+        assert!(dm::AgentAdapter::start(&bridged, options.clone())
+            .await
+            .is_err());
+        assert!(inner.starts.lock().unwrap().is_empty());
+        options.args.insert(
+            "expectedProviderVersion".into(),
+            serde_json::json!(store.version(Vendor::Claude)),
+        );
+        dm::AgentAdapter::start(&bridged, options).await.unwrap();
+        let starts = inner.starts.lock().unwrap();
+        assert_eq!(starts[0].model.as_deref(), Some("explicit-vision-model"));
+        assert!(!starts[0].args.contains_key("expectedProviderVersion"));
     }
 
     /// #1034: the owner's progress-summaries switch reaches every Claude spawn, and a request

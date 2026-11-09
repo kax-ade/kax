@@ -19,7 +19,7 @@ The composer's lightbulb can [review a plan for one message](./docs/user-guide.m
 Approve starts the work; Make changes generates a revision for fresh approval. This uses Claude
 configured in the target machine's Prompt enhancement settings, including when the working chat uses Codex.
 
-**Game Build** prepares a reviewed chat draft from editable flows, genre focuses, enabled skills and preserved lessons. [Its library](./docs/user-guide.md#game-build-flows-skills-and-recipes) freezes each prepared prompt and retrieves craft recipes only for reported failures.
+**Game Build** prepares a reviewed chat draft from editable flows, genre focuses, enabled skills and preserved lessons. Its project-scoped **Run Game Build** editor also executes [owner-reviewed coordinated builds](./docs/user-guide.md#coordinated-build-execution) with real Claude/Codex sessions, retained worktrees and explicit command checks. [Its library](./docs/user-guide.md#game-build-flows-skills-and-recipes) freezes each prepared prompt and retrieves craft recipes only for reported failures. Its Builds tab reads project chats, child sessions and commits, plus explicitly selected native build journals, retained checked versions and observed morning reports. On macOS, native capture receipts add exact retained playable handoff, matching running worker screens and explicitly approved Claude image appraisals with full provenance. External score/evidence reports remain visibly unverified.
 
 **Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 
@@ -182,3 +182,6 @@ values binding can explicitly preview and save tuning to source, then rebuild
 and reload. **Build and preview** can run an explicitly reviewed existing project
 build before capturing its output; project scripts run with your owner access.
 Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).
+
+Project Coordinator adds explicit working threads with independent Git worktrees, ordinary Cadre workers, retained progress/decisions and reviewed fast-forward landing. See [the user guide](docs/user-guide.md#project-coordinator).
+Phone Check adds an optional plugin for a bounded desktop Chrome performance simulation of a public game export. Its native phased checks dispatch real keyboard/touch input, retain bounded exact-source receipts and images, and support an explicit post-build opt-in. It reports callback cadence, errors, JS heap and workload proxies with explicit limits; it is not real-phone or temperature evidence. See [the user guide](docs/user-guide.md#phone-check-desktop-simulation).

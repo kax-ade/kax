@@ -33,6 +33,7 @@ pub struct CaptureInfo {
     pub bytes: u64,
 }
 
+#[derive(Clone)]
 pub(super) struct Asset {
     pub slot: String,
     pub bytes: u64,
@@ -126,6 +127,32 @@ impl Capture {
             info,
             source,
             _directory: temporary,
+        })
+    }
+
+    /// Copy the already frozen generated slots; never re-read mutable source.
+    pub(crate) fn duplicate(&self) -> io::Result<Self> {
+        let directory = tempfile::Builder::new()
+            .prefix("cadre-web-frozen-")
+            .tempdir()?;
+        let root = openat(CWD, directory.path(), DIRECTORY, Mode::empty())?;
+        for asset in self.assets.values() {
+            let mut output = File::from(openat(
+                &root,
+                &asset.slot,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?);
+            if io::copy(&mut self.open(asset)?, &mut output)? != asset.bytes {
+                return Err(invalid("Frozen capture changed"));
+            }
+        }
+        Ok(Self {
+            assets: self.assets.clone(),
+            root,
+            info: self.info.clone(),
+            source: self.source.clone(),
+            _directory: directory,
         })
     }
 

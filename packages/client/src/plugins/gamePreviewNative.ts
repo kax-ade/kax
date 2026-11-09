@@ -20,6 +20,7 @@ export class GamePreviewFrame extends GodotPlayFrame {
   private readonly document: Document;
   private observed = true;
   private visibilityGeneration = 0;
+  private starting?: symbol;
   constructor(iframe: HTMLIFrameElement, pane: HTMLElement, identity: PluginBridgeIdentity) {
     super(iframe, pane, identity, "Game Preview");
     this.document = iframe.ownerDocument;
@@ -37,7 +38,18 @@ export class GamePreviewFrame extends GodotPlayFrame {
     return () => generation === this.visibilityGeneration && this.observed
       && this.document.visibilityState !== "hidden" && !this.disposed && !this.revoked;
   }
+  /** Shared by ordinary starts and retained-receipt adoption on this exact native surface. */
+  reserveStart(): { valid(): boolean; release(): void } | undefined {
+    if (this.starting || this.nativeActive || this.nativeAttached || this.disposed || this.revoked) return undefined;
+    const token = Symbol("game-preview-start");
+    this.starting = token;
+    return {
+      valid: () => this.starting === token && !this.disposed && !this.revoked,
+      release: () => { if (this.starting === token) this.starting = undefined; },
+    };
+  }
   private readonly pageHidden = (): void => {
+    this.starting = undefined;
     this.visibilityGeneration += 1;
     this.stopAndDetach();
   };
@@ -45,6 +57,7 @@ export class GamePreviewFrame extends GodotPlayFrame {
     if (this.document.visibilityState === "hidden") this.pageHidden();
   };
   override dispose(): void {
+    this.starting = undefined;
     this.document.removeEventListener("visibilitychange", this.visibility);
     this.document.defaultView!.removeEventListener("pagehide", this.pageHidden);
     super.dispose();

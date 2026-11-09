@@ -44,6 +44,7 @@
     "@cadre/godot-play-plugin": "workspace:*",
     "@cadre/game-preview-plugin": "workspace:*",
     "@cadre/perforce-plugin": "workspace:*",
+    "@cadre/phone-check-plugin": "workspace:*",
     "@cadre/plugin-frame-runtime": "workspace:*",
     "@cadre/protocol": "workspace:*",
     "@cadre/transport": "workspace:*",
@@ -116,7 +117,8 @@
     "zod": "^4.6.7",
     "zustand": "^4.5.0",
     "@cadre/game-build-plugin": "workspace:*",
-    "@cadre/game-ideas-plugin": "workspace:*"
+    "@cadre/game-ideas-plugin": "workspace:*",
+    "@cadre/project-coordinator-plugin": "workspace:*"
   },
   "devDependencies": {
     "@cadre/adapter": "workspace:*",
