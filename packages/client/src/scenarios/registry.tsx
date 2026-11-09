@@ -2,7 +2,6 @@ import { PluginSleepPreventionScenario } from "./pluginSleepPrevention.js";
 import {installToolboxFixture} from "./toolboxFixture.js";
 import { installGameAssetsFixture } from "./gameAssetsFixture.js";
 import { installGameDesignFixture } from "./gameDesignFixture.js";
-import { installSpotEvidenceFixture } from "./spotEvidenceFixture.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { seedMemorySessions, SessionMemoryScenario } from "./sessionMemory.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
@@ -4131,6 +4130,7 @@ function workbenchScenario(
     uiStudioEnabled?: boolean;
     /** With `pluginEnabled`, turn cadre.3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
+    modelActionsEnabled?: boolean;
     /**
      * With `pluginEnabled`, report the client-owned panel fixture too: one Summary-card section and
      * one right-panel view. It is the only package here that exercises the two panel kinds, because
@@ -4292,7 +4292,7 @@ function workbenchScenario(
     if (options.corePluginEnabled === true) installPluginDataFixture(store);
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
-    if (options.pbrEnabled) installThreeDPreviewerFixture(store);
+    if (options.pbrEnabled) installThreeDPreviewerFixture(store, options.modelActionsEnabled);
     if (options.phoneCheckEnabled) installPhoneCheckFixture();
     if (options.gamePreviewEnabled) installGamePreviewFixture(options.gamePreviewUnsupported);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
@@ -4724,7 +4724,7 @@ function workbenchScenario(
     {
       [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng(),
       ...(options.cjkLinkTranscript ? cjkLinkFiles().binary : {}),
-      ...(options.pbrEnabled ? threeDPreviewerFixtureFiles(EDITOR_CWD) : {}),
+      ...(options.pbrEnabled ? threeDPreviewerFixtureFiles(EDITOR_CWD, options.modelActionsEnabled) : {}),
     },
   );
   return (
@@ -17988,6 +17988,10 @@ export const SCENARIOS: Scenario[] = [
         pbrEnabled: true,
       });
     },
+  },
+  {
+    id: "buddy-model-actions", title: "3D model actions", description: "Existing 3D renderer with explicit action mapping and retained model versions. File-service replies are scenario doubles.",
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,modelActionsEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.3d-previewer"}); },
   },
   {
     id: "buddy-3d-previewer-open",

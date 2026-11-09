@@ -1,3 +1,5 @@
+import { registerBlenderToolsBridge } from "../blenderToolsBridge.js";
+import { registerGameModelBridge } from "../gameModelBridge.js";
 /**
  * `#bundled-plugins/host`: the bundled plugins' bridges, host callbacks and notices. See `api.ts`.
  *
@@ -50,6 +52,8 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
   const unregisterPhoneCheck = registerPhoneCheckBridge();
   const unregisterStudio = registerAssetStudioBridge();
+  const unregisterModels = registerGameModelBridge();
+  const unregisterBlender = registerBlenderToolsBridge();
   const unregisterUiStudio = registerUiStudioBridge();
   const unregisterGodotPlay = registerGodotPlayBridge({
     workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
@@ -73,6 +77,8 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
+    unregisterModels();
+    unregisterBlender();
     unregisterUiStudio();
     unregisterPbr();
     unregisterGodotPlay();

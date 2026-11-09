@@ -109,6 +109,36 @@ score/result/merge/capture claims remain unverified and grant no native authorit
 Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
 project registration already sent while authorized may still finish; it is not rolled back.
 
+## Matching-rig model actions
+
+[Model actions](./user-guide.md#matching-rig-model-actions) transfers local clips only between
+self-contained GLBs with explicitly mapped skin joints and matching rest transforms/hierarchy.
+It does not create rigs, retarget arbitrary rest poses, tune poses or bundle licensed motions.
+The game root must be the viewer's workspace; nested-game redirection is unavailable here.
+Only one non-Final thing's file binding changes; code references and runtime integration remain
+for the author to update and verify. The original model and every retained output stay on disk.
+
+Individual hash/inode checks and the Game Design cooperative lock do not make output, receipt
+and catalogue writes transactional or isolate them from malicious concurrent processes. Prepared
+receipts require manual inspection. An interrupted rollback can be explicitly reconciled when the
+thing already wears the verified original model. Retained receipts stop at 64; manage files outside
+the editor when full. Files are capped at 4 MiB, selected clips at 24, result clips at 64 and the
+inspection reply at 48 KiB. This is partial Gear Zero model-action parity.
+
+## Fixed Blender mesh tools
+
+[Fixed Blender tools](./user-guide.md#fixed-local-blender-mesh-tools) support local-owner macOS
+connections and user-installed Blender 4.2–5.x only. Static, self-contained GLBs up to 4 MiB are
+accepted; skins, morph targets, animations and extensions are refused. Read-only inspection returns bounded
+measurements without retaining an output; simplify/repair/fit produce a separate
+reviewable file. They do not bind a thing, update code or establish game-runtime correctness.
+Blender runs with the owner's OS access, with fixed scripts, factory startup and auto-execution
+disabled; no OS memory/network sandbox is provided. Direct-child cancellation and time/output
+limits are not descendant-process isolation. Private results expire after 15 minutes, plugin
+disable or daemon restart; they are not durable job history. No automatic installation, general
+scripts, agent tool, make-from-text, `.blend` round trip or rigged-model processing is included.
+This is partial Gear Zero Blender parity. Imported files remain managed by Game Assets.
+
 ## Game Ideas
 
 Chat assistance reserves space for its largest accepted reply before using provider credits, so it can refuse before the saved conversation reaches 256 KiB. Retry a failed reply with **Retry idea reply** to reuse its saved question. Incomplete project paths are retained across handover retries; if the path history fills operation storage, further project creation is refused before any folder is created.
