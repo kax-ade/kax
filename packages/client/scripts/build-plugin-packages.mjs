@@ -87,7 +87,7 @@ export function sharedModules(dir) {
  * directory under `plugins/` whose files are copied to the same name at the package root.
  */
 const SERVICES = {
-  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "model-fbx.mjs", "model-fbx-budget.mjs", "rig-store.mjs", "rig-data.mjs", "model-retarget.mjs", "model-motion-library.mjs", "motions/index.json", "motions/tracks.bin", "motions/LICENSE", "motions/README.md", "motions/provenance.json"], required: () => [join("node_modules", "fflate", "package.json")] },
+  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "model-fbx.mjs", "model-fbx-budget.mjs", "rig-store.mjs", "rig-data.mjs", "film-store.mjs", "film-worker.mjs", "model-retarget.mjs", "model-motion-library.mjs", "motions/index.json", "motions/tracks.bin", "motions/LICENSE", "motions/README.md", "motions/provenance.json"], required: () => [join("node_modules", "fflate", "package.json"), join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")] },
   "cadre.asset-studio": {
     files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
     shared: { dir: "game-design", files: ["catalogue.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs"] },
