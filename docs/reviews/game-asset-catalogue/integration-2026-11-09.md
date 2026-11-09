@@ -33,7 +33,8 @@ seedComposerIn consumer, which appends to current textarea bytes; it was a
 missing-context hypothesis rather than a confirmed overwrite bug. Pending
 seeds are separately appended and bounded. Host tests now cover verified
 subfolder navigation without the old chat anchor and frame cleanup cancelling
-an in-flight opening; parent execution and final integration remain pending.
+an in-flight opening. At that review stage, parent execution and final
+integration were pending; the completed evidence is below.
 
 Portable Node path check/use races and filesystem-specific crash durability
 remain explicit limits. No paid chats, publication, credentials or gameplay
@@ -79,5 +80,11 @@ ceiling). Plugin #39 merged first as e3f25eb6 with a valid GitHub signature;
 the parent pins that reachable commit. Its tree differs from tested33303771
 only in the plugin review record. The shared development pair now runs
 review/game-asset-catalogue; old and new daemons reported zero active sessions
-at restart. API8788/8790 remain unavailable. Latest readiness-main integration
-and the final report review follow.
+at restart. API8788/8790 remain unavailable.
+
+Readiness main bfdc7c80 merged without conflicts; it adds only the reviewed
+Git summary helper use and its report. All 31 Git/Assets/Design/Store browser
+cases passed on that final integration. Client typecheck and focused ESLint
+were rerun. No additional complete native/client/browser invocation is
+claimed for this test-only final merge. Final report review is recorded in
+the PR description.
