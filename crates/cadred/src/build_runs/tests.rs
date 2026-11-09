@@ -5,6 +5,7 @@ use std::time::Duration;
 pub(super) fn admission(root: &Path) -> Admission {
     std::fs::create_dir_all(root).unwrap();
     Admission {
+        purpose: Purpose::Build,
         operation_id: Uuid::new_v4(),
         owner: "owner-a".into(),
         conversation_session_id: "ordinary-chat".into(),
@@ -77,6 +78,21 @@ fn acceptance_does_not_imply_launch_without_a_separate_lead_receipt() {
         Err(Error::Phase)
     ));
     assert_eq!(store.list().unwrap()[0], run);
+}
+
+#[test]
+fn build_reservation_can_pause_before_native_dispatch_without_losing_preparation_time() {
+    let (_dir, store, request) = fixture();
+    let reserved = store.reserve(request).unwrap();
+    let paused = store
+        .change(reserved.fence(), Change::Pause { active_ms: 123 })
+        .unwrap();
+    assert_eq!(paused.phase, Phase::Paused);
+    assert_eq!(paused.clock.worked_ms, 123);
+    assert!(paused.sessions.is_empty());
+    assert_eq!(store.list().unwrap()[0], paused);
+    let resumed = store.change(paused.fence(), Change::Resume).unwrap();
+    assert_eq!(resumed.spendable_ms(), 600_000 - 123);
 }
 
 #[test]
@@ -860,4 +876,242 @@ fn unknown_session_role_fields_in_snapshot_or_receipt_refuse_rewrite() {
         assert!(store.reserve(request.clone()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
+}
+
+#[test]
+fn explicit_coordinator_custody_cannot_activate_a_timed_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    let mut request = admission(&dir.path().join("project"));
+    request.purpose = Purpose::Coordinator;
+    let run = store.reserve(request).unwrap();
+    let run = store
+        .change(
+            run.fence(),
+            Change::RecordSession {
+                session_id: "worker".into(),
+                role: SessionRole::Lead {},
+            },
+        )
+        .unwrap();
+    assert!(store.change(run.fence(), Change::Activate).is_err());
+    assert_eq!(store.list().unwrap()[0], run);
+}
+#[test]
+fn manual_coordinator_reconciliation_is_fenced_audited_and_cannot_release_builds() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Uuid::new_v4();
+    let first = RunStore::open(dir.path().join("custody"), owner).unwrap();
+    let mut request = admission(&dir.path().join("project"));
+    request.purpose = Purpose::Coordinator;
+    let run = first.reserve(request).unwrap();
+    let run = first
+        .change(
+            run.fence(),
+            Change::RecordSession {
+                session_id: "worker".into(),
+                role: SessionRole::Worker {
+                    worker_id: Uuid::new_v4(),
+                },
+            },
+        )
+        .unwrap();
+    let next = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    assert!(next
+        .reconcile_coordinator(run.fence(), owner, vec![])
+        .is_err());
+    let closed = next
+        .reconcile_coordinator(run.fence(), owner, vec!["worker".into()])
+        .unwrap();
+    assert_eq!(closed.phase, Phase::Closed);
+    assert_eq!(closed.outcome, Some(Outcome::Abandoned));
+    assert_eq!(closed.generation, run.generation + 1);
+    assert_eq!(
+        closed.journal.last().unwrap().kind,
+        EventKind::CoordinatorReconciled
+    );
+    assert!(next
+        .reconcile_coordinator(run.fence(), owner, vec!["worker".into()])
+        .is_err());
+    let build = next
+        .reserve(admission(&dir.path().join("project")))
+        .unwrap();
+    assert!(next
+        .reconcile_coordinator(build.fence(), build.runtime_owner, vec![])
+        .is_err());
+}
+#[test]
+fn completed_coordinator_custody_is_archived_without_losing_exact_retry_or_unfinished_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    let mut first = None;
+    for index in 0..70 {
+        let mut request = admission(&dir.path().join("project"));
+        request.purpose = Purpose::Coordinator;
+        let run = store.reserve(request.clone()).unwrap();
+        let run = store
+            .change(
+                run.fence(),
+                Change::RecordSession {
+                    session_id: format!("archived-worker-{index}"),
+                    role: SessionRole::Worker {
+                        worker_id: Uuid::new_v4(),
+                    },
+                },
+            )
+            .unwrap();
+        let closed = store
+            .change(
+                run.fence(),
+                Change::Close {
+                    active_ms: 0,
+                    outcome: Outcome::Stopped,
+                    settled_sessions: run.sessions.keys().cloned().collect(),
+                },
+            )
+            .unwrap();
+        if first.is_none() {
+            first = Some((request, closed));
+        }
+    }
+    let (request, closed) = first.unwrap();
+    assert_eq!(store.reserve(request.clone()).unwrap(), closed);
+    let mut changed = request;
+    changed.owner = "another".into();
+    assert!(store.reserve(changed).is_err());
+    let mut alias = admission(&dir.path().join("project"));
+    alias.conversation_session_id = "archived-worker-0".into();
+    assert!(store.reserve(alias).is_err());
+    let mut active_request = admission(&dir.path().join("project"));
+    active_request.conversation_session_id = "new-chat".into();
+    let active = store.reserve(active_request).unwrap();
+    for session in ["archived-worker-0", "ordinary-chat"] {
+        assert!(store
+            .change(
+                active.fence(),
+                Change::RecordSession {
+                    session_id: session.into(),
+                    role: SessionRole::Lead {}
+                }
+            )
+            .is_err());
+    }
+    assert!(store
+        .list()
+        .unwrap()
+        .iter()
+        .any(|run| run.id == active.id && run.phase == Phase::Reserved));
+}
+
+#[test]
+fn build_lead_turns_are_distinct_and_wrap_allows_no_new_worker_receipts() {
+    let (_dir, store, request) = fixture();
+    let active = activate(&store, request);
+    let turn = Uuid::new_v4();
+    let active = store
+        .change(
+            active.fence(),
+            Change::RecordSession {
+                session_id: "review-1".into(),
+                role: SessionRole::LeadTurn { turn_id: turn },
+            },
+        )
+        .unwrap();
+    assert!(store
+        .change(
+            active.fence(),
+            Change::RecordSession {
+                session_id: "review-duplicate".into(),
+                role: SessionRole::LeadTurn { turn_id: turn }
+            }
+        )
+        .is_err());
+    let wrapped = store
+        .change(active.fence(), Change::Wrap { active_ms: 100 })
+        .unwrap();
+    assert!(store
+        .change(
+            wrapped.fence(),
+            Change::RecordSession {
+                session_id: "late-worker".into(),
+                role: SessionRole::Worker {
+                    worker_id: Uuid::new_v4()
+                }
+            }
+        )
+        .is_err());
+    let wrapped = store
+        .change(
+            wrapped.fence(),
+            Change::RecordSession {
+                session_id: "wrap-review".into(),
+                role: SessionRole::LeadTurn {
+                    turn_id: Uuid::new_v4(),
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(wrapped.phase, Phase::WrappingUp);
+    assert_eq!(wrapped.sessions.len(), 3);
+}
+
+#[test]
+fn uncertain_build_hold_fences_callbacks_and_abandon_consumes_ceiling_with_exact_settlement() {
+    let (_dir, store, request) = fixture();
+    let active = activate(&store, request.clone());
+    let held = store
+        .change(active.fence(), Change::Hold { active_ms: 123 })
+        .unwrap();
+    assert_eq!(held.phase, Phase::RecoveryRequired);
+    assert!(held.clock.uncertain);
+    assert_eq!(held.clock.worked_ms, 123);
+    assert!(held.generation > active.generation);
+    assert!(store
+        .change(active.fence(), Change::Checkpoint { active_ms: 124 })
+        .is_err());
+    assert!(store
+        .abandon_interrupted_build(held.fence(), held.runtime_owner, vec![])
+        .is_err());
+    let closed = store
+        .abandon_interrupted_build(
+            held.fence(),
+            held.runtime_owner,
+            held.sessions.keys().cloned().collect(),
+        )
+        .unwrap();
+    assert_eq!(closed.phase, Phase::Closed);
+    assert_eq!(closed.outcome, Some(Outcome::Abandoned));
+    assert_eq!(closed.clock.worked_ms, request.limits.working_ms);
+    assert_eq!(closed.spendable_ms(), 0);
+    closed.validate().unwrap();
+    let mut next = request;
+    next.operation_id = Uuid::new_v4();
+    assert_eq!(store.reserve(next).unwrap().phase, Phase::Reserved);
+}
+
+#[test]
+fn interrupted_build_abandon_transfers_runtime_only_after_exact_owner_reconciliation() {
+    let (dir, store, request) = fixture();
+    let active = activate(&store, request.clone());
+    let next = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    next.recover_interrupted(active.runtime_owner).unwrap();
+    let held = next.list().unwrap().remove(0);
+    assert!(next
+        .abandon_interrupted_build(
+            held.fence(),
+            Uuid::new_v4(),
+            held.sessions.keys().cloned().collect()
+        )
+        .is_err());
+    let closed = next
+        .abandon_interrupted_build(
+            held.fence(),
+            active.runtime_owner,
+            held.sessions.keys().cloned().collect(),
+        )
+        .unwrap();
+    assert_ne!(closed.runtime_owner, active.runtime_owner);
+    assert_eq!(closed.clock.worked_ms, request.limits.working_ms);
+    assert_eq!(closed.outcome, Some(Outcome::Abandoned));
+    closed.validate().unwrap();
 }

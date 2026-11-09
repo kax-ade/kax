@@ -708,6 +708,7 @@ impl SessionManager {
                 "targetVendor": cmd.vendor, "at": now,
                 "source": { "summary": source, "nativeId": native_id, "roles": state.roles.get(&cmd.source_session_id) } });
             let suspension = serde_json::from_value(value.clone()).map_err(|e| format!("invalid suspension: {e}"))?;
+            state.invalidate_input(&cmd.source_session_id);
             state.session_meta.set_suspension(&cmd.source_session_id, Some(&value.to_string()), &now);
             if let Some(source) = state.summaries.get_mut(&cmd.source_session_id) { source.suspension = Some(suspension); }
             state.clear_pending_model(&cmd.source_session_id);
@@ -754,7 +755,9 @@ impl SessionManager {
         };
         // The pump may already be waiting to flush. Let it observe the barrier before awaiting it.
         drop(_delivery);
-        self.end_agent(&cmd.source_session_id).await;
+        if let Err(error) = self.end_agent(&cmd.source_session_id).await {
+            return Err(format!("could not stop the source agent: {error}"));
+        }
         self.inner.with_state(|state| {
             let mut saved: Value = serde_json::from_str(
                 state

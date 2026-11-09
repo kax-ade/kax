@@ -49,6 +49,7 @@ type QueueRx = Arc<Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<QueueItem>>
 pub struct EventQueue {
     tx: QueueTx,
     rx: QueueRx,
+    closed: tokio::sync::watch::Sender<bool>,
 }
 
 impl Default for EventQueue {
@@ -64,6 +65,7 @@ impl EventQueue {
         Self {
             tx: Arc::new(Mutex::new(Some(tx))),
             rx: Arc::new(Mutex::new(Some(rx))),
+            closed: tokio::sync::watch::channel(false).0,
         }
     }
 
@@ -90,6 +92,20 @@ impl EventQueue {
     /// pump's stream ends and the manager records the session as ended.
     pub fn close(&self) {
         self.tx.lock().unwrap().take();
+        self.closed.send_replace(true);
+    }
+
+    /// The fake process's exit receipt. Only scripted agents use queue closure as process exit;
+    /// production adapters must observe their independent native child reaper.
+    pub async fn wait_for_exit(&self) -> Result<(), AgentError> {
+        let mut closed = self.closed.subscribe();
+        while !*closed.borrow_and_update() {
+            closed
+                .changed()
+                .await
+                .map_err(|_| AgentError::new("fake reaper lost"))?;
+        }
+        Ok(())
     }
 
     /// Take the stream half. Only the first caller gets it, which is the property the manager relies
@@ -132,6 +148,8 @@ struct FakeState {
     unsteer_refused: bool,
     /// Set to make `unsteer` fail, as a wedged host does.
     unsteer_error: Option<String>,
+    unsteer_gate: Option<Arc<tokio::sync::Notify>>,
+    steer_error: Option<String>,
     decisions: Vec<RecordedDecision>,
     stops: usize,
     /// Every model this session was asked to switch to in place, in order. A T0 rebind's whole
@@ -187,6 +205,7 @@ pub struct FakeSession {
     /// whose type-ahead queue is full, an SDK query that has already ended -- which is the whole of
     /// what issue #187's user could not see.
     send_error: Option<String>,
+    stop_error: Option<String>,
     can_set_model: bool,
     /// Whether this session can be asked for its MCP roster again — `false` leaves the trait's own
     /// refusal in place, which is the claude case.
@@ -291,6 +310,15 @@ impl FakeSession {
     /// What the next `steer` answers.
     pub fn set_steer_outcome(&self, outcome: cadre_protocol::lifecycle::SteerOutcome) {
         self.state.lock().unwrap().steer_outcome = Some(outcome);
+    }
+
+    /// Delay one withdrawal response after recording its proven outcome.
+    pub fn delay_next_unsteer(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().unsteer_gate = Some(gate);
+    }
+
+    pub fn fail_steer(&self, message: &str) {
+        self.state.lock().unwrap().steer_error = Some(message.into());
     }
 
     /// Make `unsteer` fail.
@@ -518,17 +546,14 @@ impl AgentSession for FakeSession {
         }
     }
 
+    async fn wait_for_exit(&self) -> Result<(), AgentError> {
+        self.queue.wait_for_exit().await
+    }
+
     async fn stop(&self) -> Result<(), AgentError> {
-        let (error, gate) = {
-            let mut state = self.state.lock().unwrap();
-            state.stops += 1;
-            (state.stop_error.clone(), state.stop_gate.clone())
-        };
-        if let Some(gate) = gate {
-            gate.notified().await;
-        }
-        if let Some(error) = error {
-            return Err(AgentError::new(error));
+        self.state.lock().unwrap().stops += 1;
+        if let Some(error) = &self.stop_error {
+            return Err(AgentError::new(error.clone()));
         }
         // Idempotent against the live count: `stop` is called twice on some paths (a rebind that
         // loses the generation race stops the agent `stop_all` already stopped), and a second
@@ -617,18 +642,28 @@ impl AgentSession for FakeSession {
     ) -> Result<cadre_protocol::lifecycle::SteerOutcome, AgentError> {
         let mut state = self.state.lock().unwrap();
         state.steers.push((steer_id.to_string(), text.to_string()));
+        if let Some(error) = &state.steer_error {
+            return Err(AgentError::new(error));
+        }
         Ok(state
             .steer_outcome
             .unwrap_or(cadre_protocol::lifecycle::SteerOutcome::Pending))
     }
 
     async fn unsteer(&self, steer_id: &str) -> Result<bool, AgentError> {
-        let mut state = self.state.lock().unwrap();
-        state.unsteers.push(steer_id.to_string());
-        if let Some(message) = state.unsteer_error.clone() {
-            return Err(AgentError::new(message));
+        let (gate, result) = {
+            let mut state = self.state.lock().unwrap();
+            state.unsteers.push(steer_id.to_string());
+            let result = state.unsteer_error.clone().map_or_else(
+                || Ok(!state.unsteer_refused),
+                |message| Err(AgentError::new(message)),
+            );
+            (state.unsteer_gate.take(), result)
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
         }
-        Ok(!state.unsteer_refused)
+        result
     }
 
     async fn set_effort(&self, effort: &str) -> Result<(), AgentError> {
@@ -783,6 +818,8 @@ pub struct FakeAdapterOptions {
     pub respond_permission_error: Option<String>,
     /// Every `send` on a session this adapter starts fails with this message.
     pub send_error: Option<String>,
+    /// A native stop refusal, used to prove callers cannot checkpoint a still-running process.
+    pub stop_error: Option<String>,
     pub vendor_session_id: Option<String>,
     pub probe: Option<AdapterAvailability>,
     pub start_error: Option<String>,
@@ -991,6 +1028,7 @@ impl AgentAdapter for FakeAdapter {
             queue: queue.clone(),
             respond_error: self.options.respond_permission_error.clone(),
             send_error: self.options.send_error.clone(),
+            stop_error: self.options.stop_error.clone(),
             stall: self.options.stall.clone(),
             vendor_session_id: Mutex::new(self.options.vendor_session_id.clone()),
             session_scoped_approvals: self.options.session_scoped_approvals,

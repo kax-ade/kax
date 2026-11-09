@@ -66,6 +66,9 @@ export default defineConfig(async (env) => {
   return {
     ...config,
     plugins: [...(config.plugins ?? []).flat().filter((plugin) => plugin && (plugin as Plugin).name !== "cadre-plugin-frames"), singleFile],
+    // Inline workers in an opaque-origin frame must be classic workers. Module
+    // workers fetch their blob URL and fail same-origin checks in this sandbox.
+    worker: { format: "iife" as const },
     // The app's `public/` (its favicon) is not part of a plugin package; nothing is copied.
     publicDir: false as const,
     build: {

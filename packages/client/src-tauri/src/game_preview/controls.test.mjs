@@ -39,6 +39,18 @@ test('unintegrated and malformed controls stay unavailable without affecting pla
   runInContext('window.cadreGame.controls = undefined',context);
   assert.equal(evaluate({kind:'describe'}).status,'unavailable');
 });
+test('source bindings are copied only for exact supported paths and SHA-256 versions',()=>{
+  for (const binding of [{path:'data/values.json',version:'a'.repeat(64)},{path:'public/data/values.json',version:'0'.repeat(64)}]) {
+    const {context,evaluate}=fixture();
+    runInContext(`d.sourceValues=${JSON.stringify(binding)}`,context);
+    assert.deepEqual(evaluate({kind:'describe'}).descriptor.sourceValues,binding);
+  }
+  for (const binding of [null,{path:'../values.json',version:'a'.repeat(64)},{path:'data/values.json',version:'A'.repeat(64)},{path:'data/values.json',version:'a'.repeat(64),extra:true}]) {
+    const {context,evaluate}=fixture();
+    runInContext(`d.sourceValues=${JSON.stringify(binding)}`,context);
+    assert.equal(evaluate({kind:'describe'}).status,'unavailable');
+  }
+});
 test('fixed scripts validate and dispatch all closed controls with tied receipts',()=>{
   const {evaluate,command,read}=fixture();
   assert.equal(evaluate({kind:'describe'}).descriptor.simulation.rate,1);
@@ -84,4 +96,12 @@ test('schema accessors are rejected without invocation or a side effect',()=>{
   const {context,evaluate,read}=fixture();
   runInContext("let getters=0;window.cadreGame.controls.describe=()=>{const d=live.describe();Object.defineProperty(d,'schemaRevision',{enumerable:true,get(){getters++;return 'schema-1'}});return d}",context);
   assert.equal(evaluate({kind:'describe'}).status,'unavailable');assert.equal(read('getters'),0);
+});
+test('negative zero refuses source snapshot before JSON serialization while temporary controls remain available',()=>{
+  for(const key of ['value','min','max']) {
+    const {context,evaluate}=fixture();
+    runInContext(`window.cadreGame.controls.describe=()=>{const result=live.describe();result.values[0].${key}=-0;${key==='max'?'result.values[0].value=0;':''}return result}`,context);
+    assert.equal(evaluate({kind:'describe'}).status,'available');
+    const result=evaluate({kind:'sourceDescribe'});assert.equal(result.status,'unavailable');assert.match(result.reason,/negative zero/);
+  }
 });

@@ -469,10 +469,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     }
 
     let mut deps = Deps::new(Arc::clone(&registry));
-    deps.provider_refusal = Some({
-        let gate = Arc::clone(&provider_gate);
-        Arc::new(move |vendor| gate.turned_off(vendor))
-    });
+    let gear_zero_inputs = crate::gear_zero_input::Controller::new(&state_dir);
+    deps.input_observer = Some(gear_zero_inputs.clone());
     deps.plugin_prompts = Some(Arc::clone(&agent_prompts) as Arc<dyn cadre_daemon::PluginPrompts>);
     /*
         A session's cwd becomes an `fs.*` grant, so one started in the state directory used to hand
@@ -721,19 +719,71 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     );
     plugins_shared.set_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play));
     #[cfg(target_os = "macos")]
+    let hidden_store = crate::web_preview::hidden_playtest::Store::new(&config_dir);
+    #[cfg(target_os = "macos")]
+    let hidden_playtests = crate::web_preview::hidden_playtest::Router::new(
+        crate::asset_studio::StudioAuthorizer::new(
+            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+        ),
+        hidden_store.clone(),
+        node_runtime.clone(),
+        {
+            let weak = Arc::downgrade(&plugins_shared);
+            Arc::new(move || weak.upgrade()?.service_entry("cadre.phone-check"))
+        },
+        stamped_machine_id.clone(),
+    );
+    #[cfg(target_os = "macos")]
+    plugins_shared.set_service("cadre.phone-check", Arc::new(hidden_playtests.clone()));
+    #[cfg(target_os = "macos")]
     plugins_shared.set_service(
         crate::web_preview::PLUGIN_ID,
-        Arc::new(crate::web_preview::Router::new(
+        Arc::new(
+            crate::web_preview::Router::new(crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ))
+            .with_writer_manager(manager.clone())
+            .with_hidden_playtests(hidden_playtests.clone()),
+        ),
+    );
+    #[cfg(unix)]
+    let build_execution = {
+        let builds = crate::build_execution::router::Router::new(
             crate::asset_studio::StudioAuthorizer::new(
                 Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
                 crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
             ),
+            manager.clone(),
+            config_dir.clone(),
+        );
+        #[cfg(target_os = "macos")]
+        let builds = builds.with_proofs(hidden_store.clone(), registry.clone(), providers.clone());
+        plugins_shared.set_service(
+            crate::build_execution::router::PLUGIN_ID,
+            Arc::new(builds.clone()),
+        );
+        builds
+    };
+    plugins_shared.set_service(
+        crate::coordinator::router::PLUGIN_ID,
+        Arc::new(crate::coordinator::router::Router::new(
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ),
+            manager.clone(),
+            config_dir.clone(),
         )),
     );
     // Gear Zero Help and the Gear Zero asset library share Gear Zero Sync's credentials and
     // directory locks, so they are views of its router rather than routers of their own.
     let gear_zero_help = gear_zero_sync.help_router();
     let gear_zero_assets = gear_zero_sync.assets_router();
+    #[cfg(unix)]
+    let gear_zero_assets = gear_zero_assets.with_builds(build_execution);
+    let gear_zero_assets = gear_zero_assets.with_inputs(gear_zero_inputs, manager.clone());
     plugins_shared.set_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync));
     plugins_shared.set_service(
         crate::gear_zero_sync::HELP_PLUGIN_ID,

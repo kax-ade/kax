@@ -159,6 +159,7 @@ for (const id of SCENARIO_IDS) {
     }
     // The notices arrive as their own chunk after the scenario's click; photograph the text, not "Loading...".
     if (id === "settings-about-notices") await page.getByLabel("third-party notices").waitFor();
+    if (id.startsWith("coordinated-build-")) await expect(page.frameLocator('iframe[title="Run Game Build"]').getByRole("heading", { name: "Accept a coordinated build", exact: true })).toBeVisible();
     if (id.startsWith("game-build-")) await expect(page.frameLocator('iframe[title="Game Build"]').getByRole("heading", { name: "Prepare game work", exact: true })).toBeVisible();
     // Chat images read asynchronously; photograph the images, not their loading tiles.
     await expect(page.locator("[data-chat-image=loading]")).toHaveCount(0);

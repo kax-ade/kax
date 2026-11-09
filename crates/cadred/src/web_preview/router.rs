@@ -14,18 +14,29 @@ use cadre_protocol::generated::{PluginCall, PluginContextRef, Role};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
+use super::{values, values_file};
 use super::{Capture, CaptureInfo, SourceWatch, StaticPreview};
 use crate::asset_studio::{StudioAuthorizer, StudioError, StudioResult, Workspace};
+
+mod builds;
 
 pub const PLUGIN_ID: &str = "cadre.game-preview";
 const METHODS: &[&str] = &[
     "inspect",
     "run.start",
+    "run.receipt",
     "run.poll",
     "run.stop",
     "run.attach",
     "run.renew",
     "run.detach",
+    "values.prepare",
+    "values.save",
+    "build.prepare",
+    "build.start",
+    "build.poll",
+    "build.cancel",
+    "build.finish",
 ];
 const NATIVE_ID: &str = "cadre-game-preview-native";
 const IO_DEADLINE: Duration = Duration::from_secs(15);
@@ -34,17 +45,31 @@ const IO_DEADLINE: Duration = Duration::from_secs(15);
 pub struct Router(Arc<Inner>);
 struct Inner {
     authorizer: StudioAuthorizer,
+    writer_manager: Option<cadre_daemon::SessionManager>,
     enabled: AtomicBool,
     generation: AtomicU64,
     runs: Mutex<HashMap<String, Arc<Run>>>,
     pending: Mutex<HashMap<uuid::Uuid, (String, Arc<AtomicBool>)>>,
     jobs: Arc<Semaphore>,
+    builds: Mutex<super::package_build::Registry>,
+    hidden: Option<super::hidden_playtest::Router>,
+    build_jobs: Arc<Semaphore>,
+    #[cfg(test)]
+    build_path: Mutex<Option<std::ffi::OsString>>,
+    #[cfg(test)]
+    before_build_capture: Mutex<Option<Arc<tests::Pause>>>,
     #[cfg(test)]
     after_listener: Mutex<Option<Arc<tests::Pause>>>,
     #[cfg(test)]
     after_source: Mutex<Option<Arc<tests::Pause>>>,
     #[cfg(test)]
     after_stop: Mutex<Option<Arc<tests::Pause>>>,
+    #[cfg(test)]
+    before_values_commit: Mutex<Option<Arc<tests::Pause>>>,
+    #[cfg(test)]
+    after_values_commit: Mutex<Option<Arc<tests::Pause>>>,
+    #[cfg(test)]
+    after_values_authorization: Mutex<Option<Arc<tests::Pause>>>,
 }
 
 struct Admission {
@@ -96,6 +121,7 @@ impl Drop for Admission {
 
 struct Run {
     id: String,
+    receipt_id: Option<uuid::Uuid>,
     context: PluginContextRef,
     instance: String,
     owner: String,
@@ -108,6 +134,12 @@ struct Run {
     cancelled: Arc<AtomicBool>,
     stale: AtomicBool,
     last_check: Mutex<Option<Instant>>,
+    value_operation: Arc<Semaphore>,
+    prepared_values: Mutex<Option<PreparedValues>>,
+}
+struct PreparedValues {
+    token: String,
+    snapshot: values::Snapshot,
 }
 impl Run {
     fn active(&self) -> bool {
@@ -132,8 +164,12 @@ impl Run {
         }
     }
     fn snapshot(&self) -> Value {
-        json!({"id":self.id,"state":if self.active() {"running"} else {"stopped"},
-            "capture":self.info,"stale":self.stale.load(Ordering::SeqCst)})
+        let mut value = json!({"id":self.id,"state":if self.active() {"running"} else {"stopped"},
+            "capture":self.info,"stale":self.stale.load(Ordering::SeqCst)});
+        if let Some(id) = self.receipt_id {
+            value["receiptId"] = json!(id);
+        }
+        value
     }
 }
 
@@ -141,18 +177,45 @@ impl Router {
     pub fn new(authorizer: StudioAuthorizer) -> Self {
         Self(Arc::new(Inner {
             authorizer,
+            writer_manager: None,
             enabled: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             runs: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             jobs: Arc::new(Semaphore::new(2)),
+            builds: Mutex::new(super::package_build::Registry::default()),
+            hidden: None,
+            build_jobs: Arc::new(Semaphore::new(1)),
+            #[cfg(test)]
+            build_path: Mutex::new(None),
+            #[cfg(test)]
+            before_build_capture: Mutex::new(None),
             #[cfg(test)]
             after_listener: Mutex::new(None),
             #[cfg(test)]
             after_source: Mutex::new(None),
             #[cfg(test)]
             after_stop: Mutex::new(None),
+            #[cfg(test)]
+            before_values_commit: Mutex::new(None),
+            #[cfg(test)]
+            after_values_commit: Mutex::new(None),
+            #[cfg(test)]
+            after_values_authorization: Mutex::new(None),
         }))
+    }
+    pub(crate) fn with_hidden_playtests(mut self, hidden: super::hidden_playtest::Router) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("configure preview before sharing")
+            .hidden = Some(hidden);
+        self
+    }
+    /// Use the daemon's shared fence; an unconfigured router never writes source.
+    pub fn with_writer_manager(mut self, manager: cadre_daemon::SessionManager) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("configure before sharing the preview router")
+            .writer_manager = Some(manager);
+        self
     }
     fn admitted(&self, generation: u64) -> StudioResult<()> {
         if !self.0.enabled.load(Ordering::SeqCst)
@@ -200,10 +263,14 @@ impl Router {
                 }
             })
         });
-        tokio::time::timeout(IO_DEADLINE, job)
+        let workspace = tokio::time::timeout(IO_DEADLINE, job)
             .await
             .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())??;
+        if workspace.role != Role::Owner {
+            return Err(owner_required());
+        }
+        Ok(workspace)
     }
 
     async fn answer(
@@ -243,7 +310,16 @@ impl Router {
             return Err(bad_params());
         }
 
-        if matches!(call.method.as_str(), "inspect" | "run.start") {
+        if call.method.starts_with("build.") {
+            return self
+                .build_answer(call, &params, ctx, generation, admission)
+                .await;
+        }
+
+        if matches!(
+            call.method.as_str(),
+            "inspect" | "run.start" | "run.receipt"
+        ) {
             let workspace = self
                 .authorize(&call.context, requester_of(ctx), None)
                 .await?;
@@ -291,38 +367,40 @@ impl Router {
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| busy())?;
-            let directory = text(&params, "directory")?.to_owned();
-            let entry = text(&params, "entry")?.to_owned();
-            let capture_root = root.clone();
-            let cancelled = admission.cancelled.clone();
-            let inner = self.0.clone();
-            let requester = requester_of(ctx);
-            let runtime = tokio::runtime::Handle::current();
-            let capture_job = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                Capture::create(&capture_root, &directory, &entry, &cancelled, &|object| {
-                    runtime
-                        .block_on(
-                            inner
-                                .authorizer
-                                .authorize_preview_object(&requester, object),
-                        )
-                        .map_err(|_| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::PermissionDenied,
-                                "Preview source is not authorized",
-                            )
-                        })
-                })
-            });
-            // Timing out releases the request, not a kernel syscall stuck on
-            // network/FUSE storage. That job keeps its permit until it exits;
-            // at most two such jobs can exist, and no result is published late.
-            let capture = tokio::time::timeout(IO_DEADLINE, capture_job)
-                .await
-                .map_err(|_| unavailable())?
-                .map_err(|_| unavailable())?
-                .map_err(|_| unavailable())?;
+            let receipt_id = if call.method == "run.receipt" {
+                exact_receipt_params(&params)?;
+                Some(uuid::Uuid::parse_str(text(&params, "receiptId")?).map_err(|_| bad_params())?)
+            } else {
+                None
+            };
+            let capture = if let Some(id) = receipt_id {
+                let hidden = self.0.hidden.as_ref().ok_or_else(unavailable)?.clone();
+                hidden
+                    .authorize_receipt(id, &call.context, &requester_of(ctx), &root)
+                    .await?;
+                let job = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    hidden.receipt_capture(id)
+                });
+                tokio::time::timeout(IO_DEADLINE, job)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())??
+            } else {
+                let directory = text(&params, "directory")?.to_owned();
+                let entry = text(&params, "entry")?.to_owned();
+                let capture_root = root.clone();
+                let cancelled = admission.cancelled.clone();
+                let capture_job = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    Capture::create(&capture_root, &directory, &entry, &cancelled)
+                });
+                tokio::time::timeout(IO_DEADLINE, capture_job)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?
+            };
             // Capture may have awaited a long copy. Recheck the handle, grant,
             // context, owner, plugin generation and live connection before publish.
             self.authorize(&call.context, requester_of(ctx), Some(root.clone()))
@@ -364,6 +442,7 @@ impl Router {
             }
             let run = Arc::new(Run {
                 id: uuid::Uuid::new_v4().to_string(),
+                receipt_id,
                 context: call.context.clone(),
                 instance: instance.into(),
                 owner: ctx.connection_id().into(),
@@ -376,6 +455,8 @@ impl Router {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 stale: AtomicBool::new(false),
                 last_check: Mutex::new(None),
+                value_operation: Arc::new(Semaphore::new(1)),
+                prepared_values: Mutex::new(None),
             });
             let result = json!({"run":run.snapshot()});
             runs.insert(run.id.clone(), run);
@@ -400,7 +481,7 @@ impl Router {
         }
         let native_method = matches!(
             call.method.as_str(),
-            "run.attach" | "run.renew" | "run.detach"
+            "run.attach" | "run.renew" | "run.detach" | "values.prepare" | "values.save"
         );
         if native_method {
             // The authenticated loopback owner is the security principal. This
@@ -441,6 +522,14 @@ impl Router {
         }
         admission.check()?;
         self.admitted(generation)?;
+        if matches!(call.method.as_str(), "values.prepare" | "values.save") {
+            if run.native.lock().unwrap().as_deref() != Some(ctx.connection_id()) {
+                return Err(owner_required());
+            }
+            return self
+                .values_operation(call, &params, ctx, generation, admission, run)
+                .await;
+        }
         match call.method.as_str() {
             "run.poll" => {
                 let (changed, timed_out) = self.check_source(&run, admission).await?;
@@ -517,6 +606,214 @@ impl Router {
         }
     }
 
+    async fn values_operation(
+        &self,
+        call: &PluginCall,
+        params: &Value,
+        ctx: &dyn ReplyContext,
+        generation: u64,
+        admission: &Admission,
+        run: Arc<Run>,
+    ) -> StudioResult<Value> {
+        let keys = if call.method == "values.prepare" {
+            vec!["runId", "snapshot"]
+        } else {
+            vec!["runId", "snapshot", "token"]
+        };
+        if params
+            .as_object()
+            .is_none_or(|o| o.len() != keys.len() || o.keys().any(|k| !keys.contains(&k.as_str())))
+        {
+            return Err(bad_params());
+        }
+        let snapshot: values::Snapshot =
+            serde_json::from_value(params["snapshot"].clone()).map_err(|_| bad_params())?;
+        snapshot.checked()?;
+        let _operation = run
+            .value_operation
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
+        if !run.active() || run.stale.load(Ordering::SeqCst) {
+            return Err(StudioError::recoverable(
+                "VALUES_STALE",
+                "Rebuild and reload this captured game before saving source values.",
+            ));
+        }
+        let manager = self.0.writer_manager.as_ref().ok_or_else(|| {
+            StudioError::recoverable(
+                "VALUES_CUSTODY_UNAVAILABLE",
+                "This daemon cannot coordinate source writes. Temporary controls remain available.",
+            )
+        })?;
+        let workspace = self
+            .authorize(&call.context, requester_of(ctx), Some(run.root.clone()))
+            .await?;
+        if workspace.role != Role::Owner {
+            return Err(owner_required());
+        }
+        let save = call.method == "values.save";
+        if save {
+            let prepared = run.prepared_values.lock().unwrap().take().ok_or_else(|| {
+                StudioError::recoverable(
+                    "VALUES_PREVIEW_REQUIRED",
+                    "Read the source changes again before saving.",
+                )
+            })?;
+            if text(params, "token")? != prepared.token
+                || serde_json::to_vec(&snapshot).ok() != serde_json::to_vec(&prepared.snapshot).ok()
+            {
+                return Err(StudioError::recoverable(
+                    "VALUES_PREVIEW_CHANGED",
+                    "The previewed values changed. Read source changes again.",
+                ));
+            }
+        } else {
+            run.prepared_values.lock().unwrap().take();
+        }
+        // The same manager fences both native launches and other exclusive operations.
+        let custody=manager.exclusive_worktree(std::path::Path::new(&workspace.root)).await.map_err(|_|StudioError::recoverable("VALUES_BUSY","A native writer or exclusive operation owns this workspace. Stop it before saving source values."))?;
+        self.authorize(&call.context, requester_of(ctx), Some(run.root.clone()))
+            .await?;
+        admission.check()?;
+        self.admitted(generation)?;
+        let permit = self
+            .0
+            .jobs
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
+        let inner = self.0.clone();
+        let requester = requester_of(ctx);
+        let native = ctx.connection_id().to_owned();
+        let cancelled = admission.cancelled.clone();
+        let context = call.context.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let response_run = run.clone();
+        let job = tokio::task::spawn_blocking(move || {
+            let (_permit, _operation, _custody) = (permit, _operation, custody);
+            let authorized = || -> StudioResult<()> {
+                let workspace = runtime.block_on(
+                    inner
+                        .authorizer
+                        .resolve_pinned_context(&context, &requester, &run.root),
+                )?;
+                if workspace.role != Role::Owner {
+                    return Err(owner_required());
+                }
+                Ok(())
+            };
+            let lifecycle = || {
+                authorized()?;
+                let _guard = inner.runs.lock().unwrap();
+                if cancelled.load(Ordering::SeqCst)
+                    || !inner.enabled.load(Ordering::SeqCst)
+                    || inner.generation.load(Ordering::SeqCst) != generation
+                    || !run.active()
+                    || run.stale.load(Ordering::SeqCst)
+                    || run.native.lock().unwrap().as_deref() != Some(native.as_str())
+                {
+                    return Err(StudioError::recoverable("VALUES_CANCELLED","The source operation was cancelled. Read source again; no automatic retry was made."));
+                }
+                // Admission linearizes here. A later cancellation may race commit;
+                // no global router mutex is held across filesystem syscalls.
+                Ok(())
+            };
+            let source = values_file::SourceFile::read(&run.root, &snapshot.source_values)?;
+            let (output, changes) = values::prepare(&source.bytes, &snapshot)?;
+            if !save {
+                lifecycle()?;
+                if changes.is_empty() {
+                    return Ok(
+                        json!({"status":"unchanged","path":snapshot.source_values.path,"changes":[]}),
+                    );
+                }
+                let token = uuid::Uuid::new_v4().to_string();
+                let reply = json!({"status":"prepared","token":token,"path":snapshot.source_values.path,"version":snapshot.source_values.version,"changes":changes});
+                *run.prepared_values.lock().unwrap() = Some(PreparedValues { token, snapshot });
+                return Ok(reply);
+            }
+            if changes.is_empty() {
+                return Err(StudioError::recoverable(
+                    "VALUES_PREVIEW_CHANGED",
+                    "Source changes no longer match the preview.",
+                ));
+            }
+            let before_commit = || {
+                #[cfg(test)]
+                runtime.block_on(tests::pause(&inner.before_values_commit));
+                lifecycle()
+            };
+            let durable = source.replace(&run.root, output.as_bytes(), before_commit, || {
+                run.stale.store(true, Ordering::SeqCst);
+                run.prepared_values.lock().unwrap().take();
+                #[cfg(test)]
+                runtime.block_on(tests::pause(&inner.after_values_commit));
+            })?;
+            Ok(
+                json!({"status":"saved","path":snapshot.source_values.path,"version":values_file::hash(output.as_bytes()),"durable":durable,"stale":true}),
+            )
+        });
+        let result = tokio::time::timeout(IO_DEADLINE, job)
+            .await
+            .map_err(|_| {
+                StudioError::recoverable(
+                    "VALUES_COMPLETION_UNKNOWN",
+                    "Source save completion is unknown. Read the file before retrying.",
+                )
+            })?
+            .map_err(|_| {
+                StudioError::recoverable(
+                    "VALUES_COMPLETION_UNKNOWN",
+                    "Source operation ended unexpectedly. Read the file before retrying.",
+                )
+            })?;
+        if result.is_ok() {
+            let current = async {
+                admission.check()?;
+                self.admitted(generation)?;
+                if !response_run.active()
+                    || response_run.native.lock().unwrap().as_deref() != Some(ctx.connection_id())
+                {
+                    return Err(owner_required());
+                }
+                let workspace = self
+                    .authorize(
+                        &call.context,
+                        requester_of(ctx),
+                        Some(response_run.root.clone()),
+                    )
+                    .await?;
+                if workspace.role != Role::Owner {
+                    return Err(owner_required());
+                }
+                #[cfg(test)]
+                tests::pause(&self.0.after_values_authorization).await;
+                admission.check()?;
+                self.admitted(generation)?;
+                if !response_run.active()
+                    || response_run.native.lock().unwrap().as_deref() != Some(ctx.connection_id())
+                {
+                    return Err(owner_required());
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = current {
+                response_run.prepared_values.lock().unwrap().take();
+                return Err(if save {
+                    StudioError::recoverable(
+                        "VALUES_COMPLETION_UNKNOWN",
+                        "Source save completion is unknown. Read the file before retrying.",
+                    )
+                } else {
+                    error
+                });
+            }
+        }
+        result
+    }
+
     fn stopped_reply(
         &self,
         run: &Run,
@@ -576,6 +873,7 @@ impl crate::plugins::ServicePlugin for Router {
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
             if !enabled {
+                self.0.builds.lock().unwrap().cancel_connection(None);
                 for (_, cancelled) in self.0.pending.lock().unwrap().values() {
                     cancelled.store(true, Ordering::SeqCst);
                 }
@@ -586,6 +884,11 @@ impl crate::plugins::ServicePlugin for Router {
         }
     }
     fn on_disconnect(&self, connection: &str) {
+        self.0
+            .builds
+            .lock()
+            .unwrap()
+            .cancel_connection(Some(connection));
         for (owner, cancelled) in self.0.pending.lock().unwrap().values() {
             if owner == connection {
                 cancelled.store(true, Ordering::SeqCst);
@@ -621,7 +924,14 @@ impl crate::plugins::ServicePlugin for Router {
         Box::pin(async move {
             let result = tokio::select! {
                 biased;
-                _ = cancel.notified() => Err(StudioError::recoverable("CANCELLED", "The preview request was cancelled.")),
+                _ = cancel.notified() => {
+                    admission.cancelled.store(true, Ordering::SeqCst);
+                    if call.method == "values.save" {
+                        Err(StudioError::recoverable("VALUES_COMPLETION_UNKNOWN", "Source save completion is unknown. Read the file before retrying."))
+                    } else {
+                        Err(StudioError::recoverable("CANCELLED", "The preview request was cancelled."))
+                    }
+                },
                 result = router.answer(&call, ctx.as_ref(), generation, &admission) => result,
             };
             crate::asset_studio::router::reply(ctx.as_ref(), &call, result);
@@ -668,3 +978,13 @@ fn unavailable() -> StudioError {
 
 #[cfg(test)]
 mod tests;
+
+fn exact_receipt_params(params: &Value) -> StudioResult<()> {
+    if params
+        .as_object()
+        .is_none_or(|object| object.len() != 1 || !object.contains_key("receiptId"))
+    {
+        return Err(bad_params());
+    }
+    Ok(())
+}

@@ -1,8 +1,11 @@
+import {registerToolboxExecutionBridge} from './toolboxExecutionBridge.js';
+import { registerToolboxShelvesBridge } from './toolboxShelvesBridge.js';
 import type { GameCatalogueSupport } from './bundled/api.js';
 import { registerMachinePluginBridgeMethod } from '../workbench/pluginBridge.js';
 import { requirePluginHostRuntime } from './hostRuntime.js';
 
 export const CATALOGUE_TARGETS = {
+ toolbox: { pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.toolbox', title: 'Toolbox' },
  catalogue: { pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets', title: 'Game Assets' },
  design: { pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.editor', title: 'Game Design' },
  image: { pluginId: 'cadre.asset-studio', contributionId: 'cadre.asset-studio.editor', title: 'Asset Studio' },
@@ -40,6 +43,25 @@ export function registerGameCatalogueBridge(support: GameCatalogueSupport): () =
    } finally { off(); }
   },
  })];
+ disposers.push(registerMachinePluginBridgeMethod('cadre.game-design','cadre.game-design.toolbox','host.toolbox.services',{
+  handler(_raw,identity){if(!support.services)throw new Error('Tool discovery is unavailable.');return support.services(identity);},
+ }));
+ disposers.push(registerMachinePluginBridgeMethod('cadre.game-design','cadre.game-design.toolbox','host.toolbox.prepare',{
+  requiresWrite:true,effect:'read',
+  async handler(raw,identity,context){
+   const input=record(raw);
+   if(!context.canWrite||!identity.sessionId||!support.current(identity))throw new Error('Open Toolbox from a writable chat.');
+   if(typeof input.game!=='string'||input.game.length>512||typeof input.expectedGameId!=='string'||input.expectedGameId.length>160||typeof input.id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.id))throw new Error('Choose a saved Toolbox request.');
+   const scope=support.scope(identity);let cancelled=false;const off=context.registerCleanup(()=>{cancelled=true;});
+   try{
+    const answer=await requirePluginHostRuntime().call(identity,'toolbox.request',{game:input.game,expectedGameId:input.expectedGameId,id:input.id}) as {ok:boolean;value?:{gameId?:unknown;text?:unknown};error?:{message?:string}};
+    if(!answer.ok)throw new Error(answer.error?.message??'Refresh the Toolbox request.');
+    if(cancelled||!support.current(identity)||support.scope(identity)!==scope)throw new Error('The bound chat changed.');
+    if(answer.value?.gameId!==input.expectedGameId||typeof answer.value?.text!=='string'||!answer.value.text.trim()||answer.value.text.length>16000)throw new Error('Invalid Toolbox draft response.');
+    return {prepared:support.prepare(identity,answer.value.text)};
+   }finally{off();}
+  },
+ }));
  for (const target of Object.values(CATALOGUE_TARGETS)) disposers.push(registerMachinePluginBridgeMethod(target.pluginId, target.contributionId, 'host.catalogue.open', {
   async handler(raw, identity, context) {
    const input = record(raw);
@@ -53,5 +75,7 @@ export function registerGameCatalogueBridge(support: GameCatalogueSupport): () =
    finally { off(); }
   },
  }));
+ disposers.push(registerToolboxExecutionBridge(support));
+ if (support.shelves) disposers.push(registerToolboxShelvesBridge(support.shelves));
  return () => { for (const dispose of disposers) dispose(); };
 }

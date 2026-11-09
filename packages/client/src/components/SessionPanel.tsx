@@ -61,6 +61,11 @@ import { branchPointFor } from "./branch/branchPoint.js";
 import type { BranchPoint } from "@cadre/protocol";
 import { DiffSummary } from "./DiffSummary.js";
 import { SendFailureNotice } from "./SendFailureNotice.js";
+import { useGearZeroMessageCoins } from "./GearZeroMessageCoins.js";
+import type { PluginIdentity } from "../plugins/pluginClient.js";
+import { effortForMessage } from "./effort.js";
+import { replyLanguageForMessage } from "../store/replyLanguage.js";
+import { hostLanguageTags } from "../i18n/locale.js";
 import { SessionViewSwitch } from "./SessionViewSwitch.js";
 import { TakeoverDialog } from "./TakeoverDialog.js";
 import { TerminalView } from "./terminal/TerminalView.js";
@@ -1379,8 +1384,15 @@ export function SessionPanel({
     [controller, sessionId, session?.worktreeId, localRefusal, openView, t, setComposerProblem],
   );
 
+  const storeApi = useStoreApi();
+  const messageCoinsIdentity = useMemo<PluginIdentity | undefined>(() => session?.machineId === undefined || session.cwd === undefined ? undefined : ({ machineId: session.machineId, sessionId, workspacePath: session.cwd, contextId, pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", instanceId: `composer-${sessionId}` }), [session?.machineId, session?.cwd, sessionId, contextId]);
+  const ordinaryMessageSend = useCallback((text: string) => controller.sendInput(sessionId, text), [controller, sessionId]);
+  const isForkDraft = useSessionState(state => Object.values(state.forkDrafts).some(draft => draft.sessionId === sessionId));
+  const messageOptions = useCallback(() => { const state = storeApi.getState(), effort = effortForMessage(state, sessionId)?.send, replyLanguage = replyLanguageForMessage(state.replyLanguage, state.locale, hostLanguageTags()); return { steer: state.steerable.has(sessionId), ...(effort === undefined ? {} : { effort }), ...(replyLanguage === undefined ? {} : { replyLanguage }) }; }, [storeApi, sessionId]);
+  const messageCoins = useGearZeroMessageCoins({ identity: messageCoinsIdentity, available: (localContext || reachableLocally) && !isPty && !isForkDraft && !!machine?.plugins?.some(plugin => plugin.manifest.id === "cadre.gear-zero-assets" && plugin.enabled), disabled: !writable, ordinary: ordinaryMessageSend, messageOptions });
+  const sendWithMessageCoins = messageCoins.send;
   const sendInput = useCallback(
-    (text: string) => {
+    (text: string, reviewable = true) => {
       // A message that went out retires the failure that was holding it back. The adapter clears
       // this too, on the next accepted file, but someone who gave up on the attachment and sent the
       // text by itself never reaches that path and should not be left with the red line.
@@ -1400,10 +1412,11 @@ export function SessionPanel({
         runCommand(intent);
         return;
       }
-      controller.sendInput(sessionId, text, resolveDraftMentions(text, picked));
+      const mentions = resolveDraftMentions(text, picked);
+      if (!reviewable || mentions.length > 0 || !sendWithMessageCoins(text)) controller.sendInput(sessionId, text, mentions);
       setPicked([]);
     },
-    [controller, sessionId, picked, slashCommands, runCommand, setComposerProblem],
+    [controller, sessionId, picked, slashCommands, runCommand, sendWithMessageCoins],
   );
 
   const attachMachineId = session?.machineId;
@@ -1458,7 +1471,6 @@ export function SessionPanel({
    * painted into a field whose send path would never take it.
    */
   const composerSeed = useSessionState((s) => s.composerSeeds.get(sessionId));
-  const storeApi = useStoreApi();
   useEffect(() => {
     if (composerSeed === undefined || panelElement === null || !writable || readOnlyChild) return;
     const attempt = (): boolean => {
@@ -1999,7 +2011,7 @@ export function SessionPanel({
           composer disabled with nothing left to answer — which is what the card did until an
           outside review pointed it out.
         */
-        disabled={!writable || question.blocking}
+        disabled={!writable || question.blocking || messageCoins.busy}
         attachments={attachments}
         viewerUserId={userId}
         ownsUnattributed={ownsUnattributed}
@@ -2439,7 +2451,7 @@ export function SessionPanel({
               <>
                 {/* How full the context window is, at the start of the model line. */}
                 <ContextMeter events={events} />
-                <ContextControls key={`${sessionId}:${session?.vendor}:${session?.mode}:${session?.model}`} sessionId={sessionId} writable={writable} busy={turnRunning} />
+                {messageCoins.control}
                 {/*
                   Enhance prompt (#1001), beside the model picker where #114's reference puts it.
                   It runs on **this session's machine**, and renders nothing unless that machine

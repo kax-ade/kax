@@ -73,6 +73,41 @@ project registration already sent while authorized may still finish; it is not r
 The service refuses linked paths, special files and hardlinked write targets, bounds reads, and rechecks fingerprints/file identity before atomic replacement. Portable Node paths cannot prevent a malicious concurrent process swapping directory components during reads/opens/replacements or writing after the final check; this is not a transactional sandbox. Reads are per file, not a cross-file snapshot. A dispatched write can finish after the tab closes. Chapters use unique title and exact body identity: moving unchanged text is allowed, and delete/recreate with identical text is indistinguishable.
 
 A stopped writer can leave `.cadre-design.lock`. An error offers **Recover stopped owner lock**, which only removes a verified stopped local host/PID after rechecking the lock. Unknown, remote or live owners remain for manual inspection; PID reuse safely refuses recovery. Refresh and retry explicitly after recovery.
+## Game Build
+[Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
+IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
+switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
+chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
+prepared instructions and do not imply that checks ran. The separate project-scoped
+[Run Game Build](./user-guide.md#coordinated-build-execution) editor executes native coordinated
+builds on macOS/Linux for the local owner; it requires clean named Git branches and rejects nested
+repositories. Managed shutdown receipts and owned check process groups do not isolate programs
+from your OS account or guarantee deliberately escaped descendants stopped. Ownership is checked
+when integrating committed changes; it is not filesystem confinement. Ownership uses ASCII paths
+only. Unknown provider errors/reset times require explicit reconciliation; no reset is inferred
+from prose. Active restart uncertainty cannot restore spending or automatically replay input,
+merge, check or landing. Checks run in separate fresh worktrees on the same commit, use mutable
+local tools/environment, and establish only their own configured command results. Separate Claude
+image appraisals are opinions of retained captures; they do not certify gameplay or performance. Retained worktrees, check copies and Git refs consume
+disk until you explicitly clean them outside this editor. Recipes need an
+explicit reported failure. Automatic learning and outcome statistics are disabled.
+Builds reads actual project sessions/children, held turns and selected-chat repository commits.
+Explicitly selected native runs expose joined execution/custody facts, frozen-command evidence,
+retained passing commits and text morning exports for registered local-owner projects. Reads fail
+closed when scope or journal identities change. The reported spendable sample is not new spending
+authority. Native capture evidence and exact retained playable handoff currently require macOS;
+coordinated execution itself also supports Linux. Live worker images require matching running native
+task/session/capture custody and disappear when unavailable. A clean observed HEAD does not prove a
+build came from that commit; exact provenance requires the native private-checkout build path.
+Vision judging supports Claude only, requires an explicit model and fresh confirmation for each
+paid turn, and may leave the actual served model unknown. Missing criterion scores keep the total
+unknown. Cancel requests shutdown; an unconfirmed exit quarantines its isolated slot until daemon
+shutdown. Restarted running judgments become uncertain and are never replayed. Captures/appraisals
+do not certify full gameplay, frame pacing or physical phones. Supplemental imported
+score/result/merge/capture claims remain unverified and grant no native authority. See the
+[Builds guide](./user-guide.md#builds-board-and-external-reports).
+Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
+project registration already sent while authorized may still finish; it is not rolled back.
 
 ## Game Ideas
 
@@ -854,8 +889,28 @@ account or automatically retries work. Quota controls add no provider login or c
 ## Game Preview
 
 The optional player currently requires the local Mac desktop and machine owner.
-It plays an already built public static HTML export; it does not install packages,
-run build hooks, start Vite, publish to the LAN, or run hidden automated playtests.
+It plays a public static HTML export. Its explicit **Build and preview** action
+can run the project’s existing package-manager build script after fresh desktop
+confirmation. It does not offer dependency installation, a development server,
+LAN publishing or hidden automated playtests.
+
+Builds execute owner-access code without an OS sandbox. Project scripts and
+package managers can modify arbitrary accessible files, use the network and
+download or install code. A filtered environment and temporary HOME do not
+confine that access. Review binds the manifest, recognized lockfile contents,
+selected executable identity and output fields; it does not freeze the rest of
+the project, dependencies or tool code. Stop nonparticipating writers first.
+The five-minute execution deadline requests termination; exit confirmation and
+filesystem work can take longer. The 64 KiB limit bounds retained diagnostics,
+not script resource use or filesystem writes. Process groups can contain
+ordinary descendants, but escaped processes and daemon-crash orphans are not
+contained. Export assets need relative URLs (Vite `base: "./"`); absolute-root
+asset paths are outside the private serving path and can leave a built game blank.
+An unconfirmed child exit holds the build/writer fence until daemon
+restart. Builds are not rolled back, and restart is not proof that all project
+processes have exited. A failed build/capture keeps the previous player; a native
+attachment failure or a lost finish reply after publication follows the existing
+player teardown and does not restore the prior player. No automatic retry is made.
 Windows, Linux, browser and relay connections explicitly report unavailable.
 
 Game output is frozen until explicit reload. A tab/document becoming hidden stops
@@ -897,14 +952,27 @@ that simulation; already-scheduled arbitrary work cannot be canceled. A callback
 failure faults progression until explicit reset; arbitrary callback rollback is
 not promised. Command failures may have partially changed an untrusted game.
 
-Live value edits do not persist back to source. Runtime saves are bounded memory
+Apply changes values temporarily. Optional source bindings add a separate
+explicit preview/save flow. Runtime saves are bounded memory
 for one player; ordinary reset preserves them, scoped clearing requires a fresh
 explicit confirmation and reload discards the whole temporary player. The seeded
 random algorithm is versioned, but seed/start alone are not a replay recording:
 initial values, saves, callbacks, input and step sequence also matter. Moment
 observations and control receipts are game-reported, not independently verified
 success, phone performance or automated pacing evidence. Engine adapters,
-persistent source tuning and automatic pacing playtests remain separate work.
+generic source adapters and automatic pacing playtests remain separate work.
+
+Optional Live source persistence accepts only a complete matching grouped JSON
+values file at `data/values.json` or `public/data/values.json` (256 KiB maximum).
+The runtime's source hash is a cooperative declaration. Saving marks the captured
+game stale; it neither rebuilds nor reloads. Single-use previews are never retried
+automatically. Native-process/exclusive custody does not fence generic fs, sync,
+shell or external writers. Retained no-follow handles and final checks refuse
+observed file/ancestor replacement, but nonparticipants can race the final
+destination or temporary-candidate comparison/rename, or move a parent after its
+last check. Negative-zero values are unsupported for source persistence. An
+unknown native save closes its player so later controls cannot overlap the
+unobserved write. Read the file before retrying. Stop other writers first.
 
 ## Where these come from
 
@@ -987,3 +1055,72 @@ unchanged. Empty imported files cannot be trashed. Closing a frame stops subsequ
 but a mutation already dispatched can finish. The inherited Game Design lock/CAS/no-follow checks
 coordinate normal project edits; portable Node path APIs do not sandbox a hostile concurrent OS
 owner swapping components between final checks and mutations. Links/hardlinks are refused for writes.
+
+### Sprite actions
+
+Sprite Actions samples local video and splits local/generated image grids; it does not generate action videos or synthesize missing frames. Codec support and finite duration depend on the browser. Floor/edge/background cleanup and endpoint trimming are visual controls, not physical or seamless-loop guarantees. Imported sheets and timing metadata update supported `data/things.json` declarations; runtime integration still needs verification. Late source conflicts retain newly imported files for recovery. See [the workflow and bounds](./user-guide.md#sprite-actions-in-2d-asset-studio).
+
+## Toolbox supported scope
+
+[Toolbox](./user-guide.md#toolbox-drafts-and-local-result-versions) implements bound-machine studio discovery, durable validated drafts/retries, explicit native/API/Gear Zero orchestration, provider status polling and game-scoped immutable result snapshots. Studio availability does not establish provider readiness or cost. Saving or retrying a draft does not execute a job. Toolbox reuses existing service readiness, native subscription image execution, API image/action-grid jobs and the Gear Zero generation vocabulary for models/video/audio. Host confirmation is mandatory; Gear Zero additionally requires native funding (a finite chat/build allowance or the separate Settings automatic-spending opt-in) and an authoritative server price. Provider availability and server parameter validation still apply. Status callbacks are polling of retained provider jobs, not external webhooks. A lost native/API dispatch reply without a job ID cannot be reconciled automatically and is never replayed; consult provider history. Gear Zero can reconcile its deterministic native request ID but does not expose cancellation here. Execution receipts are local to this app profile, with 64 per game/chat and 256 total; no eviction or deletion UI is supplied. Origin checks are macOS/Linux only and do not provide a hostile-OS sandbox; the existing Gear Zero desktop account surface is local macOS. No shared remote execution shelf is supplied. Cross-game browsing reads metadata from listed games in the current local owner’s Game Library only. It reports partial failures, does not fingerprint result bytes and cannot import foreign results into the loaded game. Opening the origin requires an existing registered project or project subfolder; no project registration is performed. Searches expire after five minutes and invalidate on library/connection changes.
+
+Snapshots are explicit copies of selected local bytes, bounded to 4 MiB each, 64 entries and 64 MiB per game. They are not media conversion or runtime integration proof. Models must be self-contained GLB; sidecar-based GLTF/FBX and GLB external references are refused. Reference recording stays outside assets; importing a version is a separate confirmation and creates a unique asset file. Thing changes use whole-file fingerprints; late conflicts retain copied files and return recovery paths. There is no shelf deletion/garbage-collection UI yet; keep external backups and inspect `.cadre/toolbox/` recovery files before manual cleanup.
+Native Codex images in Asset Studio use an existing native Codex ChatGPT sign-in, with a
+capability check before generation. This route currently supports macOS and Linux and one
+static PNG per request; Windows is unavailable. It does not sign in to Gear Zero or fall back
+to an image API. Included Codex limits apply, and image generations use those limits 3–5 times
+faster on average. Cancelling cannot refund usage already consumed. Requests interrupted by a
+daemon restart are retained as uncertain and never automatically replayed.
+
+Native image results are retained separately from the project, up to 16 requests per workspace
+and 32 MiB per PNG (4096 pixels per side, 16 million pixels). Discard a retained request to free its Cadre slot and retained copy. Native Codex also keeps
+originals in its own `generated_images` directory; Cadre does not delete or bound those originals,
+including outputs from cancelled or failed requests. Manage that storage through native Codex. Explicit reference placement uses `references/generated`; explicit asset import uses
+`assets/imported` and the catalogue's 4 MiB limit. Importing a result does not bind requirements,
+mark it Final or establish that the game uses it. This is not a protected workspace: Codex runs
+with the machine owner's access, and filesystem isolation remains deferred.
+A native image thread that still advertises external MCP servers is refused before its
+image turn starts. Use a native Codex setup without those external servers for this route.
+## Gear Zero API parity
+
+Gear Zero Asset Library supports server-granted browsing and known-ID access for generation-enabled
+accounts. Purchase-aware account lookup uses `libraryPurchases=1`; Gear Zero still authorizes
+browsing and each asset. Accounts with coin billing can read wallet/ledger and explicitly buy an
+asset at a fresh exact price through host confirmation. Buying ownership and importing bytes are
+separate. A failed import does not refund a purchase; refunds and wallet movements belong to the
+server. Servers omitting `downloadCoinCost` remain preview-only.
+
+Cadre flushes a local intent before purchase submission. An uncertain result is never automatically
+retried, even after restart. If ownership is still not confirmed by Gear Zero, another POST for
+that account/origin/asset is conservatively refused, including rejected requests recorded as
+uncertain. The journal permanently retains up to 256 intents across accounts/environments,
+including successful purchases. There is no retirement or cleanup UI; full or unreadable storage
+refuses further paid purchases.
+If permission or quote expiry changes while the intent is being flushed, no POST is sent and the
+intent remains retained, so a later purchase attempt is also refused conservatively.
+The wallet/library-purchase path does not buy coin balances or refund library purchases.
+Finite chat and native build generation allowance and refund accounting are described below. The owner-only native service
+trusts direct calls by the machine owner; plugin frames use host confirmation. OAuth sign-in is
+handled separately.
+
+Current Gear Zero source-update parity is incomplete: Cadre Sync retains its existing explicit
+managed-file overwrite workflow and head/version conflict checks; it does not provide the newer
+line/value merge editor or durable mine/cloud conflict resolution. The account/asset update does
+not change source download, upload or recovery semantics.
+
+Gear Zero generation provides finite manually reviewed chat and native build purses, each capped at 200 coins and initially zero. Existing tools support image, model, video and audio operations and supported local-file uploads; the allowance panel itself generates text-only images. Native build workers share only their own build purse and retain their own checkout access. Stopped, wrapping, disabled or stale native builds cannot admit new spending; retained requests and original-purse refunds remain readable. Per-message defaults are saved proposals, not standing payment authorization: each nonzero Send needs a host review. Exact spoken proposals require a separate owner review against a sealed current native receipt. Ordinary input is not retroactively sealed; select zero-coin reviewed Send first if you want a later spoken grant. Attachments, mentions, terminal sessions, fork drafts, build workers and remote connections use their existing paths. Quotes are literal case-sensitive substrings of at most 200 characters and expire one hour after the receipt. Native overlaps, uncertain sends and restart pause message funding. Unlimited automatic generation spending is an off-by-default local macOS Settings opt-in for a reviewed account/environment and current login. When enabled, it takes precedence over finite chat/build/message budgets, including zero or paused message funding; revoking a finite allowance does not disable it. Disable automatic spending in Settings to stop new automatic dispatches; admitted requests may charge. Agent tool approvals, real balance, unresolved holds and native process/build custody still apply. Changed credentials require a new owner review, and retained decisions can be disabled without login. There are at most 16 retained account/environment decisions; automatic purses share the journal limits below. Library purchases keep separate review. Generation history is paginated in eight-request pages across the same native scope and account. Automatic recovery of an ambiguous submission without a known job ID remains unavailable. Agent tool approvals remain. Server prices, balances, capability grants and refund facts are authoritative. The local journal retains at most 64 purses and 512 requests within 8 MiB, with no eviction UI. Exact native message receipts separately retain at most 512 records, 64 tracked sessions and 8 MiB; each text is limited to 32 KiB. Receipt capacity is not reclaimed automatically. Validation uses fake server/fixture billing; no production paid generation is claimed.
+## Native writer custody
+Daemon-owned Git coordination excludes ordinary Cadre agent launches in overlapping canonical
+folders, including symlink aliases. A stop request or an ended chat stream does not release a
+writer fence. The daemon requires an observed native process exit; the Claude SDK host must
+report the actual managed Claude child exit, so killing only its Node host remains uncertain.
+A cancelled or failed launch that returns no process handle remains fenced because its outcome
+cannot be proved. Internal coordinator errors identify the held folder; the daemon exposes
+`native_writer_fences()` for inspection and `retry_native_writer_exit(id)` to retry a known
+reaper. There is no force-clear API. Launches with no returned handle need process inspection;
+restarting the daemon is not proof that a writer stopped and does not authorize replaying an
+uncertain coordinator operation. These in-memory fences cover one daemon's managed writers;
+external editors, other daemons and arbitrary tool/background descendants remain outside this
+coordination boundary. Protected workspace isolation (G09) remains deferred.
+- Project Coordinator currently requires a local owner on macOS/Linux. Nested repositories and gitlinks are refused and retained; explicit adoption/landing of nested repositories remains pending for G10. No timed scheduler or automatic process recovery is provided. Deleted threads preserve their worktrees and Git refs and consume disk until explicitly cleaned up outside the coordinator.
+Phone Check is a local Mac owner desktop Chrome simulation, not physical-phone certification. Exports must work inside the frozen synthetic origin without external requests, WebSockets or child frames; self/blob workers are allowed. Cooperative starts, reset and seed readback are game-reported and may be unsupported. JS heap/main-thread workload are Chrome metrics; WASM/audio/canvas estimates are partial and GPU/process memory is unavailable. Heap growth is not a leak diagnosis. Checks are bounded across same-user daemons and native receipts/sources expire under retention budgets. Exact-source builds require a clean repository root, reject tracked symlinks/submodules, and do not install or reuse workspace dependencies; they check tracked inputs after execution but do not sandbox build scripts. Ordinary captures/builds cannot prove source-commit ancestry. No model inference or paid remediation runs automatically.

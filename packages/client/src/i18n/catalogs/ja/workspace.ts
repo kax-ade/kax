@@ -41,6 +41,13 @@ export const workspace = {
     send: "送信"
   },
   pluginConfirm: {
+    setAllowance: "許容量を設定",
+    titleAllowance: "{{plugin}} の生成許容量を確認",
+    effectAllowance: "指定された生成予算とアカウントについて、表示された有限の合計額を承認します。",
+    limitAllowance: "今後の生成でこの許容量を使用できます。エージェントツールの承認は引き続き適用されます。取り消すと新しい受付を停止しますが、すでに受付済みのリクエストには料金が発生する場合があります。",
+    titlePurchase: "{{plugin}} の購入を確認",
+    effectPurchase: "表示された正確なコイン価格で、このアセットのアカウント所有権を購入します。",
+    limitPurchase: "設定にかかわらず、CADRE は購入のたびに確認します。今後の支出は承認されません。",
     title: "{{plugin}} が操作を要求しています",
     effectSendInput: "{{machine}} のチャット「{{chat}}」にこれを送信します。",
     effectWriteFile: "{{machine}} のファイルに書き込みます。",

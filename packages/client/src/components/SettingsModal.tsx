@@ -19,6 +19,7 @@ import { EYEBROW } from "./ui/typography.js";
 import { NAV_ROW, navRowState } from "./ui/nav.js";
 import { X } from "lucide-react";
 import { QuickSetupButton } from "./settings/QuickSetupButton.js";
+import { GearZeroAutomaticSettings } from "./settings/GearZeroAutomaticSettings.js";
 import { SettingsSectionPicker } from "./settings/SettingsSectionPicker.js";
 
 /**
@@ -240,7 +241,7 @@ export function SettingsModal({
             {page === "appearance" ? <AppearanceSettings /> : null}
             {page === "notifications" ? <NotificationSettings /> : null}
             {page === "keybindings" ? <KeybindingsSettings /> : null}
-            {page === "account" ? <AccountSettings /> : null}
+            {page === "account" ? <><AccountSettings /><GearZeroAutomaticSettings /></> : null}
             {page === "experiments" ? <ExperimentsSettings /> : null}
             {page === "about" ? <AboutSettings /> : null}
           </div>

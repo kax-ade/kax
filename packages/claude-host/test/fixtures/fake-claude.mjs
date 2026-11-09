@@ -96,6 +96,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   } catch {
     return;
   }
+  if (frame?.type === "user" && process.env.CADRE_FAKE_CLAUDE_INPUT) {
+    publish(process.env.CADRE_FAKE_CLAUDE_INPUT, JSON.stringify(frame));
+    process.stdout.write(`${JSON.stringify({ type: "result", subtype: "success", result: "capture received", user_message_uuid: frame.uuid })}\n`);
+    return;
+  }
   if (frame?.type === "control_response" && frame.response?.request_id === ASK_ID) {
     if (answerPath !== undefined && answerPath !== "") publish(answerPath, JSON.stringify(frame.response));
     return;

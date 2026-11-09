@@ -190,9 +190,12 @@ pub mod asset_studio;
 pub mod attribution;
 pub mod bindings;
 pub mod boot;
+#[cfg(unix)]
+pub mod build_execution;
 pub mod build_runs;
 pub mod codex_daemon;
 pub mod computer_use;
+pub mod coordinator;
 pub mod daemon;
 pub mod discovery;
 pub mod environment;
@@ -201,9 +204,13 @@ pub mod folder_vet;
 pub mod forges;
 pub mod fs;
 mod game_inspect;
+mod gear_zero_allowance;
 mod gear_zero_api;
 pub mod gear_zero_assets;
+mod gear_zero_input;
+mod gear_zero_operations;
 pub mod gear_zero_sync;
+mod gear_zero_wallet;
 pub mod git_view;
 pub mod godot_discovery;
 pub mod godot_play;
@@ -398,5 +405,4 @@ mod build_stamp_tests {
 
 pub mod scene_assets;
 
-#[cfg(test)]
-mod reply_command_tests;
+mod toolbox_custody;

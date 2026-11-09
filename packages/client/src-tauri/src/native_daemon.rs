@@ -231,11 +231,20 @@ impl Local {
         })
     }
     pub(crate) async fn call(&mut self, method: &str, extra: Value) -> Result<Value, String> {
-        let context = self.identity.context()?;
+        self.call_classified(method, extra)
+            .await
+            .map_err(|error| error.message)
+    }
+    pub(crate) async fn call_classified(
+        &mut self,
+        method: &str,
+        extra: Value,
+    ) -> Result<Value, CallFailure> {
+        let context = self.identity.context().map_err(CallFailure::definite)?;
         let mut params = extra;
         let object = params
             .as_object_mut()
-            .ok_or("Malformed native preview request")?;
+            .ok_or_else(|| CallFailure::definite("Malformed native preview request"))?;
         object.insert("runId".into(), json!(self.identity.run_id));
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
@@ -259,15 +268,38 @@ impl Local {
         let reply = tokio::time::timeout(Duration::from_secs(5), rx).await;
         drop(pending_reply);
         let envelope = reply
-            .map_err(|_| "Native preview request timed out")?
-            .map_err(|_| "Native preview disconnected")??;
+            .map_err(|_| CallFailure::unknown("Native preview request timed out"))?
+            .map_err(|_| CallFailure::unknown("Native preview disconnected"))?
+            .map_err(CallFailure::unknown)?;
         if envelope["ok"] == true {
             Ok(envelope["value"].clone())
         } else {
-            Err(envelope["error"]["message"]
-                .as_str()
-                .unwrap_or("Native preview request failed")
-                .into())
+            Err(CallFailure {
+                completion_unknown: envelope["error"]["code"] == "VALUES_COMPLETION_UNKNOWN",
+                message: envelope["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Native preview request failed")
+                    .into(),
+            })
+        }
+    }
+}
+
+pub(crate) struct CallFailure {
+    pub message: String,
+    pub completion_unknown: bool,
+}
+impl CallFailure {
+    fn unknown(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            completion_unknown: true,
+        }
+    }
+    fn definite(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            completion_unknown: false,
         }
     }
 }

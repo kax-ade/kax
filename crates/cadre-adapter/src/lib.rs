@@ -70,6 +70,7 @@
 pub mod atif;
 pub mod availability;
 pub mod branch;
+mod child_lifetime;
 pub mod claude;
 pub mod claude_host;
 pub mod claude_tail;

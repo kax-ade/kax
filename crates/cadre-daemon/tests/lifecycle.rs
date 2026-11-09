@@ -180,7 +180,8 @@ async fn stopping_confirmed_sessions_leaves_a_later_one_running() {
     let stopped = h
         .manager
         .stop_sessions(cadre_protocol::generated::Vendor::Claude, &confirmed)
-        .await;
+        .await
+        .unwrap();
     h.settle().await;
     assert_eq!(stopped, 1);
     let left = h
@@ -208,7 +209,11 @@ async fn a_chat_a_cli_update_ended_resumes_on_the_next_message() {
     let confirmed = h.manager.executing_for(Vendor::Claude);
     assert_eq!(confirmed, vec!["s-1".to_string()]);
 
-    let stopped = h.manager.stop_sessions(Vendor::Claude, &confirmed).await;
+    let stopped = h
+        .manager
+        .stop_sessions(Vendor::Claude, &confirmed)
+        .await
+        .unwrap();
     h.settle().await;
     assert_eq!(stopped, 1);
     assert!(
@@ -274,7 +279,10 @@ async fn a_chat_is_not_resumed_while_its_cli_is_being_updated() {
     h.settle().await;
     let confirmed = h.manager.executing_for(Vendor::Claude);
     h.manager.begin_vendor_update(Vendor::Claude);
-    h.manager.stop_sessions(Vendor::Claude, &confirmed).await;
+    h.manager
+        .stop_sessions(Vendor::Claude, &confirmed)
+        .await
+        .unwrap();
     h.settle().await;
 
     let out = Sink::new();
@@ -325,7 +333,10 @@ async fn a_chat_is_not_rebound_while_its_cli_is_being_updated() {
     h.settle().await;
     let confirmed = h.manager.executing_for(Vendor::Claude);
     h.manager.begin_vendor_update(Vendor::Claude);
-    h.manager.stop_sessions(Vendor::Claude, &confirmed).await;
+    h.manager
+        .stop_sessions(Vendor::Claude, &confirmed)
+        .await
+        .unwrap();
     h.settle().await;
 
     let out = Sink::new();
@@ -406,7 +417,13 @@ async fn a_codex_chat_a_cli_update_ended_resumes_its_own_thread() {
         out.error_text()
     );
 
-    assert_eq!(manager.stop_sessions(Vendor::Codex, &confirmed).await, 1);
+    assert_eq!(
+        manager
+            .stop_sessions(Vendor::Codex, &confirmed)
+            .await
+            .unwrap(),
+        1
+    );
     assert_eq!(manager.state_of("s-codex"), SessionState::Dead);
 
     manager
@@ -2242,4 +2259,101 @@ async fn mark_modified_is_silent_and_monotonic() {
         "2026-06-20T00:00:00.000Z",
         "a stat racing a newer one cannot walk it backwards"
     );
+}
+
+#[tokio::test]
+async fn checked_stop_reports_native_failure_and_never_relabels_it_as_settled() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        stop_error: Some("process still running".into()),
+        ..HarnessOptions::default()
+    });
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    assert!(h
+        .manager
+        .stop_checked("s-1")
+        .await
+        .unwrap_err()
+        .contains("process still running"));
+    assert_eq!(h.adapter.live_agents().now, 1);
+    // Even a later roster/pump cleanup cannot convert this uncertain native stop into success.
+    assert!(h.manager.stop_checked("s-1").await.is_err());
+}
+
+#[tokio::test]
+async fn update_stop_reports_native_failure_before_counting_or_replacing_a_session() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        stop_error: Some("process still running".into()),
+        ..HarnessOptions::default()
+    });
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    let result = h
+        .manager
+        .stop_sessions(Vendor::Claude, &["s-1".to_string()])
+        .await;
+    assert!(result.unwrap_err().contains("process still running"));
+    assert_eq!(h.adapter.live_agents().now, 1);
+    assert!(h
+        .manager
+        .stop_sessions(Vendor::Claude, &["s-1".to_string()])
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn correlated_spawn_uses_the_normal_gates_and_checked_stop_observes_exit() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
+    let ClientCommand::SessionSpawn(command) = spawn_command() else {
+        unreachable!()
+    };
+    let receipt = h
+        .manager
+        .spawn_correlated(command, &quiet_ctx("test", None))
+        .await
+        .unwrap();
+    assert_eq!(receipt, "s-1");
+    assert_eq!(h.adapter.live_agents().now, 1);
+    h.manager.stop_checked(&receipt).await.unwrap();
+    assert_eq!(h.adapter.live_agents().now, 0);
+    assert!(h.manager.list_session_summaries().is_empty());
+}
+
+#[tokio::test]
+async fn pre_recorded_native_identity_is_single_use_and_reaches_the_ordinary_adapter() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
+    let ClientCommand::SessionSpawn(command) = spawn_command() else {
+        unreachable!()
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    assert_eq!(
+        h.manager
+            .spawn_correlated_reserved(command.clone(), &quiet_ctx("test", None), id.clone())
+            .await,
+        Some(id.clone())
+    );
+    assert_eq!(h.manager.list_session_summaries()[0].session_id, id);
+    assert!(h
+        .manager
+        .spawn_correlated_reserved(command.clone(), &quiet_ctx("test", None), id.clone())
+        .await
+        .is_none());
+    assert_eq!(h.adapter.starts().len(), 1);
+    h.manager.stop_checked(&id).await.unwrap();
+    assert!(h
+        .manager
+        .spawn_correlated_reserved(command, &quiet_ctx("test", None), id)
+        .await
+        .is_none());
+    assert_eq!(h.adapter.starts().len(), 1);
 }
