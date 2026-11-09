@@ -130,3 +130,17 @@ it("late controls cannot publish after the native tab is hidden",async()=>{
   const answer=handle("game.controls",{runId:"run-1"});frame.setVisible(false);pending.resolve({status:"available",descriptor:{private:"old game"}});
   expect(await answer).toMatchObject({type:"cadre-plugin-bridge.error"});
 });
+it("Live reads wait for the shared evidence native slot",async()=>{
+  const {handle,frame,controls}=setup();await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+  const pending=deferred<void>(),occupied=frame.nativeCalls.user(()=>pending.promise),slot=vi.spyOn(frame.nativeCalls,"user");
+  const reading=handle("game.controls",{runId:"run-1"});await vi.waitFor(()=>expect(slot).toHaveBeenCalled());
+  expect(controls).not.toHaveBeenCalled();pending.resolve();await occupied;
+  expect(await reading).toMatchObject({result:{ok:true}});expect(controls).toHaveBeenCalledTimes(1);
+});
+it("Stop cancels a Live read queued behind the evidence native slot",async()=>{
+  const {handle,frame,controls}=setup();await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+  const pending=deferred<void>(),occupied=frame.nativeCalls.user(()=>pending.promise).catch(error=>error),slot=vi.spyOn(frame.nativeCalls,"user");
+  const reading=handle("game.controls",{runId:"run-1"});await vi.waitFor(()=>expect(slot).toHaveBeenCalled());
+  await handle("run.stop",{runId:"run-1"});expect(await reading).toMatchObject({type:"cadre-plugin-bridge.error"});
+  pending.resolve();await occupied;expect(controls).not.toHaveBeenCalled();
+});

@@ -14,6 +14,8 @@ import { readPluginAssetText } from "../../workbench/pluginAssets.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
 import { onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
+import { registerImageEvidenceHost } from "../imageEvidenceHost.js";
+import { LocalEvidenceCustody } from "../../evidence/localCustody.js";
 import { addFolder } from "../../components/addFolder.js";
 import { openPlugin } from "../../components/openPlugin.js";
 import { choosePluginTarget } from "../../components/pluginTarget.js";
@@ -32,17 +34,13 @@ import type { BundledPluginHost } from "./api.js";
 import { normalize } from "../../fs/sandbox.js";
 import { requirePluginHostRuntime } from "../hostRuntime.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library, build, catalogue }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library, build, catalogue, makeDir, writeFile }) => {
   const unregisterCatalogue = catalogue ? registerGameCatalogueBridge(catalogue) : () => {};
   const unregisterLibrary = library ? registerGameLibraryBridge(library, fileSystemFor) : () => {};
   const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
-  const unregisterPbr = registerThreeDPreviewerBridge({
-    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
-    fileSystemFor,
-  });
   const unregisterGodotPlay = registerGodotPlayBridge({
     workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
     isLocal(identity) {
@@ -56,6 +54,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterCatalogue();
     unregisterIdeas();
     unregisterLibrary();
+    unregisterImageEvidence();
     unregisterGamePreview();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
@@ -64,7 +63,26 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterPbr();
     unregisterGodotPlay();
   };
+  let localCustody: LocalEvidenceCustody | undefined;
+  const scopeFor = (identity: import("../../workbench/pluginBridge.js").PluginMachineBridgeIdentity) => {
+      const state = store.getState();
+      const workspace = pluginWorkspace(state, identity);
+      if (state.active.contextId !== "local" || selectLocalMachineId(state) !== identity.machineId || !workspace) return undefined;
+      localCustody ??= new LocalEvidenceCustody(window.localStorage);
+      return localCustody.scope(selectViewerUserId(state), identity.machineId, workspace);
+  };
+  const prepare = async (identity: import("../../workbench/pluginBridge.js").PluginMachineBridgeIdentity, draft: import("../../evidence/controller.js").EvidenceDraft, sourceCurrent: () => boolean) => {
+    const { prepareEvidenceDelivery } = await import("../evidenceDelivery.js");
+    return prepareEvidenceDelivery({ store, scopeFor, sourceCurrent, ...(makeDir ? { makeDir } : {}), ...(writeFile ? { writeFile } : {}) }, identity, draft);
+  };
+  const unregisterPbr = registerThreeDPreviewerBridge({
+    evidence: { store, scopeFor, prepare },
+    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
+    fileSystemFor,
+  });
+  const unregisterImageEvidence = registerImageEvidenceHost({ store, scopeFor, prepare });
   const unregisterGamePreview = registerGamePreviewBridge({
+    evidenceScope: scopeFor, prepareEvidence: prepare,
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
