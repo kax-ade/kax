@@ -1886,6 +1886,15 @@ Enter the existing public Web output directory relative to the workspace (`dist`
 an intentionally prepared static root). It must contain `index.html`; build the game first
 using its normal build workflow.
 
+Leave **Slim captured output** unchecked to preserve admitted runtime files, except for the explicit declarative touch adaptation below. Enable it to
+omit media whose names are absent from bounded local text, reduce eligible embedded GLB
+JPEG/PNG pictures to at most 2048 pixels, and subset eligible standalone TTF/OTF fonts.
+Only the captured copy changes. Review captured/final sizes, each optimized copy and every
+held-back path; test the extracted game. Directory enumeration, uncertain loaders, remote
+scripts, opaque packs or unreadable/oversized text retain media. Dynamic/external text
+retains whole fonts. Unsupported layouts and nonshrinking transformations retain originals.
+CFF/CFF2 outlines, packed Godot content and WOFF fonts are unchanged. Capture limits apply before slimming.
+
 Choose **Review output**, inspect every included file and the held-back entries, acknowledge
 the review, then choose **Save reviewed ZIP**. The host save dialog chooses the destination;
 a cancelled dialog is reported as cancelled. The ZIP contains the exact captured review bytes,
@@ -1900,3 +1909,76 @@ excluded directories are named without inspecting their contents or claiming the
 Files outside the chosen output are not inspected. Filename rules are not general secret
 detection: inspect the complete included list, and avoid source/reference directory names
 for runtime assets. See the [export limits](known-limitations.md#game-export).
+
+Published exports with supported HTML receive an early external phone runtime, even
+without `data/touch.json`. It adds Safari tap promotion for games listening on the
+window and a low-specificity `touch-action: manipulation` default that authored CSS
+can override. On coarse-pointer screens, 30 measured browser frame gaps determine
+whether to deliver every other frame: displays faster than a 9.5 ms median become
+120→60 or 144→72 callbacks per second. 60/90/100 Hz and fine-pointer clocks stay
+unchanged, and the measurement repeats as the display rate changes. This measures
+callback delivery, not rendered GPU frames. Native preview/playtest clocks retain
+control.
+
+The export review warns if the page declares an HTTP-equivalent meta policy, lacks
+an explicit early head, contains unsupported or ambiguous markup, or conflicts
+with the generated runtime filename. Such pages remain unchanged by this step.
+Hosting CSP may also block the runtime. Inspect the warning and run the extracted
+game before publishing; desktop Chromium/WebKit simulation is not a phone-hardware
+performance or Safari compatibility certificate.
+
+Player saves belong to the game. Export preserves its authored `localStorage` code;
+it does not capture the desktop player's current progress or add a save service.
+Host the extracted game at a stable HTTP(S) origin to keep that browser's saves across
+visits. The game must write progress at checkpoints and during long runs, offer a
+way to continue it, handle refused storage, and clear only its own keys when the
+player chooses New Game. Pages on the same origin share browser storage, so games
+hosted together must choose distinct keys. A changed host or port has separate storage.
+Native Game Preview and automated playtests use temporary storage; their progress
+is separate from published player saves.
+
+
+## Godot fonts before Web export
+
+For Godot uploads, Cadre may subset large supported fonts in the disposable build copy before
+Godot imports them. The task log reports actual before/after byte counts or why each font
+stays whole. Local project fonts and uploaded source retain their original bytes.
+
+The subset includes local game text, supported Unicode escapes, case variants, baseline
+characters and font layout dependencies. Dynamic or outside text, input and BBCode controls,
+encoded text that cannot be understood, binary GLB scenes/translations, unknown formats and uncertain
+references keep the complete font. Executable scripts, shaders, bundled starter helpers and resource references whose text
+coverage cannot be proven keep fonts whole. Most scripted Godot projects therefore see no
+font reduction; only bounded declarative content is eligible. Small, permission-restricted, unsupported or nonshrinking
+fonts also stay whole. CFF/CFF2 outlines are unsupported and retain the entire original;
+only supported TrueType outlines are eligible. Each build starts from a new source copy.
+
+### Declarative touch controls in static games
+
+Put `data/touch.json` relative to the selected built output root.
+Game Preview and Game Export adapt their captured copy; project files stay unchanged.
+A minimal layout is:
+
+```json
+{"stick":"wasd","buttons":[{"id":"jump","key":"Space","label":{"en":"Jump","zh":"跳跃","ja":"ジャンプ"}}]}
+```
+
+Use `"arrows"` or an object with `up`, `right`, `down`, `left` key codes for the stick.
+Omit `stick` for buttons only. Up to six buttons accept letter/digit codes, arrow keys,
+Space, Enter, Escape, Tab, Backspace, left/right Shift/Control/Alt and F1–F12.
+Each button may have a unique ASCII `id`, `hidden: true`, and a literal or en/zh/ja
+`label`. An optional `word` resolves its label from the captured `data/words.json`
+`words` map, falling back to its own label. The page language query, remembered
+`game.language`, then browser language choose the label.
+
+The pad appears for coarse pointers and sends synthetic keyboard events from the largest
+canvas, bubbling to the page. Hold the stick and action buttons with separate fingers.
+Blur, hiding, resizing, cancellation and lost pointer capture release held keys.
+A game can call `window.cadreTouch.show("jump", false)` or `.show("stick", false)`
+and show the control again with `true`.
+
+Export review names the generated `cadre-touch-controls.js`, adapted HTML and measured
+ZIP hash/bytes. Existing unrecognized files or declarations under that generated name
+are refused. Exact generated copies can be reviewed again without duplication.
+See [the compatibility limits](./known-limitations.md#declarative-touch-controls) before
+using an export on a phone.

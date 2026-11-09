@@ -17694,7 +17694,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "buddy-game-export", title: "Game Export review", description: "Product frame and bridge with explicit daemon fixture; local static ZIP review only.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gameExportEnabled: true, noSession: true, openPlugin: "cadre.game-export" }); },
+    render() { return workbenchScenario({ themeMode: new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark", layoutMode: "buddy", pluginEnabled: true, gameExportEnabled: true, noSession: true, openPlugin: "cadre.game-export" }); },
   },
   {
     id: "buddy-gear-zero-sync",

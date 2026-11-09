@@ -696,15 +696,82 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 
 Game Export currently supports the local macOS owner. It packages an existing static Web
 output without running commands or modifying the source. No upload, authentication or publish
-step runs. It preserves admitted runtime bytes without reachability pruning, GLB texture or
-font optimization. Source/reference exclusions use filenames; they can hold back runtime
+step runs. Default export preserves admitted runtime bytes except the optional declarative touch adaptation below. Optional slimming uses a bounded
+name/suffix scan, not runtime execution analysis: it may omit media loaded through patterns
+that the scan does not recognize. Inspect held-back paths and test the extracted game.
+Uncertain loaders, remote scripts, folder enumeration, opaque packs or unreadable/oversized
+text retain media; vendor loader code can therefore prevent pruning. Dynamic/external text
+retains whole fonts. Only supported GLB layouts and standalone TTF/OTF fonts can shrink;
+unsupported, restricted or nonshrinking transformations retain original bytes. Packed Godot
+content, CFF/CFF2 outline fonts and WOFF fonts are unchanged. Capture limits apply before slimming, so it cannot
+rescue an output already exceeding those limits. Source/reference exclusions use filenames;
+they can hold back runtime
 assets stored under names reserved for source/reference content. Excluded directory contents
 and files outside the selected output are not inspected. Included files are not scanned for
 arbitrary secrets. A capture identifies its exact bytes, but concurrent source edits can make
 those bytes come from different moments rather than an atomic project snapshot.
 
 The review lists measured raw and ZIP bytes, with no network download estimate. It does not
-validate external URLs, server requirements, references to excluded files, touch layouts,
-mobile tap/frame budgets or save durability. A ZIP is not evidence of physical-phone testing.
+validate external URLs, server requirements, references to excluded files,
+iOS tap/frame budgets or save durability. A ZIP is not evidence of physical-phone testing.
 After extraction, games that require HTTP must be served by a static server. Keep the original
 project: an export deliberately holds back development/source/reference entries.
+
+Published phone compatibility conservatively skips HTML with HTTP-equivalent meta
+tags (including its own CSP), base URLs, missing explicit heads, unsupported or
+ambiguous parser contexts, or runtime filename/marker conflicts. The review warns
+when this happens. The host's response CSP can block an otherwise generated
+runtime. Frame pacing applies to coarse pointers after 30 measured gaps; it does
+not cap GPU rendering, certify battery/thermal behavior, or accelerate a slow game.
+Deterministic 120/144/60/90/100 Hz tests simulate callback intervals. The runtime stands down for native preview
+and playtest clocks. Physical-phone testing remains separate.
+
+Authored web-game saves use the browser's normal origin-scoped storage. The exporter
+preserves that code; it cannot save game state held only in memory, create Continue
+behavior, migrate a game's save format, or move player progress between devices.
+Paths do not isolate `localStorage` on one origin; each game owns its key names and
+save/reset rules. A different scheme, host or port sees different storage. Private
+browsing, cleared site data, storage quota or browser eviction can remove or refuse
+saves. Native preview remains temporary. Chromium/WebKit desktop restart tests of
+an exported fixture do not certify physical-phone persistence, Safari eviction
+policy, Godot `user://`/IndexedDB, or an arbitrary game's checkpoint implementation.
+
+
+## Godot build font optimization
+
+Pre-import font subsetting applies only to the disposable Godot build copy on the supported
+local macOS upload route. It never rewrites a PCK or source-upload fonts. Static analysis is
+conservative: uncertain dynamic/external text, BBCode controls, binary GLB scenes and
+unsupported formats retain whole fonts. Executable GDScript, shaders, bundled starter helpers, UID/autoload references and
+unrecognized native scene/resource types retain fonts too. CFF/CFF2 outlines remain
+byte-exact; only supported TrueType outlines can shrink. Most scripted projects see no
+reduction; optimization is deliberately limited to bounded declarative content. Cancellation is checked between bounded jobs and again
+before atomic replacement; an individual synchronous font codec operation ends at its next
+check. The existing build log records actual results.
+
+## Declarative touch controls
+
+Touch adaptation requires `data/touch.json` in the selected static output; it does not read
+source folders, build projects or unpack Godot PCKs. The existing local-macOS-owner gates
+apply. Layouts are capped at 16 KiB and six buttons; optional words at 1 MiB, and the
+UTF-8 HTML entry at 4 MiB. Unknown layout/button fields, unsupported keys, duplicate or
+reserved ids and invalid JSON refuse the capture/review. Compared with the original
+Gear Zero layout, malformed/extra controls are refused rather than silently dropped;
+`stick` is reserved and hidden buttons without ids receive `button-N` ids.
+
+HTML must have an explicit closing body. Base URLs, inline SVG/MathML, templates,
+plaintext and ambiguous escaped-script/comment/raw-text markup are conservatively refused
+when a layout exists. The runtime preserves the page's CSP; a stricter game policy may
+block the added script or styles. Generated runtime filename conflicts refuse the operation.
+The review hash and preview revision identify adapted bytes; the source watcher still
+tracks the original files. Snapshot capture is not an atomic project transaction.
+
+The pad emits untrusted synthetic keyboard events; engines requiring trusted input may
+ignore them. Fine-pointer pages keep their ordinary keyboard controls. This slice does
+not supply a Godot engine adapter, iOS click shims, 120 Hz budgeting, persistent saves,
+cloud-build layout copying or physical-phone/LAN certification. Test the extracted game.
+
+Touch-enabled HTML also requires ordinary ASCII tag/attribute names, quoted or valid bare
+attribute values, a plain HTML doctype if present, and standard comment endings.
+Select and frameset contexts and stateful encoding escape bytes are unsupported. Escape
+literal less-than text as `&lt;`; malformed tokenization is refused rather than repaired.

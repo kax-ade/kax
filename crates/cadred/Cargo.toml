@@ -146,6 +146,12 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 semver = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Immutable export copies only: bounded JPEG/PNG codecs and a browser-capable
+# OpenType subsetter with glyph/layout closure; no external tools or shell hooks.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+skera = "0.9.0"
+read-fonts = "0.46.0"
+regex = "1.13.1"
 caseless = "0.2.2"
 unicode-normalization = "0.1"
 # Keep the exited Godot leader unreaped until its process group is killed. This
@@ -163,6 +169,8 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+# Compare real CFF glyph outlines through the scaler already used by skera.
+skrifa = "0.49.0"
 # A port nothing listens on, below the ephemeral range, for tests that cannot use port 0 (#1546).
 cadre-test-ports = { path = "../cadre-test-ports" }
 # `src/relay_forwarding.rs` reuses `cadre-daemon`'s archive test doubles, whose fake relay names a
