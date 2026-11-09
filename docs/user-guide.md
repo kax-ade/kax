@@ -593,6 +593,50 @@ cleanup assertion, preserving its known budget. This assertion cannot prove unkn
 stopped. Unknown provider errors remain held; reset times are not guessed from error prose. The
 native run journal is private to the machine and remains separate from the client's build library.
 
+### Builds board and external reports
+
+After freezing prepared work, open **Builds**. Select an observed project chat to read its actual
+child sessions and held live turns; **Versions** reads commits through the selected chat's repository
+reader. Refresh explicitly. Bounded or unread history is labeled. A completed session or Git commit
+does not establish a delivered game, current playable version, merge outcome or passing check.
+
+For local-owner registered projects, explicitly select **Observed native run** to read the daemon's
+native execution and custody journal. Runs are listed in UUID order; selecting one does not infer
+an association with the prepared instructions. Workers and Steps preserve each native task's own
+state and ownership paths. Versions keeps exact first/latest passing commits, the last recorded
+integration checkpoint, frozen-command evidence and any matching guarded landing receipt. Later
+failures do not replace retained passing references. A closed run does not imply a completed game.
+
+**Morning** exports a text report of these observed facts, including accounting uncertainty,
+remaining original spending sample, repair/wait state and omitted history. It infers no start date
+and grants no execution or spending authority. Refresh explicitly; reconnecting, changing account,
+project registration or plugin state invalidates pending reads. An unavailable/mismatched journal
+is shown as unavailable instead of using a saved result.
+
+Trusted judge/capture readers and native preview handoff remain unavailable. Scores and media
+appear only after an explicit external JSON import tied to the saved snapshot. Every such report
+is labeled **origin unverified**. Configured command checks do not establish gameplay quality,
+phone performance or the current playable version; Builds support remains partial.
+
+Version-1 reports preserve exact full heads, reading revisions, round times and judge call ids,
+requested/served provider and model, fallback/parse status and prompt/response hashes. The current
+score requires the latest round to match the current reading, have a valid parse and explicitly say
+its build loaded. Frame/action group averages have equal weight; every item must also meet the
+reported bar minus two. Missing scores count zero within a group, while an invalid/stale round has
+no current score. Play measurements stay separate and unmeasured checks remain labeled.
+
+**Evidence** compares chosen embedded PNG/JPEG/WebP stills and WebM/MP4 clips. Imports check declared
+SHA-256 bytes and media headers and never fetch a URL/path. Browser decoding may still fail; hashes
+do not authenticate capture origin. Evidence references must match their round's exact head and
+reading. Optimization details preserve units, environment and limitations; desktop measurements do
+not certify phone performance. The plugin's report-format documentation describes the JSON contract.
+
+**Open weakest-first follow-up draft** requires confirmation and opens an unsent chat anchored to
+the exact report revision, head, reading and judge call. It sends nothing. Reports never authorize
+execution, spending, merging or preview selection. Up to 16 reports fit within the existing 4 MiB
+library limit; each import is at most 3 MiB. Backups include reports/media and remap snapshot ids
+atomically on import. Deleting a snapshot deletes its report.
+
 ### Opening a plugin from the Plugin Store
 
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
