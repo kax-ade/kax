@@ -114,6 +114,7 @@
     "vscode": "npm:@codingame/monaco-vscode-extension-api@36.0.0",
     "zod": "^4.6.7",
     "zustand": "^4.5.0",
+    "@cadre/game-build-plugin": "workspace:*",
     "@cadre/game-ideas-plugin": "workspace:*",
     "@cadre/game-library-plugin": "workspace:*"
   },

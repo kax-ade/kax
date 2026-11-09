@@ -1190,6 +1190,7 @@ export interface Controller {
    * plugin's own configuration or data -- it only stops the daemon from routing a `plugin.call` to
    * it and stops this client from offering its contributions anywhere else in the product.
    */
+  setMachineSkillEnabled(machineId: string, pluginId: string, skill: string, enabled: boolean, options?: { stillWanted?: () => boolean }): Promise<MachinePluginsSnapshot>;
   setMachinePluginEnabled(
     machineId: string,
     pluginId: string,
@@ -7915,6 +7916,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // second command for the same answer. A roster already `known`, or one that `failed`, is still
       // re-read here - Settings asking again is a refresh and has to reach the daemon.
       return ensureMachinePlugins(machineId);
+    },
+    async setMachineSkillEnabled(machineId, pluginId, skill, enabled, options) {
+      // An old daemon ignores unknown optional fields. Never let it interpret this as a plugin toggle.
+      const snapshot = await ensureMachinePlugins(machineId);
+      if (options?.stillWanted?.() === false) throw new Error("The skill-control connection changed.");
+      const plugin = snapshot.plugins.find(item => item.manifest.id === pluginId);
+      if (!plugin?.agentSkills?.some(item => item.name === skill)) throw new Error("This daemon does not support individual control of that packaged skill.");
+      return askPlugins(machineId, `machine.plugins.setEnabled ${machineId}`, requestId => ({
+        type: "machine.plugins.setEnabled", machineId, pluginId, skill, enabled, requestId,
+      }));
     },
     setMachinePluginEnabled(machineId, pluginId, enabled, answering) {
       if (!machinePluginsReachable(machineId)) {

@@ -5895,6 +5895,13 @@
     "MachinePluginState": {
       "type": "object",
       "properties": {
+        "agentSkills": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginAgentSkillState"
+          }
+        },
         "manifest": {
           "$ref": "#/$defs/PluginManifest"
         },
@@ -6223,6 +6230,9 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64
+        },
+        "skill": {
+          "$ref": "#/$defs/PluginAgentName"
         },
         "enabled": {
           "type": "boolean"
@@ -8100,6 +8110,22 @@
       ],
       "additionalProperties": true
     },
+    "PluginAgentSkillState": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/PluginAgentName"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "enabled"
+      ],
+      "additionalProperties": true
+    },
     "PluginAgentTool": {
       "type": "object",
       "properties": {
@@ -8141,7 +8167,7 @@
     },
     "PluginAssetPath": {
       "type": "string",
-      "pattern": "^(?:frame\\/[A-Za-z0-9._-]+\\.html|icon\\.png|icon\\.svg)$"
+      "pattern": "^(?:frame\\/[A-Za-z0-9._-]+\\.html|icon\\.png|icon\\.svg|skills\\/[a-z0-9]+(?:-[a-z0-9]+)*\\/(?:[A-Za-z0-9_-]+\\/)*[A-Za-z0-9._-]+\\.md)$"
     },
     "PluginCall": {
       "type": "object",
