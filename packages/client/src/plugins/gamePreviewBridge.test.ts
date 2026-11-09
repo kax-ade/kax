@@ -10,7 +10,7 @@ const request=(method:string,params:unknown={},scope:PluginBridgeIdentity=identi
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done});return {resolve,promise}};
 const reply=(state="running",id="run-1")=>({ok:true,value:{run:{id,state,capture:{revision:"a".repeat(64),directory:"dist",entry:"index.html",files:1,bytes:120},stale:false}}});
 function shown(element:HTMLElement){const rect={x:100,y:50,width:600,height:500,top:50,left:100,right:700,bottom:550,toJSON:()=>({})} as DOMRect;vi.spyOn(element,"getBoundingClientRect").mockReturnValue(rect);vi.spyOn(element,"getClientRects").mockReturnValue([rect] as unknown as DOMRectList)}
-function setup(options:{confirmPacing?:(directory:string,revision:string)=>Promise<boolean>;scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>;controls?:(id:string)=>Promise<unknown>;sourcePrepare?:(id:string)=>Promise<unknown>;sourceSave?:(id:string,token:string)=>Promise<unknown>}={}){
+function setup(options:{confirmPacing?:(directory:string,revision:string)=>Promise<boolean>;scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>;controls?:(id:string)=>Promise<unknown>;sourcePrepare?:(id:string)=>Promise<unknown>;sourceSave?:(id:string,token:string)=>Promise<unknown>;recordStart?:(id:string)=>Promise<unknown>;recordStop?:(id:string)=>Promise<unknown>;recordReplay?:(id:string,recording:unknown)=>Promise<unknown>}={}){
   const scope=options.scope??identity;
   const call=vi.fn(async(_scope:unknown,method:string,_params:unknown)=>reply(method==="run.stop"?"stopped":"running"));
   const runtime:PluginHostRuntime={call,canWrite:options.write??(()=>true),upload:async()=>null,download:async()=>({filename:"",mime:"",bytes:new Uint8Array()}),sendInput:()=>false};
@@ -23,7 +23,7 @@ function setup(options:{confirmPacing?:(directory:string,revision:string)=>Promi
   const control=vi.fn(async()=>({status:"applied"}));
   const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);shown(pane);shown(iframe);
   const frame=registerGamePreviewFrame(iframe,pane,scope)!;
-  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,capture,input,controls,control,sourcePrepare:options.sourcePrepare,sourceSave:options.sourceSave,confirmPacing:options.confirmPacing});
+  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,capture,input,controls,control,sourcePrepare:options.sourcePrepare,sourceSave:options.sourceSave,recordStart:options.recordStart,recordStop:options.recordStop,recordReplay:options.recordReplay,confirmPacing:options.confirmPacing});
   const session=new PluginBridgeSession(scope,options.write??(()=>true));
   const handle=(method:string,params:unknown={})=>session.handle(request(method,params,scope));
   frame.setHint({x:0,y:100,width:600,height:350,visible:true});
@@ -120,6 +120,16 @@ it("late controls cannot publish after the native tab is hidden",async()=>{
   await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
   const answer=handle("game.controls",{runId:"run-1"});frame.setVisible(false);pending.resolve({status:"available",descriptor:{private:"old game"}});
   expect(await answer).toMatchObject({type:"cadre-plugin-bridge.error"});
+});
+
+it("records and replays only a bounded tape for the attached run",async()=>{
+  const recording={schemaVersion:1,durationMs:20,complete:true,events:[{kind:"key",atMs:1,key:"ArrowLeft",pressed:true}]};
+  const recordStart=vi.fn(async()=>({started:true})),recordStop=vi.fn(async()=>({status:"recorded",recording})),recordReplay=vi.fn(async()=>({status:"replayed",delivered:1,trusted:false}));
+  const {handle,frame}=setup({recordStart,recordStop,recordReplay});await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+  await handle("game.record.start",{runId:"run-1"});await handle("game.record.stop",{runId:"run-1"});await handle("game.record.replay",{runId:"run-1",recording});
+  expect(recordStart).toHaveBeenCalledWith("run-1");expect(recordStop).toHaveBeenCalledWith("run-1");expect(recordReplay).toHaveBeenCalledWith("run-1",recording);
+  expect(await handle("game.record.replay",{runId:"run-1",recording:{...recording,durationMs:20_001}})).toMatchObject({type:"cadre-plugin-bridge.error"});
+  expect(recordReplay).toHaveBeenCalledTimes(1);
 });
 
 it("source bridge accepts only the attached run and opaque preview token",async()=>{

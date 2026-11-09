@@ -36,6 +36,24 @@ mod unavailable {
         Err("Native game preview is unavailable".into())
     }
     #[tauri::command]
+    pub async fn game_preview_record_start(run_id: String) -> Result<Value, String> {
+        let _ = run_id;
+        Err("Native game preview is unavailable".into())
+    }
+    #[tauri::command]
+    pub async fn game_preview_record_stop(run_id: String) -> Result<Value, String> {
+        let _ = run_id;
+        Err("Native game preview is unavailable".into())
+    }
+    #[tauri::command]
+    pub async fn game_preview_record_replay(
+        run_id: String,
+        recording: Value,
+    ) -> Result<Value, String> {
+        let _ = (run_id, recording);
+        Err("Native game preview is unavailable".into())
+    }
+    #[tauri::command]
     pub async fn game_preview_observe(run_id: String) -> Result<Value, String> {
         let _ = run_id;
         Err("Native game preview is unavailable".into())

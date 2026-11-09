@@ -8,13 +8,15 @@ type Options = { isLocal(identity: PluginMachineBridgeIdentity): boolean; native
   controls?(runId: string): Promise<unknown>; control?(runId: string, command: Record<string, unknown>): Promise<unknown>;
   sourcePrepare?(runId: string): Promise<unknown>; sourceSave?(runId: string, token: string): Promise<unknown>;
   input?(runId: string, actions: unknown[]): Promise<unknown>;
+  recordStart?(runId: string): Promise<unknown>; recordStop?(runId: string): Promise<unknown>;
+  recordReplay?(runId: string, recording: unknown): Promise<unknown>;
   confirmPacing?(directory: string, revision: string): Promise<boolean> };
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 4096 && !value.includes("\0");
 function paramsFor(method: string, value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || !value || Array.isArray(value)) throw new Error("Invalid game preview parameters");
   const params = value as Record<string, unknown>;
-  const keys = method === "pace.inspect" ? ["directory"] : method === "pace.start" ? ["directory", "revision"] : method.startsWith("pace.") ? ["measurementId"] : ["inspect", "run.start"].includes(method) ? ["directory", "entry"] : method === "host.capabilities" ? [] : method === "game.input" ? ["runId", "actions"] : method === "game.control" ? ["runId", "command"] : method === "game.source.save" ? ["runId", "token"] : ["runId"];
-  if (Object.keys(params).some(key => !keys.includes(key)) || keys.some(key => !["actions", "command"].includes(key) && !text(params[key]))) throw new Error("Invalid game preview parameters");
+  const keys = method === "pace.inspect" ? ["directory"] : method === "pace.start" ? ["directory", "revision"] : method.startsWith("pace.") ? ["measurementId"] : ["inspect", "run.start"].includes(method) ? ["directory", "entry"] : method === "host.capabilities" ? [] : method === "game.input" ? ["runId", "actions"] : method === "game.control" ? ["runId", "command"] : method === "game.source.save" ? ["runId", "token"] : method === "game.record.replay" ? ["runId", "recording"] : ["runId"];
+  if (Object.keys(params).some(key => !keys.includes(key)) || keys.some(key => !["actions", "command", "recording"].includes(key) && !text(params[key]))) throw new Error("Invalid game preview parameters");
   if (method === "pace.start" && !/^[a-f0-9]{64}$/.test(params.revision as string)) throw new Error("Invalid pacing revision");
   if (method === "game.control") validateControl(params.command);
   if (method === "game.source.save" && (typeof params.token !== "string" || !/^[a-f0-9-]{36}$/.test(params.token))) throw new Error("Invalid source preview token");
@@ -32,7 +34,35 @@ function paramsFor(method: string, value: unknown): Record<string, unknown> {
       throw new Error("Invalid game input");
     }
   }
+  if (method === "game.record.replay") validateRecording(params.recording);
   return params;
+}
+
+function validateRecording(value: unknown): void {
+  const invalid = () => { throw new Error("Invalid input recording"); };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
+  const recording = value as Record<string, unknown>;
+  if (Object.keys(recording).sort().join() !== "complete,durationMs,events,schemaVersion" || recording.schemaVersion !== 1
+    || typeof recording.durationMs !== "number" || !Number.isInteger(recording.durationMs) || recording.durationMs < 0 || recording.durationMs > 10_000
+    || typeof recording.complete !== "boolean" || !Array.isArray(recording.events) || recording.events.length < 1 || recording.events.length > 256) return invalid();
+  let previous = 0;
+  const keys = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Escape", "Space"]);
+  for (const event of recording.events) {
+    if (!event || typeof event !== "object" || Array.isArray(event)) return invalid();
+    const item = event as Record<string, unknown>;
+    if (item.kind === "key") {
+      if (Object.keys(item).sort().join() !== "atMs,key,kind,pressed" || typeof item.atMs !== "number" || !Number.isInteger(item.atMs)
+        || item.atMs < previous || item.atMs > recording.durationMs || typeof item.pressed !== "boolean"
+        || typeof item.key !== "string" || !(keys.has(item.key) || /^[A-Za-z0-9]$/.test(item.key))) return invalid();
+    } else if (item.kind === "pointer") {
+      if (Object.keys(item).sort().join() !== "atMs,button,kind,phase,x,y" || typeof item.atMs !== "number" || !Number.isInteger(item.atMs)
+        || item.atMs < previous || item.atMs > recording.durationMs || !["down", "up", "move"].includes(item.phase as string)
+        || ![item.x, item.y].every(n => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1)
+        || ![0, 1, 2].includes(item.button as number)) return invalid();
+    } else return invalid();
+    previous = item.atMs as number;
+  }
+  if (JSON.stringify(recording).length > 65_536) return invalid();
 }
 
 function validateControl(command: unknown): asserts command is Record<string, unknown> {
@@ -144,7 +174,7 @@ export function registerGamePreviewBridge(options: Options): () => void {
         reason: !supported(identity) ? "Game Preview requires a direct connection to this Mac's desktop." : !context.canWrite ? "Only the local machine owner can play a build." : undefined };
     },
   }));
-  for (const method of ["inspect", "run.start", "run.poll", "run.stop", "game.observe", "game.capture", "game.input", "game.controls", "game.control", "game.source.prepare", "game.source.save"]) {
+  for (const method of ["inspect", "run.start", "run.poll", "run.stop", "game.observe", "game.capture", "game.input", "game.record.start", "game.record.stop", "game.record.replay", "game.controls", "game.control", "game.source.prepare", "game.source.save"]) {
     disposers.push(registerMachinePluginBridgeMethod(GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, method, {
       requiresWrite: true,
       handler: async (params, identity, context) => {
@@ -180,6 +210,15 @@ export function registerGamePreviewBridge(options: Options): () => void {
           } else if (method === "game.source.save") {
             const save = options.sourceSave ?? (async (id: string, token: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_source_save", {runId:id,token}); });
             answer = await save(runId,payload.token as string);
+          } else if (method === "game.record.start") {
+            const start = options.recordStart ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_record_start", {runId:id}); });
+            answer = await start(runId);
+          } else if (method === "game.record.stop") {
+            const stop = options.recordStop ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_record_stop", {runId:id}); });
+            answer = await stop(runId);
+          } else if (method === "game.record.replay") {
+            const replay = options.recordReplay ?? (async (id: string, recording: unknown) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_record_replay", {runId:id,recording}); });
+            answer = await replay(runId,payload.recording);
           } else {
             const input = options.input ?? (async (id: string, actions: unknown[]) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_input", { runId: id, actions }); });
             answer = await input(runId, payload.actions as unknown[]);
