@@ -45,7 +45,7 @@ The machine owner can select future-chat accounts and view measured quota in Mac
 
 Rewind on an earlier user message stops and suspends a managed chat, then opens an editable,
 unsent continuation with the original prompt, recoverable media and later inputs. Project files
-stay as they are; see [rewinding a conversation](./docs/user-guide.md#rewinding-a-conversation).
+stay as they are by default; macOS/Linux checkpoints can restore selected paths. See [rewinding a conversation](./docs/user-guide.md#rewinding-a-conversation).
 
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
