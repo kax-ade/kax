@@ -456,6 +456,7 @@ describe("controller send delivery", () => {
       sessionId: "s-1",
       what: "Your message was not sent",
       draft: "deploy the thing",
+      clientMsgId: expect.any(String),
     });
   });
 

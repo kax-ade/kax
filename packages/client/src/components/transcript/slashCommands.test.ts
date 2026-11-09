@@ -20,7 +20,9 @@ describe("what is not a CADRE command", () => {
 
   /** A vendor command is typed into the message and sent, which is the whole of its handling. */
   it("passes an advertised vendor command through", () => {
-    expect(parse("/compact")).toBeUndefined();
+    expect(parse("/compact")).toEqual({ kind: "compact" });
+    expect(parse("/compact", [])).toEqual({ kind: "compact" });
+    expect(parse("/compact instructions", [])).toEqual({ kind: "unsupported", name: "compact" });
     expect(parse("/rewind 3")).toBeUndefined();
   });
 

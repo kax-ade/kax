@@ -401,6 +401,7 @@ async fn a_general_rebind_cannot_move_the_gate_and_says_where_to_send_it_instead
                 r#type: SessionRebind::TYPE.to_string(),
                 session_id: "s-1".to_string(),
                 to: RebindTarget {
+                    profile_id: None,
                     permission_mode: Some(PermissionMode::Bypass),
                     vendor: None,
                     mode: None,

@@ -203,9 +203,14 @@ pub mod executables;
 pub mod folder_vet;
 pub mod forges;
 pub mod fs;
+mod game_inspect;
+mod gear_zero_allowance;
 mod gear_zero_api;
 pub mod gear_zero_assets;
+mod gear_zero_input;
+mod gear_zero_operations;
 pub mod gear_zero_sync;
+mod gear_zero_wallet;
 pub mod git_view;
 pub mod godot_discovery;
 pub mod godot_play;
@@ -225,9 +230,12 @@ pub mod paths;
 pub mod peer;
 pub mod plugins;
 pub mod portable_history;
+mod power;
 mod process_versions;
 pub mod projects;
 pub mod prompt_enhance;
+pub mod provider_account_controls;
+pub mod provider_accounts;
 pub mod provider_cli;
 pub mod provider_gate;
 pub mod provider_probe;
@@ -235,6 +243,7 @@ pub mod provider_settings;
 pub mod providers;
 #[cfg(test)]
 mod relay_forwarding;
+pub mod rewind_files;
 mod round_history;
 pub mod search;
 pub mod session_commits;
@@ -243,6 +252,8 @@ pub mod task_output;
 pub mod transcripts;
 pub mod unreal_farm;
 pub mod vcs_status;
+#[cfg(target_os = "macos")]
+pub mod web_preview;
 
 pub use daemon::{
     origin_policy_from_env, start_daemon, DaemonHandle, DaemonLogHook, DaemonOptions,
@@ -392,4 +403,7 @@ mod build_stamp_tests {
     }
 }
 
+mod blender_tools;
 pub mod scene_assets;
+
+mod toolbox_custody;

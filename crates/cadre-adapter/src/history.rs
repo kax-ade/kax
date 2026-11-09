@@ -719,6 +719,28 @@ pub struct PortableSource {
 ///
 /// As [`read_full`].
 pub fn read_portable_source(path: &Path, vendor: Vendor) -> Result<PortableSource, HistoryError> {
+    read_portable_source_inner(path, vendor, None)
+}
+
+/// Read local media only after the caller authorizes each resolved path. Missing/refused user
+/// media remains explicit and makes rewind recovery fail rather than silently omitting it.
+///
+/// # Errors
+///
+/// As [`read_portable_source`].
+pub fn read_portable_source_authorized(
+    path: &Path,
+    vendor: Vendor,
+    authorize: &dyn Fn(&Path) -> bool,
+) -> Result<PortableSource, HistoryError> {
+    read_portable_source_inner(path, vendor, Some(authorize))
+}
+
+fn read_portable_source_inner(
+    path: &Path,
+    vendor: Vendor,
+    authorize: Option<&dyn Fn(&Path) -> bool>,
+) -> Result<PortableSource, HistoryError> {
     let (full, lines, meta) = read_full_lines(path, vendor)?;
     let base = path.parent();
     let (media, facts) = match vendor {
@@ -727,12 +749,31 @@ pub fn read_portable_source(path: &Path, vendor: Vendor) -> Result<PortableSourc
             crate::facts::claude(&lines, path),
         ),
         Vendor::Codex => (
-            crate::media::codex(&lines, base),
+            match authorize {
+                Some(authorize) => crate::media::codex_authorized(&lines, base, Some(authorize)),
+                None => crate::media::codex(&lines, base),
+            },
             crate::facts::codex(&lines, meta.as_ref(), path),
         ),
         Vendor::Gemini => (Vec::new(), crate::facts::Facts::default()),
     };
     Ok(PortableSource { full, media, facts })
+}
+
+fn read_full_bytes(
+    reader: impl std::io::Read,
+    limit: u64,
+    expected_size: u64,
+) -> Result<Vec<u8>, HistoryError> {
+    let mut buf = Vec::with_capacity(usize::try_from(expected_size.min(limit)).unwrap_or(0));
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| HistoryError::Unreadable)?;
+    if buf.len() as u64 > limit {
+        return Err(HistoryError::Unreadable);
+    }
+    Ok(buf)
 }
 
 /// The whole file, resolved, with the lines it was resolved from — and, for Codex, the
@@ -757,11 +798,9 @@ fn read_full_lines(
         .map_or(0, |since| {
             i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
         });
-    let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
     file.seek(SeekFrom::Start(0))
         .map_err(|_| HistoryError::Unreadable)?;
-    file.read_to_end(&mut buf)
-        .map_err(|_| HistoryError::Unreadable)?;
+    let buf = read_full_bytes(file, FULL_READ_MAX_BYTES, size)?;
     let mut lines = split_lines(&buf, 0);
     if buf.last() != Some(&b'\n') && !lines.is_empty() {
         lines.pop();
@@ -878,6 +917,15 @@ fn first_line(file: &mut std::fs::File) -> Result<(String, u64), HistoryError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn transcript_growth_cannot_bypass_the_full_read_limit() {
+        let mut reader = std::io::Cursor::new(vec![b'x'; 128]);
+        assert!(super::read_full_bytes(&mut reader, 32, 0).is_err());
+        assert_eq!(reader.position(), 33, "stop after a single overflow byte");
+        let bytes = super::read_full_bytes(std::io::Cursor::new(b"short"), 32, 0).unwrap();
+        assert_eq!(bytes, b"short");
+    }
+
     use super::*;
     use cadre_protocol::generated::EventKind;
     use std::io::Write as _;

@@ -5,12 +5,9 @@ import type { SessionState } from "../store/store.js";
  * Hide or show the session column - the one path both the `toggleSidebar` chord and the chat-list
  * toggle take, so neither can drop focus the other keeps.
  *
- * Focus inside a column about to be `display: none` would fall to the body, and the next Tab would
- * start again from the top of the window. The toggle is not a fixed point to send it to any more:
- * it sits beside the machine selector while the list is shown and at the start of the leftmost
- * editor strip while it is hidden (`ChatListToggle`), so it is *inside* the column it hides. Focus
- * therefore follows it to its new place, once that has rendered - and falls back to the composer if
- * the strip has nowhere to put it.
+ * Focus inside a column about to be `display: none` would fall to the body. On macOS it moves to
+ * the persistent title-bar toggle; elsewhere it follows the toggle from the sidebar to the editor
+ * strip, falling back to the composer if the strip has nowhere to put it.
  *
  * Showing the list again from the strip toggle does the same in reverse, so a keyboard user who
  * pressed it twice is back where they started.
@@ -30,7 +27,8 @@ export function toggleSessionSidebar(store: StoreApi<SessionState>): void {
   if (!from) return;
   afterRender(() => {
     const target = hiding
-      ? document.querySelector<HTMLElement>("[data-session-sidebar-toggle='strip']")
+      ? document.querySelector<HTMLElement>("[data-session-sidebar-toggle='titlebar']")
+        ?? document.querySelector<HTMLElement>("[data-session-sidebar-toggle='strip']")
         ?? document.querySelector<HTMLElement>(".part.editor textarea:not([disabled])")
       : document.querySelector<HTMLElement>("[data-session-sidebar-toggle='sidebar']");
     target?.focus();

@@ -1,10 +1,10 @@
 import {
-  EDITOR_ID, PLUGIN_ID, MAX_IMAGE_BYTES, MAX_MESSAGES, MAX_REFERENCES, applySuggestion, assistantReply, assistantRequest,
+  EDITOR_ID, PLUGIN_ID, MAX_IMAGE_BYTES, MAX_MESSAGES, MAX_REFERENCES, applySuggestion, assistantReply, assistantReplyReserve, assistantRequest,
   emptyIdea, handoverFiles, handoverPrompt, identifier, patchIdea, record, referenceName, text, type Idea,
 } from "@cadre/game-ideas-plugin/model";
 import type { GameIdeasSupport } from "./bundled/api.js";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginBridgeCallContext, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
-import { IndexedIdeasRepository, type IdeasRepository, type StoredIdea } from "./gameIdeasStore.js";
+import { IndexedIdeasRepository, MAX_IDEA_ERROR_CHARS, type IdeasRepository, type StoredIdea } from "./gameIdeasStore.js";
 
 const METHODS = ["list", "create", "load", "delete", "save", "apply", "reference.add", "reference.get", "reference.remove", "assist", "handover"] as const;
 type Method = typeof METHODS[number];
@@ -38,7 +38,7 @@ export class GameIdeasActions {
       if (!expired(latest.idea)) return latest;
       return this.repository.update(scope, id, latest.idea.revision, current => {
         if (current!.idea.pending) {
-          delete current!.idea.pending; delete current!.idea.pendingUntil;
+          delete current!.idea.pending; delete current!.idea.pendingUntil; delete current!.idea.replyReserveBytes;
           current!.idea.error = "The previous assistance request was interrupted. Your messages and brief were kept.";
         }
         if (current!.idea.handover?.status === "writing") {
@@ -126,7 +126,8 @@ export class GameIdeasActions {
   private async assist(scope: string, id: string, expected: number, input: Record<string, unknown>, identity: PluginMachineBridgeIdentity, context: PluginBridgeCallContext): Promise<Idea> {
     const mode = input.mode;
     if (mode !== "chat" && mode !== "check") throw new Error("Choose a conversation or design check.");
-    const message = mode === "chat" ? text(input.text, 4000, false) : undefined;
+    const retry = mode === "chat" && input.retry === true;
+    const message = mode === "chat" && !retry ? text(input.text, 4000, false) : undefined;
     const abort = new AbortController(), off = context.registerCleanup(() => abort.abort()), token = this.newId();
     const current = () => !abort.signal.aborted && this.support.current(identity) && this.support.scope(identity) === scope;
     this.controllers.add(abort);
@@ -140,9 +141,17 @@ export class GameIdeasActions {
       started = await this.repository.update(scope, id, expected, document => {
         this.mutable(document!);
         if (document!.idea.pending) throw new Error("This idea already has an assistance request running.");
-        if (mode === "chat" && document!.idea.messages.length >= MAX_MESSAGES - 1) throw new Error("This idea has reached its conversation limit. Hand it over or start another idea.");
-        if (message) document!.idea.messages.push({ id: this.newId(), role: "user", text: message });
+        if (mode === "chat" && document!.idea.messages.length >= MAX_MESSAGES - (retry ? 0 : 1)) throw new Error("This idea has reached its conversation limit. Hand it over or start another idea.");
+        if (retry) {
+          const last = document!.idea.messages.at(-1);
+          if (!document!.idea.retryMessageId || last?.id !== document!.idea.retryMessageId || last.role !== "user") throw new Error("There is no unanswered idea message to retry.");
+        }
+        if (message) {
+          const messageId = this.newId();
+          document!.idea.messages.push({ id: messageId, role: "user", text: message }); document!.idea.retryMessageId = messageId;
+        }
         assistantRequest(document!.idea, mode); // Validate before a provider call or a persisted pending marker.
+        if (mode === "chat") document!.idea.replyReserveBytes = assistantReplyReserve(document!.idea);
         document!.idea.pending = token; document!.idea.pendingUntil = Date.now() + 150_000; delete document!.idea.error; return document!;
       });
       const snapshot = structuredClone(started.idea), result = await this.support.complete(identity.machineId, assistantRequest(snapshot, mode), {
@@ -157,18 +166,18 @@ export class GameIdeasActions {
       return (await this.updatePending(scope, id, token, document => {
         if (!current()) throw new Error("Idea assistance was cancelled. Your original message was kept.");
         this.mutable(document!);
-        response.message.id = this.newId();
+        response.message.id = identifier(this.newId());
         // Checks remain available at the conversation cap; their full result is stored below.
-        if (mode === "chat") document!.idea.messages.push(response.message);
+        if (mode === "chat") { document!.idea.messages.push(response.message); delete document!.idea.retryMessageId; }
         if (response.check) document!.idea.check = response.check;
-        delete document!.idea.pending; delete document!.idea.pendingUntil; return document!;
+        delete document!.idea.pending; delete document!.idea.pendingUntil; delete document!.idea.replyReserveBytes; return document!;
       })).idea;
     } catch (error) {
       if (started) {
         const latest = await this.repository.read(scope, id);
         if (latest?.idea.pending === token) await this.updatePending(scope, id, token, document => {
-          delete document!.idea.pending; delete document!.idea.pendingUntil;
-          document!.idea.error = error instanceof Error ? error.message : "Idea assistance failed. Your original message was kept.";
+          delete document!.idea.pending; delete document!.idea.pendingUntil; delete document!.idea.replyReserveBytes;
+          document!.idea.error = (error instanceof Error ? error.message : "Idea assistance failed. Your original message was kept.").slice(0, MAX_IDEA_ERROR_CHARS);
           return document!;
         });
       }
@@ -199,6 +208,10 @@ export class GameIdeasActions {
       const slug = original.idea.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 45) || "game";
       path = `${parent.replace(/[\\/]+$/, "")}/${slug}-${gameId.slice(0, 12)}`;
       writing = await this.repository.update(scope, id, expected, document => {
+        if (document!.idea.handover?.status === "failed") {
+          document!.idea.handoverHistory ??= [];
+          document!.idea.handoverHistory.push({ status: "failed", path: document!.idea.handover.path });
+        }
         document!.idea.handover = { status: "writing", path: path!, expiresAt: deadline + 30_000 }; return document!;
       });
       if (!current()) throw new Error("Project creation was interrupted.");
