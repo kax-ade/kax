@@ -4,7 +4,7 @@ Author43cdc23 was integrated onto mainee817dd8 in an isolated worktree.
 Conflicts preserve existing rewind uncertainty, delivery attribution, context
 fencing and recovery. Schema artifacts were regenerated from Zod; the measured
 initial census was650 definitions and710 Rust types, including the Go embedded
-copy. Japanese catalog keys were added. Current-main integration remains pending.
+copy. Japanese catalog keys were added. Current-main integration is recorded below.
 
 Self-review preceded fresh inline Codex CLI native and client reviews because
 Claude was unavailable. Each finding was checked against the actual source.
@@ -79,9 +79,6 @@ dependencies and composition stubs. This caught and corrected Darwin mode-width
 differences. No macOS runtime validation is claimed. The final Linux Clippy passed,
 as did the latest Windows admission3 cases and Linux admission4. The final
 independent journal correction and report reviews found no concrete defect.
-Full Windows
-workspace, current-main integration, rendered GUI/browser checks, production
-build, all lint floors and safe development-pair restart are still pending.
 Pure UI tests omit native global setup and do not establish native integration.
 No paid inference, actual provider chats, registry publication or credentials
 were used.
@@ -95,5 +92,34 @@ the aggregate stays red. Native checkpoint/backend and dialog source were
 unchanged by this merge. The integration review's single Unicode hypothesis was
 rejected: pinned Zod4.6 measures code points, and the existing provider-account
 supplementary-character test plus divergence suite passed all8 cases. A custom
-scalar refinement would have added needless schema drift. Full native, packages,
-browser/rendered checks, and development-pair restart remain pending.
+scalar refinement would have added needless schema drift.
+
+Final current-main verification:
+
+- Full native workspace with the real relay:5261 passed,1 uninstall-purge
+  failure,59 ignored. The failure reported that the stopped daemon PID was still
+  running when purge checked it. The unchanged direct uninstall executable then
+  passed9 cases; this is a rerun, not a correction or a green aggregate.
+- Fresh own CLI build and both workspace/Tauri Rust lint floors passed. All
+  three lint commands, workspace typecheck, production build and notices passed.
+- Other workspace commands:23 passed and5 failed in UI Studio, Asset Studio,
+  Gear Zero Sync, Godot Play and Perforce. Go/Postgres failed the loadgen
+  zero-median assertion. Documentation links reported149 anchor failures.
+- Client:8379 passed,32 skipped; the macOS icon helper parser failed on Windows,
+  and main.test.ts emitted8 teardown errors. The aggregate remains red.
+- Focused rewind browser:8 passed. All8 fresh390/1280 PNGs were actually
+  inspected; file selection, uncertain delivery, drafts and storage errors fit.
+- Full browser:1195 passed,10 plugin-related timeouts,1 intentional CSP skip,
+  2 not run. All20 cases in the five affected plugin spec files passed with one
+  worker, including the blocked serial restore case. The unrun timing case
+  separately passed with one worker at19.1ms/title-frame against30ms. The original aggregate
+  remains red; every failed and unrun case has explicit rerun coverage.
+- The development desktop and daemon were restarted from
+  review/rewind-file-checkpoints after the old daemon reported0 active sessions.
+  The new daemon also reported0 and the desktop launched from this checkout.
+  The existing unavailable local API remains a separate runtime limitation.
+
+Final report review found no numerical contradictions. Its timing-worker
+hypothesis was rejected against the actual log (1 test using1 worker).
+Failure-provenance wording was narrowed to observed package names/counts rather
+than relying on baseline history not included in that review's inline material.
