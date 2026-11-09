@@ -4114,3 +4114,40 @@ describe("machines with a session list outstanding", () => {
     });
     await expect(mine).resolves.toMatchObject({ worktreeId: "w-1" });
   });
+
+describe("individual packaged-skill controls", () => {
+  it("never sends an individual toggle to an older daemon that did not advertise support", async () => {
+    const store = createSessionStore(), engine = fakeEngine(), controller = createController(store, engine, { fsTimeoutMs: 1000 });
+    const pending = controller.setMachineSkillEnabled("local", "acme.camera", "framing", false);
+    await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.read")).toBe(true));
+    const command = engine.sent.find(command => command.type === "machine.plugins.read")!;
+    engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: command.requestId,
+      plugins: [{ manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] }, enabled: true }] });
+    await expect(pending).rejects.toThrow(/does not support/);
+    expect(engine.sent.some(command => command.type === "machine.plugins.setEnabled")).toBe(false); await controller.disconnect();
+  });
+  it("checks scope again after capability discovery before a native toggle", async () => {
+    const store = createSessionStore(), engine = fakeEngine(), controller = createController(store, engine, { fsTimeoutMs: 1000 });
+    const pending = controller.setMachineSkillEnabled("local", "acme.camera", "framing", false, { stillWanted: () => false });
+    await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.read")).toBe(true));
+    const command = engine.sent.find(command => command.type === "machine.plugins.read")!;
+    engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: command.requestId,
+      plugins: [{ manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] }, enabled: true, agentSkills: [{ name: "framing", enabled: true }] }] });
+    await expect(pending).rejects.toThrow(/connection changed/);
+    expect(engine.sent.some(command => command.type === "machine.plugins.setEnabled")).toBe(false); await controller.disconnect();
+  });
+});
+
+it("sends an advertised individual skill toggle and receives the package still enabled", async () => {
+  const store = createSessionStore(), engine = fakeEngine(), controller = createController(store, engine, { fsTimeoutMs: 1000 });
+  const pending = controller.setMachineSkillEnabled("local", "acme.camera", "framing", false);
+  await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.read")).toBe(true));
+  const read = engine.sent.find(command => command.type === "machine.plugins.read")!;
+  const plugin = { manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] }, enabled: true, agentSkills: [{ name: "framing", enabled: true }] };
+  engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: read.requestId, plugins: [plugin] });
+  await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.setEnabled")).toBe(true));
+  const toggle = engine.sent.find(command => command.type === "machine.plugins.setEnabled")!;
+  expect(toggle).toMatchObject({ machineId: "local", pluginId: "acme.camera", skill: "framing", enabled: false });
+  engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: toggle.requestId, plugins: [{ ...plugin, agentSkills: [{ name: "framing", enabled: false }] }] });
+  const result = await pending; expect(result.plugins[0]?.enabled).toBe(true); expect(result.plugins[0]?.agentSkills?.[0]?.enabled).toBe(false); await controller.disconnect();
+});

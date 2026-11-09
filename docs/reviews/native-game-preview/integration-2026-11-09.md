@@ -28,6 +28,13 @@ was rejected because stopped runs cannot refresh/attach and Play creates a new
 UUID. The global main-only invoke handler and main-only capabilities already
 refuse child IPC; missing per-command host arguments are not a privilege gap.
 
+Reviewed Game Build302c78f9, including roster-repair mainef0f1ac9, is now
+integrated. Three conflicts preserve both plugins in native/scenario rosters
+and bundled manifests; native count is29. The plugin pin staysb066895e, which
+contains merged Game Build. The independent inline integration pass found no
+concrete defect in supplied merge artifacts. Frozen install, prerequisites,
+fresh plugin package build, client typecheck and TypeScript lint passed.
+
 No new native Mac runtime execution is claimed on Windows. Existing author
 probe reports remain historical evidence. Main/Game Build integration, full
 native/client/package/browser/lint/build checks, fresh desktop/phone captures
