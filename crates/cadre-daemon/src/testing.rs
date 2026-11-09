@@ -148,6 +148,8 @@ struct FakeState {
     unsteer_refused: bool,
     /// Set to make `unsteer` fail, as a wedged host does.
     unsteer_error: Option<String>,
+    unsteer_gate: Option<Arc<tokio::sync::Notify>>,
+    steer_error: Option<String>,
     decisions: Vec<RecordedDecision>,
     stops: usize,
     /// Every model this session was asked to switch to in place, in order. A T0 rebind's whole
@@ -187,6 +189,12 @@ struct FakeState {
     /// Holds `set_effort` open after it is recorded, so a test can put an agent event inside the
     /// control round trip a delivery makes between its `user_message` and its `send`.
     effort_gate: Option<Arc<tokio::sync::Notify>>,
+    context_gate: Option<Arc<tokio::sync::Notify>>,
+    compactions: usize,
+    /// Explicit stop failures and stalls let transactional teardown prove it never reports a
+    /// successful stop from an unobserved adapter result.
+    stop_error: Option<String>,
+    stop_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub struct FakeSession {
@@ -304,6 +312,15 @@ impl FakeSession {
         self.state.lock().unwrap().steer_outcome = Some(outcome);
     }
 
+    /// Delay one withdrawal response after recording its proven outcome.
+    pub fn delay_next_unsteer(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().unsteer_gate = Some(gate);
+    }
+
+    pub fn fail_steer(&self, message: &str) {
+        self.state.lock().unwrap().steer_error = Some(message.into());
+    }
+
     /// Make `unsteer` fail.
     pub fn fail_unsteer(&self, message: &str) {
         self.state.lock().unwrap().unsteer_error = Some(message.to_string());
@@ -342,6 +359,23 @@ impl FakeSession {
     /// [`Self::efforts`] says when the call is in flight.
     pub fn hold_effort(&self, gate: Arc<tokio::sync::Notify>) {
         self.state.lock().unwrap().effort_gate = Some(gate);
+    }
+
+    pub fn hold_context(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().context_gate = Some(gate);
+    }
+
+    #[must_use]
+    pub fn compactions(&self) -> usize {
+        self.state.lock().unwrap().compactions
+    }
+
+    pub fn fail_stop(&self, message: &str) {
+        self.state.lock().unwrap().stop_error = Some(message.to_owned());
+    }
+
+    pub fn hold_stop(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().stop_gate = Some(gate);
     }
 
     /// The per-agent calls made on this session: `stop:<agent id>`, `background:<tool call id>`.
@@ -434,6 +468,47 @@ impl FakeSession {
 
 #[async_trait::async_trait]
 impl AgentSession for FakeSession {
+    fn can_compact(&self) -> bool {
+        self.state.lock().unwrap().context_gate.is_some()
+    }
+
+    fn can_read_quota(&self) -> bool {
+        self.can_compact()
+    }
+
+    async fn compact(&self) -> Result<(), AgentError> {
+        self.compact_authorized(&|| true).await
+    }
+
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AgentError> {
+        let gate = self.state.lock().unwrap().context_gate.clone();
+        let Some(gate) = gate else {
+            return Err(AgentError::new("unsupported compaction"));
+        };
+        gate.notified().await;
+        if !authorized() {
+            return Err(AgentError::new("context operation is no longer authorized"));
+        }
+        self.state.lock().unwrap().compactions += 1;
+        Ok(())
+    }
+
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AgentError> {
+        let gate = self.state.lock().unwrap().context_gate.clone();
+        let Some(gate) = gate else {
+            return Err(AgentError::new("unsupported quota"));
+        };
+        gate.notified().await;
+        Ok(cadre_protocol::generated::ProviderQuota {
+            available: true,
+            measured_at: "2026-11-09T00:00:00Z".into(),
+            windows: Vec::new(),
+        })
+    }
+
     async fn send(&self, text: &str) -> Result<(), AgentError> {
         if let Some(message) = &self.send_error {
             return Err(AgentError::new(message.clone()));
@@ -567,18 +642,28 @@ impl AgentSession for FakeSession {
     ) -> Result<cadre_protocol::lifecycle::SteerOutcome, AgentError> {
         let mut state = self.state.lock().unwrap();
         state.steers.push((steer_id.to_string(), text.to_string()));
+        if let Some(error) = &state.steer_error {
+            return Err(AgentError::new(error));
+        }
         Ok(state
             .steer_outcome
             .unwrap_or(cadre_protocol::lifecycle::SteerOutcome::Pending))
     }
 
     async fn unsteer(&self, steer_id: &str) -> Result<bool, AgentError> {
-        let mut state = self.state.lock().unwrap();
-        state.unsteers.push(steer_id.to_string());
-        if let Some(message) = state.unsteer_error.clone() {
-            return Err(AgentError::new(message));
+        let (gate, result) = {
+            let mut state = self.state.lock().unwrap();
+            state.unsteers.push(steer_id.to_string());
+            let result = state.unsteer_error.clone().map_or_else(
+                || Ok(!state.unsteer_refused),
+                |message| Err(AgentError::new(message)),
+            );
+            (state.unsteer_gate.take(), result)
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
         }
-        Ok(!state.unsteer_refused)
+        result
     }
 
     async fn set_effort(&self, effort: &str) -> Result<(), AgentError> {

@@ -3,7 +3,8 @@
 //! connection, plugin generation, context and a separate native transport.
 //!
 //! A preview serves an immutable, bounded capture, never the live workspace. It
-//! runs no project hooks or build commands. Changes require a new capture and a
+//! runs no project hooks while serving. Explicit, separately approved package
+//! builds run before capture. Changes require a new capture and a
 //! deliberate reload. The HTTP origin is not a browser sandbox; its consumer must
 //! isolate game content from Cadre's commands and deny external navigation.
 

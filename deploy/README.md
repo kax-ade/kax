@@ -100,6 +100,67 @@ Beyond Docker, TLS termination needs two things that are not in this repo:
 Neither applies if you are only testing locally; see
 [Testing TLS without a domain](#testing-tls-without-a-domain).
 
+## Clerk login
+
+Self-hosted relays default to local email/password login. Clerk is optional:
+
+| Setting | Result |
+| --- | --- |
+| No Clerk settings | Local passwords only |
+| Clerk settings, auth mode unset or `mixed` | Clerk and local passwords |
+| Clerk settings, `CADRE_API_AUTH_MODE=clerk` | Clerk only |
+| `CADRE_API_DEPLOYMENT=official` | Requires Clerk only; startup refuses local/mixed modes |
+
+Create a **confidential web OAuth application for CADRE** in Clerk. Enable the authorization
+code grant, PKCE, and scopes `openid profile email`. Register the exact redirect URI
+`<WEB_BASE_URL>/auth/clerk/callback`. Use CADRE's own client credentials, not a desktop/public
+OAuth client or another product's credentials. Set these on every API replica:
+
+```dotenv
+CADRE_CLERK_ISSUER=https://clerk.alayalab.ai
+CADRE_CLERK_CLIENT_ID=<cadre-web-client-id>
+CADRE_CLERK_CLIENT_SECRET=<cadre-web-client-secret>
+CADRE_API_AUTH_MODE=mixed
+```
+
+The API exchanges codes and reads identity from the configured issuer's userinfo over HTTPS.
+It keeps its own CADRE tokens, device keys, authorization epochs and suspension rules. Provider
+tokens are not persisted. API replicas use the shared signing seed to encrypt short-lived OAuth
+cookies; rotating that seed invalidates in-flight browser attempts, which can be retried.
+
+For the official relay, set the three Clerk credentials in `.env`, then apply the official policy:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.official.yml up -d --build
+```
+
+This override enforces `CADRE_API_DEPLOYMENT=official` and `CADRE_API_AUTH_MODE=clerk`.
+Login, registration, email verification/reclaim and ALTCHA acquisition routes are refused in
+Clerk-only mode. Existing refresh tokens, device-key authentication and machine enrollment remain
+valid. New desktop/CLI sign-ins use browser device approval. CADRE mail and ALTCHA are unnecessary
+in this mode; remove unused SMTP/verification settings from the example. A mixed public relay
+still needs the local registration guards described below.
+
+**Migrate existing accounts before switching to Clerk-only.** The service never links an
+existing account by email. On historical non-verifying relays, an email address did not prove
+ownership. After independently verifying both the CADRE account owner and their immutable Clerk
+subject, run on the migrated API:
+
+```sh
+docker compose exec cadre-api /cadre-api admin link-clerk -issuer https://clerk.alayalab.ai -subject <verified-clerk-user-id> <cadre-account-id-or-email>
+```
+
+The link preserves the account, workspaces and encryption keys, is idempotent for the same
+binding, and refuses reassignment. Use the exact issuer configured on the API. An unlinked
+Clerk identity with an existing CADRE email is refused with an operator-linking message.
+Users without a verified email can create a passwordless CADRE account too.
+
+Clerk does not hold CADRE recovery keys. Users must retain their first-device recovery code or
+exported key, or approve from another device. Passwordless account deletion is available at
+`<WEB_BASE_URL>/account` after a separate Clerk confirmation bound to the signed-in CADRE account.
+Switching Clerk accounts during confirmation is refused. Deletion removes the CADRE binding,
+not the external Clerk account.
+
 ## Run
 
 1. `cp .env.example .env` and fill in real values. **Every secret the example ships is

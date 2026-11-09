@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, Copy, Split } from "lucide-react";
+import { Check, Copy, Split, RotateCcw } from "lucide-react";
 import type { BranchSide } from "@cadre/protocol";
 import { useLocale, useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { buttonVariants } from "../ui/button.js";
 import { Tooltip } from "../ui/tooltip.js";
-import { useBranchAction } from "../branch/BranchContext.js";
+import { useBranchAction, useRewindAction } from "../branch/BranchContext.js";
 
 /** Hover reveals reserved space, so message geometry never changes. Focus and touch retain access. */
 const ACTION = cn(
@@ -34,6 +34,7 @@ export function MessageActions({
   const locale = useLocale();
   const sent = sentAt === undefined ? NaN : Date.parse(sentAt);
   const branch = useBranchAction();
+  const rewind = useRewindAction();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return undefined;
@@ -99,6 +100,9 @@ export function MessageActions({
           </button>
         </Tooltip>
       )}
+      {side === "user" && rewind !== undefined && <Tooltip label={t("session.rewind.messageAction")}><button
+        type="button" data-testid="message-rewind" className={ACTION} aria-label={t("session.rewind.messageAction")}
+        onClick={() => rewind({ messageId, side, rewind: true })}><RotateCcw aria-hidden /></button></Tooltip>}
       {details ? <span data-response-details className="message-hover-only ml-2 flex min-w-0 flex-wrap items-center gap-1.5">{details}</span> : null}
     </div>
   );

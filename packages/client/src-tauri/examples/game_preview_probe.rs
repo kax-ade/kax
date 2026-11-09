@@ -1,5 +1,8 @@
 //! Isolated actual WebKit player fixture. Its parent owns a fresh daemon and run.
 #[cfg(target_os = "macos")]
+#[path = "game_preview_probe/build_preview.rs"]
+mod build_preview_probe;
+#[cfg(target_os = "macos")]
 #[path = "../src/game_preview/mod.rs"]
 mod game_preview;
 #[cfg(target_os = "macos")]
@@ -101,7 +104,12 @@ fn main() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let run_test = async {
-                    let identity = Identity {machine_id:machine,session_id:None,workspace_path:Some(project),instance_id:"native-fixture-tab".into(),run_id:run.clone()};
+                    let mut run = run;
+                    let mut identity = Identity {machine_id:machine,session_id:None,workspace_path:Some(project),instance_id:"native-fixture-tab".into(),run_id:run.clone()};
+                    if mode == "build-preview" {
+                        run = build_preview_probe::verify(&main,&identity,&output).await?;
+                        identity.run_id = run.clone();
+                    }
                     game_preview::game_preview_attach(handle.clone(),main.as_ref().clone(),identity.clone()).await?;
                     game_preview::game_preview_viewport(handle.clone(),run.clone(),serde_json::from_value(json!({"x":40,"y":70,"width":320,"height":240,"visible":true})).unwrap()).await?;
                     tokio::time::sleep(Duration::from_millis(300)).await;

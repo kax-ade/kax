@@ -3,6 +3,7 @@
 import {mkdtemp, mkdir, writeFile, readFile, realpath, copyFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
@@ -41,8 +42,21 @@ if(mode==='live-controls'||mode==='source-values'){
  if(mode==='source-values'){await mkdir(join(project,'public','data'),{recursive:true});await copyFile(new URL('source-values.json',assets),join(project,'public','data','values.json'));}
  await copyFile(new URL('live-runtime.mjs',assets),join(project,'dist','live-runtime.mjs'));
 }
+if(mode==='build-preview'){
+ const original=await readFile(join(project,'dist','index.html'),'utf8');
+ const code=original.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+ if(!code)throw new Error('Missing original fixture source');
+ await writeFile(join(project,'index.html'),original.replace(/<script>[\s\S]*?<\/script>/, '<script type="module" src="/main.ts"></script>'));
+ await writeFile(join(project,'main.ts'),'const typedFixture: number = 42; if(typedFixture !== 42) throw new Error("TypeScript build failed");\n'+code);
+ const vite=await realpath(fileURLToPath(new URL('../node_modules/vite/bin/vite.js',import.meta.url)));
+ if(vite.includes("'"))throw new Error('Unsupported quoted fixture tool path');
+ await writeFile(join(project,'package.json'),JSON.stringify({scripts:{build:`node '${vite}' build`}}));
+ await writeFile(join(project,'vite.config.mjs'),"export default {base: './'};\n");
+ // A valid old export ensures the proof distinguishes built output from Play.
+ await writeFile(join(project,'dist','index.html'),'<h1>UNBUILT OLD EXPORT</h1>');
+}
 const daemon=await startDaemon({stateDir:join(base,'state')});
-let socket,child;
+let socket,child,timeout;
 try{
  socket=new WebSocket(daemon.url);await once(socket,'open');
  const events=[];socket.on('message',data=>events.push(JSON.parse(String(data))));
@@ -57,11 +71,14 @@ try{
  const enabled=await send({type:'machine.plugins.setEnabled',machineId,pluginId:'cadre.game-preview',enabled:true});
  if(!enabled.plugins?.some(p=>p.manifest.id==='cadre.game-preview'&&p.enabled))throw new Error('Native player plugin was not enabled');
  const identity={pluginId:'cadre.game-preview',contributionId:'cadre.game-preview.service',instanceId:'native-fixture-tab',context:{machineId,workspacePath:project}};
- const started=await send({type:'plugin.call',...identity,method:'run.start',params:{directory:'dist',entry:'index.html'}});
+ const editorIdentity={...identity,contributionId:'cadre.game-preview.editor'};
+ const started=await send({type:'plugin.call',...(mode==='build-preview'?editorIdentity:identity),method:mode==='build-preview'?'build.prepare':'run.start',params:{directory:'dist',entry:'index.html'}});
  if(JSON.stringify(started.result).includes('127.0.0.1:'))throw new Error('Public start disclosed its bearer URL');
- if(started.result?.ok!==true||!started.result.value?.run?.id)throw new Error(`Public start failed: ${JSON.stringify(started.result??started)}`);
- const runId=started.result.value.run.id;
+ if(started.result?.ok!==true||!(mode==='build-preview'?started.result.value?.token:started.result.value?.run?.id))throw new Error(`Public start failed: ${JSON.stringify(started.result??started)}`);
+ let runId=mode==='build-preview'?started.result.value.token:started.result.value.run.id;
  child=spawn(resolve(probe),[],{env:{...process.env,CADRE_CONFIG_DIR:daemon.stateDir,CADRE_GAME_PROBE_MACHINE:machineId,CADRE_GAME_PROBE_PROJECT:project,CADRE_GAME_PROBE_RUN:runId,CADRE_GAME_PROBE_MODE:mode,CADRE_GAME_PROBE_OUTPUT:join(base,'game')},stdio:['ignore','pipe','pipe']});
+ const childExit=once(child,'exit').then(result=>({result}),error=>({error}));
+ timeout=setTimeout(()=>child.kill('SIGTERM'),45000);
  let transcript='',stopped=false;
  for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>{
   const value=String(chunk);transcript+=value;process.stdout.write(value);
@@ -70,8 +87,28 @@ try{
    process.kill(lock.pid,'SIGKILL');
   })}
  });
- const timeout=setTimeout(()=>child.kill('SIGTERM'),45000);
- const [code,signal]=await once(child,'exit');clearTimeout(timeout);
+ if(mode==='build-preview'){
+  const deadline=Date.now()+20000;let ready;
+  while(Date.now()<deadline){
+   if(child.exitCode!==null||child.signalCode!==null)throw new Error('Native probe exited before build publication');
+   try{await readFile(join(base,'game-build-start.json'));}catch{await new Promise(done=>setTimeout(done,30));continue;}
+   const status=await send({type:'plugin.call',...editorIdentity,method:'build.poll',params:{buildId:runId}});
+   const build=status.result?.value?.build;
+   if(['failed','cancelled','uncertain'].includes(build?.state))throw new Error(`Build did not succeed: ${JSON.stringify(build)}`);
+   if(build?.state==='ready'){ready=build;break;}
+   await new Promise(done=>setTimeout(done,30));
+  }
+  if(!ready)throw new Error('Build did not become ready');
+  await writeFile(join(base,'build-terminal.json'),JSON.stringify(ready,null,2));
+  if(!(await readFile(join(project,'dist','index.html'),'utf8')).includes('assets/'))throw new Error('Native build did not produce Vite output');
+  const finished=await send({type:'plugin.call',...editorIdentity,method:'build.finish',params:{buildId:runId,replaceRunId:null}});
+  if(finished.result?.ok!==true||!finished.result.value?.run?.id)throw new Error(`Build finish failed: ${JSON.stringify(finished.result)}`);
+  runId=finished.result.value.run.id;
+  await writeFile(join(base,'game-build-run.json'),JSON.stringify(finished.result.value));
+ }
+ const outcome=await childExit;clearTimeout(timeout);
+ if(outcome.error)throw outcome.error;
+ const [code,signal]=outcome.result;
  await writeFile(join(base,'probe.log'),transcript);
  if(code!==0||signal||!transcript.includes('NATIVE_GAME_PASS'))throw new Error(`Native fixture failed code=${code} signal=${signal}; evidence ${base}`);
  if(mode!=='daemon-loss'){
@@ -81,4 +118,4 @@ try{
  // Keep the tiny isolated fixture and PNGs as concrete review artifacts.
  console.log(`NATIVE_GAME_EVIDENCE ${base}`);
 }catch(error){if(child&&child.exitCode===null)child.kill('SIGTERM');throw error}
-finally{socket?.close();await daemon.stop()}
+finally{clearTimeout(timeout);socket?.close();await daemon.stop()}

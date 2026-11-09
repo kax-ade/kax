@@ -462,11 +462,25 @@ enum Stopped {
     Failed(PromptEnhanceErrorCode, String),
 }
 
+struct EnhancementScratch {
+    directory: tempfile::TempDir,
+    projects_root: Option<std::path::PathBuf>,
+}
+impl Drop for EnhancementScratch {
+    fn drop(&mut self) {
+        if let (Some(root), Some(name)) = (
+            &self.projects_root,
+            self.directory.path().file_name().and_then(|n| n.to_str()),
+        ) {
+            crate::mirror::remove_empty_project_dirs(root, name);
+        }
+    }
+}
+
 /// What is left once an answer exists: stop the vendor, tidy its scratch, release the slot.
 struct Cleanup {
     session: Arc<dyn dm::AgentSession>,
-    scratch: tempfile::TempDir,
-    vendor: Vendor,
+    scratch: EnhancementScratch,
     slot: InFlightSlot,
 }
 
@@ -477,18 +491,9 @@ impl Cleanup {
         let Self {
             session,
             scratch,
-            vendor,
             slot,
         } = self;
         let _ = session.stop().await;
-        if vendor == Vendor::Claude {
-            if let Some(name) = scratch.path().file_name().and_then(|n| n.to_str()) {
-                crate::mirror::remove_empty_project_dirs(
-                    &crate::mirror::claude_projects_root(),
-                    name,
-                );
-            }
-        }
         drop(scratch);
         drop(slot);
     }
@@ -498,6 +503,7 @@ impl Cleanup {
 struct Job {
     planning: bool,
     idea: bool,
+    native_account_authorized: bool,
     vendor: Vendor,
     model: Option<String>,
     request: String,
@@ -719,6 +725,17 @@ impl PromptEnhancer {
         cmd: &PromptEnhanceCmd,
         may_enhance: bool,
     ) -> futures::future::BoxFuture<'static, DaemonEvent> {
+        self.begin_with_native_account(scope, cmd, may_enhance, false)
+    }
+
+    /// Native credential authority is independent of local plugin/tool privileges.
+    pub fn begin_with_native_account(
+        self: &Arc<Self>,
+        scope: &str,
+        cmd: &PromptEnhanceCmd,
+        may_enhance: bool,
+        native_account_authorized: bool,
+    ) -> futures::future::BoxFuture<'static, DaemonEvent> {
         let cmd = cmd.clone();
         let refuse = |code: PromptEnhanceErrorCode,
                       message: &str,
@@ -830,6 +847,7 @@ impl PromptEnhancer {
         let job = Job {
             planning,
             idea,
+            native_account_authorized,
             vendor: vendor_id,
             model: model.clone(),
             request: if idea {
@@ -893,6 +911,7 @@ impl PromptEnhancer {
         let Job {
             planning,
             idea,
+            native_account_authorized,
             vendor,
             model,
             request,
@@ -921,6 +940,11 @@ impl PromptEnhancer {
                     format!("could not make a scratch directory to enhance in: {e}"),
                 )
             })?;
+        let mut scratch = EnhancementScratch {
+            directory: scratch,
+            projects_root: (vendor == Vendor::Claude).then(crate::mirror::claude_projects_root),
+        };
+        let custody_id = uuid::Uuid::new_v4().to_string();
         let mut args = BTreeMap::from([
             // Internal adapter option, reserved from ordinary spawns: leave no transcript behind.
             ("persistSession".to_string(), serde_json::json!(false)),
@@ -949,7 +973,7 @@ impl PromptEnhancer {
         }
         let started = adapter
             .start(dm::SpawnOptions {
-                cwd: scratch.path().display().to_string(),
+                cwd: scratch.directory.path().display().to_string(),
                 args,
                 // `None` is the machine's own default model, exactly as a session would get it.
                 model,
@@ -960,13 +984,24 @@ impl PromptEnhancer {
                 mcp_servers: BTreeMap::new(),
                 cols: None,
                 rows: None,
-                // No session, so no plugin tools: an enhancement is one internal turn.
-                session_id: None,
+                // Custody identity only: this internal turn never receives local plugin tools.
+                session_id: Some(custody_id.clone()),
                 owner_local: false,
+                native_account_authorized,
+                provider_account_source: None,
+                tool_free_planning: planning,
             })
-            .await
-            .map_err(|e| failed(e.to_string()))?;
-        let dm::StartedAgent { session, events } = started;
+            .await;
+        if vendor == Vendor::Claude {
+            let session = custody_id.clone();
+            if let Ok(Some(home)) = crate::provider_accounts::ProviderAccounts::new(&self.state_dir)
+                .blocking(move |store| store.transcript_home(vendor, Some(&session), None))
+                .await
+            {
+                scratch.projects_root = Some(home.join("projects"));
+            }
+        }
+        let dm::StartedAgent { session, events } = started.map_err(|e| failed(e.to_string()))?;
         // A cancel, or the deadline, that arrived while the vendor was starting is honoured before
         // a turn is spent.
         let outcome = if *cancel.borrow() {
@@ -995,7 +1030,6 @@ impl PromptEnhancer {
             Cleanup {
                 session,
                 scratch,
-                vendor,
                 slot,
             }
             .run(),

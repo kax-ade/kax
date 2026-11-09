@@ -18,6 +18,8 @@ use super::{pacing, values, values_file};
 use super::{Capture, CaptureInfo, SourceWatch, StaticPreview};
 use crate::asset_studio::{StudioAuthorizer, StudioError, StudioResult, Workspace};
 
+mod builds;
+
 pub const PLUGIN_ID: &str = "cadre.game-preview";
 const METHODS: &[&str] = &[
     "inspect",
@@ -26,6 +28,7 @@ const METHODS: &[&str] = &[
     "pace.poll",
     "pace.cancel",
     "run.start",
+    "run.receipt",
     "run.poll",
     "run.stop",
     "run.attach",
@@ -118,6 +121,7 @@ impl Drop for Admission {
 
 struct Run {
     id: String,
+    receipt_id: Option<uuid::Uuid>,
     context: PluginContextRef,
     instance: String,
     owner: String,
@@ -168,8 +172,12 @@ impl Run {
         }
     }
     fn snapshot(&self) -> Value {
-        json!({"id":self.id,"state":if self.active() {"running"} else {"stopped"},
-            "capture":self.info,"stale":self.stale.load(Ordering::SeqCst)})
+        let mut value = json!({"id":self.id,"state":if self.active() {"running"} else {"stopped"},
+            "capture":self.info,"stale":self.stale.load(Ordering::SeqCst)});
+        if let Some(id) = self.receipt_id {
+            value["receiptId"] = json!(id);
+        }
+        value
     }
 }
 
@@ -365,22 +373,40 @@ impl Router {
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| busy())?;
-            let directory = text(&params, "directory")?.to_owned();
-            let entry = text(&params, "entry")?.to_owned();
-            let capture_root = root.clone();
-            let cancelled = admission.cancelled.clone();
-            let capture_job = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                Capture::create(&capture_root, &directory, &entry, &cancelled)
-            });
-            // Timing out releases the request, not a kernel syscall stuck on
-            // network/FUSE storage. That job keeps its permit until it exits;
-            // at most two such jobs can exist, and no result is published late.
-            let capture = tokio::time::timeout(IO_DEADLINE, capture_job)
-                .await
-                .map_err(|_| unavailable())?
-                .map_err(|_| unavailable())?
-                .map_err(|_| unavailable())?;
+            let receipt_id = if call.method == "run.receipt" {
+                exact_receipt_params(&params)?;
+                Some(uuid::Uuid::parse_str(text(&params, "receiptId")?).map_err(|_| bad_params())?)
+            } else {
+                None
+            };
+            let capture = if let Some(id) = receipt_id {
+                let hidden = self.0.hidden.as_ref().ok_or_else(unavailable)?.clone();
+                hidden
+                    .authorize_receipt(id, &call.context, &requester_of(ctx), &root)
+                    .await?;
+                let job = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    hidden.receipt_capture(id)
+                });
+                tokio::time::timeout(IO_DEADLINE, job)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())??
+            } else {
+                let directory = text(&params, "directory")?.to_owned();
+                let entry = text(&params, "entry")?.to_owned();
+                let capture_root = root.clone();
+                let cancelled = admission.cancelled.clone();
+                let capture_job = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    Capture::create(&capture_root, &directory, &entry, &cancelled)
+                });
+                tokio::time::timeout(IO_DEADLINE, capture_job)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?
+            };
             // Capture may have awaited a long copy. Recheck the handle, grant,
             // context, owner, plugin generation and live connection before publish.
             self.authorize(&call.context, requester_of(ctx), Some(root.clone()))
@@ -422,6 +448,7 @@ impl Router {
             }
             let run = Arc::new(Run {
                 id: uuid::Uuid::new_v4().to_string(),
+                receipt_id,
                 context: call.context.clone(),
                 instance: instance.into(),
                 owner: ctx.connection_id().into(),
@@ -1101,6 +1128,7 @@ impl crate::plugins::ServicePlugin for Router {
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
             if !enabled {
+                self.0.builds.lock().unwrap().cancel_connection(None);
                 for (_, cancelled) in self.0.pending.lock().unwrap().values() {
                     cancelled.store(true, Ordering::SeqCst);
                 }
@@ -1211,3 +1239,13 @@ fn unavailable() -> StudioError {
 
 #[cfg(test)]
 mod tests;
+
+fn exact_receipt_params(params: &Value) -> StudioResult<()> {
+    if params
+        .as_object()
+        .is_none_or(|object| object.len() != 1 || !object.contains_key("receiptId"))
+    {
+        return Err(bad_params());
+    }
+    Ok(())
+}

@@ -187,9 +187,16 @@ pub struct SpawnOptions {
     /// The CADRE session this launch is for. `None` where a launch has no session (a probe, a
     /// harvest) or the caller predates the field.
     pub session_id: Option<String>,
+    /// Same-machine continuation account custody, supplied by the daemon rather than vendor args.
+    pub provider_account_source: Option<String>,
     /// The session was started over the local socket, so by this machine's owner. What decides
     /// whether the agent is offered plugin tools, which run with owner authority (spec 2026-10-16).
     pub owner_local: bool,
+    /// Trusted internal owner action may use a native login without receiving session tools.
+    /// Never populated from vendor arguments or unverified client input.
+    pub native_account_authorized: bool,
+    /// Daemon-created plan/idea turn with the fixed no-tools CLI fence; never supplied by wire args.
+    pub tool_free_planning: bool,
 }
 
 /// The event stream half of a started agent. Drained by exactly one pump task.
@@ -204,6 +211,15 @@ pub struct StartedAgent {
 #[async_trait::async_trait]
 pub trait AgentSession: Send + Sync {
     async fn send(&self, text: &str) -> Result<(), AgentError>;
+
+    /// Internal vision input. The default refuses instead of substituting text paths/captions.
+    /// Kept vendor-neutral: the daemon has no dependency on cadre-adapter.
+    async fn send_pngs(&self, text: &str, images: &[&[u8]]) -> Result<(), AgentError> {
+        let _ = (text, images);
+        Err(AgentError::new(
+            "this adapter cannot submit inline PNG image inputs",
+        ))
+    }
 
     async fn respond_permission(
         &self,
@@ -229,6 +245,36 @@ pub trait AgentSession: Send + Sync {
         Err(AgentError::new(
             "this agent has no way to be asked a question, so an answer has nowhere to go",
         ))
+    }
+
+    /// A restart would reuse a protected coding-provider account. It requires the machine owner
+    /// even when a collaborator owns or controls this particular session.
+    fn requires_native_account_owner(&self) -> bool {
+        false
+    }
+
+    /// Explicit context operations default to a refusal on unsupported adapters.
+    fn can_compact(&self) -> bool {
+        false
+    }
+    fn can_read_quota(&self) -> bool {
+        false
+    }
+    async fn compact(&self) -> Result<(), AgentError> {
+        Err(AgentError::new("this agent cannot compact context"))
+    }
+    /// Adapters with an operation gate recheck this after acquiring it.
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AgentError> {
+        if !authorized() {
+            return Err(AgentError::new("context operation is no longer authorized"));
+        }
+        self.compact().await
+    }
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AgentError> {
+        Err(AgentError::new("this agent cannot report provider quota"))
     }
 
     /// Ask the vendor for this session's MCP roster again, republishing it as an `mcp_status`.

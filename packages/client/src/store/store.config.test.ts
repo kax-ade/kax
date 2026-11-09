@@ -65,6 +65,25 @@ describe("resolveSettings", () => {
     expect(resolved.settings.themeId).toBe("warm-refined");
   });
 
+  it("persists the full core-set upgrade to the desktop config exactly once", async () => {
+    const { store, documents } = machineStore({ [SETTINGS_DOC]: JSON.stringify({
+      installedPlugins: ["cadre.core", "cadre.git-panel", "cadre.claude"],
+      corePluginDefaultVersion: 1,
+      gitPanelDefaultVersion: 1,
+      localKeptBefore: "2026-10-01T00:00:00.000Z",
+    }) });
+    const resolved = await resolveSettings(store);
+    expect(resolved.persist).toBe(true);
+    const session = createSessionStore({ settings: adoptConfig(resolved, store) });
+    persistSettingsNow(session);
+    await flushConfigWritesForTests();
+    expect(settingsIn(documents).corePluginDefaultVersion).toBe(2);
+    expect(settingsIn(documents).installedPlugins).toEqual([
+      "cadre.core", "cadre.git-panel", "cadre.claude", "cadre.github", "cadre.codex", "cadre.gemini",
+    ]);
+    expect((await resolveSettings(store)).persist).toBeUndefined();
+  });
+
   it("falls back to localStorage when the machine holds no document yet", async () => {
     localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
     const { store, writes } = machineStore();

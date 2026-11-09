@@ -34,6 +34,10 @@ function assetStudio(enabled: boolean): MachinePluginStateMsg {
 }
 
 describe("pluginRegistry", () => {
+  it("revokes a blocked dependent even when its own enabled bit stays on", () => {
+    setMachinePlugins("m-1", [{ ...assetStudio(true), blocked: ["Git is disabled"] }]);
+    expect(pluginContributionStatus("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe("disabled");
+  });
   it("reports nothing enabled before any roster has been read", () => {
     expect(isPluginContributionEnabled("m-1", "cadre.asset-studio", "cadre.asset-studio.editor")).toBe(false);
     expect(machinePlugin("m-1", "cadre.asset-studio")).toBeUndefined();

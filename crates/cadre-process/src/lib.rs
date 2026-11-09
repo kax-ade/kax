@@ -27,9 +27,8 @@
 //! the set the race leaks: a socket caught between its two calls is still unmarked in the child,
 //! because the parent marked it after the fork. Everything marked close-on-exec is left alone, as
 //! `exec` closes it anyway, and that includes the pipe `std` uses to report a failed `exec` back to
-//! the parent, so `spawn` still reports `NotFound` for a missing program. No call site in the
-//! workspace passes a child a descriptor above 2 on purpose; one that ever needs to must not use
-//! this.
+//! the parent, so `spawn` still reports `NotFound` for a missing program. Explicit custody files may be handed to one child through [`inherit_custody_files`],
+//! whose later hook preserves only those owned descriptors.
 //!
 //! The hook makes `std` fork and exec instead of using `posix_spawn`, which costs about 0.7 ms per
 //! spawn (measured: 0.66 ms against 1.3-1.4 ms, with a 50 MB or a 1 GB heap alike).
@@ -47,6 +46,12 @@
 #![deny(unsafe_code)]
 
 use std::ffi::OsStr;
+
+pub mod sandbox;
+
+#[cfg(windows)]
+#[allow(unsafe_code)] // Native job ownership stays in this process-boundary crate.
+pub mod reply_command;
 
 /// `std::process::Command::new(program)`, plus the hook described in the [crate docs](crate).
 #[must_use]

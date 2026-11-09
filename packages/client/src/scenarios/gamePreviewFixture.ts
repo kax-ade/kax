@@ -1,10 +1,12 @@
-import type {Run} from "@cadre/game-preview-plugin/contract";
+import { spotFixtureCapture } from "./spotEvidenceFixture.js";
+import type { StaticEvidenceHostDeps } from "../plugins/imageEvidenceHost.js";
+import type {BuildStatus,Run} from "@cadre/game-preview-plugin/contract";
 import {registerGamePreviewBridge} from "../plugins/gamePreviewBridge.js";
 import type {GodotNativeApi} from "../plugins/godotPlayNative.js";
 import {pluginHostRuntime,setPluginHostRuntime,type PluginHostRuntime} from "../plugins/hostRuntime.js";
 
 /** Real packaged frame/bridge; daemon and native rendering are explicit test doubles. */
-export function installGamePreviewFixture(unsupported=false):void {
+export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvidenceHostDeps):void {
   const previous=pluginHostRuntime(),runs=new Map<string,Run>();
   let revision=1,counter=0,paceCounter=0;
   const measurements=new Map<string,{id:string;state:string;result?:unknown}>();
@@ -20,6 +22,9 @@ export function installGamePreviewFixture(unsupported=false):void {
     values:[{id:"speed",label:"Movement speed",kind:"number",value:60,min:0,max:240,step:5}],
     moments:[{id:"first-lap",label:"Reach the finish",targetMs:8000,observedMs:null,source:"game-reported"}],
   };
+  const buildId="12345678-1234-4234-8234-123456789abc";
+  const builtRunId="22345678-1234-4234-8234-123456789abc";
+  const build=(ready=false):BuildStatus=>({id:buildId,state:ready?"ready":"running",output:{text:"<img src=x onerror=alert(1)>\nFixture project output",truncated:false},error:null,exitCode:ready?0:null,capture:ready?{...capture(),revision:"2".repeat(64)}:null});
   const runtime:PluginHostRuntime={
     canWrite:(...scope)=>previous?.canWrite(...scope)??true,
     async call(identity,method,params){
@@ -64,7 +69,7 @@ export function installGamePreviewFixture(unsupported=false):void {
       return {status:"saved",path:"data/values.json",version:"b".repeat(64),durable:true,stale:true};
     },
     observe:async()=>({source:"untrusted-game",loaded:true,observation:{schemaVersion:1,contract:"available",gameReady:false,state:{score:12,note:"<img src=x onerror=alert(1)>"}}}),
-    capture:async()=>({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
+    capture:async()=>evidence ? spotFixtureCapture() : ({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
     controls:async(runId)=>{calls.push({method:"game.controls",params:{runId}});return {status:"available",descriptor:structuredClone(descriptor)}},
     control:async(runId,command)=>{
       calls.push({method:"game.control",params:{runId,command}});
