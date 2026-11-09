@@ -50,3 +50,12 @@ passed23 commands and failed5 in the existing Windows/platform/plugin fixtures;
 it is retained as a red aggregate. All seven fresh captures, including dark
 metadata, have been inspected. Final-main native router, full client and full
 browser checks remain separate from the scenario-only evidence above.
+
+Account-controls main97b36fde integrated without conflicts. A fresh inline
+integration review confirmed one additional host defect: preparing a game chat
+returned stored Library metadata directly, replacing the current displayed
+project title and cover. The actual frame assigns that return value. The new
+regression failed with35 passing; the correction presents the original stored
+document without persisting presentation fields, then rechecks caller scope.
+All36 host cases passed after correction. The independent correction pass found
+no further concrete defect in the supplied production source and regression.

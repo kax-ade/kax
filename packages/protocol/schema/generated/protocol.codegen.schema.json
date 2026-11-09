@@ -1898,6 +1898,21 @@
           "$ref": "#/$defs/SessionContext"
         },
         {
+          "$ref": "#/$defs/MachineProviderAccountsReadCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsCreateCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsSelectCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsRetireCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsQuotaCmd"
+        },
+        {
           "$ref": "#/$defs/SessionInput"
         },
         {
@@ -2621,6 +2636,9 @@
         },
         {
           "$ref": "#/$defs/SessionContextResult"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsResult"
         },
         {
           "$ref": "#/$defs/SessionListResult"
@@ -6378,6 +6396,189 @@
       "required": [
         "vendor",
         "mode"
+      ],
+      "additionalProperties": false
+    },
+    "MachineProviderAccountsCreateCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.create"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "MachineProviderAccountsQuotaCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.quota"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "accountId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor",
+        "accountId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineProviderAccountsReadCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.read"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineProviderAccountsResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "revision": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "accounts": {
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderAccount"
+          }
+        },
+        "selected": {
+          "maxItems": 2,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderAccountSelection"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "revision",
+        "accounts",
+        "selected"
+      ],
+      "additionalProperties": false
+    },
+    "MachineProviderAccountsRetireCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.retire"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "accountId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor",
+        "accountId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineProviderAccountsSelectCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.select"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "accountId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor"
       ],
       "additionalProperties": false
     },
@@ -10350,6 +10551,60 @@
       },
       "required": [
         "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderAccount": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "retired": {
+          "type": "boolean"
+        },
+        "sealed": {
+          "type": "boolean"
+        },
+        "loginPending": {
+          "type": "boolean"
+        },
+        "lastQuota": {
+          "$ref": "#/$defs/ProviderQuota"
+        }
+      },
+      "required": [
+        "id",
+        "vendor",
+        "name",
+        "retired",
+        "sealed",
+        "loginPending"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderAccountSelection": {
+      "type": "object",
+      "properties": {
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "accountId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "vendor"
       ],
       "additionalProperties": false
     },

@@ -157,3 +157,98 @@ async fn a_turn_lease_refuses_compaction_before_the_agent_is_asked() {
     assert!(h.adapter.last_session().unwrap().sent().is_empty());
     h.manager.stop_all().await;
 }
+
+#[tokio::test]
+async fn account_quota_requires_the_same_live_agent_after_the_native_reply() {
+    use cadre_daemon::{AgentError, AgentSession, StartedAgent};
+    use std::sync::Arc;
+    struct NativeQuota {
+        queue: cadre_daemon::testing::EventQueue,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    #[async_trait::async_trait]
+    impl AgentSession for NativeQuota {
+        async fn send(&self, _: &str) -> Result<(), AgentError> {
+            panic!("quota must never send a prompt")
+        }
+        async fn respond_permission(
+            &self,
+            _: &str,
+            _: cadre_daemon::Decision,
+            _: cadre_daemon::ApprovalScope,
+            _: Option<cadre_daemon::adapter::ApprovalDecider>,
+        ) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn stop(&self) -> Result<(), AgentError> {
+            self.queue.close();
+            Ok(())
+        }
+        fn can_read_quota(&self) -> bool {
+            true
+        }
+        async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AgentError> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok(serde_json::from_value(serde_json::json!({ "measuredAt": "2026-11-06T00:00:00Z", "available": true, "windows": [] })).unwrap())
+        }
+    }
+    let agent = Arc::new(NativeQuota {
+        queue: cadre_daemon::testing::EventQueue::new(),
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    struct NativeAdapter(Arc<NativeQuota>);
+    #[async_trait::async_trait]
+    impl cadre_daemon::AgentAdapter for NativeAdapter {
+        fn id(&self) -> &str {
+            "fake"
+        }
+        fn vendor(&self) -> cadre_protocol::generated::Vendor {
+            cadre_protocol::generated::Vendor::Claude
+        }
+        fn capabilities(&self) -> cadre_daemon::AdapterCapabilities {
+            cadre_daemon::AdapterCapabilities {
+                interactive_approvals: false,
+                mode: None,
+            }
+        }
+        async fn start(&self, _: cadre_daemon::SpawnOptions) -> Result<StartedAgent, AgentError> {
+            Ok(StartedAgent {
+                session: self.0.clone(),
+                events: self.0.queue.take_stream(),
+            })
+        }
+    }
+    let mut registry = cadre_daemon::AdapterRegistry::new();
+    registry.register(Arc::new(NativeAdapter(agent.clone())));
+    let mut deps = cadre_daemon::Deps::new(Arc::new(registry));
+    deps.new_id = cadre_daemon::testing::seq_ids(&["quota-live"]);
+    let home = tempfile::tempdir().unwrap();
+    deps.vendor_home = home.path().to_path_buf();
+    let live = cadre_daemon::SessionManager::new(deps);
+    live.handle(
+        common::spawn_command(),
+        &cadre_daemon::ReplyContext::direct(),
+    )
+    .await;
+    assert_eq!(
+        live.state_of("quota-live"),
+        cadre_protocol::generated::SessionState::Alive
+    );
+    let manager = live.clone();
+    let refresh = tokio::spawn(async move { manager.read_provider_quota("quota-live").await });
+    agent.entered.notified().await;
+    agent.release.notify_one();
+    assert!(refresh.await.unwrap().unwrap().available);
+    let manager = live.clone();
+    let refresh = tokio::spawn(async move { manager.read_provider_quota("quota-live").await });
+    agent.entered.notified().await;
+    live.stop_all().await;
+    agent.release.notify_one();
+    assert!(
+        refresh.await.unwrap().is_err(),
+        "a stopped handle must not acknowledge a late reading"
+    );
+}

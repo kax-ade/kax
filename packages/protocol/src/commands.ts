@@ -1,5 +1,10 @@
 import { SessionContext } from "./context-controls.js";
 import { ReplyCommandInput, ReplyCommandResize, ReplyCommandRun, ReplyCommandAttach, ReplyCommandStop, ReplyCommandDetach } from "./reply-command.js";
+import {
+  MachineProviderAccountsReadCmd, MachineProviderAccountsCreateCmd,
+  MachineProviderAccountsSelectCmd, MachineProviderAccountsRetireCmd,
+  MachineProviderAccountsQuotaCmd,
+} from "./provider-accounts.js";
 import { z } from "./zod.js";
 import { PluginTurnOrigin } from "./events.js";
 import { BinaryEnvelope } from "./binary.js";
@@ -1350,6 +1355,11 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // because the roster it could not refresh is the one it was already showing.
   SessionMcpRefresh,
   SessionContext,
+  MachineProviderAccountsReadCmd,
+  MachineProviderAccountsCreateCmd,
+  MachineProviderAccountsSelectCmd,
+  MachineProviderAccountsRetireCmd,
+  MachineProviderAccountsQuotaCmd,
   SessionInput,
   // Additive: a daemon that predates them drops what it cannot parse, and a client whose
   // `queueWhenBusy` was likewise ignored never has a queue to remove anything from.
