@@ -7,6 +7,7 @@
 //! deliberate reload. The HTTP origin is not a browser sandbox; its consumer must
 //! isolate game content from Cadre's commands and deny external navigation.
 
+mod pacing;
 pub mod router;
 mod server;
 mod snapshot;
