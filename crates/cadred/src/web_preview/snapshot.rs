@@ -90,6 +90,7 @@ impl Capture {
             cancelled,
         };
         builder.visit(&source, "", 0)?;
+        builder.touch(entry)?;
         if !builder.assets.contains_key(entry) {
             return Err(invalid(
                 "The built directory does not contain that HTML entry",
@@ -162,6 +163,83 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    fn touch(&mut self, entry: &str) -> io::Result<()> {
+        use crate::touch_controls as touch;
+        if !self.assets.contains_key(touch::LAYOUT) {
+            return Ok(());
+        }
+        let read = |name: &str, limit: u64| -> io::Result<Option<Vec<u8>>> {
+            let Some(asset) = self.assets.get(name) else {
+                return Ok(None);
+            };
+            if asset.bytes > limit {
+                return Err(invalid("Touch controls file exceeds its size limit"));
+            }
+            let mut file = File::from(openat(
+                self.root,
+                &asset.slot,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?);
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok(Some(bytes))
+        };
+        let layout = read(touch::LAYOUT, touch::MAX_LAYOUT)?.unwrap();
+        let words = read(touch::WORDS, touch::MAX_WORDS)?;
+        let html = read(entry, touch::MAX_HTML)?.ok_or_else(|| invalid("Missing HTML entry"))?;
+        let existing = read(touch::SCRIPT, 128 * 1024)?;
+        let patch = touch::prepare(&layout, words.as_deref(), &html, entry, existing.as_deref())?;
+        if self.assets.keys().any(|p| {
+            p.split('/')
+                .next()
+                .is_some_and(|n| n.eq_ignore_ascii_case(touch::SCRIPT))
+                && p != touch::SCRIPT
+        }) {
+            return Err(invalid(
+                "Touch runtime filename conflicts with a captured entry",
+            ));
+        }
+        if existing.is_none() && self.assets.len() >= MAX_FILES {
+            return Err(invalid("Touch runtime exceeds preview file limit"));
+        }
+        for (name, bytes) in [(entry, patch.html), (touch::SCRIPT, patch.script)] {
+            check_cancelled(self.cancelled)?;
+            let slot = self
+                .assets
+                .get(name)
+                .map(|a| a.slot.clone())
+                .unwrap_or_else(|| self.assets.len().to_string());
+            self.bytes =
+                self.bytes - self.assets.get(name).map_or(0, |a| a.bytes) + bytes.len() as u64;
+            if self.bytes > MAX_TOTAL {
+                return Err(invalid("Touch runtime exceeds preview byte limit"));
+            }
+            let mut file = File::from(openat(
+                self.root,
+                &slot,
+                OFlags::WRONLY
+                    | OFlags::CREATE
+                    | OFlags::TRUNC
+                    | OFlags::NOFOLLOW
+                    | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?);
+            file.write_all(&bytes)?;
+            self.assets.insert(
+                name.into(),
+                Asset {
+                    slot,
+                    bytes: bytes.len() as u64,
+                    digest: Sha256::digest(&bytes)
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect(),
+                },
+            );
+        }
+        Ok(())
+    }
     fn visit(&mut self, directory: &OwnedFd, prefix: &str, depth: usize) -> io::Result<()> {
         if depth > MAX_DEPTH {
             return Err(invalid("The built directory is too deeply nested"));

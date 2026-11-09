@@ -197,6 +197,8 @@ pub mod discovery;
 pub mod environment;
 pub mod executables;
 pub mod folder_vet;
+#[cfg(target_os = "macos")]
+mod font_subset;
 pub mod forges;
 pub mod fs;
 pub mod game_export;
@@ -237,6 +239,8 @@ pub mod search;
 pub mod session_commits;
 pub mod shell;
 pub mod task_output;
+#[cfg(target_os = "macos")]
+mod touch_controls;
 pub mod transcripts;
 pub mod unreal_farm;
 pub mod vcs_status;
