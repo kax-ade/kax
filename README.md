@@ -210,3 +210,7 @@ The full design, including the prior art it borrows from and the phased build hi
 Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is
 an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or
 OpenAI.
+
+The optional **Game Preview** plugin plays an existing public HTML export inside
+the local Mac desktop, with explicit revision reload, game state observations
+and game-only snapshots. See [Game Preview](docs/user-guide.md#game-preview).
