@@ -37,7 +37,7 @@ is **experimental** in this alpha: see [known limitations](./known-limitations.m
 
 **Game Build** is bundled and optional in the Plugin Store. Flow/skill authoring needs no model call. Individual packaged-skill controls require an updated daemon; prepared work uses a normal chat provider when you press Send. See [Game Build](./user-guide.md#game-build-flows-skills-and-recipes).
 
-**Game Design** is an optional bundled plugin. Enable it in the Plugin Store, then open it from a project or chat. It uses the existing Node service runtime and needs a game created or adopted by Game Library (or Game Ideas). No model, account or engine launch is needed to edit files. See [Game Design](./user-guide.md#game-design-in-project-files).
+**Game Design** is an optional bundled plugin. Enable it in the Plugin Store, then open it from a project or chat. It uses the existing Node service runtime and needs a game created or adopted by Game Library (or Game Ideas). No model, account or engine launch is needed to edit files. See [Game Design](./user-guide.md#game-design-in-project-files). The same package includes [Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence); update both the client and daemon for its catalogue methods.
 
 **Game Ideas** is bundled and can be enabled in the Plugin Store. Its text assistance requires an updated daemon advertising idea support and an enabled Claude model in that machine’s **Prompt enhancement** settings. Browsing/editing a brief needs no separate account. A Godot handover creates starter files without launching Godot; install Godot to run the game. See [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project).
 

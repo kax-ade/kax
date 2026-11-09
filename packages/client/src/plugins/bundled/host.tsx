@@ -5,8 +5,9 @@
  * a checkout without `plugins/` swaps the whole of it for `host.none.ts` (#740).
  */
 import { selectLocalMachineId, selectViewerUserId } from "../../store/context.js";
-import { pluginTargetWritable } from "../hostInstall.js";
+import { pluginTargetWritable, pluginWorkspace, pluginAnchorState } from "../hostInstall.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
+import { registerGameCatalogueBridge, CATALOGUE_TARGETS } from "../gameCatalogueBridge.js";
 import { registerGameLibraryBridge } from "../gameLibraryBridge.js";
 import { registerGameBuildBridge } from "../gameBuildBridge.js";
 import { readPluginAssetText } from "../../workbench/pluginAssets.js";
@@ -27,8 +28,11 @@ import { chooseGodotPlayDirectory } from "../godotPlayDirectory.js";
 import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProject } from "../gearZeroSyncTasks.js";
 import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
+import { normalize } from "../../fs/sandbox.js";
+import { requirePluginHostRuntime } from "../hostRuntime.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library, build }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library, build, catalogue }) => {
+  const unregisterCatalogue = catalogue ? registerGameCatalogueBridge(catalogue) : () => {};
   const unregisterLibrary = library ? registerGameLibraryBridge(library, fileSystemFor) : () => {};
   const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
@@ -48,6 +52,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   });
   const unregister = () => {
     unregisterBuild();
+    unregisterCatalogue();
     unregisterIdeas();
     unregisterLibrary();
     unregisterGearZeroAssets();
@@ -160,6 +165,48 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
     const opened = await openPlugin({ store }, { pluginId: target.pluginId, contributionId: target.contributionId, title: "接单助手" },
       { machineId: identity.machineId }, { contextId: identity.contextId });
     if (opened !== "opened") throw new Error("请从插件商店打开接单助手。");
+  },
+ };
+ runtime.catalogue = {
+  scope: identity => JSON.stringify([identity.contextId, identity.machineId, selectViewerUserId(store.getState()), pluginWorkspace(store.getState(), identity)]),
+  current(identity) {
+   const state = store.getState();
+   return identity.contextId === state.active.contextId && state.machines.get(identity.machineId)?.online === true
+    && pluginWorkspace(state, identity) !== undefined && pluginTargetWritable(state, identity)
+    && isPluginInstalled(state.installedPlugins, identity.pluginId)
+    && pluginContributionStatus(identity.machineId, identity.pluginId, identity.contributionId) === "enabled";
+  },
+  prepare(identity, text) {
+   const state = store.getState(), session = state.sessions.get(identity.sessionId ?? "");
+   if (!runtime.catalogue!.current(identity) || !identity.sessionId || !session || session.mode === "pty"
+    || session.parentSessionId !== undefined || pluginAnchorState(state, identity).session !== "present" || text.length > 24000) return false;
+   const previous = state.composerSeeds.get(identity.sessionId) ?? "";
+   if (previous === text || previous.endsWith("\n\n" + text)) return true;
+   const next = previous ? previous + "\n\n" + text : text;
+   if (next.length > 48000) throw new Error("The pending composer draft is full. Review it before adding more context.");
+   state.seedComposer(identity.sessionId, next);
+   return true;
+  },
+  async open(identity, target, game, signal, expectedGameId) {
+   const scope = runtime.catalogue!.scope(identity);
+   const current = () => {
+    const state = store.getState();
+    return !signal.aborted && identity.contextId === state.active.contextId && state.machines.get(identity.machineId)?.online === true
+     && pluginWorkspace(state, identity) !== undefined && runtime.catalogue!.scope(identity) === scope
+     && isPluginInstalled(state.installedPlugins, identity.pluginId)
+     && pluginContributionStatus(identity.machineId, identity.pluginId, identity.contributionId) === "enabled";
+   };
+   if (!current()) throw new Error("The game connection changed.");
+   if (game || expectedGameId !== undefined) {
+    const result = await requirePluginHostRuntime().call(identity, "catalogue.read", { game }) as { ok?: boolean; value?: { gameId?: string } };
+    if (!current() || !result?.ok || result.value?.gameId !== expectedGameId) throw new Error("The selected game changed. Refresh before opening its tools.");
+   }
+   const workspacePath = normalize(pluginWorkspace(store.getState(), identity)! + (game ? "/" + game : ""));
+   const opened = await openPlugin({ store }, CATALOGUE_TARGETS[target],
+    { machineId: identity.machineId, workspacePath, sessionId: game ? undefined : identity.sessionId },
+    { contextId: identity.contextId, stillWanted: current });
+   if (opened !== "opened") throw new Error("Enable this asset tool on the bound machine before opening it.");
+   return true;
   },
  };
  runtime.library = {
