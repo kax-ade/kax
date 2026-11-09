@@ -174,10 +174,10 @@ fn git(root: &std::path::Path, args: &[&str]) -> String {
     );
     String::from_utf8(result.stdout).unwrap().trim().into()
 }
-pub(crate) struct Harness {
+struct Harness {
     _dir: tempfile::TempDir,
-    pub(crate) root: PathBuf,
-    pub(crate) router: Router,
+    root: PathBuf,
+    router: Router,
     script: Arc<Scripted>,
     wire: Arc<Wire>,
 }
@@ -257,6 +257,7 @@ impl Harness {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
         git(&root, &["init", "-b", "main"]);
         git(&root, &["config", "user.name", "Build Test"]);
         git(&root, &["config", "user.email", "build@example.test"]);
@@ -340,8 +341,16 @@ impl Harness {
         serde_json::from_value(self.answer("run.start",json!({"operationId":Uuid::new_v4(),"title":"Build two required features","prompt":"Implement both required features","vendor":"codex","model":null,"totalMs":60_000,"wrapMs":10_000,"parallelWorkers":2,"mode":"goal","automaticLanding":automatic,"checks":[{"id":"smoke","title":"Explicit owner check","program":program,"args":[],"timeoutMs":1000}]})).await.unwrap()).unwrap()
     }
     async fn wait(&self, id: Uuid, predicate: impl Fn(&Record) -> bool) -> Record {
+        self.wait_within(id, predicate, 20).await
+    }
+    async fn wait_within(
+        &self,
+        id: Uuid,
+        predicate: impl Fn(&Record) -> bool,
+        seconds: u64,
+    ) -> Record {
         let services = self.router.services().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::time::timeout(std::time::Duration::from_secs(seconds), async {
             loop {
                 let record = services.store.read(id).unwrap();
                 if predicate(&record) {
@@ -774,8 +783,7 @@ async fn owner_approval_racing_clock_publication_resamples_before_worker_admissi
 }
 #[tokio::test]
 async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview() {
-    const ELAPSED_BUDGET_MS: u64 = 10_000;
-    for (case, status) in [
+    for (case, barrier) in [
         ("stop", 1),
         ("ceiling", 1),
         ("branch", 1),
@@ -798,7 +806,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
         .unwrap();
         let ready = services.store.read(ready.id).unwrap();
         // Block the actual awaited status call without enabling disabled Git hooks.
-        let barrier = coordinator::git::test_barriers::Barrier::install(&h.root, status);
+        let barrier = coordinator::git::test_barriers::Barrier::install(&h.root, barrier);
         if case == "ceiling" {
             let run = h.router.custody(&services, &ready).unwrap();
             let run = services
@@ -810,7 +818,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
                 .change(
                     run.fence(),
                     build_runs::Change::Wait {
-                        active_ms: run.spendable_ms() - ELAPSED_BUDGET_MS,
+                        active_ms: run.spendable_ms() - 1000,
                         reason: build_runs::WaitReason::OwnerDecision,
                     },
                 )
@@ -833,14 +841,9 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
                 )
                 .await
         });
-        tokio::time::timeout(std::time::Duration::from_secs(15), barrier.reached())
+        tokio::time::timeout(std::time::Duration::from_secs(3), barrier.reached())
             .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "landing {case}/{status} did not reach its status barrier; finished={}",
-                    pending.is_finished()
-                )
-            });
+            .unwrap();
         assert!(services.store.read(ready.id).unwrap().intent.is_some());
         if case == "stop" {
             h.answer("run.stop", json!({"id":ready.id,"revision":ready.revision}))
@@ -849,7 +852,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
             h.wait(ready.id, |record| record.phase == Phase::Stopping)
                 .await;
         } else if case == "ceiling" {
-            tokio::time::sleep(std::time::Duration::from_millis(ELAPSED_BUDGET_MS + 100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         } else {
             git(
                 &h.root,
@@ -862,10 +865,8 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
         assert!(
             error.contains(if case == "branch" {
                 "original accepted landing"
-            } else if status == 1 {
-                "before the guarded Git landing"
             } else {
-                "guarded Git mutation boundary"
+                "Stop/ceiling"
             }),
             "{error}"
         );
@@ -1738,366 +1739,818 @@ async fn deadline_before_first_dispatch_charges_reserved_preparation_before_clos
     assert!(run.sessions.is_empty() && h.script.starts.lock().unwrap().is_empty());
 }
 
-#[cfg(target_os = "macos")]
 #[tokio::test]
-async fn native_capture_quote_admission_exact_images_and_completed_ledger_are_scoped_and_single_use(
-) {
-    use crate::web_preview::hidden_playtest::Store as Captures;
-    use std::os::unix::fs::PermissionsExt;
+async fn consented_nested_build_copies_files_and_holds_first_automatic_landing_for_owner() {
     let mut h = Harness::new();
-    let captures = Captures::new(&h.router.0.authority);
-    let providers = Arc::new(crate::providers::ProvidersStore::new(
-        h.router.0.authority.clone(),
-    ));
-    h.router = h.router.with_proofs(
-        captures.clone(),
-        crate::build_execution::judge::tests::native_registry(),
-        providers,
+    h.root = h.root.canonicalize().unwrap();
+    let game = h.root.join("game");
+    std::fs::create_dir(&game).unwrap();
+    git(&game, &["init", "-b", "nested-main"]);
+    git(&game, &["config", "user.name", "Nested Test"]);
+    git(&game, &["config", "user.email", "nested@example.test"]);
+    std::fs::write(game.join("index.html"), "committed nested game\n").unwrap();
+    git(&game, &["add", "index.html"]);
+    git(
+        &game,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-m",
+            "game",
+        ],
     );
-    let (record, services, _) = h.seed().await;
-    let receipt = Uuid::new_v4();
-    let frame = Uuid::new_v4();
-    let mut png = vec![];
-    {
-        let mut encoder = png::Encoder::new(&mut png, 844, 390);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder
-            .write_header()
-            .unwrap()
-            .write_image_data(&vec![127; 844 * 390 * 4])
-            .unwrap();
-    }
-    // Native store fixtures exercise the real immutable reader; no browser/model result is claimed.
-    let _ = captures.hidden_receipts().unwrap();
-    let root = record.root.canonical.to_string_lossy();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    let mut receipt_data = json!({"id":receipt,"scope":{"projectRoot":root,"ownerId":"owner","machineId":"machine","sessionId":null},
-        "source":{"artifactId":Uuid::new_v4(),"originRoot":root,"exactBuild":{"requestedRoot":root,"checkoutHead":record.origin_head,"inputTree":git(&h.root,&["rev-parse","HEAD^{tree}"]),"outputRevision":"b".repeat(64)},
-            "revision":"b".repeat(64),"gitCommit":record.origin_head,"observedHead":record.origin_head,"directory":"/private/exact-build/dist","entry":"index.html","files":1,"bytes":1},
-        "state":"completed","startedAt":now,"finishedAt":now,"frames":[{"id":frame,"sha256":super::super::judge::sha(&png),"bytes":png.len(),"width":844,"height":390,"capturedAt":now,"actionIndex":0}],"latestFrame":frame,"actions":[],"observations":[],"report":null,"error":null});
-    let receipt_path = h
-        .router
-        .0
-        .authority
-        .join(format!("hidden-playtests/receipts/{receipt}.json"));
-    let frame_path = h
-        .router
-        .0
-        .authority
-        .join(format!("hidden-playtests/frames/{frame}.png"));
-    let write = |path: &std::path::Path, bytes: &[u8]| {
-        std::fs::write(path, bytes).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    };
-    write(&receipt_path, &serde_json::to_vec(&receipt_data).unwrap());
-    write(&frame_path, &png);
-    let read = h
-        .answer("proof.read", json!({"id":record.id}))
+    let nested_head = git(&game, &["rev-parse", "HEAD"]);
+    git(&h.root, &["add", "game"]);
+    git(
+        &h.root,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-m",
+            "nested gitlink",
+        ],
+    );
+    let original = git(&h.root, &["rev-parse", "HEAD"]);
+    let g10 = coordinator::Coordinator::new(
+        coordinator::Store::open(
+            &h.router.0.authority.join("project-coordinator"),
+            Uuid::new_v4(),
+        )
+        .unwrap(),
+    );
+    let snapshot = g10
+        .nested()
+        .review(&h.root, "owner", &|| Ok(()))
         .await
         .unwrap();
-    assert_eq!(read["captures"][0]["id"], receipt.to_string());
-    assert!(read["workers"].as_array().unwrap().is_empty());
-    let quoted = h.answer("judge.quote",json!({"id":record.id,"revision":record.revision,"targetReceiptId":receipt,"targetFrameId":frame,"buildReceiptId":receipt,"buildFrameId":frame,"model":"chosen-model","rubric":"Judge supplied native images."})).await.unwrap();
-    let quote = &quoted["judgments"][0];
-    let judge_id = quote["id"].clone();
-    let revision = quoted["revision"].clone();
-    let start = json!({"id":record.id,"revision":revision,"judgeId":judge_id,"promptSha256":quote["promptSha256"],"confirmation":"I accept this exact paid vision appraisal"});
-    // Substituted exact-build provenance refuses the paid turn before any admission.
-    receipt_data["source"]["exactBuild"]["outputRevision"] = json!("0".repeat(64));
-    write(&receipt_path, &serde_json::to_vec(&receipt_data).unwrap());
-    assert!(h.answer("judge.start", start.clone()).await.is_err());
-    receipt_data["source"]["exactBuild"]["outputRevision"] = json!("b".repeat(64));
-    write(&receipt_path, &serde_json::to_vec(&receipt_data).unwrap());
-    // Disable after the final async authorization but before cancellation registration.
-    // The quoted turn must remain unspent and no provider process may be admitted.
-    let reached = Arc::new(tokio::sync::Notify::new());
-    let released = Arc::new(tokio::sync::Notify::new());
-    *h.router.0.judge_boundary.lock().unwrap() = Some((reached.clone(), released.clone()));
-    let pending = h.answer("judge.start", start.clone());
-    let interrupted = async {
-        reached.notified().await;
-        h.router.set_enabled(false);
-        released.notify_one();
-    };
-    let (refused, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(pending, interrupted)
+    g10.nested()
+        .accept(&h.root, "owner", snapshot.id, &|| Ok(()))
+        .await
+        .unwrap();
+    let record: Record = serde_json::from_value(h.answer("run.start", json!({"operationId":Uuid::new_v4(),"title":"Nested build","prompt":"Implement both required features","vendor":"codex","model":null,"totalMs":600_000,"wrapMs":60_000,"parallelWorkers":2,"mode":"goal","automaticLanding":true,"checks":[{"id":"nested-files","title":"Nested committed files present","program":"/bin/test","args":["-f","game/index.html"],"timeoutMs":1000}]})).await.unwrap()).unwrap();
+    h.approve(record.id).await;
+    let ready = h
+        .wait_within(record.id, |r| r.phase == Phase::ReadyToLand, 120)
+        .await;
+    let services = h.retired(record.id).await;
+    let ready = services.store.read(ready.id).unwrap();
+    assert!(ready.request.automatic_landing);
+    assert!(ready.exact_checks_passed(&git(
+        &ready.integration.as_ref().unwrap().worktree,
+        &["rev-parse", "HEAD"]
+    )));
+    assert_eq!(git(&h.root, &["rev-parse", "HEAD"]), original);
+    assert_eq!(git(&game, &["rev-parse", "HEAD"]), nested_head);
+    assert!(game.join(".git").exists());
+    assert!(ready.landed.is_none());
+    for task in &ready.tasks {
+        assert_eq!(
+            std::fs::read_to_string(
+                task.thread
+                    .as_ref()
+                    .unwrap()
+                    .worktree
+                    .join("game/index.html")
+            )
+            .unwrap(),
+            "committed nested game\n"
+        );
+        assert!(!task
+            .thread
+            .as_ref()
+            .unwrap()
+            .worktree
+            .join("game/.git")
+            .exists());
+    }
+    let landed: Record = serde_json::from_value(
+        h.answer("run.land", json!({"id":ready.id,"revision":ready.revision}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(landed.landed.is_some());
+    assert!(!game.join(".git").exists());
+    assert!(game.join(".git.cadre-backup").exists());
+    assert_eq!(
+        g10.nested().inspect(&h.root).await.unwrap().classification,
+        "candidate-installed"
+    );
+}
+
+#[tokio::test]
+async fn owner_stop_is_admitted_while_nested_conversion_authority_is_exclusive() {
+    let h = Harness::new();
+    let (record, services, _) = h.seed().await;
+    let authority = services.coordinator.nested();
+    let held = authority.hold_for_test(&h.root).unwrap();
+    assert!(h
+        .router
+        .guard(&record, h.wire.as_ref(), h.router.generation())
+        .await
+        .unwrap_err()
+        .contains("nested-repository operation"));
+    let stopped: Record = serde_json::from_value(
+        h.answer(
+            "run.stop",
+            json!({"id":record.id,"revision":record.revision}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stopped.control, Control::Stop);
+    assert_eq!(stopped.phase, Phase::Stopping);
+    drop(held);
+    h.wait(record.id, |record| record.phase == Phase::Paused)
+        .await;
+}
+
+async fn landing_repair_ready(h: &Harness) -> (Record, Arc<Services>) {
+    let record = h.start_with_landing(false).await;
+    h.approve(record.id).await;
+    h.wait(record.id, |record| record.phase == Phase::ReadyToLand)
+        .await;
+    let services = h.retired(record.id).await;
+    (services.store.read(record.id).unwrap(), services)
+}
+fn advance_project(h: &Harness, conflict: bool) -> String {
+    std::fs::write(
+        h.root.join(if conflict { "left.txt" } else { "owner.txt" }),
+        "owner change\n",
+    )
+    .unwrap();
+    git(&h.root, &["add", "--all"]);
+    git(&h.root, &["commit", "-m", "owner advanced the game"]);
+    git(&h.root, &["rev-parse", "HEAD"])
+}
+#[tokio::test]
+async fn landing_repair_merges_newer_owner_work_then_requires_fresh_checks_and_explicit_landing() {
+    let h = Harness::new();
+    let (ready, services) = landing_repair_ready(&h).await;
+    let starts_before_handoff = h.script.starts.lock().unwrap().len();
+    let destination = advance_project(&h, false);
+    let source = ready
+        .integration
+        .as_ref()
+        .unwrap()
+        .turns
+        .last()
+        .unwrap()
+        .after
+        .clone()
+        .unwrap();
+    assert!(h
+        .answer("run.land", json!({"id":ready.id,"revision":ready.revision}))
+        .await
+        .is_err());
+    let operation = Uuid::new_v4();
+    let prepared: Record = serde_json::from_value(
+        h.answer(
+            "run.repair",
+            json!({"id":ready.id,"revision":ready.revision,"operationId":operation}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let repair = prepared.landing_repairs.last().unwrap();
+    assert_eq!(repair.stage, LandingRepairStage::Prepared);
+    assert_eq!(repair.source, source);
+    assert_eq!(repair.destination, destination);
+    let path = repair.thread.as_ref().unwrap().worktree.clone();
+    assert_eq!(git(&h.root, &["rev-parse", "HEAD"]), destination);
+    assert_eq!(
+        std::fs::read_to_string(h.root.join("owner.txt")).unwrap(),
+        "owner change\n"
+    );
+    assert!(!h.root.join("left.txt").exists());
+    let count = services
+        .coordinator
+        .list(&h.root)
+        .await
+        .unwrap()
+        .threads
+        .len();
+    let retry: Record = serde_json::from_value(
+        h.answer(
+            "run.repair",
+            json!({"id":ready.id,"revision":prepared.revision,"operationId":operation}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(retry.revision, prepared.revision);
+    assert_eq!(
+        services
+            .coordinator
+            .list(&h.root)
+            .await
+            .unwrap()
+            .threads
+            .len(),
+        count
+    );
+    assert!(h
+        .answer(
+            "run.resume",
+            json!({"id":ready.id,"revision":prepared.revision})
+        )
+        .await
+        .is_err());
+    assert!(h
+        .answer(
+            "run.acceptRepair",
+            json!({"id":ready.id,"revision":prepared.revision})
+        )
+        .await
+        .is_err());
+    git(
+        &path,
+        &[
+            "commit",
+            "-m",
+            "combine checked build with newer owner game",
+        ],
+    );
+    let merged = git(&path, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(&path, &["show", "-s", "--format=%P", "HEAD"]),
+        format!("{destination} {source}")
+    );
+    let tree = git(&path, &["rev-parse", "HEAD^{tree}"]);
+    let wrong_parent = git(
+        &path,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &destination,
+            "-m",
+            "same files without checked source parent",
+        ],
+    );
+    git(&path, &["update-ref", "HEAD", &wrong_parent, &merged]);
+    assert!(
+        h.answer(
+            "run.acceptRepair",
+            json!({"id":ready.id,"revision":prepared.revision})
+        )
+        .await
+        .is_err(),
+        "same tree cannot replace the retained exact two-parent merge"
+    );
+    git(&path, &["update-ref", "HEAD", &merged, &wrong_parent]);
+    std::fs::write(path.join("owner-uncommitted.txt"), "retain my work").unwrap();
+    assert!(h
+        .answer(
+            "run.acceptRepair",
+            json!({"id":ready.id,"revision":prepared.revision})
+        )
+        .await
+        .is_err());
+    std::fs::remove_file(path.join("owner-uncommitted.txt")).unwrap();
+    let accepted: Record = serde_json::from_value(
+        h.answer(
+            "run.acceptRepair",
+            json!({"id":ready.id,"revision":prepared.revision}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(accepted.origin_head, ready.origin_head);
+    assert_eq!(accepted.request, ready.request);
+    assert_eq!(
+        accepted.landing_repairs.last().unwrap().stage,
+        LandingRepairStage::Accepted
+    );
+    assert!(accepted.review.is_none() && accepted.reviewed_commit.is_none());
+    assert_eq!(
+        h.script.starts.lock().unwrap().len(),
+        starts_before_handoff,
+        "preparation and acceptance must not launch a native model"
+    );
+    assert!(
+        !accepted.exact_checks_passed(&merged),
+        "old checks cannot establish the merged result"
+    );
+    assert!(h
+        .answer(
+            "run.land",
+            json!({"id":ready.id,"revision":accepted.revision})
+        )
+        .await
+        .is_err());
+    drop(services);
+    h.answer(
+        "run.resume",
+        json!({"id":ready.id,"revision":accepted.revision}),
+    )
+    .await
+    .unwrap();
+    h.wait(ready.id, |record| record.phase == Phase::ReadyToLand)
+        .await;
+    let services = h.retired(ready.id).await;
+    let checked = services.store.read(ready.id).unwrap();
+    assert!(checked.exact_checks_passed(&merged));
+    assert_eq!(checked.reviewed_commit.as_ref(), Some(&merged));
+    assert_eq!(
+        git(&h.root, &["rev-parse", "HEAD"]),
+        destination,
+        "repair never inherits automatic landing consent"
+    );
+    let closed: Record = serde_json::from_value(
+        h.answer(
+            "run.land",
+            json!({"id":ready.id,"revision":checked.revision}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(closed.landed.as_ref(), Some(&merged));
+    assert_eq!(git(&h.root, &["rev-parse", "HEAD"]), merged);
+    for name in ["owner.txt", "left.txt", "right.txt"] {
+        assert!(h.root.join(name).exists());
+    }
+}
+#[tokio::test]
+async fn landing_repair_retains_real_conflicts_and_refuses_a_changed_destination() {
+    let h = Harness::new();
+    let (ready, _) = landing_repair_ready(&h).await;
+    let destination = advance_project(&h, true);
+    let prepared: Record = serde_json::from_value(
+        h.answer(
+            "run.repair",
+            json!({"id":ready.id,"revision":ready.revision,"operationId":Uuid::new_v4()}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let repair = prepared.landing_repairs.last().unwrap();
+    let path = &repair.thread.as_ref().unwrap().worktree;
+    assert!(std::fs::read_to_string(path.join("left.txt"))
+        .unwrap()
+        .contains("<<<<<<<"));
+    assert_eq!(git(&h.root, &["rev-parse", "HEAD"]), destination);
+    assert_eq!(
+        std::fs::read_to_string(h.root.join("left.txt")).unwrap(),
+        "owner change\n"
+    );
+    assert!(h
+        .answer(
+            "run.acceptRepair",
+            json!({"id":ready.id,"revision":prepared.revision})
+        )
+        .await
+        .is_err());
+    std::fs::write(path.join("left.txt"), "owner change\nimplemented\n").unwrap();
+    git(path, &["add", "left.txt"]);
+    git(path, &["commit", "-m", "resolve both contributions"]);
+    let newer = advance_project(&h, false);
+    assert_ne!(destination, newer);
+    assert!(h
+        .answer(
+            "run.acceptRepair",
+            json!({"id":ready.id,"revision":prepared.revision})
+        )
+        .await
+        .is_err());
+    assert_eq!(git(&h.root, &["rev-parse", "HEAD"]), newer);
+    assert!(path.exists());
+}
+#[tokio::test]
+async fn landing_repair_refuses_external_git_programs_before_checkout_or_status() {
+    let h = Harness::new();
+    let (ready, services) = landing_repair_ready(&h).await;
+    advance_project(&h, false);
+    let count = services
+        .coordinator
+        .list(&h.root)
+        .await
+        .unwrap()
+        .threads
+        .len();
+    let sentinel = h._dir.path().join("driver-ran");
+    git(
+        &h.root,
+        &[
+            "config",
+            "merge.cadre.driver",
+            &format!("touch {}", sentinel.display()),
+        ],
+    );
+    assert!(h
+        .answer(
+            "run.repair",
+            json!({"id":ready.id,"revision":ready.revision,"operationId":Uuid::new_v4()})
+        )
+        .await
+        .is_err());
+    assert!(!sentinel.exists());
+    assert!(services
+        .store
+        .read(ready.id)
+        .unwrap()
+        .landing_repairs
+        .is_empty());
+    assert_eq!(
+        services
+            .coordinator
+            .list(&h.root)
+            .await
+            .unwrap()
+            .threads
+            .len(),
+        count
+    );
+}
+#[tokio::test]
+async fn landing_delivery_receipt_records_checked_source_and_containing_project_separately() {
+    let h = Harness::new();
+    let (ready, services) = landing_repair_ready(&h).await;
+    let source = ready
+        .integration
+        .as_ref()
+        .unwrap()
+        .turns
+        .last()
+        .unwrap()
+        .after
+        .as_ref()
+        .unwrap()
+        .clone();
+    git(&h.root, &["merge", "--ff-only", &source]);
+    let destination = advance_project(&h, false);
+    let closed: Record = serde_json::from_value(
+        h.answer(
+            "run.observeLanding",
+            json!({"id":ready.id,"revision":ready.revision}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(closed.phase, Phase::Closed);
+    assert_eq!(closed.landed.as_ref(), Some(&source));
+    assert_eq!(closed.observed_delivery.as_ref(), Some(&destination));
+    assert!(!closed.exact_checks_passed(&destination));
+    assert_eq!(git(&h.root, &["rev-parse", "HEAD"]), destination);
+    assert_eq!(
+        h.router.custody(&services, &closed).unwrap().outcome,
+        Some(build_runs::Outcome::CheckedAndLanded)
+    );
+    // Crash after terminal journal save but before the final build-record save.
+    let pending = h.router.mutate(&services, closed.id, |record| {
+        record.phase = Phase::Paused;
+        record.event("Exact checked source and containing project revision observed; terminal custody publication pending.")
+    }).await.unwrap();
+    drop(services);
+    *h.router.0.services.lock().unwrap() = None;
+    let restarted = h.fresh_router();
+    let recovered = restarted
+        .services()
+        .unwrap()
+        .store
+        .read(pending.id)
+        .unwrap();
+    assert_eq!(recovered.phase, Phase::Closed);
+    assert_eq!(recovered.landed.as_ref(), Some(&source));
+    assert_eq!(recovered.observed_delivery.as_ref(), Some(&destination));
+    assert_eq!(git(&h.root, &["rev-parse", "HEAD"]), destination);
+}
+
+#[tokio::test]
+async fn landing_repair_disable_at_creation_retains_the_operation_without_replaying_merge() {
+    let h = Harness::new();
+    let (ready, services) = landing_repair_ready(&h).await;
+    let destination = advance_project(&h, false);
+    let barrier = coordinator::git::test_barriers::Barrier::install_command(&h.root, "worktree", 1);
+    let router = h.router.clone();
+    let wire = h.wire.clone();
+    let record = ready.clone();
+    let active = services.clone();
+    let operation = Uuid::new_v4();
+    let task = tokio::spawn(async move {
+        router
+            .control(
+                &active,
+                record.clone(),
+                record.revision,
+                "run.repair",
+                &json!({"operationId":operation}),
+                wire,
+                router.generation(),
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(20), barrier.reached())
+        .await
+        .unwrap();
+    h.router.set_enabled(false);
+    barrier.release();
+    assert!(task.await.unwrap().is_err());
+    drop(barrier);
+    assert_eq!(git(&h.root, &["rev-parse", "HEAD"]), destination);
+    let retained = services.store.read(ready.id).unwrap();
+    assert_eq!(
+        retained.landing_repairs.last().unwrap().stage,
+        LandingRepairStage::Preparing
+    );
+    h.router.set_enabled(true);
+    let count = services
+        .coordinator
+        .list(&h.root)
+        .await
+        .unwrap()
+        .threads
+        .len();
+    let retry: Record = serde_json::from_value(
+        h.answer(
+            "run.repair",
+            json!({"id":ready.id,"revision":retained.revision,"operationId":operation}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(retry.revision, retained.revision);
+    assert_eq!(
+        services
+            .coordinator
+            .list(&h.root)
+            .await
+            .unwrap()
+            .threads
+            .len(),
+        count
+    );
+    for thread in services
+        .coordinator
+        .list(&h.root)
+        .await
+        .unwrap()
+        .threads
+        .iter()
+        .filter(|thread| thread.operation_id == operation)
+    {
+        assert_eq!(git(&thread.worktree, &["rev-parse", "HEAD"]), destination);
+        assert!(std::fs::read_to_string(thread.worktree.join("left.txt")).is_err());
+    }
+}
+
+#[tokio::test]
+async fn landing_repair_checkpoint_stop_restart_and_completed_checkpoint_retry() {
+    let h = Harness::new();
+    let (ready, services) = landing_repair_ready(&h).await;
+    let destination = advance_project(&h, false);
+    let prepared: Record = serde_json::from_value(
+        h.answer(
+            "run.repair",
+            json!({"id":ready.id,"revision":ready.revision,"operationId":Uuid::new_v4()}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let thread = prepared
+        .landing_repairs
+        .last()
+        .unwrap()
+        .thread
+        .as_ref()
+        .unwrap();
+    git(
+        &thread.worktree,
+        &["commit", "-m", "owner completed exact merge"],
+    );
+    let merged = git(&thread.worktree, &["rev-parse", "HEAD"]);
+    let barrier =
+        coordinator::git::test_barriers::Barrier::install_command(&thread.worktree, "diff", 1);
+    let router = h.router.clone();
+    let wire = h.wire.clone();
+    let record = prepared.clone();
+    let active = services.clone();
+    let task = tokio::spawn(async move {
+        router
+            .control(
+                &active,
+                record.clone(),
+                record.revision,
+                "run.acceptRepair",
+                &json!({}),
+                wire,
+                router.generation(),
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(20), barrier.reached())
+        .await
+        .unwrap();
+    h.answer(
+        "run.stop",
+        json!({"id":ready.id,"revision":prepared.revision}),
+    )
+    .await
+    .unwrap();
+    barrier.release();
+    assert!(task.await.unwrap().is_err());
+    h.wait(ready.id, |record| record.phase == Phase::Paused)
+        .await;
+    drop(barrier);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while h.router.0.actors.lock().unwrap().contains_key(&ready.id) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     })
     .await
     .unwrap();
-    assert!(refused.is_err());
+    let accepting = services.store.read(ready.id).unwrap();
     assert_eq!(
-        services.store.read(record.id).unwrap().judgments[0].state,
-        super::super::judge::State::Quoted
+        accepting.landing_repairs.last().unwrap().stage,
+        LandingRepairStage::Accepting
     );
-    assert!(h
-        .router
-        .0
-        .proofs
-        .as_ref()
+    assert_eq!(accepting.control, Control::Stop);
+    assert_eq!(
+        accepting.integration.as_ref().unwrap().id,
+        ready.integration.as_ref().unwrap().id
+    );
+    assert_eq!(git(&h.root, &["rev-parse", "HEAD"]), destination);
+    // A fresh explicit decision may verify an earlier settled Stop, but a second
+    // Stop must still cancel that new actor at its own late mutation boundary.
+    let first_interrupted = services
+        .coordinator
+        .list(&h.root)
+        .await
         .unwrap()
-        .jobs
-        .lock()
-        .unwrap()
-        .is_empty());
-    h.router.set_enabled(true);
-    let accepted = h.answer("judge.start", start.clone()).await.unwrap();
-    assert_eq!(accepted["judgments"][0]["state"], "running");
-    assert!(h.answer("judge.start", start).await.is_err());
-    let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let current = services.store.read(record.id).unwrap();
-            if current.judgments[0].state != super::super::judge::State::Running {
-                break current;
-            }
-            tokio::task::yield_now().await;
+        .threads
+        .into_iter()
+        .find(|t| t.id == thread.id)
+        .unwrap();
+    assert_eq!(
+        first_interrupted.phase,
+        coordinator::Phase::Checkpointing,
+        "Stop must withhold checkpoint completion"
+    );
+    assert_ne!(
+        first_interrupted.turns.last().unwrap().after.as_ref(),
+        Some(&merged)
+    );
+    let barrier =
+        coordinator::git::test_barriers::Barrier::install_command(&thread.worktree, "diff", 1);
+    let router = h.router.clone();
+    let wire = h.wire.clone();
+    let record = accepting.clone();
+    let active = services.clone();
+    let second = tokio::spawn(async move {
+        router
+            .control(
+                &active,
+                record.clone(),
+                record.revision,
+                "run.acceptRepair",
+                &json!({}),
+                wire,
+                router.generation(),
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(20), barrier.reached())
+        .await
+        .unwrap();
+    h.answer(
+        "run.stop",
+        json!({"id":ready.id,"revision":accepting.revision}),
+    )
+    .await
+    .unwrap();
+    barrier.release();
+    assert!(second.await.unwrap().is_err());
+    drop(barrier);
+    h.wait(ready.id, |record| record.phase == Phase::Paused)
+        .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while h.router.0.actors.lock().unwrap().contains_key(&ready.id) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap();
     assert_eq!(
-        settled.judgments[0].state,
-        super::super::judge::State::Complete
+        services
+            .store
+            .read(ready.id)
+            .unwrap()
+            .integration
+            .as_ref()
+            .unwrap()
+            .id,
+        ready.integration.as_ref().unwrap().id
     );
-    assert_eq!(
-        settled.judgments[0].actual_model.as_deref(),
-        Some("actual-model")
-    );
-    assert_eq!(
-        settled.judgments[0].build.source_directory,
-        "/private/exact-build/dist"
-    );
-    settled.validate().unwrap();
-    receipt_data["scope"]["ownerId"] = json!("another-owner");
-    write(&receipt_path, &serde_json::to_vec(&receipt_data).unwrap());
-    assert!(h
-        .answer("proof.read", json!({"id":record.id}))
+    let interrupted = services
+        .coordinator
+        .list(&h.root)
         .await
-        .unwrap()["captures"]
-        .as_array()
         .unwrap()
-        .is_empty());
-    assert!(h
-        .answer(
-            "proof.frame",
-            json!({"id":record.id,"receiptId":receipt,"frameId":frame})
-        )
-        .await
-        .is_err());
-    // A closed execution can still have an interrupted independent judge. Restart must
-    // mark that judgment uncertain even though ordinary closed-run recovery is skipped.
-    let mut interrupted = services.store.read(record.id).unwrap();
-    let revision = interrupted.revision;
-    interrupted.phase = Phase::Closed;
-    interrupted.judgments[0].state = super::super::judge::State::Running;
-    interrupted.judgments[0].appraisal = None;
-    interrupted
-        .event("Simulated interruption of an independent judge on a closed run")
+        .threads
+        .into_iter()
+        .find(|t| t.id == thread.id)
         .unwrap();
-    services.store.save(&interrupted, Some(revision)).unwrap();
+    assert_eq!(interrupted.phase, coordinator::Phase::Checkpointing);
+    assert_ne!(
+        interrupted.turns.last().unwrap().after.as_ref(),
+        Some(&merged)
+    );
+    // Simulate the exact checkpoint having completed before a process lost adoption publication.
+    let completed = services
+        .coordinator
+        .checkpoint(&h.root, thread.id, interrupted.revision, true)
+        .await
+        .unwrap();
     drop(services);
     *h.router.0.services.lock().unwrap() = None;
     let restarted = h.fresh_router();
-    let recovered = restarted.services().unwrap().store.read(record.id).unwrap();
-    assert_eq!(recovered.phase, Phase::Closed);
-    assert_eq!(
-        recovered.judgments[0].state,
-        super::super::judge::State::Uncertain
-    );
-    assert!(recovered.judgments[0].appraisal.is_none());
-    assert_eq!(
-        recovered.judgments[0].raw_reply,
-        interrupted.judgments[0].raw_reply
-    );
-}
-
-/// Real native worktree/custody producer shared with fake-server funding regressions.
-/// The provider turns are synthetic; no paid provider/model is used.
-pub(crate) async fn funding_workers() -> (Harness, Uuid, Vec<(String, PathBuf)>) {
-    let h = Harness::new();
-    h.script.keep_workers.store(true, Ordering::SeqCst);
-    let started = h.start_with_landing(false).await;
-    h.approve(started.id).await;
-    let record = h
-        .wait(started.id, |record| {
-            record
-                .tasks
-                .iter()
-                .filter(|task| {
-                    matches!(task.role, TaskRole::Worker | TaskRole::Repair)
-                        && task.phase == TaskPhase::Running
-                })
-                .count()
-                == 2
-        })
-        .await;
-    let workers = record
-        .tasks
-        .iter()
-        .filter(|task| {
-            matches!(task.role, TaskRole::Worker | TaskRole::Repair)
-                && task.phase == TaskPhase::Running
-        })
-        .map(|task| {
-            (
-                task.session_id.clone().unwrap(),
-                task.thread.as_ref().unwrap().worktree.clone(),
-            )
-        })
-        .collect();
-    (h, record.id, workers)
-}
-impl Harness {
-    pub(crate) async fn stop_funding(&self, id: Uuid) {
-        self.answer("run.stop", json!({"id":id,"revision":0}))
-            .await
-            .unwrap();
-    }
-}
-
-#[tokio::test]
-async fn funding_requires_exact_native_participant_and_retains_stopped_membership() {
-    let (h, id, workers) = funding_workers().await;
-    let (session, cwd) = &workers[0];
-    let funding = h
-        .router
-        .funding(cwd, Some(session), "owner", "machine", None)
-        .unwrap()
-        .unwrap();
-    funding.check(true).unwrap();
-    assert_eq!(funding.identity.run, id);
-    assert_eq!(funding.project, h.root.canonicalize().unwrap());
-    assert!(h
-        .router
-        .funding(cwd, Some(session), "other-owner", "machine", None)
-        .is_err());
-    assert!(h
-        .router
-        .funding(cwd, Some(session), "owner", "other-machine", None)
-        .is_err());
-    assert!(h
-        .router
-        .funding(&workers[1].1, Some(session), "owner", "machine", None)
-        .is_err());
-    assert!(h
-        .router
-        .funding(cwd, Some("forged-session"), "owner", "machine", None)
-        .is_err());
-    assert!(h
-        .router
-        .funding(&h.root, Some("ordinary-chat"), "owner", "machine", None)
-        .unwrap()
-        .is_none());
-    assert!(h
-        .router
-        .funding(&h.root, None, "owner", "machine", Some(Uuid::new_v4()))
-        .is_err());
-    h.stop_funding(id).await;
-    assert!(funding.check(true).is_err());
-    funding.check(false).unwrap();
-    let retained = h
-        .router
-        .funding(cwd, Some(session), "owner", "machine", None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(retained.identity, funding.identity);
-    assert!(retained.check(true).is_err());
-}
-
-#[tokio::test]
-async fn funding_stop_lease_and_synchronous_disable_fence_prevent_late_admission() {
-    let (h, id, workers) = funding_workers().await;
-    let funding = h
-        .router
-        .funding(&workers[0].1, Some(&workers[0].0), "owner", "machine", None)
-        .unwrap()
-        .unwrap();
-    let lease = funding.lease().await.unwrap();
-    let router = h.router.clone();
-    let root = h.root.clone();
-    let stop = tokio::spawn(async move {
-        router
-            .answer(
-                &PluginCall {
-                    r#type: "plugin.call".into(),
-                    request_id: None,
-                    plugin_id: PLUGIN_ID.into(),
-                    contribution_id: "cadre.game-build.execution-editor".into(),
-                    instance_id: None,
-                    context: PluginContextRef {
-                        machine_id: "machine".into(),
-                        session_id: None,
-                        workspace_path: Some(root.to_string_lossy().into()),
-                    },
-                    method: "run.stop".into(),
-                    params: Some(json!({"id":id,"revision":0})),
-                },
-                Arc::new(Wire {
-                    identity: CallerIdentity {
-                        user_id: "owner".into(),
-                        name: "Owner".into(),
-                    },
-                }),
-                router.generation(),
-            )
-            .await
-    });
-    tokio::task::yield_now().await;
-    assert!(!stop.is_finished());
-    drop(lease);
-    stop.await.unwrap().unwrap();
-    assert!(funding.lease().await.is_err());
-    funding.check(false).unwrap();
-
-    // Disable's linearization point is the short dispatch fence, not an awaited HTTP call.
-    let (h, _id, workers) = funding_workers().await;
-    let funding = h
-        .router
-        .funding(&workers[0].1, Some(&workers[0].0), "owner", "machine", None)
-        .unwrap()
-        .unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let guard = funding.dispatch_guard();
-    let router = h.router.clone();
-    let thread = std::thread::spawn(move || {
-        router.set_enabled(false);
-        tx.send(()).unwrap();
-    });
-    assert!(rx.try_recv().is_err());
-    funding.check(true).unwrap();
-    drop(guard);
-    rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-    thread.join().unwrap();
-    assert!(funding.check(true).is_err());
-    funding.check(false).unwrap();
-}
-
-#[tokio::test]
-async fn funding_rejects_replaced_worker_checkout_even_for_retained_read() {
-    let (h, _id, workers) = funding_workers().await;
-    let (session, cwd) = &workers[0];
-    let funding = h
-        .router
-        .funding(cwd, Some(session), "owner", "machine", None)
-        .unwrap()
-        .unwrap();
-    funding.check(true).unwrap();
-
-    // The same pathname is a different checkout after replacement. Keep the original
-    // directory alive so this does not depend on whether the filesystem reuses inodes.
-    let retained = cwd.with_extension("retained");
-    std::fs::rename(cwd, &retained).unwrap();
-    std::fs::create_dir(cwd).unwrap();
-    let replacement = funding.check(false);
-    std::fs::remove_dir(cwd).unwrap();
-    std::fs::rename(retained, cwd).unwrap();
-
+    let restarted_services = restarted.services().unwrap();
+    let pending = restarted_services.store.read(ready.id).unwrap();
     assert!(
-        replacement.is_err(),
-        "a replacement directory must not inherit the original worker's funding custody"
+        restarted
+            .control(
+                &restarted_services,
+                pending.clone(),
+                pending.revision,
+                "run.acceptRepair",
+                &json!({}),
+                h.wire.clone(),
+                restarted.generation()
+            )
+            .await
+            .is_err(),
+        "old-runtime pause needs explicit manual process reconciliation"
     );
-    funding.check(true).unwrap();
+    let recovered = restarted
+        .control(
+            &restarted_services,
+            pending.clone(),
+            pending.revision,
+            "run.recover",
+            &json!({"confirmation":"I stopped every worker process for this project"}),
+            h.wire.clone(),
+            restarted.generation(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recovered.control, Control::Stop);
+    // Even explicit post-Stop acceptance cannot silently adopt intervening owner work.
+    let newer = advance_project(&h, true);
+    assert!(restarted
+        .control(
+            &restarted_services,
+            recovered.clone(),
+            recovered.revision,
+            "run.acceptRepair",
+            &json!({}),
+            h.wire.clone(),
+            restarted.generation()
+        )
+        .await
+        .is_err());
+    git(&h.root, &["update-ref", "HEAD", &destination, &newer]);
+    // The fixture's advanced commit changed files; restore its exact recorded tree too.
+    git(&h.root, &["read-tree", "--reset", "-u", &destination]);
+    let accepted = restarted
+        .control(
+            &restarted_services,
+            recovered.clone(),
+            recovered.revision,
+            "run.acceptRepair",
+            &json!({}),
+            h.wire.clone(),
+            restarted.generation(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted.landing_repairs.last().unwrap().stage,
+        LandingRepairStage::Accepted
+    );
+    assert_eq!(
+        accepted.control,
+        Control::Stop,
+        "acceptance must not rearm native work"
+    );
+    assert_eq!(
+        accepted.integration.as_ref().unwrap().revision,
+        completed.revision,
+        "explicit retry must reuse the exact completed checkpoint"
+    );
+    assert!(accepted.review.is_none() && accepted.reviewed_commit.is_none());
 }

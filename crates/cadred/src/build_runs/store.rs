@@ -105,49 +105,11 @@ pub struct RunStore {
 }
 
 impl RunStore {
-    /// Create/open a private authority and synchronize its complete ancestor chain.
-    /// Platforms without directory synchronization refuse before creating storage.
+    /// Create/open a private authority. Tests use an owned temporary authority; no home is touched.
     ///
     /// # Errors
     /// An inaccessible, linked, non-directory or non-private authority path.
     pub fn open(authority: impl AsRef<Path>, runtime_owner: Uuid) -> Result<Self> {
-        #[cfg(unix)]
-        {
-            Self::open_with_sync(authority, runtime_owner, |path| {
-                File::open(path)?.sync_all()
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (authority, runtime_owner);
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "build custody needs durable directory publication; this platform is not implemented",
-            )
-            .into())
-        }
-    }
-
-    // Windows exercises the cooperative state machine and real locks only. This test-only
-    // constructor cannot authorize production spending or establish machine-crash durability.
-    #[cfg(test)]
-    pub(super) fn open_for_test(authority: impl AsRef<Path>, runtime_owner: Uuid) -> Result<Self> {
-        #[cfg(unix)]
-        {
-            Self::open(authority, runtime_owner)
-        }
-        #[cfg(not(unix))]
-        {
-            Self::open_with_sync(authority, runtime_owner, |_| Ok(()))
-        }
-    }
-
-    #[cfg(any(unix, test))]
-    fn open_with_sync(
-        authority: impl AsRef<Path>,
-        runtime_owner: Uuid,
-        mut sync_directory: impl FnMut(&Path) -> std::io::Result<()>,
-    ) -> Result<Self> {
         if runtime_owner.is_nil() {
             return Err(invalid("runtime owner must be a host-generated identity"));
         }
@@ -175,16 +137,17 @@ impl RunStore {
                 return Err(invalid("custody authority must be private"));
             }
         }
-        let authority = std::fs::canonicalize(authority)?;
-        // A synced journal directory is insufficient if its newly created parent link is lost.
-        // Sync existing ancestors too: another cooperative opener may have just created them.
-        for directory in authority.ancestors() {
-            sync_directory(directory)?;
-        }
         Ok(Self {
-            authority,
+            authority: std::fs::canonicalize(authority)?,
             runtime_owner,
         })
+    }
+
+    // Windows exercises the cooperative state machine and real locks only. This test-only
+    // constructor cannot authorize production spending or establish machine-crash durability.
+    #[cfg(test)]
+    pub(super) fn open_for_test(authority: impl AsRef<Path>, runtime_owner: Uuid) -> Result<Self> {
+        Self::open(authority, runtime_owner)
     }
 
     /// Read only committed validated state. Malformed or newer state is never treated as empty.
@@ -302,7 +265,7 @@ impl RunStore {
         Ok(run.clone())
     }
 
-    fn confirm_publication(&self, _document: &Document) -> Result<()> {
+    fn confirm_publication(&self, document: &Document) -> Result<()> {
         let mut options = OpenOptions::new();
         options.read(true).write(true);
         no_follow(&mut options);
@@ -313,7 +276,7 @@ impl RunStore {
         File::open(&self.authority)?
             .sync_all()
             .map_err(|source| Error::DurabilityUncertain {
-                expected: _document.runs.iter().map(Run::fence).collect(),
+                expected: document.runs.iter().map(Run::fence).collect(),
                 source,
             })?;
         Ok(())
@@ -793,7 +756,7 @@ mod publication_tests {
     #[test]
     fn post_replace_sync_failure_reports_expected_committed_revision() {
         let dir = tempfile::tempdir().unwrap();
-        let store = RunStore::open_for_test(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+        let store = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
         let request = crate::build_runs::tests::admission(&dir.path().join("project"));
         let run = store.reserve(request).unwrap();
         let _lock = store.lock().unwrap();
