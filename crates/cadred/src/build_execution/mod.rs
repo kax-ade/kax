@@ -6,6 +6,7 @@ mod engine;
 mod git_actions;
 mod model;
 mod native;
+mod report;
 pub mod router;
 mod scheduler;
 mod store;
