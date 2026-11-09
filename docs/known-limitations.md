@@ -717,6 +717,15 @@ iOS tap/frame budgets or save durability. A ZIP is not evidence of physical-phon
 After extraction, games that require HTTP must be served by a static server. Keep the original
 project: an export deliberately holds back development/source/reference entries.
 
+Published phone compatibility conservatively skips HTML with HTTP-equivalent meta
+tags (including its own CSP), base URLs, missing explicit heads, unsupported or
+ambiguous parser contexts, or runtime filename/marker conflicts. The review warns
+when this happens. The host's response CSP can block an otherwise generated
+runtime. Frame pacing applies to coarse pointers after 30 measured gaps; it does
+not cap GPU rendering, certify battery/thermal behavior, or accelerate a slow game.
+Deterministic 120/144/60/90/100 Hz tests simulate callback intervals. The runtime stands down for native preview
+and playtest clocks. Physical-phone testing remains separate.
+
 Authored web-game saves use the browser's normal origin-scoped storage. The exporter
 preserves that code; it cannot save game state held only in memory, create Continue
 behavior, migrate a game's save format, or move player progress between devices.
