@@ -174,6 +174,15 @@ function makeInfoTransport(infos: Record<string, TransportInfo>, relayOnly = fal
 }
 
 describe("MultiMachineTransport", () => {
+  it("routes durable rewind retries to the explicit machine without a live session route", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a"); await transport.addMachine("b");
+    clients.get("a")!.sent.length = 0; clients.get("b")!.sent.length = 0;
+    const command = { type: "session.rewind" as const, machineId: "b", sessionId: "suspended-after-restart",
+      requestId: "operation", action: "apply" as const, at: { space: "history" as const, seq: 42, side: "user" as const } };
+    transport.send(command);
+    expect(clients.get("a")!.sent).toEqual([]); expect(clients.get("b")!.sent).toEqual([command]);
+  });
   it("adds machines idempotently, sends hello/list, and removes machines", async () => {
     const { transport, clients } = makeTransport();
 

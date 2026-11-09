@@ -69,6 +69,7 @@ function noopController(): Controller {
     openSession: vi.fn(),
     branchSession: vi.fn(async () => "s-branched"),
     exportBranch: vi.fn(),
+    rewindSession: vi.fn(),
     resumeSession: vi.fn(),
     renameSession: vi.fn(),
     setSessionDone: vi.fn(() => true),

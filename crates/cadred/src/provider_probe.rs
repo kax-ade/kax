@@ -724,6 +724,7 @@ async fn spend_a_turn_in(
             session_id: Some(probe_id.clone()),
             owner_local: false,
             native_account_authorized: true,
+            provider_account_source: None,
         })
         .await;
     // The bridge pinned the actual launch before start, even when the vendor failed. Clean the

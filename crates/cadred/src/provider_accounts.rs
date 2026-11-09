@@ -25,6 +25,13 @@ pub struct ProviderAccounts {
     state_dir: PathBuf,
 }
 
+/// Trusted daemon identity used to inherit an existing session's account pin.
+#[derive(Clone, Copy, Debug)]
+pub enum AccountSource<'a> {
+    Native(&'a str),
+    Cadre(&'a str),
+}
+
 /// Display metadata only. The vendor's credentials never enter this record.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -311,6 +318,25 @@ impl ProviderAccounts {
         use_selected: bool,
         allow_managed: bool,
     ) -> io::Result<AccountLaunch> {
+        self.prepare_with_source(
+            vendor,
+            session_id,
+            native_source.map(AccountSource::Native),
+            ambient_home,
+            use_selected,
+            allow_managed,
+        )
+    }
+
+    pub fn prepare_with_source(
+        &self,
+        vendor: Vendor,
+        session_id: &str,
+        source: Option<AccountSource<'_>>,
+        ambient_home: &Path,
+        use_selected: bool,
+        allow_managed: bool,
+    ) -> io::Result<AccountLaunch> {
         supported(vendor)?;
         self.validate_ambient_home(ambient_home)?;
         valid_identity(session_id)?;
@@ -339,8 +365,12 @@ impl ProviderAccounts {
         let _lock = self.lock()?;
         let mut index = self.read()?;
         let existing = self.read_pin("cadre", vendor, session_id)?;
-        let source = native_source
-            .map(|id| self.read_pin("native", vendor, id))
+        let has_source = source.is_some();
+        let source = source
+            .map(|source| match source {
+                AccountSource::Native(id) => self.read_pin("native", vendor, id),
+                AccountSource::Cadre(id) => self.read_pin("cadre", vendor, id),
+            })
             .transpose()?
             .flatten();
         if let (Some(existing), Some(source)) = (&existing, &source) {
@@ -351,7 +381,7 @@ impl ProviderAccounts {
             }
         }
         let account = existing.or(source).map(|p| p.account).unwrap_or_else(|| {
-            if native_source.is_none() && use_selected {
+            if !has_source && use_selected {
                 if let Some(id) = index.selected.get(vendor_wire_name(vendor)) {
                     return AccountRef::Managed { id: id.clone() };
                 }

@@ -1,5 +1,5 @@
 import { z } from "../zod.js";
-import { BranchSeed, SessionEvent, SessionSummary, Vendor } from "@cadre/protocol";
+import { BranchPoint, BranchSeed, RewindRecovery, SessionEvent, SessionSummary, Vendor } from "@cadre/protocol";
 
 /** Forks have their own keys, so they never replace a machine's ordinary new-chat draft. */
 export const FORK_DRAFT_PREFIX = "fork:";
@@ -11,6 +11,7 @@ export const ForkDraft = z.object({
   seed: BranchSeed.optional(),
   /** A provider-switch placeholder follows the source until its first send. */
   liveSource: z.boolean().optional(),
+  rewind: z.object({ requestId: z.string(), at: BranchPoint, inputIndex: z.number().int().nonnegative(), version: z.string().optional(), applyPending: z.boolean().optional(), acceptedInput: z.boolean().optional(), recovery: RewindRecovery.optional() }).optional(),
   events: z.array(SessionEvent),
   text: z.string(),
   submittedText: z.string().optional(),
@@ -34,4 +35,12 @@ export function loadForkDrafts(value: unknown): ForkDraftMap {
     }
   }
   return drafts;
+}
+
+/** Recovery bytes live durably at the daemon. Persist the operation reference and current edits
+ * rather than duplicating base64 and replay history into the browser's settings quota. */
+export function durableForkDrafts(drafts: ForkDraftMap): ForkDraftMap {
+  return Object.fromEntries(Object.entries(drafts).map(([id, draft]) => [id, draft.rewind === undefined ? draft
+    : { ...draft, events: [], seed: draft.seed === undefined ? undefined : { ...draft.seed, text: "" },
+      rewind: { ...draft.rewind, recovery: undefined } }]));
 }

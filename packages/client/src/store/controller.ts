@@ -51,6 +51,8 @@ import type {
   SessionHistoryResultMsg,
   SessionRoundsResultMsg,
   SessionBranchExportResultMsg,
+  SessionRewindMsg,
+  SessionRewindResultMsg,
   BranchPoint,
   SessionSummary,
   SessionTaskOutputResultMsg,
@@ -417,6 +419,7 @@ export interface BranchRequest {
   focus?: boolean;
   deferInput?: boolean;
   providerSwitch?: boolean;
+  rewindRequestId?: string;
 }
 
 export class BranchPendingError extends Error {}
@@ -517,6 +520,7 @@ export interface Controller {
    */
   branchSession(request: BranchRequest): Promise<string>;
   exportBranch(request: BranchRequest): Promise<NonNullable<SessionBranchExportResultMsg["seed"]>>;
+  rewindSession(request: Omit<SessionRewindMsg, "type" | "machineId"> & { machineId?: string }): Promise<SessionRewindResultMsg>;
   resumeSession(sessionId: string): void;
   renameSession(sessionId: string, name: string): void;
   /**
@@ -576,7 +580,7 @@ export interface Controller {
    * belongs here: the daemon does not parse `@name` out of `text`, deliberately, so an address like
    * `ops@example.com` can never silently withhold somebody's message.
    */
-  sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[], pluginOrigin?: { pluginId: string; contributionId?: string; name?: string }): void;
+  sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[], pluginOrigin?: { pluginId: string; contributionId?: string; name?: string }, recoveredPreferences?: { effort?: string; replyLanguage?: string }): void;
   /**
    * Withdraw one of **your own** queued messages. Silent when it has already gone — a `remove`
    * races the flush that would have delivered it, and the loser of that race is asking for
@@ -2304,6 +2308,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * window draws for itself.
      */
     pluginOrigin?: { pluginId: string; contributionId?: string; name?: string },
+    recoveredPreferences?: { effort?: string; replyLanguage?: string },
   ): void {
     const { userId } = store.getState();
     /**
@@ -2330,10 +2335,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (resolved !== undefined && store.getState().sessionEfforts[sessionId] === undefined) {
       store.getState().pinSessionEffort(sessionId, resolved.choice);
     }
-    const effort = resolved?.send;
+    const effort = recoveredPreferences?.effort ?? resolved?.send;
     // Restated with every message, because a rule said once is what drifted in #1383. See
     // `replyLanguage.ts`.
-    const replyLanguage = replyLanguageForMessage(store.getState().replyLanguage, store.getState().locale, hostLanguageTags());
+    const replyLanguage = recoveredPreferences?.replyLanguage ?? replyLanguageForMessage(store.getState().replyLanguage, store.getState().locale, hostLanguageTags());
     send(
       {
         type: "session.input",
@@ -2390,6 +2395,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * its answer been lost, and a duplicate prompt runs the agent twice.
    */
   function suspectUnconfirmed(): void {
+    for (const [id, draft] of Object.entries(store.getState().forkDrafts)) {
+      if (draft.rewind && draft.contextId === store.getState().active.contextId && draft.sessionId !== undefined && draft.submittedText !== undefined) {
+        store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: true });
+      }
+    }
     const deadline = Date.now() + (options.unconfirmedGraceMs ?? UNCONFIRMED_GRACE_MS);
     // Only what was outstanding *when* the trouble happened: a message sent after the connection
     // recovered is on a healthy connection and is not judged by this drop's clock.
@@ -3829,6 +3839,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
 
   /** `session.branchExport` replies in flight (#1027), correlated strictly like history pages. */
   const pendingBranchExport = new Map<string, Pending<SessionBranchExportResultMsg>>();
+  const pendingRewinds = new Map<string, Pending<SessionRewindResultMsg> & { sessionId: string; action: SessionRewindMsg["action"]; contextId: string }>();
   /**
    * `session.branch` requests in flight, by the `requestId` their `created` (or refusal) will carry.
    * Resolved with the new session's id. The spawn bookkeeping runs beside it — the same request id
@@ -5043,6 +5054,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingRounds,
         pendingTaskOutput,
         pendingBranchExport,
+        pendingRewinds,
         pendingVcsSummary,
         pendingVcsDiff,
         pendingVcsRemote,
@@ -5099,6 +5111,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pendingRounds,
       pendingTaskOutput,
       pendingBranchExport,
+      pendingRewinds,
       pendingVcsSummary,
       pendingVcsDiff,
       pendingVcsRemote,
@@ -5293,13 +5306,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         ? event.sessions.find((session) => session.machineId === draft.source.machineId && session.branchedFrom?.requestId === draft.requestId)
         : undefined;
       if (recovered !== undefined) {
-        store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined, error: undefined });
+        store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined,
+          ...(draft.rewind ? { uncertain: undefined } : {}), error: undefined });
         if (engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 })) attachedHere.set(recovered.sessionId, performance.now());
       } else if (event.type === "session.lifecycle" && event.change === "created"
-        && event.requestId !== undefined && event.requestId === draft.requestId) {
+        && event.requestId !== undefined && event.requestId === draft.requestId
+        && (draft.rewind === undefined || draft.sessionId === undefined)) {
         const waiting = pendingBranches.has(event.requestId);
         store.getState().setForkDraft(id, { ...draft, sessionId: event.sessionId,
-          submittedText: waiting ? draft.submittedText : undefined, error: undefined });
+          submittedText: waiting ? draft.submittedText : undefined,
+          ...(draft.rewind ? { uncertain: undefined } : {}), error: undefined });
         // Listen before the daemon follows through with the first input, even if the pane closed.
         if (engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 })) attachedHere.set(event.sessionId, performance.now());
       } else if (event.type === "session.event" && event.event.kind === "error"
@@ -5308,13 +5324,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           submittedText: undefined,
           error: String((event.event.data as { message?: unknown })?.message ?? "") });
       } else if (event.type === "session.inputAccepted" && event.sessionId === draft.sessionId
-        && draft.submittedText !== undefined && event.clientMsgId === draft.clientMsgId) {
+        && (draft.submittedText !== undefined || draft.rewind !== undefined) && event.clientMsgId === draft.clientMsgId) {
         if (event.recoverySaved === false) {
           store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: true });
+        } else if (draft.rewind && !draft.rewind.recovery) {
+          store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: undefined, clientMsgId: undefined,
+            rewind: { ...draft.rewind, acceptedInput: true } });
         } else {
-          store.getState().setForkDraft(id, undefined);
-          void closeDraftPane(id);
-          openSession(event.sessionId);
+          const next = draft.rewind?.recovery?.followUps[draft.rewind.inputIndex];
+          if (draft.rewind !== undefined) {
+            store.getState().setForkDraft(id, { ...draft, text: next?.text ?? "", submittedText: undefined, clientMsgId: undefined, uncertain: undefined,
+              rewind: { ...draft.rewind, inputIndex: draft.rewind.inputIndex + 1 } });
+          } else {
+            store.getState().setForkDraft(id, undefined);
+            void closeDraftPane(id);
+            openSession(event.sessionId);
+          }
         }
       } else if (event.type === "session.event" && event.sessionId === draft.sessionId
         && event.event.kind === "error" && draft.submittedText !== undefined
@@ -5377,6 +5402,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "session.rounds.result") {
       if (pendingRounds.get(event.requestId)?.machineId === event.machineId) settleVcs(pendingRounds, event);
+    }
+    if (event.type === "session.rewind.result") {
+      const entry = pendingRewinds.get(event.requestId);
+      if (entry && entry.machineId === event.machineId && entry.sessionId === event.sessionId
+        && entry.action === event.action && entry.contextId === store.getState().active.contextId) {
+        pendingRewinds.delete(event.requestId);
+        clearTimeout(entry.timer);
+        entry.resolve(event);
+      }
     }
     if (event.type === "session.branchExport.result") {
       settleBranchExport(event);
@@ -6869,6 +6903,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const controller: Controller = {
     connect: connectLocal,
     exportBranch,
+    rewindSession(request) {
+      const state = store.getState();
+      const source = state.sessions.get(request.sessionId);
+      const machineId = source?.machineId ?? request.machineId;
+      if (!machineId || (source && request.machineId !== undefined && source.machineId !== request.machineId)) return Promise.reject(new Error(translate("session.branch.errorUnknownSource")));
+      return new Promise((resolve, reject) => {
+        if (pendingRewinds.has(request.requestId)) { reject(new Error(translate("session.rewind.inProgress"))); return; }
+        const timer = setTimeout(() => { pendingRewinds.delete(request.requestId);
+          reject(new Error(translate("session.rewind.silent"))); }, branchTimeoutMs);
+        pendingRewinds.set(request.requestId, { resolve, reject, timer, sessionId: request.sessionId,
+          machineId, action: request.action, contextId: state.active.contextId });
+        if (!engine.send({ ...request, type: "session.rewind", machineId })) {
+          pendingRewinds.delete(request.requestId); clearTimeout(timer);
+          reject(new Error(translate("session.branch.errorSourceOffline")));
+        }
+      });
+    },
     connectRelay: connectRelayMachine,
     connectRelayFanout: connectRelayFanoutActive,
     connectActive,
@@ -6934,7 +6985,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     async branchSession(request) {
       const source = store.getState().sessions.get(request.sourceSessionId);
-      if (source === undefined && request.seed === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
+      if (source === undefined && request.seed === undefined && request.rewindRequestId === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
       const sourceMachine = source?.machineId ?? request.machineId;
       const crossMachine = request.machineId !== sourceMachine;
       // Another machine cannot read the source, so it is handed the conversation, rendered on the
@@ -6974,6 +7025,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           ...(request.deferInput === undefined ? {} : { deferInput: request.deferInput }),
           ...(request.providerSwitch === undefined ? {} : { providerSwitch: request.providerSwitch }),
           ...(seed === undefined ? {} : { seed }),
+          ...(request.rewindRequestId === undefined ? {} : { rewindRequestId: request.rewindRequestId }),
         });
         if (!sent) {
           retireBranch(requestId);

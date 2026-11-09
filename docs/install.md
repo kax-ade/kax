@@ -35,6 +35,10 @@ is **experimental** in this alpha: see [known limitations](./known-limitations.m
 
 **Game Ideas** is bundled and can be enabled in the Plugin Store. Its text assistance requires an updated daemon advertising idea support and an enabled Claude model in that machine’s **Prompt enhancement** settings. Browsing/editing a brief needs no separate account. A Godot handover creates starter files without launching Godot; install Godot to run the game. See [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project).
 
+To use conversation rewind, update both the desktop app and the engine on the chat's machine.
+An older engine cannot provide recovery; update it if the preview never answers. Rewind
+does not install file checkpoints or restore project files; see [the rewind guide](./user-guide.md#rewinding-a-conversation).
+
 You **do** need Node.js 22 or newer for Claude sessions: CADRE drives Claude through Anthropic's
 Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. The installer
 ships the SDK itself (as `claude-host/host.mjs`, beside the app), so there is nothing else to
