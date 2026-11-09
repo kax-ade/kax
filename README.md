@@ -21,9 +21,10 @@ configured in the target machine's Prompt enhancement settings, including when t
 
 **Game Library** organizes games with covers, pins and search, creates original Godot/Web 2D/3D starters, and [reviews existing folders](./docs/user-guide.md#game-library-starters-and-existing-folders) before adoption. Rename and unlist retain game files and history.
 
-**Game Design** edits project-backed notes, names, art direction, values, leaderboard plans and reference images. Its **Game Assets** catalogue groups things/needs requirements, file descriptions, explicit Final declarations and static usage evidence; reviewed make requests stay unsent. Its [Toolbox](./docs/user-guide.md#toolbox-drafts-and-local-result-versions) discovers installed studios, saves request drafts, keeps immutable local result versions and browses their metadata across games in the local Game Library. [Open a game design](./docs/user-guide.md#game-design-in-project-files) to save files that people and agents share.
+**Game Design** edits project-backed notes, names, art direction, values, leaderboard plans and reference images. Its **Game Assets** catalogue groups things/needs requirements, file descriptions, explicit Final declarations and static usage evidence; reviewed make requests stay unsent. Its [Toolbox](./docs/user-guide.md#toolbox-drafts-and-local-result-versions) discovers installed studios, dispatches reviewed native/API/Gear Zero requests, tracks provider jobs, keeps verified local result versions and browses their metadata across games in the local Game Library. [Open a game design](./docs/user-guide.md#game-design-in-project-files) to save files that people and agents share.
 
 **Sprite actions** in 2D Asset Studio turn [local grids and videos into editable animations](./docs/user-guide.md#sprite-actions-in-2d-asset-studio), with cleanup, timing preview and versioned sheet import into a game's thing declarations.
+**Game Build** prepares a reviewed chat draft from editable flows, genre focuses, enabled skills and preserved lessons. Its project-scoped **Run Game Build** editor also executes [owner-reviewed coordinated builds](./docs/user-guide.md#coordinated-build-execution) with real Claude/Codex sessions, retained worktrees and explicit command checks. [Its library](./docs/user-guide.md#game-build-flows-skills-and-recipes) freezes each prepared prompt and retrieves craft recipes only for reported failures. Its Builds tab reads project chats, child sessions and commits, plus explicitly selected native build journals, retained checked versions and observed morning reports. On macOS, native capture receipts add exact retained playable handoff, matching running worker screens and explicitly approved Claude image appraisals with full provenance. External score/evidence reports remain visibly unverified.
 
 **Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 
@@ -35,6 +36,14 @@ Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-scree
 > [known limitations](./docs/known-limitations.md) before you rely on it. In particular, **a
 > session lives on the machine that runs it, and nowhere else**: if that machine's CADRE data is
 > lost, so is the session's history.
+
+Gear Zero plugins support the current Production origin, account-scoped assets, wallet history
+and explicit asset purchases at a reviewed exact price; see
+[account and asset access](./docs/user-guide.md#gear-zero-account-and-asset-access).
+
+Gear Zero Assets offers finite generation allowances for chats, native builds and individually reviewed SDK messages. The composer’s **Message coins** control saves a proposed 0–200 coin default; every nonzero Send and spoken grant requires an exact host review. Only native adapter acceptance activates message funding. Each starts at zero; host confirmation sets a total of 0–200 coins for the selected account, environment and chat or build. Native build workers share their build budget while retaining their own checkout access. Image, model, video and audio tools use authoritative server prices; agent tool approvals still apply, and ambiguous submissions retain their reservation. Settings → Account additionally offers an explicit, off-by-default automatic-spending opt-in for the current local Gear Zero login. Its reviewed account/environment may spend without a total coin limit; real balance, native custody and agent tool approvals still apply. See [the user guide](docs/user-guide.md#gear-zero-chat-generation-allowance).
+
+**Tripo Membership** is a separate optional macOS plugin for text models using your own Tripo Studio credits. [Connect by email code](docs/user-guide.md#tripo-membership-text-models), review the account and public/private visibility before each generation, then retrieve the retained original GLB. Toolbox’s automatic text-model route prefers a ready own account; using Gear Zero coins instead requires a recorded owner exception. Uncertain submissions and exports are never replayed.
 
 ## Download
 
@@ -176,3 +185,20 @@ The full design, including the prior art it borrows from and the phased build hi
 Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is
 an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or
 OpenAI.
+
+Asset Studio also offers native Codex image generation with an existing ChatGPT sign-in on
+macOS/Linux, alongside its API provider. It checks image availability, confirms included-limit
+usage, retains bounded results and offers explicit reference or Game Assets placement; it never
+falls back silently to an API. See the [user guide](./docs/user-guide.md#draw-with-the-native-codex-chatgpt-sign-in).
+The optional **Game Preview** plugin plays an existing public HTML export inside
+the local Mac desktop, with explicit revision reload, game state observations
+and game-only snapshots. Opt-in cooperative games also expose temporary Live
+controls for simulation pause, speed, seeded starts and typed tuning. See
+[Game Preview](docs/user-guide.md#game-preview). Games with a matching authored
+values binding can explicitly preview and save tuning to source, then rebuild
+and reload. **Build and preview** can run an explicitly reviewed existing project
+build before capturing its output; project scripts run with your owner access.
+Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).
+
+Project Coordinator adds explicit working threads with independent Git worktrees, ordinary Cadre workers, retained progress/decisions and reviewed fast-forward landing. See [the user guide](docs/user-guide.md#project-coordinator).
+Phone Check adds an optional plugin for a bounded desktop Chrome performance simulation of a public game export. Its native phased checks dispatch real keyboard/touch input, retain bounded exact-source receipts and images, and support an explicit post-build opt-in. It reports callback cadence, errors, JS heap and workload proxies with explicit limits; it is not real-phone or temperature evidence. See [the user guide](docs/user-guide.md#phone-check-desktop-simulation).

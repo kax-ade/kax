@@ -6,15 +6,19 @@ mod config;
 mod credentials;
 mod enroll;
 mod exec;
+mod game_preview;
 #[cfg(target_os = "macos")]
 mod godot_play;
 mod godot_play_bridge;
+mod host_ipc;
 mod loopback_token;
 // Installed on macOS only, but compiled into every test build: CI runs this crate's tests on
 // Windows, and `menu.rs`'s tests check data, not AppKit.
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
+#[cfg(target_os = "macos")]
+mod native_daemon;
 mod notify;
 mod paths;
 mod plugin_archive;
@@ -420,6 +424,7 @@ fn main() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 godot_play_bridge::window_closed(window.label());
+                game_preview::window_closed(window.label());
             }
             // AppKit lays the traffic lights out again on some of these; put them back where the page wants
             // them. The main window only: the inset is that window's, and no other window asks for one.
@@ -434,7 +439,7 @@ fn main() {
                 window_chrome::reapply(window);
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(host_ipc::main_only(tauri::generate_handler![
             cadre_paths,
             cadre_exec,
             cadre_credentials_list,
@@ -460,11 +465,22 @@ fn main() {
             godot_play_bridge::godot_play_attach,
             godot_play_bridge::godot_play_viewport,
             godot_play_bridge::godot_play_detach,
+            game_preview::game_preview_attach,
+            game_preview::game_preview_viewport,
+            game_preview::game_preview_detach,
+            game_preview::game_preview_observe,
+            game_preview::game_preview_controls,
+            game_preview::game_preview_control,
+            game_preview::game_preview_source_prepare,
+            game_preview::game_preview_source_save,
+            game_preview::game_preview_build_start,
+            game_preview::game_preview_input,
+            game_preview::game_preview_capture,
             loopback_token::cadre_loopback_token,
             notify::cadre_notify,
             window_chrome::window_chrome,
             window_chrome::set_traffic_light_inset
-        ])
+        ]))
         .run(tauri::generate_context!())
         .expect("error while running CADRE");
 }

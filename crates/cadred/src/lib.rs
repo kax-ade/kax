@@ -190,8 +190,12 @@ pub mod asset_studio;
 pub mod attribution;
 pub mod bindings;
 pub mod boot;
+#[cfg(unix)]
+pub mod build_execution;
+pub mod build_runs;
 pub mod codex_daemon;
 pub mod computer_use;
+pub mod coordinator;
 pub mod daemon;
 pub mod discovery;
 pub mod environment;
@@ -200,9 +204,13 @@ pub mod folder_vet;
 pub mod forges;
 pub mod fs;
 mod game_inspect;
+mod gear_zero_allowance;
 mod gear_zero_api;
 pub mod gear_zero_assets;
+mod gear_zero_input;
+mod gear_zero_operations;
 pub mod gear_zero_sync;
+mod gear_zero_wallet;
 pub mod git_view;
 pub mod godot_discovery;
 pub mod godot_play;
@@ -238,8 +246,11 @@ pub mod session_commits;
 pub mod shell;
 pub mod task_output;
 pub mod transcripts;
+pub mod tripo;
 pub mod unreal_farm;
 pub mod vcs_status;
+#[cfg(target_os = "macos")]
+pub mod web_preview;
 
 pub use daemon::{
     origin_policy_from_env, start_daemon, DaemonHandle, DaemonLogHook, DaemonOptions,
@@ -390,3 +401,5 @@ mod build_stamp_tests {
 }
 
 pub mod scene_assets;
+
+mod toolbox_custody;

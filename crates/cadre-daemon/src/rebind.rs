@@ -658,6 +658,7 @@ impl SessionManager {
                 state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
             }
 
+            state.invalidate_input(session_id);
             let next = next_binding(&from, &to);
             let live = state
                 .conversation_of
@@ -947,7 +948,32 @@ impl SessionManager {
     async fn rebind_t1(&self, session_id: &str, mut plan: T1Plan, ctx: &ReplyContext) {
         // Step 1. `rebinding` was set under the same lock that produced this plan, so the pump
         // cannot observe the stop as an ending even if it runs before this line.
-        let _ = plan.agent.stop().await;
+        // Reserve the replacement before stopping the old process: Git custody cannot enter
+        // between the old reaper's receipt and the replacement's admission.
+        let writer = match self.admit_native_writer(&plan.cwd, session_id) {
+            Ok(writer) => writer,
+            Err(error) => {
+                self.inner.with_state(|state| {
+                    state.reply_error(ctx, session_id, &error, None);
+                    state.rebinding.remove(session_id);
+                });
+                return;
+            }
+        };
+        let stopped = match plan.agent.stop().await {
+            Ok(()) => self.confirm_native_exit(&plan.agent).await,
+            Err(error) => Err(format!("native stop failed: {error}")),
+        };
+        if let Err(error) = stopped {
+            // The replacement start has not been invoked, so this reservation can be cancelled.
+            self.inner.with_state(|state| {
+                state.uncertain_stops.insert(session_id.into());
+                state.reply_error(ctx, session_id, &error, None);
+                state.rebinding.remove(session_id);
+            });
+            self.cancel_native_admission(writer);
+            return;
+        }
         self.inner.await_pump(session_id, plan.epoch).await;
         // Exactly one capture loop per binding (§2.2), stopped **after** the agent rather than
         // before it — a divergence from the TypeScript, which calls `stopCapture` first.
@@ -974,6 +1000,7 @@ impl SessionManager {
                 &PermissionWithdrawalCause::Rebound,
                 "the conversation was rebound, so the process holding this call was replaced",
             );
+            state.invalidate_input(session_id);
             let outgoing = state.sessions.remove(session_id)?;
             // Into the floor as well as `carried`: a rebind that fails or is aborted after this
             // leaves nothing else holding where the stream got to. See [`State::seq_floor`].
@@ -1025,6 +1052,7 @@ impl SessionManager {
         let started = match started {
             Ok(started) => started,
             Err(err) => {
+                self.native_launch_failed(writer, &err.to_string());
                 // The conversation has no binding now. Retire it rather than leaving a summary that
                 // claims to be running a process that does not exist — and retire it through the
                 // normal path, so the binding row, roles and turn lease go with it. `rebinding`
@@ -1041,6 +1069,7 @@ impl SessionManager {
             }
         };
 
+        self.observe_native_writer(writer, Arc::clone(&started.session));
         // As at spawn: record the size the PTY allocated, not the one that was requested. Done
         // before the plan's binding is written into state, so a `{ cols }` rebind that follows
         // prices against the running geometry rather than the requested one.

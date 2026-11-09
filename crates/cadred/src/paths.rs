@@ -2779,6 +2779,38 @@ pub fn set_plugin_enabled(
     })
 }
 
+/// Individual packaged-skill preferences; missing means all are enabled. Malformed state is an
+/// error so callers can fail closed rather than silently undoing a person's disable choices.
+///
+/// # Errors
+/// An unreadable or malformed existing file.
+pub fn read_disabled_skills(
+    state_dir: &Path,
+) -> std::io::Result<std::collections::BTreeSet<String>> {
+    Ok(read_plugin_json(&state_dir.join("agent-skills.json"))?.unwrap_or_default())
+}
+
+/// Change exactly one stable package/name key under the same cross-process lock as plugin writes.
+///
+/// # Errors
+/// An unreadable existing preference file or a failed atomic write.
+pub fn set_skill_enabled(
+    state_dir: &Path,
+    plugin: &str,
+    skill: &str,
+    enabled: bool,
+) -> std::io::Result<()> {
+    let _guard = lock_plugin_writes(state_dir)?;
+    let mut disabled = read_disabled_skills(state_dir)?;
+    let key = format!("{plugin}/{skill}");
+    if enabled {
+        disabled.remove(&key);
+    } else {
+        disabled.insert(key);
+    }
+    publish_json(&state_dir.join("agent-skills.json"), &disabled, true)
+}
+
 /// Turn one plugin on or off **and record that any pending permission question is answered**.
 ///
 /// The two facts are written in **one** read-modify-write, under the plugin lock, deliberately.

@@ -205,6 +205,15 @@ pub struct StartedAgent {
 pub trait AgentSession: Send + Sync {
     async fn send(&self, text: &str) -> Result<(), AgentError>;
 
+    /// Internal vision input. The default refuses instead of substituting text paths/captions.
+    /// Kept vendor-neutral: the daemon has no dependency on cadre-adapter.
+    async fn send_pngs(&self, text: &str, images: &[&[u8]]) -> Result<(), AgentError> {
+        let _ = (text, images);
+        Err(AgentError::new(
+            "this adapter cannot submit inline PNG image inputs",
+        ))
+    }
+
     async fn respond_permission(
         &self,
         request_id: &str,
@@ -252,6 +261,14 @@ pub trait AgentSession: Send + Sync {
     }
 
     async fn stop(&self) -> Result<(), AgentError>;
+
+    /// Wait for an observed operating-system child exit. A kill request or event EOF is not
+    /// evidence. Drivers without a reaper fail closed.
+    async fn wait_for_exit(&self) -> Result<(), AgentError> {
+        Err(AgentError::new(
+            "the adapter cannot confirm native process exit",
+        ))
+    }
 
     /// The vendor's own session/thread id, once the agent knows it. Names the transcript to resume,
     /// and is what discovery deduplicates on.

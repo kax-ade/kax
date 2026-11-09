@@ -39,6 +39,7 @@ export interface BundledBridgeDeps {
   ideas?: GameIdeasSupport;
   library?: GameLibrarySupport;
   catalogue?: GameCatalogueSupport;
+  build?: GameBuildSupport;
 }
 
 /** Host decisions for a projectless idea; the plugin never supplies a credential or destination. */
@@ -53,7 +54,19 @@ export interface GameIdeasSupport {
   makeDirectory(machineId: string, path: string, signal: AbortSignal): Promise<void>;
   writeFile(machineId: string, path: string, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
   draftAvailable(machineId: string): boolean;
-  openDraft(identity: PluginMachineBridgeIdentity, path: string, prompt: string, signal: AbortSignal): Promise<void>;
+  openDraft(identity: PluginMachineBridgeIdentity, path: string, prompt: string, signal: AbortSignal, beforeCommit?: () => Promise<void>): Promise<void>;
+}
+
+/** Narrow host decisions for the build library. Custom skill content is frozen per prepared run. */
+export interface GameBuildSupport extends Pick<GameIdeasSupport, "scope" | "current" | "watch" | "draftAvailable" | "openDraft"> {
+  /** Fixed read-only local native execution service; no owner controls or arbitrary routing. */
+  observeNative?(identity: PluginMachineBridgeIdentity, project: string, selectedRunId?: string): Promise<unknown>;
+  /** Actual session/child/held-turn/repository observations only. Absent on older hosts. */
+  observe?(identity: PluginMachineBridgeIdentity, project: string, selectedSessionId?: string): Promise<unknown>;
+  chooseProject(identity: PluginMachineBridgeIdentity, signal: AbortSignal): Promise<string | undefined>;
+  packaged(identity: PluginMachineBridgeIdentity): Promise<{ pluginId: string; pluginName: string; version: string; name: string; enabled: boolean; available: boolean }[]>;
+  readPackaged(identity: PluginMachineBridgeIdentity, pluginId: string, name: string): Promise<string>;
+  togglePackaged(identity: PluginMachineBridgeIdentity, pluginId: string, name: string, enabled: boolean): Promise<void>;
 }
 
 export interface GameLibrarySupport extends Pick<GameIdeasSupport, "scope" | "current" | "watch" | "createDirectory" | "draftAvailable"> {
@@ -64,6 +77,7 @@ export interface GameLibrarySupport extends Pick<GameIdeasSupport, "scope" | "cu
 }
 
 export interface GameCatalogueSupport {
+ providerReady?(identity:PluginMachineBridgeIdentity,pluginId:string,contributionId:string):boolean;
  shelves?: import("../toolboxShelvesBridge.js").ToolboxShelvesSupport;
  services?(identity: PluginMachineBridgeIdentity): {id:string;title:string;description:string;target?:string;status:string;message:string}[];
  scope(identity: PluginMachineBridgeIdentity): string;
@@ -73,7 +87,7 @@ export interface GameCatalogueSupport {
 }
 
 /** The host callbacks only bundled plugins call, built from the boot path's store and controller. */
-export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "library" | "catalogue">;
+export type BundledPluginRuntime = Pick<PluginHostDeps, "openBuildProofPlayer" | "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "build" | "library" | "catalogue">;
 
 /** `#bundled-plugins/host`. */
 export interface BundledPluginHost {
