@@ -97,5 +97,10 @@
     "plugin": "cadre.game-design",
     "entry": "game-design.html",
     "package": "@cadre/game-design-plugin"
+  },
+  "cadre.game-design.assets": {
+    "plugin": "cadre.game-design",
+    "entry": "game-assets.html",
+    "package": "@cadre/game-design-plugin"
   }
 }

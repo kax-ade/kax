@@ -886,3 +886,32 @@ chats, but are lost on a full app reload or a context switch. The daemon still c
 submits an already running command's result when its originating UI disconnects. Results use the
 normal session role, lease and queue rules; a refused result is reported as a session error, with
 no automatic retry. A queued result has the same in-memory lifetime as the ordinary input queue.
+
+## Game Assets catalogue
+
+[Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence) supports bounded arrays
+or version 1 `things`/`needs`/`assets` documents, up to 128 rows per source. Unknown supported fields
+and container shape are preserved; ambiguous/future/malformed sources are read-only. Drafts live
+only while the frame remains open. Static literal-path evidence misses computed/runtime references;
+absence is not integration proof. Sources and files are read individually, not transactionally.
+
+Scans cap depth 12, 2,048 entries per walk, 512 assets (4 MiB each/64 MiB total), and 512 supported
+source files (128 KiB each/4 MiB total). Exceeding limits reports warnings and Unknown negative usage.
+Reference shelves hold 32 paths; remaining references stay in their requirement rows and are
+fingerprinted with requirement bindings in one cache, up to 128 unique reads / 64 MiB per snapshot. Changed or
+unreadable selected references refuse draft preparation. Snapshots last
+two minutes and four are retained per service process. Large metadata may exceed the 60 KiB page
+bound and requires shorter source content. Explicit baselines are local project files; there is no
+build/chat attribution. Prepared quoted context caps 24,000 characters; pending composer seeds cap
+48,000. Draft preparation never sends a turn or proves a paid-generation consent.
+
+Imports allow two retained staged files of 4 MiB each, using full 24 KiB chunks (except the last)
+and 32 KiB receipts with per-chunk fingerprints. Trash holds 32 files/64 MiB and has no automatic
+expiration; copy restoration does not preserve source timestamps/permissions. Incomplete unknown
+staging/trash data requires outside inspection. Completed retained imports expose **Finish import**
+for publication/cleanup retry. Known regular interrupted parts can be discarded; unknown files
+retain their receipt. Restore can reconcile an interrupted trash move that left the original
+unchanged. Empty imported files cannot be trashed. Closing a frame stops subsequent requests,
+but a mutation already dispatched can finish. The inherited Game Design lock/CAS/no-follow checks
+coordinate normal project edits; portable Node path APIs do not sandbox a hostile concurrent OS
+owner swapping components between final checks and mutations. Links/hardlinks are refused for writes.
