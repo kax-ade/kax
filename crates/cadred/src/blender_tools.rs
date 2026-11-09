@@ -23,6 +23,9 @@ pub const METHODS: &[&str] = &[
     "blender.program.discover",
     "blender.program.select",
     "blender.program.reset",
+    "blender.program.installation",
+    "blender.program.install",
+    "blender.program.cancelInstall",
     "blender.probe",
     "blender.run",
     "blender.page",
@@ -53,6 +56,8 @@ mod receipts;
 pub use receipts::Results;
 #[path = "blender_editors.rs"]
 pub mod editors;
+#[path = "blender_installer.rs"]
+pub mod installer;
 #[path = "blender_programs.rs"]
 pub mod programs;
 

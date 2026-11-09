@@ -1,3 +1,4 @@
+import { BLENDER_RELEASE } from "../plugins/blenderInstaller.js";
 import { registerBlenderProgramPicker } from "../plugins/blenderProgramPicker.js";
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
 /**
@@ -293,6 +294,38 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
         return "/Applications/Blender Picked.app/Contents/MacOS/Blender";
       },
     } }));
+    // Explicit installer double: no network, mounts, application or daemon state is touched.
+    let installRevision: string | null = null, installed = false, installBusy = false;
+    let installPhase = "starting";
+    let settleInstallation: ((value: unknown) => void) | undefined;
+    const installMode = new URLSearchParams(window.location.search).get("blenderInstall");
+    const privateProgram = "/private/cadre/blender-toolchains/release-fixture/Blender.app/Contents/MacOS/Blender";
+    sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", "blender.program.installation", {
+      requiresWrite: true, handler: () => ({ ok: true, value: { supported: installMode !== "unsupported", revision: installRevision,
+        busy: installBusy, interrupted: installMode === "interrupted", retainedCount: installed ? 1 : 0,
+        installed: installed ? { executable: privateProgram } : null, progress: installBusy ? { phase: installPhase, bytes: 128 * 1048576, total: 346264899 } : null } }),
+    }));
+    sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", "blender.program.install", {
+      requiresWrite: true, effect: "gesture",
+      prepare(raw) { const value = raw as { expectedInstall?: unknown }; if (!value || Object.keys(value).length !== 1 || value.expectedInstall !== installRevision) throw new Error("Refresh the scenario installation."); return { expectedInstall: value.expectedInstall, release: BLENDER_RELEASE }; },
+      handler() {
+        if (installBusy || installMode === "unsupported" || installMode === "interrupted") throw new Error("Scenario installer unavailable");
+        installBusy = true; installPhase = "downloading"; installRevision = "c".repeat(64);
+        return new Promise(resolve => {
+          const timer = setTimeout(() => {
+            settleInstallation = undefined; installBusy = false;
+            if (installMode === "fail") { resolve({ ok: false, error: { message: "Scenario digest mismatch; nothing was mounted or published." } }); return; }
+            installed = true; installRevision = "d".repeat(64);
+            resolve({ ok: true, value: { executable: privateProgram, version: BLENDER_RELEASE.version, sha256: BLENDER_RELEASE.sha256, remembered: false } });
+          }, 1800);
+          settleInstallation = value => { clearTimeout(timer); installBusy = false; settleInstallation = undefined; resolve(value); };
+        });
+      },
+    }));
+    sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", "host.cancelBlenderInstall", {
+      handler() { settleInstallation?.({ ok: false, error: { message: "Scenario installation cancelled; owned-mount cleanup complete." } }); return { ok: true, value: { cancelled: true } }; },
+    }));
+    sceneDisposers.push(() => settleInstallation?.({ ok: false, error: { message: "Scenario closed" } }));
     // Deliberate frontend double: real native Blender output and save custody are checked separately.
     for (const method of ["blender.program.discover","blender.program.select","blender.program.reset","blender.editor.open","blender.editor.history","blender.editor.export","blender.editor.forget","blender.editor.storage","blender.editor.forgetStored","blender.putBack","blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel", "blender.history", "blender.restore", "blender.forget", "blender.storage", "blender.forgetStored"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
       requiresWrite:true, effect:["blender.program.select","blender.program.reset","blender.editor.open","blender.editor.export","blender.editor.forget","blender.editor.forgetStored","blender.putBack","blender.probe","blender.run","blender.import","blender.restore","blender.forget","blender.forgetStored"].includes(method)?"confirm":"read",

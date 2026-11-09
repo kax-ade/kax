@@ -731,6 +731,16 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
 /// block per service plugin -- which is how the local host came to hold two identical ones -- and
 /// the two surfaces drift the first time a third plugin is added to one of them.
 pub trait ServicePlugin: Send + Sync {
+    /// A fixed cancellation-only operation may revoke its own previously admitted work even
+    /// after workspace scope/write access disappears. Implementations must match the authenticated
+    /// originating connection and exact operation/tab; this hook may not start work or read files.
+    fn handle_owned_cancellation(
+        &self,
+        _call: &PluginCall,
+        _ctx: &dyn cadre_fs::ReplyContext,
+    ) -> bool {
+        false
+    }
     /// A local connection disappeared. Most stateless plugins have nothing to release.
     fn on_disconnect(&self, _connection_id: &str) {}
     /// See `asset_studio::Router::generation`: read beside the enabled check, then carried into the
