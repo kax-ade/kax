@@ -368,6 +368,37 @@ describe("decodeDaemonEventTolerant", () => {
     expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.flood", name: "Asset Studio", reason: "malformed-manifest" }]);
   });
 
+  it("names an entirely unreadable flooded manifest while keeping its readable neighbour", () => {
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest({ id: "cadre.flood", contributions: Array.from({ length: 200_000 }, () => null) }), enabled: true },
+      { manifest: manifest(), enabled: true },
+    ]));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.flood", name: "Asset Studio", reason: "malformed-manifest" }]);
+  });
+
+  it("still refuses a malformed envelope after repairing flooded contributions", () => {
+    const event = roster([
+      { manifest: manifest({ contributions: [...Array.from({ length: 200_000 }, () => null), manifest().contributions[0]] }), enabled: true },
+    ]);
+    event.machineId = 42;
+
+    expect(decodeDaemonEventTolerant(event)).toBeNull();
+  });
+
+  it("repairs a contribution with a flooded nested methods list without losing its sibling", () => {
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest({ contributions: [
+        { kind: "service", id: "a.service", name: "A", methods: Array.from({ length: 200_000 }, () => null), scope: { min: "app", max: "app" } },
+        manifest().contributions[0],
+      ] }), enabled: true },
+    ]));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" }]);
+  });
+
   /**
    * The repair does not turn the frame boundary into a guess.
    *
