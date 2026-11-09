@@ -317,6 +317,26 @@ pub struct Intent {
     pub task_id: Option<Uuid>,
     pub check_id: Option<String>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LandingRepairStage {
+    Preparing,
+    Prepared,
+    Accepting,
+    Accepted,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LandingRepair {
+    pub operation_id: Uuid,
+    pub source: String,
+    pub source_thread: Thread,
+    pub destination: String,
+    pub destination_branch: String,
+    pub stage: LandingRepairStage,
+    pub thread: Option<Thread>,
+    pub result: Option<String>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Record {
@@ -344,6 +364,10 @@ pub struct Record {
     pub first_passing: Option<String>,
     pub latest_passing: Option<String>,
     pub landed: Option<String>,
+    #[serde(default)]
+    pub observed_delivery: Option<String>,
+    #[serde(default)]
+    pub landing_repairs: Vec<LandingRepair>,
     pub reviewed_commit: Option<String>,
     pub review: Option<Review>,
     pub worked_ms: u64,
@@ -352,6 +376,19 @@ pub struct Record {
     pub omitted_events: u64,
 }
 impl Record {
+    pub fn pending_landing_repair(&self) -> bool {
+        self.landing_repairs
+            .last()
+            .is_some_and(|repair| repair.stage != LandingRepairStage::Accepted)
+    }
+    pub fn landing_destination(&self) -> (&str, &str) {
+        self.landing_repairs
+            .last()
+            .filter(|repair| repair.stage == LandingRepairStage::Accepted)
+            .map_or((&self.origin_head, &self.origin_branch), |repair| {
+                (&repair.destination, &repair.destination_branch)
+            })
+    }
     pub fn validate(&self) -> Result<()> {
         self.request.validate()?;
         if self.version != 1
@@ -360,6 +397,11 @@ impl Record {
             || self.revision == 0
             || self.integration_operation.is_nil()
             || self.request.operation_id != self.id
+            || self.landing_repairs.len() > 8
+            || self
+                .observed_delivery
+                .as_ref()
+                .is_some_and(|head| !crate::coordinator::git::sha(head))
             || self.tasks.len() > MAX_TURNS
             || self.evidence.len() > 128
             || self.events.len() > 128
@@ -407,6 +449,30 @@ impl Record {
         };
         if let Some(thread) = &self.integration {
             validate_thread(thread, self.integration_operation)?;
+        }
+        let mut repair_operations = BTreeSet::new();
+        for repair in &self.landing_repairs {
+            if repair.operation_id.is_nil()
+                || !repair_operations.insert(repair.operation_id)
+                || !crate::coordinator::git::sha(&repair.source)
+                || !crate::coordinator::git::sha(&repair.destination)
+                || repair.destination_branch != self.origin_branch
+                || repair
+                    .result
+                    .as_ref()
+                    .is_some_and(|head| !crate::coordinator::git::sha(head))
+                || matches!(
+                    repair.stage,
+                    LandingRepairStage::Accepting | LandingRepairStage::Accepted
+                ) && repair.result.is_none()
+                || repair.stage != LandingRepairStage::Preparing && repair.thread.is_none()
+            {
+                return Err("Invalid retained landing repair attribution.".into());
+            }
+            validate_thread(&repair.source_thread, repair.source_thread.operation_id)?;
+            if let Some(thread) = &repair.thread {
+                validate_thread(thread, repair.operation_id)?;
+            }
         }
         for task in &self.tasks {
             text(&task.instruction, 64_000)?;

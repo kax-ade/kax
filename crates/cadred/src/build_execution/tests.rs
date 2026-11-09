@@ -69,6 +69,8 @@ pub(super) fn record(root: &std::path::Path) -> Record {
         first_passing: None,
         latest_passing: None,
         landed: None,
+        observed_delivery: None,
+        landing_repairs: vec![],
         reviewed_commit: None,
         review: None,
         worked_ms: 0,

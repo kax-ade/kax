@@ -4,6 +4,7 @@
 mod checks;
 mod engine;
 mod git_actions;
+mod landing_repair;
 mod model;
 mod native;
 mod report;
