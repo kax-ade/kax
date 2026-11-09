@@ -679,6 +679,7 @@ async fn spawn_archived(manager: &SessionManager, binding_id: &str) {
         mcp_servers: None,
         mode: None,
         model: None,
+        profile_id: None,
         permission_mode: None,
         rows: None,
         extra: BTreeMap::new(),

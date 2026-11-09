@@ -417,6 +417,7 @@ impl SessionManager {
             mode: Some(cadre_protocol::generated::SessionMode::Sdk),
             model: source.model.clone(),
             permission_mode: source.permission_mode,
+            profile_id: source.profile_id.clone(),
             adapter_id: None,
             cols: None,
             endpoint: None,

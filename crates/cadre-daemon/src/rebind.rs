@@ -121,6 +121,7 @@ fn model_only(to: &RebindTarget) -> bool {
         && to.vendor.is_none()
         && to.mode.is_none()
         && to.endpoint.is_none()
+        && to.profile_id.is_none()
         && to.mcp_servers.is_none()
         && to.cols.is_none()
         && to.rows.is_none()
@@ -182,7 +183,8 @@ impl SessionManager {
         ctx: &ReplyContext,
     ) {
         /*
-          **`endpoint` and `mcpServers` are the machine owner's alone over the relay** (issue #867),
+          **`endpoint`, `mcpServers` and `profileId` are the machine owner's alone over the relay**
+          (issue #867),
           for the reason `ops::spawn_role_refusal` gives: an MCP server's `command` runs a program
           before any tool call is asked about, and an endpoint decides where the host's credentials
           go. Without this a collaborator could not set them on a spawn but could on the very next
@@ -190,7 +192,7 @@ impl SessionManager {
           chosen binding. Checked before the ticket, so a refusal queues behind nothing.
         */
         let relay_role = self.relay_machine_role(ctx);
-        if (to.endpoint.is_some() || to.mcp_servers.is_some())
+        if (to.endpoint.is_some() || to.mcp_servers.is_some() || to.profile_id.is_some())
             && relay_role.is_some()
             && relay_role != Some(Some(Role::Owner))
         {
@@ -198,7 +200,7 @@ impl SessionManager {
                 state.reply_error(
                     ctx,
                     session_id,
-                    "only this machine's owner may change a session's endpoint or MCP servers",
+                    "only this machine's owner may change a session's endpoint, MCP servers, or provider profile",
                     None,
                 );
             });
@@ -251,6 +253,7 @@ impl SessionManager {
                 model: Some(pending.model.clone()),
                 vendor: None,
                 mode: None,
+                profile_id: None,
                 permission_mode: None,
                 endpoint: None,
                 mcp_servers: None,
@@ -729,6 +732,14 @@ impl SessionManager {
                 env.extend(endpoint_env(next.vendor, endpoint));
             }
             let mut args = live.args.clone();
+            match &next.profile_id {
+                Some(profile_id) => {
+                    args.insert("profileId".to_string(), Value::String(profile_id.clone()));
+                }
+                None => {
+                    args.remove("profileId");
+                }
+            }
             let resume_key = if next.vendor == Vendor::Claude {
                 "resume"
             } else {
@@ -1264,9 +1275,17 @@ impl Drop for RebindTicket {
 /// The binding a target produces from the live one — every field carried unless the target names it.
 fn next_binding(from: &BindingSpec, to: &RebindTarget) -> BindingSpec {
     let mode = to.mode.unwrap_or(from.mode);
+    let profile_id = if to.vendor.is_some() && to.vendor != Some(from.vendor) {
+        // Provider profiles belong to one base vendor. A cross-vendor rebind clears the old
+        // profile, but accepts an explicit profile for the destination vendor.
+        to.profile_id.clone()
+    } else {
+        to.profile_id.clone().or_else(|| from.profile_id.clone())
+    };
     BindingSpec {
         vendor: to.vendor.unwrap_or(from.vendor),
         mode,
+        profile_id,
         model: to.model.clone().or_else(|| from.model.clone()),
         permission_mode: to
             .permission_mode

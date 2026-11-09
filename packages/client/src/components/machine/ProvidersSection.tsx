@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { ArrowLeft, ExternalLink } from "lucide-react";
 import {
   type CustomModelInput,
   type MachineModel,
@@ -43,7 +43,7 @@ import {
 } from "../ui/select.js";
 import { cn } from "../../lib/utils.js";
 import { ExperimentalBadge } from "../ExperimentalBadge.js";
-import { EXPERIMENTAL_VENDORS, VENDOR_LABELS } from "./sections.js";
+import { EXPERIMENTAL_VENDORS, PROVIDER_VENDORS, VENDOR_LABELS } from "./sections.js";
 import { EYEBROW, SECTION_LABEL } from "../ui/typography.js";
 import { CodexDaemonRestart } from "./CodexDaemonRestart.js";
 import { ProviderAccounts } from "./ProviderAccounts.js";
@@ -65,7 +65,7 @@ import { PROVIDER_INSTALL_URLS, RECOMMENDED_CLI_VERSIONS, recommendsCliUpdate } 
  * hiding it. Gemini is the case: CADRE reads no gemini configuration, so `settings-file` there would
  * be `cli` under another name, and shipping that is the exact defect this change exists to end.
  */
-const MODES: readonly ProviderAuthMode[] = ["settings-file", "cli", "profile"];
+const MODES: readonly ProviderAuthMode[] = ["cli", "profile"];
 
 /**
  * Which vendors CADRE actually reads a settings file for.
@@ -448,8 +448,140 @@ export function harvestNotice(
  * The token is the one field that does not round-trip, and it must not: the read shape has no
  * `token` at all, so a profile sent back without one keeps whatever the machine stored.
  */
-export function ProvidersSection(props: { machineId: string; machineName: string; vendor?: Vendor; probePending?: boolean }) {
-  const vendor = props.vendor ?? "claude";
+export function ProvidersSection(props: { machineId: string; machineName: string; vendor?: Vendor; routeNonce?: number; probePending?: boolean }) {
+  const [selectedVendor, setSelectedVendor] = useState<Vendor>();
+  const [selectedProfileId, setSelectedProfileId] = useState<string>();
+  const [listVersion, setListVersion] = useState(0);
+  const previousRouteVendor = useRef(props.vendor);
+  const previousRouteNonce = useRef(props.routeNonce);
+  if (previousRouteVendor.current !== props.vendor || previousRouteNonce.current !== props.routeNonce) {
+    previousRouteVendor.current = props.vendor;
+    previousRouteNonce.current = props.routeNonce;
+    // A same-machine settings request can move from a provider detail page back to the list
+    // without remounting this component. Drop the old local destination before rendering again.
+    setSelectedVendor(props.vendor);
+    setSelectedProfileId(undefined);
+  }
+  if (props.vendor === undefined && selectedVendor === undefined) {
+    return (
+      <ProviderList
+        key={listVersion}
+        machineId={props.machineId}
+        machineName={props.machineName}
+        onSelect={(vendor, profileId) => {
+          setSelectedVendor(vendor);
+          setSelectedProfileId(profileId);
+        }}
+      />
+    );
+  }
+  const vendor = props.vendor ?? selectedVendor!;
+  return (
+    <ProviderDetail
+      {...props}
+      vendor={vendor}
+      profileId={selectedProfileId}
+      onBack={props.vendor === undefined ? () => {
+        setSelectedVendor(undefined);
+        setSelectedProfileId(undefined);
+        setListVersion((value) => value + 1);
+      } : undefined}
+    />
+  );
+}
+
+function ProviderList({
+  machineId,
+  machineName,
+  onSelect,
+}: {
+  machineId: string;
+  machineName: string;
+  onSelect: (vendor: Vendor, profileId?: string) => void;
+}) {
+  const t = useT();
+  const controller = useController();
+  const online = useSessionState((s) => s.machines.get(machineId)?.online !== false);
+  const [snapshot, setSnapshot] = useState<MachineProvidersSnapshot>();
+  const [error, setError] = useState<string>();
+  const read = useCallback(() => {
+    if (!online) return;
+    setError(undefined);
+    void controller.readMachineProviders(machineId)
+      .then(setSnapshot)
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
+  }, [controller, machineId, online]);
+  useEffect(() => {
+    read();
+  }, [read]);
+
+  if (!online) {
+    return <p className="text-xs text-muted-foreground">{t("machine.providers.offline", { machine: machineName })}</p>;
+  }
+  if (snapshot === undefined) {
+    return error === undefined ? (
+      <p role="status" className="text-xs text-muted-foreground">{t("machine.providers.loading")}</p>
+    ) : (
+      <div role="alert" className="flex flex-col items-start gap-2">
+        <p className="text-xs text-destructive">{t("machine.providers.readFailed", { message: error })}</p>
+        <Button variant="outline" size="sm" onClick={read}>{t("machine.providers.retry")}</Button>
+      </div>
+    );
+  }
+
+  type ProviderListRow = {
+    vendor: Vendor;
+    id: string;
+    title: string;
+    profile?: ProviderProfile;
+  };
+  const rows: ProviderListRow[] = PROVIDER_VENDORS.flatMap((vendor): ProviderListRow[] => {
+    const provider = snapshot.providers.find((entry) => entry.vendor === vendor);
+    const profiles = provider?.profiles ?? [];
+    return profiles.length > 0
+      ? profiles.map((profile) => ({ vendor, id: profile.id, title: profile.name, profile }))
+      : [{ vendor, id: `${vendor}:default`, title: VENDOR_LABELS[vendor], profile: undefined }];
+  });
+
+  return (
+    <div className="flex flex-col gap-4 text-sm" data-testid="provider-list">
+      <div>
+        <h2 className="text-base font-semibold">{t("machine.providers.listHeading")}</h2>
+        <p className="mt-1 text-xs text-muted-foreground">{t("machine.providers.listLead", { machine: machineName })}</p>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {rows.map((row) => (
+          <button
+            key={`${row.vendor}:${row.id}`}
+            type="button"
+            className="flex min-w-0 flex-col items-start gap-1 rounded-md border border-divider px-3 py-3 text-left hover:bg-accent"
+            onClick={() => onSelect(row.vendor, row.profile?.id)}
+          >
+            <span className="flex min-w-0 w-full items-center justify-between gap-2 font-medium">
+              <span className="truncate">{row.title}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">{VENDOR_LABELS[row.vendor]}</span>
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {row.profile === undefined
+                ? t("machine.providers.listConfigure")
+                : row.profile.baseUrl ?? t("machine.providers.listDefaultEndpoint")}
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ProviderDetail(props: {
+  machineId: string;
+  machineName: string;
+  vendor: Vendor;
+  profileId?: string;
+  probePending?: boolean;
+  onBack?: () => void;
+}) {
+  const vendor = props.vendor;
   const plugin = useSessionState((s) => s.machines.get(props.machineId)?.plugins?.find((p) => p.manifest.id === `cadre.${vendor}`));
   const controller = useController();
   const writable = useMachineWritable(props.machineId);
@@ -459,6 +591,7 @@ export function ProvidersSection(props: { machineId: string; machineName: string
   const [error, setError] = useState<string>();
   if (!plugin || plugin.enabled) return <EnabledProvidersSection {...props} />;
   return <div className="flex flex-col gap-2 text-sm">
+    {props.onBack ? <Button variant="ghost" size="sm" className="self-start" onClick={props.onBack}><ArrowLeft aria-hidden />{t("machine.providers.listBack")}</Button> : null}
     <div className="flex min-w-0 flex-wrap items-center gap-3">
       <span>{t("machine.providers.pluginOff", { vendor: VENDOR_LABELS[vendor] })}</span>
       <Button variant="outline" size="sm" disabled={busy || !writable || !online} onClick={() => {
@@ -477,7 +610,9 @@ function EnabledProvidersSection({
   machineId,
   machineName,
   vendor = "claude",
+  profileId,
   probePending = false,
+  onBack,
 }: {
   machineId: string;
   machineName: string;
@@ -490,8 +625,11 @@ function EnabledProvidersSection({
    * group costs one `machine.providers.read` — see `MachineSettingsModal`.
    */
   vendor?: Vendor;
+  /** The profile card that opened this detail page, for visual focus only. */
+  profileId?: string;
   /** A probe started by the caller; the shared Test control waits for it too. */
   probePending?: boolean;
+  onBack?: () => void;
 }) {
   const t = useT();
   const controller = useController();
@@ -967,6 +1105,11 @@ function EnabledProvidersSection({
 
   return (
     <div className="flex flex-col gap-4 text-sm" data-testid="provider-settings">
+      {onBack ? (
+        <Button variant="ghost" size="sm" className="self-start" onClick={onBack}>
+          <ArrowLeft aria-hidden />{t("machine.providers.listBack")}
+        </Button>
+      ) : null}
       <div className="flex flex-col text-xs text-muted-foreground">
         <p>{t("machine.providers.lead", { machine: machineName })}</p>
         {/* #752: Claude and Codex are the alpha's agents. Said on the page itself, not only by the
@@ -1051,6 +1194,7 @@ function EnabledProvidersSection({
             machineId={machineId}
             machineName={machineName}
             provider={snapshot.providers.find((entry) => entry.vendor === vendor)}
+            focusedProfileId={profileId}
             busy={busy}
             readOnly={!writable}
             probePending={probePending}
@@ -1131,7 +1275,7 @@ const RESTART_READ_ATTEMPTS = 6;
 const RESTART_READ_INTERVAL_MS = 500;
 
 /** The three methods, in the order a person picks between them: the default, then the explicit two. */
-const METHODS: readonly ProviderExecutableMethod[] = ["auto", "path", "env"];
+const METHODS: readonly ProviderExecutableMethod[] = ["auto", "path"];
 
 /**
  * A `Map`, deliberately not an object literal: the key is whatever method a newer daemon sends, and
@@ -1607,6 +1751,7 @@ function AuthGroup({
   machineId,
   machineName,
   provider,
+  focusedProfileId,
   busy,
   readOnly,
   probePending,
@@ -1620,6 +1765,7 @@ function AuthGroup({
   machineName: string;
   /** Absent when a daemon answered with no row for this vendor. Read as "nothing configured". */
   provider: MachineProvider | undefined;
+  focusedProfileId?: string;
   busy: boolean;
   readOnly: boolean;
   probePending: boolean;
@@ -1730,7 +1876,7 @@ function AuthGroup({
       (Raised by an independent review.)
     */
     if (wanted === "profile" && (chosen === undefined || !list.some((profile) => profile.id === chosen))) {
-      chosen = list[0]?.id;
+      chosen = list.find((profile) => supplies(profile))?.id;
     }
     void onWrite(vendor, {
       mode: wanted,
@@ -1817,11 +1963,7 @@ function AuthGroup({
   };
 
   const addProfile = () => {
-    const name = draft.name.trim();
-    if (name === "") {
-      onNotice(t("machine.providers.auth.nameRequired"));
-      return;
-    }
+    const name = draft.name.trim() || `${label} ${profiles.length + 1}`;
     if (profiles.some((profile) => profile.name === name)) {
       onNotice(t("machine.providers.auth.duplicate", { vendor: label, name }));
       return;
@@ -1905,7 +2047,7 @@ function AuthGroup({
               of this table is `ProvidersStore::reads_a_settings_file`.
           */
           const blocked =
-            (candidate === "profile" && profiles.length === 0) ||
+            (candidate === "profile" && !profiles.some(supplies)) ||
             (candidate === "settings-file" && !READS_A_SETTINGS_FILE(vendor));
           const blockedReason =
             candidate === "settings-file"
@@ -1965,7 +2107,14 @@ function AuthGroup({
         ) : (
           <ul className="flex flex-col gap-1">
             {profiles.map((profile) => (
-              <li key={profile.id} className="flex flex-wrap items-center gap-2 rounded-md bg-accent px-2 py-1">
+              <li
+                key={profile.id}
+                data-focused={profile.id === focusedProfileId ? "true" : undefined}
+                className={cn(
+                  "flex flex-wrap items-center gap-2 rounded-md bg-accent px-2 py-1",
+                  profile.id === focusedProfileId && "ring-1 ring-primary",
+                )}
+              >
                 {/* One label around the radio and the profile it picks: the name was not a target. */}
                 <label className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-start gap-2">
                 <input
@@ -2150,7 +2299,7 @@ function AuthGroup({
             type="submit"
             variant="outline"
             size="sm"
-            disabled={busy || readOnly || draft.name.trim() === ""}
+            disabled={busy || readOnly}
             aria-label={t("machine.providers.auth.addAria", { vendor: label })}
           >
             {t("machine.providers.auth.add")}
@@ -2203,7 +2352,7 @@ function AuthGroup({
  * because the panel and the note being allowed to disagree is how the original defect got in.
  */
 function supplies(profile: ProviderProfile | undefined): boolean {
-  return profile !== undefined && (profile.baseUrl !== undefined || profile.hasToken);
+  return profile !== undefined && (Boolean(profile.baseUrl?.trim()) || profile.hasToken);
 }
 
 /** The one profile `session_env` looks at, or `undefined` when it would find none. */

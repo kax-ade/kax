@@ -3859,6 +3859,7 @@ pub(crate) fn apply_binding(
 ) {
     summary.conversation_id = Some(conversation_id.to_string());
     summary.mode = Some(binding.mode);
+    summary.profile_id.clone_from(&binding.profile_id);
     summary.model.clone_from(&binding.model);
     // The one field here whose flattening is a *security* requirement rather than a saved round
     // trip: this function runs on every spawn and every rebind, so it is what makes a session
@@ -4058,6 +4059,7 @@ pub(crate) fn discovered_summary(
         machine_id: machine_id.to_string(),
         vendor,
         cwd: cwd.to_string(),
+        profile_id: None,
         // **Supplied by the caller, and it used to be hardcoded `Running`.** Discovery knows the
         // transcript's mtime and the idle window, so it can answer this before the row is ever
         // published; hardcoding meant every discovered conversation went out live and was walked
@@ -4154,6 +4156,7 @@ pub(crate) fn spawned_summary(
         machine_id: machine_id.to_string(),
         vendor,
         cwd: cwd.to_string(),
+        profile_id: None,
         status: SessionStatus::Running,
         // Filled in by `apply_binding` a few lines after every call to this function, from the
         // binding the spawn actually produced. Left out here rather than taken as a ninth argument:
