@@ -1209,3 +1209,24 @@ Sprite Actions samples local video and splits local/generated image grids; it do
   32 million pixels. Combined dial factors are limited to ±16 and conservative
   posed coordinates to ±100 million; the fit may leave extra margin around a rig.
   At most 24 dial changes can remain unsaved. See [the guide](user-guide.md#assembled-2d-character-moves).
+
+- **Move films** separately records code-only and rig named starts from an
+  existing local Web build. This first scope requires Chrome and configured Node.js on a Mac
+  daemon; other daemon hosts explicitly refuse capture. It also requires explicit machine-owner consent and a working studio demo contract.
+  Cadre does not build source or attest that an existing bundle matches it.
+  Local tuning works when that build reads the overlaid `data/values.json`.
+  Capture uses the existing owner-access model; the disposable profile is not
+  a protected execution sandbox. HTTP requests outside the frozen build are
+  blocked and WebSockets disabled, but this is not a general network sandbox.
+  Direct native Godot/3D filming and Live propagation are not provided.
+  The snapshot ceiling is 4,096 files, 64 MiB per file, 128 MiB total and depth 24;
+  symlinks, special files and known credential paths are refused or excluded.
+  There are at most 48 moves/128 numeric slots per thing, 24 unsaved values,
+  eight cached films, 30 frames/12 MiB per film and 480 pixels per image edge.
+  Timings are measured and may exceed the nominal 100 ms cadence under load.
+  Source changes invalidate films; restart loses the cache and sweeps abandoned
+  capture runs. View navigation cancels capture; loss of the owner status polling
+  lease stops native work within five seconds. PNG/receipt staging
+  can leave an output on disk if a later write or chat-context check fails.
+  The existing filesystem check/use race against a hostile concurrent OS owner
+  still applies. See [named move films](user-guide.md#film-named-moves-from-a-web-build).

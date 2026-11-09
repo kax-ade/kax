@@ -215,3 +215,8 @@ Game Assets also plays assembled **2D rigs**: articulated picture parts, named
 data moves, frame controls and local tuning dials. Explicit confirmed saves check
 the complete source snapshot and preserve unrelated values-file bytes. See the
 [assembled-character guide](docs/user-guide.md#assembled-2d-character-moves).
+
+**Game Assets → Move films** records named moves on a Mac daemon from an existing local Web build,
+including code-only characters. Review captured frames, preview numeric tuning,
+and add a marked frame or contact sheet to an unsent chat correction. See
+[named move films](docs/user-guide.md#film-named-moves-from-a-web-build).

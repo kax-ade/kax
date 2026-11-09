@@ -96,3 +96,17 @@ it('rig corrections refuse unbounded input, wrong response game and a context ch
  call.mockImplementationOnce(async()=>{for(const cleanup of f.cleanups)cleanup();return {ok:true,value:{gameId:'garden',text:'Do not insert'}};});
  await expect(method.handler(p,identity,f.context)).rejects.toThrow('bound chat changed');expect(f.store.getState().composerSeeds.size).toBe(0);
 });
+it('stages film correction only through checked native fields and confirms its write effect', async () => {
+ const f=fixture(),method=methods.get('cadre.game-design:cadre.game-design.assets:host.film.prepare')!;
+ const p={game:'',expectedGameId:'garden',thing:'hero',expectedSnapshot:'a'.repeat(64),id:'00000000-0000-0000-0000-000000000001',frame:12,strip:true,mark:[.2,.8],note:'Fix the hand'};
+ call.mockResolvedValueOnce({ok:true,value:{gameId:'garden',text:'Checked native image and receipt paths'}});
+ expect(await method.handler({...p,text:'Untrusted replacement',base64:'untrusted',sessionId:'other'},identity,f.context)).toEqual({prepared:true});
+ expect(call).toHaveBeenLastCalledWith(identity,'film.request',p);expect(f.store.getState().composerSeeds.get('s1')).toBe('Checked native image and receipt paths');expect(method.effect).toBe('confirm');expect(method.requiresWrite).toBe(true);
+});
+it('film correction refuses observer/context changes, cancellation and foreign checked responses', async () => {
+ const f=fixture(),method=methods.get('cadre.game-design:cadre.game-design.assets:host.film.prepare')!;
+ const p={game:'',expectedGameId:'garden',thing:'hero',expectedSnapshot:'a'.repeat(64),id:'00000000-0000-0000-0000-000000000001',frame:12,strip:false,mark:null,note:'Fix the hand'};
+ f.context.canWrite=false;await expect(method.handler(p,identity,f.context)).rejects.toThrow('writable chat');expect(call).not.toHaveBeenCalled();f.context.canWrite=true;
+ call.mockImplementationOnce(async()=>{for(const cleanup of f.cleanups)cleanup();return{ok:true,value:{gameId:'garden',text:'Must remain unsent'}};});await expect(method.handler(p,identity,f.context)).rejects.toThrow('bound chat changed');
+ call.mockResolvedValueOnce({ok:true,value:{gameId:'other',text:'Wrong source'}});await expect(method.handler(p,identity,f.context)).rejects.toThrow('response');expect(f.store.getState().composerSeeds.size).toBe(0);
+});
