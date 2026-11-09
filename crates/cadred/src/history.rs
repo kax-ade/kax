@@ -1714,6 +1714,7 @@ mod tests {
                         mcp_servers: None,
                         mode: None,
                         model: None,
+                        profile_id: None,
                         rows: None,
                     },
                     conversation_id: None,

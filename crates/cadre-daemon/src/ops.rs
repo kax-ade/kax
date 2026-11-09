@@ -431,10 +431,17 @@ pub(crate) fn binding_from(
     if let Some(adapter_id) = &args.adapter_id {
         rest.insert("adapterId".to_string(), Value::String(adapter_id.clone()));
     }
+    if let Some(profile_id) = &args.profile_id {
+        // Keep the selected provider instance with the stored launch recipe so a T1 rebind can
+        // restart the same conversation under the requested instance. The adapter bridge removes
+        // this CADRE-only key before handing args to the vendor.
+        rest.insert("profileId".to_string(), Value::String(profile_id.clone()));
+    }
     BindingSplit {
         binding: BindingSpec {
             vendor,
             mode,
+            profile_id: args.profile_id.clone(),
             model: args.model.clone(),
             /*
               The spawn's own asking, carried onto the binding so every window sees it and a later
@@ -472,6 +479,7 @@ pub(crate) fn binding_from(
 pub(crate) fn bare_spawn_args() -> SpawnArgs {
     SpawnArgs {
         adapter_id: None,
+        profile_id: None,
         cols: None,
         endpoint: None,
         env: None,
@@ -504,7 +512,8 @@ const COLLABORATOR_SPAWN_EXTRA_KEYS: &[&str] = &["checkoutId", "orgProjectId"];
 ///    then recorded as the new session's owner, which would outrank the observer role for every
 ///    later command. **No role is a refusal**, never the `collaborator` default
 ///    `State::effective_role` gives an unknown id.
-/// 2. **Launch-shaping fields are the machine owner's alone.** `env`, `mcpServers` and `endpoint`
+/// 2. **Launch-shaping fields are the machine owner's alone.** `env`, `mcpServers`, `endpoint` and
+///    `profileId`
 ///    each act outside the agent's approval gate — an environment variable or an MCP server's
 ///    `command` runs a program before any tool call is asked about, and an endpoint decides where
 ///    the host's credentials are sent — which is the same line the shell (owner-only, and local
@@ -543,6 +552,9 @@ pub(crate) fn spawn_role_refusal(
     }
     if args.endpoint.is_some() {
         owner_only.push("endpoint");
+    }
+    if args.profile_id.is_some() {
+        owner_only.push("profileId");
     }
     for key in args.extra.keys() {
         if !COLLABORATOR_SPAWN_EXTRA_KEYS.contains(&key.as_str()) {
@@ -4278,6 +4290,7 @@ impl SessionManager {
         // asked for.
         if let Some(to) = &to {
             args.model = to.model.clone();
+            args.profile_id = to.profile_id.clone();
             args.endpoint = to.endpoint.clone();
             args.mcp_servers = to.mcp_servers.clone();
             args.cols = to.cols;
@@ -5266,6 +5279,7 @@ impl SessionManager {
             permission_mode: Some(command.mode.clone()),
             vendor: None,
             mode: None,
+            profile_id: None,
             model: None,
             endpoint: None,
             mcp_servers: None,
