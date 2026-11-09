@@ -616,8 +616,10 @@ Source persistence is optional: a cooperative game must declare the supported
 values-file path and the exact source hash used by its build. The Live panel
 provides separate explicit preview/save actions. See
 [Game Preview](user-guide.md#game-preview) for the source-save workflow.
-The optional Project Coordinator plugin uses the installed Cadre daemon and Git. Native worker access uses the same Claude/Codex installation and approvals as ordinary chats; no separate OAuth registration is needed.
 
-### Optional hidden playtests
-
-Phone Check requires the local Mac desktop, configured Node runtime, installed Google Chrome and its enabled plugin browser dependency package. Rebuild bundled packages after updating plugins. The daemon runs its compiled-in checker; the package supplies Playwright, not a project report writer. See [Phone Check](user-guide.md#phone-check-desktop-simulation) for phased checks, native retention and the optional exact-source build path. Exact-source builds do not install or reuse workspace dependencies.
+Game Preview's optional **Godot pacing** measurement needs an official stable
+Godot 4.7 editor on the local Mac. Install it separately; automatic discovery
+uses `GODOT_BIN`, `PATH` and the standard Mac Godot application locations.
+Reading pace targets runs no project code. Measuring requires a separate local
+owner confirmation because Godot executes the project's scripts and bot with
+that owner's access. See [Game Preview](user-guide.md#game-preview).

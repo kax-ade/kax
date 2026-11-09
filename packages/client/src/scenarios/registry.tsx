@@ -5726,14 +5726,7 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
- "cadre.game-design.toolbox": { action:"cadre.game-design:cadre.game-design.toolbox",title:"Toolbox",openTitle:"Toolbox" },
-  "cadre.game-design.assets": { action: "cadre.game-design:cadre.game-design.assets", title: "Game Assets", openTitle: "Game Assets" },
-  "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
-  "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
-  "cadre.phone-check": { action: "cadre.phone-check:cadre.phone-check.editor", title: "Phone Check" },
   "cadre.game-preview": { action: "cadre.game-preview:cadre.game-preview.editor", title: "Game Preview" },
-  "cadre.project-coordinator": { action: "cadre.project-coordinator:cadre.project-coordinator.editor", title: "Project Coordinator", openTitle: "Project Coordinator" },
-  "coordinated-build": { action: "cadre.game-build:cadre.game-build.execution-editor", title: "Run Game Build", openTitle: "Run Game Build" },
   "cadre.game-build": { action: "cadre.game-build:cadre.game-build.editor", title: "Game Build", openTitle: "Game Build" },
   "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
