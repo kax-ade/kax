@@ -2,11 +2,13 @@
 use super::{fail, Result};
 use cadre_archive::{HttpRequest, HttpTransport};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 
 pub(super) const MODEL: &str = "v3.1-20260211";
 pub(super) const MAX_MODEL: usize = 32 * 1024 * 1024;
 pub(super) const JSON_MAX: usize = 4 * 1024 * 1024;
+pub(super) const PICTURE_MAX: usize = 20 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct Client {
@@ -180,6 +182,177 @@ impl Client {
             Some(json!({"operator":operator,"project":project,"at":if at < 1e12 { at * 1000. } else {at}}))
         }).collect())
     }
+
+    /// Upload one owner-reviewed workspace picture using the temporary S3 contract exposed by
+    /// Tripo Studio. The token and audit are provider responses; no arbitrary URL is accepted.
+    pub async fn picture(&self, jwt: &str, bytes: Vec<u8>, format: &str) -> Result<Value> {
+        if bytes.is_empty()
+            || bytes.len() > PICTURE_MAX
+            || !["png", "jpg", "webp"].contains(&format)
+        {
+            return Err(fail(
+                "TRIPO_IMAGE",
+                "The reviewed Tripo picture is invalid or too large.",
+            ));
+        }
+        let token = self
+            .api(
+                jwt,
+                "POST",
+                "/storage/temporary_token",
+                Some(json!({"format":format,"client":"aws"})),
+            )
+            .await?;
+        let bucket = identifier(&token["resource_bucket"])
+            .ok_or_else(|| fail("TRIPO_RESPONSE", "Tripo returned an invalid upload bucket."))?;
+        let key = token["resource_uri"]
+            .as_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 1024
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+            })
+            .ok_or_else(|| fail("TRIPO_RESPONSE", "Tripo returned an invalid upload key."))?;
+        let host = token["host"]
+            .as_str()
+            .ok_or_else(|| fail("TRIPO_RESPONSE", "Tripo returned no upload host."))?;
+        let host = host
+            .trim()
+            .trim_start_matches("https://")
+            .trim_end_matches('/');
+        let parsed = url::Url::parse(&format!("https://{host}"))
+            .map_err(|_| fail("TRIPO_RESPONSE", "Tripo returned an invalid upload host."))?;
+        let hostname = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        let host_parts: Vec<&str> = hostname.split('.').collect();
+        let s3_at = host_parts
+            .iter()
+            .position(|part| *part == "s3" || part.starts_with("s3-"));
+        let valid_s3_host = s3_at.is_some_and(|at| {
+            (at == 0 || at == 1)
+                && host_parts.get(at + 1).is_some()
+                && host_parts.last() == Some(&"com")
+                && host_parts.get(host_parts.len().saturating_sub(2)) == Some(&"amazonaws")
+                && (at == 0 || host_parts[0] == bucket)
+        });
+        if parsed.port_or_known_default() != Some(443) || !valid_s3_host || bucket.contains("..") {
+            return Err(fail(
+                "TRIPO_RESPONSE",
+                "Tripo returned an untrusted upload host.",
+            ));
+        }
+        let s3_at = host_parts
+            .iter()
+            .position(|part| *part == "s3" || part.starts_with("s3-"));
+        let region = s3_at
+            .and_then(|at| {
+                let part = host_parts[at];
+                if let Some(region) = part.strip_prefix("s3-") {
+                    (region != "accelerate").then_some(region)
+                } else {
+                    host_parts
+                        .get(at + 1)
+                        .copied()
+                        .filter(|next| *next != "amazonaws" && *next != "dualstack")
+                }
+            })
+            .unwrap_or("us-east-1");
+        let url = if bucket.contains('.') {
+            format!("https://{hostname}/{bucket}/{key}")
+        } else {
+            format!("https://{bucket}.{hostname}/{key}")
+        };
+        let digest = hex(&Sha256::digest(&bytes));
+        let amz = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let day = &amz[..8];
+        let scope = format!("{day}/{region}/s3/aws4_request");
+        let access = token["sts_ak"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| fail("TRIPO_RESPONSE", "Tripo returned no upload credentials."))?;
+        let secret = token["sts_sk"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| fail("TRIPO_RESPONSE", "Tripo returned no upload credentials."))?;
+        let session = token["session_token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| fail("TRIPO_RESPONSE", "Tripo returned no upload credentials."))?;
+        let canonical_headers = format!("host:{hostname}\nx-amz-content-sha256:{digest}\nx-amz-date:{amz}\nx-amz-security-token:{session}\n");
+        let canonical = format!("PUT\n/{key}\n\n{canonical_headers}host;x-amz-content-sha256;x-amz-date;x-amz-security-token\n{digest}");
+        let signing = format!(
+            "AWS4-HMAC-SHA256\n{amz}\n{scope}\n{}",
+            hex(&Sha256::digest(canonical.as_bytes()))
+        );
+        let k0 = hmac(format!("AWS4{secret}").as_bytes(), day);
+        let k1 = hmac(&k0, region);
+        let k2 = hmac(&k1, "s3");
+        let k = hmac(&k2, "aws4_request");
+        let signature = hex(&hmac(&k, &signing));
+        let authorization = format!("AWS4-HMAC-SHA256 Credential={access}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature={signature}");
+        let response = self
+            .http
+            .send_bounded(
+                HttpRequest {
+                    method: "PUT",
+                    url: url.clone(),
+                    headers: vec![
+                        ("host".into(), hostname.clone()),
+                        ("x-amz-content-sha256".into(), digest.clone()),
+                        ("x-amz-date".into(), amz),
+                        ("x-amz-security-token".into(), session.into()),
+                        ("authorization".into(), authorization),
+                    ],
+                    body: Some(bytes),
+                },
+                PICTURE_MAX,
+            )
+            .await
+            .map_err(|_| fail("TRIPO_IMAGE", "Tripo rejected the reviewed picture upload."))?;
+        if !response.ok() {
+            return Err(fail(
+                "TRIPO_IMAGE",
+                "Tripo rejected the reviewed picture upload.",
+            ));
+        }
+        let audit = self
+            .api(
+                jwt,
+                "POST",
+                "/audit/image",
+                Some(json!({"image":{"bucket":bucket,"key":key}})),
+            )
+            .await?;
+        let verdict = audit["result"]
+            .as_str()
+            .unwrap_or("pass")
+            .chars()
+            .take(20)
+            .collect::<String>();
+        Ok(json!({"bucket":bucket,"key":key,"image_audit_result":verdict,"image_source":"upload"}))
+    }
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn hmac(key: &[u8], data: &str) -> Vec<u8> {
+    let mut key = key.to_vec();
+    if key.len() > 64 {
+        key = Sha256::digest(&key).to_vec();
+    }
+    key.resize(64, 0);
+    let mut inner = vec![0x36; 64];
+    let mut outer = vec![0x5c; 64];
+    for i in 0..64 {
+        inner[i] ^= key[i];
+        outer[i] ^= key[i];
+    }
+    let mut input = inner;
+    input.extend_from_slice(data.as_bytes());
+    let digest = Sha256::digest(&input);
+    let mut output = outer;
+    output.extend_from_slice(&digest);
+    Sha256::digest(&output).to_vec()
 }
 pub(super) fn identifier(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| {

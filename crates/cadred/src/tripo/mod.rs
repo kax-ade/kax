@@ -14,6 +14,7 @@ use auth::Account;
 use base64::Engine;
 use cadre_fs::{is_relay_connection, requester_of, FsAccess, ReplyContext};
 use cadre_protocol::generated::{PluginCall, Role};
+use client::identifier;
 use journal::{Job, Scope, Spec};
 use serde_json::{json, Value};
 use std::{
@@ -51,6 +52,82 @@ fn text<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 4096)
         .ok_or_else(|| fail("INVALID_PARAMS", "Invalid Tripo request parameters."))
+}
+fn operation_tool(p: &Value) -> Result<&str> {
+    let tool = p["tool"].as_str().unwrap_or("text-model");
+    if [
+        "text-model",
+        "image-model",
+        "multiview-model",
+        "rig",
+        "animate",
+    ]
+    .contains(&tool)
+    {
+        Ok(tool)
+    } else {
+        Err(fail("INVALID_PARAMS", "Unknown Tripo operation."))
+    }
+}
+fn relative_picture(root: &str, value: &Value) -> Result<journal::Picture> {
+    let path = value["path"].as_str().ok_or_else(|| {
+        fail(
+            "INVALID_PARAMS",
+            "Each Tripo picture needs a relative path.",
+        )
+    })?;
+    let path = Path::new(path);
+    if path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(fail(
+            "INVALID_PARAMS",
+            "Tripo pictures must stay inside the workspace.",
+        ));
+    }
+    let root_path = Path::new(root);
+    let full = root_path.join(path);
+    let canonical = std::fs::canonicalize(&full)
+        .map_err(|_| fail("INVALID_PARAMS", "The Tripo picture could not be read."))?;
+    if !canonical.starts_with(root_path) || !canonical.is_file() {
+        return Err(fail(
+            "INVALID_PARAMS",
+            "The Tripo picture must be a regular workspace file.",
+        ));
+    }
+    let bytes = std::fs::read(&canonical)
+        .map_err(|_| fail("INVALID_PARAMS", "The Tripo picture could not be read."))?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err(fail(
+            "INVALID_PARAMS",
+            "Tripo pictures are limited to 20 MiB.",
+        ));
+    }
+    let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "jpg"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        return Err(fail(
+            "INVALID_PARAMS",
+            "Tripo pictures must be PNG, JPEG or WebP.",
+        ));
+    };
+    Ok(journal::Picture {
+        path: path.to_string_lossy().into_owned(),
+        sha256: digest(&bytes),
+        bytes: bytes.len() as u64,
+        format: format.into(),
+    })
 }
 fn id(p: &Value) -> Result<&str> {
     let id = text(p, "id")?;
@@ -364,9 +441,11 @@ impl Router {
         let account = self.0.auth.account().await?;
         self.check_scope(call, ctx, generation, &scope, &account, None)?;
         if call.method == REVIEW {
-            let prompt = text(&p, "prompt")?.trim().to_owned();
+            let tool = operation_tool(&p)?;
+            let prompt = p["prompt"].as_str().unwrap_or("").trim().to_owned();
             let faces = p["faces"].as_u64().unwrap_or(5000);
-            if prompt.chars().count() > 1000
+            if (tool == "text-model" && prompt.is_empty())
+                || prompt.chars().count() > 1000
                 || !(1000..=100000).contains(&faces)
                 || p.get("faces").is_some_and(|v| v.as_u64().is_none())
                 || p.get("keepPrivate").is_some_and(|v| !v.is_boolean())
@@ -376,14 +455,76 @@ impl Router {
                     "Use a prompt of at most 1000 characters and 1000–100000 faces.",
                 ));
             }
+            let picture_values = p["pictures"].as_array().cloned().unwrap_or_default();
+            let expected_pictures = match tool {
+                "image-model" => 1,
+                "multiview-model" => 4,
+                _ => 0,
+            };
+            if picture_values.len() != expected_pictures {
+                return Err(fail(
+                    "INVALID_PARAMS",
+                    "Image-model needs one picture; multiview-model needs four.",
+                ));
+            }
+            let pictures = picture_values
+                .iter()
+                .map(|v| relative_picture(&scope.root, v))
+                .collect::<Result<Vec<_>>>()?;
+            let source_project = p["modelProject"].as_str().map(str::to_owned);
+            if ["rig", "animate"].contains(&tool)
+                && source_project
+                    .as_deref()
+                    .is_none_or(|v| identifier(&json!(v)).is_none())
+            {
+                return Err(fail(
+                    "INVALID_PARAMS",
+                    "Rig and animate need the original Tripo project id.",
+                ));
+            }
+            if ["image-model", "multiview-model"].contains(&tool) && !source_project.is_none() {
+                return Err(fail(
+                    "INVALID_PARAMS",
+                    "New Tripo models cannot include a source project.",
+                ));
+            }
+            let rig = p["rig"].as_str().map(str::to_owned);
+            if rig
+                .as_ref()
+                .is_some_and(|v| identifier(&json!(v)).is_none())
+            {
+                return Err(fail("INVALID_PARAMS", "Invalid Tripo rig type."));
+            }
+            let animations = p["animations"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| fail("INVALID_PARAMS", "Invalid Tripo animation id."))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if tool == "animate" && (animations.is_empty() || animations.len() > 5) {
+                return Err(fail(
+                    "INVALID_PARAMS",
+                    "Animate needs one to five preset animation ids.",
+                ));
+            }
             let request = id(&p)?.to_owned();
             let keep_private = p["keepPrivate"] != false;
             let spec = Spec {
+                tool: tool.into(),
                 prompt,
                 faces,
                 keep_private,
                 public: account.public(keep_private),
                 custody: p.get("expectedToolboxCustody").cloned(),
+                pictures,
+                source_project,
+                rig,
+                animations,
             };
             self.check_scope(call, ctx, generation, &scope, &account, Some(&spec))?;
             if account.credits == Some(0) {
