@@ -48,6 +48,10 @@ pub fn normalize_app_server_notification(method: &str, params: &Value) -> Vec<No
         "item/plan/delta" => Vec::new(),
         // How full the context window is (#1383): the client's long-conversation hint reads it.
         "thread/tokenUsage/updated" => token_usage(params),
+        "thread/compacted" => vec![NormalizedEvent::new(
+            EventKind::Status,
+            json!({"phase":"compacted"}),
+        )],
         // A method this build has never seen. Dropped rather than surfaced, matching the
         // TypeScript: the app-server stream carries per-token and per-frame chatter that is not
         // conversation, and a status per unknown method would flood a transcript. The transcript

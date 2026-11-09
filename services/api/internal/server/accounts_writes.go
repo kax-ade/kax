@@ -209,20 +209,27 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 		return
 	}
 
-	mux.HandleFunc("POST /auth/register", handlers.register)
+	local := func(pattern string, handler http.HandlerFunc) {
+		if routes.ClerkOnly {
+			mux.HandleFunc(pattern, localLoginDisabled)
+		} else {
+			mux.HandleFunc(pattern, handler)
+		}
+	}
+	local("POST /auth/register", handlers.register)
 	// `GET /auth/verify`, which is a different route from the `POST /auth/verify` mounted in
 	// accounts.go: one confirms an email address and the other verifies a signed challenge. They
 	// share a path because the relay gave them one, and `http.ServeMux`'s method-prefixed
 	// patterns keep them apart without a dispatcher.
-	mux.HandleFunc("GET /auth/verify", handlers.verifyEmail)
-	mux.HandleFunc("POST /auth/login", handlers.login)
+	local("GET /auth/verify", handlers.verifyEmail)
+	local("POST /auth/login", handlers.login)
 	mux.HandleFunc("POST /auth/refresh", handlers.refresh)
 	mux.HandleFunc("POST /auth/logout", handlers.logout)
 	mux.HandleFunc("POST /auth/device/poll", handlers.devicePoll)
 	mux.HandleFunc("POST /auth/device/start", handlers.deviceStart)
 	// #880: taking an address back from an unconfirmed sign-up. See reclaim.go.
-	mux.HandleFunc("POST /auth/reclaim", handlers.requestReclaim)
-	mux.HandleFunc("POST /auth/reclaim/confirm", handlers.confirmReclaim)
+	local("POST /auth/reclaim", handlers.requestReclaim)
+	local("POST /auth/reclaim/confirm", handlers.confirmReclaim)
 	guarded("POST /auth/device/approve", handlers.deviceApprove)
 	// Guarded like approve: deciding a device request is an account action, so it needs the
 	// account. An unauthenticated deny would let anyone who learned a user code refuse a login

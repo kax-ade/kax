@@ -675,12 +675,12 @@ mod tests {
         let manager = SessionManager::new(deps);
         let search = crate::search::SearchService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             crate::search::MirrorIndex::new(),
         );
         let history = crate::history::HistoryService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             crate::search::MirrorIndex::new(),
         );
         let shells = Arc::new(

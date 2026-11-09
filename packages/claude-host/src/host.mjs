@@ -96,7 +96,7 @@ async function main() {
       case METHOD.INPUT: {
         if (session === undefined) return refuse(id, "no session has been started");
         try {
-          reply(id, { ok: true, ...session.input(params.text, params.uuid) });
+          reply(id, { ok: true, ...session.input(params.text, params.uuid, params.images) });
         } catch (err) {
           refuse(id, String(err?.message ?? err));
         }

@@ -1,0 +1,11 @@
+1. **High — disable/disconnect can miss a just-published run.**
+   In [`router.rs`](crates/cadred/src/web_preview/router.rs), `Router::answer` checks `Admission::check()` and `admitted()` immediately before `runs.insert(...)`, but `set_enabled(false)` and `on_disconnect()` mutate `pending`/`runs` independently. Either callback can run between the final check and insertion, canceling the admission before the run exists and therefore missing it. The result is a listener owned by a disabled or disconnected connection, potentially with the start reply already lost. Publication needs a generation/connection fence that is atomic with insertion, or a post-insert rollback when the fence changes.
+
+2. **High — disconnect has no persistent admission fence.**
+   `Admission::new` only checks the pending-count limit. `on_disconnect` cancels admissions already present, but does not record that the connection is closed or advance a per-connection epoch. A request admitted after the disconnect callback can still pass authorization and start capture. This also combines with the publication race above. Reject new admissions for closed connection IDs or validate a connection epoch during every publication step.
+
+3. **High — an unauthorized native request can cancel another run.**
+   In `Router::answer`, any failure from `resolve_pinned_context(...)` executes `run.cancel()`, including failures caused by the caller lacking owner authorization. The native gate only checks the `NATIVE_ID` marker; per the stated model that marker is not the security principal. Thus a native-marked request that is rejected by authorization can still stop the owner’s preview. Only invalidate the run when the authenticated owner’s current workspace authorization has changed; caller authorization failures should return without mutating lifecycle state.
+
+4. **Medium — two hung blocking jobs permanently wedge preview I/O.**
+   `answer` and `check_source` acquire one of two semaphore permits before `spawn_blocking`. On timeout, the `JoinHandle` is dropped, but the blocking task and its permit remain alive until the underlying filesystem syscall returns. Two indefinitely stuck FUSE/network operations make every later inspection/source check return `PREVIEW_BUSY` forever. The bounded queue prevents unbounded growth, but there is no recovery path for permanently hung jobs.

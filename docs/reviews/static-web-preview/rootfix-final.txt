@@ -1,0 +1,5 @@
+- **P1 remains open for ordinary directory replacement.** The workspace is still authorized as a path, then reopened later in the component loop. If the authorized directory is renamed away and an unauthorized ordinary directory is placed at the same path, `O_NOFOLLOW` accepts it and the capture traverses that replacement. The symlink test passes, but no test covers this rename/swap case.
+
+The fix closes the specific symlink-following variant, but fully pinning the authorization boundary requires passing an already-open directory FD (or an equivalent stable handle) from `FsAuthorizer`; a canonical path alone cannot guarantee the same inode.
+
+No other concrete defects are visible in the supplied snapshot.

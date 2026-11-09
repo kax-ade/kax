@@ -1,3 +1,4 @@
+import type { StaticEvidenceHostDeps } from "../plugins/imageEvidenceHost.js";
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
 /**
  * A deterministic workspace of models for the cadre.3d-previewer scenarios.
@@ -255,10 +256,11 @@ let installed: (() => void) | undefined;
  * The filesystem is the one `installMemoryFileSystem` installed, read through `workbenchFileSystem`
  * on every call -- exactly the seam the production host reads through.
  */
-export function installThreeDPreviewerFixture(store: { getState(): PluginWriteState }, modelActions = false): () => void {
+export function installThreeDPreviewerFixture(store: { getState(): PluginWriteState }, modelActions = false, evidence?: StaticEvidenceHostDeps): () => void {
   if (installed !== undefined) return installed;
   const rendered: ViewerRendered[] = [];
   const unregister = registerThreeDPreviewerBridge({
+    evidence,
     workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
     fileSystemFor: workbenchFileSystem,
     onRendered: (_identity, report) => { rendered.push(report); },

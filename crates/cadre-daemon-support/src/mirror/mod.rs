@@ -402,6 +402,10 @@ pub struct DeferredMirror<Tail> {
 /// failure has two possible authors. Here it cannot.
 #[async_trait::async_trait]
 pub trait MirrorManager<Tail>: Send + Sync {
+    /// Whether the provider plugin permits transcript work right now.
+    fn vendor_enabled(&self, _vendor: Vendor) -> bool {
+        true
+    }
     /// True if a transcript with this id should NOT be discovered: CADRE spawned the process
     /// writing it, or it was awakened/taken over in place. An **origin** question, not a state
     /// one — a session CADRE spawned and which has since died still owns its transcript path.
@@ -929,6 +933,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         for (path, session_id, size, _, cwd) in want {
             let Some(locate) = self
                 .source_for(&path)
+                .filter(|source| self.opts.manager.vendor_enabled(source.vendor))
                 .map(|source| Arc::clone(&source.locate))
             else {
                 continue;
@@ -1031,6 +1036,11 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             let mut walk_ms = 0.0f64;
             let mut stat_ms = 0.0f64;
             for (index, source) in self.opts.sources.iter().enumerate() {
+                if !self.opts.manager.vendor_enabled(source.vendor) {
+                    // An unscanned root says nothing about whether its transcripts were deleted.
+                    complete = false;
+                    continue;
+                }
                 for root in &source.roots {
                     let mut paths = Vec::new();
                     let at = std::time::Instant::now();
@@ -1286,6 +1296,13 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     pub fn check_idle(&self) {
         let now = (self.now_ms)();
         let idle_ms = self.idle_ms();
+        let disabled_roots: Vec<&PathBuf> = self
+            .opts
+            .sources
+            .iter()
+            .filter(|source| !self.opts.manager.vendor_enabled(source.vendor))
+            .flat_map(|source| &source.roots)
+            .collect();
         // Asked **outside** the mirror lock: the manager answers under its own state lock, and
         // holding ours across a call into it would be the lock-order hazard the callbacks below
         // already avoid. A mirror whose occupancy changes between the two reads is decided on the
@@ -1306,7 +1323,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         let mut flips = Vec::new();
         {
             let mut state = self.state.lock().expect("mirror state");
-            for entry in state.tracked.values_mut() {
+            for (path, entry) in &mut state.tracked {
+                if disabled_roots.iter().any(|root| path.starts_with(root)) {
+                    continue;
+                }
                 if entry.listed && occupied.contains(&entry.session_id) {
                     if entry.status == MirrorStatus::Ended {
                         entry.status = MirrorStatus::Running;
@@ -1388,6 +1408,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// candidate's mtime *before* it can decide the order to visit them in, and stat'ing twice for
     /// 2,507 files to keep the signature tidy is not a trade worth making.
     async fn visit(&self, source: &MirrorSource<Tail>, path: &Path, info: &StatInfo, now: i64) {
+        if !self.opts.manager.vendor_enabled(source.vendor) {
+            return;
+        }
         if self
             .state
             .lock()
@@ -2036,6 +2059,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             .into_iter()
             .filter_map(|(path, session_id, modified_ms, listed)| {
                 let vendor = self.source_for(&path)?.vendor;
+                if !self.opts.manager.vendor_enabled(vendor) {
+                    return None;
+                }
                 Some(TrackedTranscript {
                     path,
                     session_id,
