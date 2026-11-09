@@ -1,6 +1,6 @@
 # Independent review and triage
 
-The implementer reviewed the source and diff first. Claude did not respond during a bounded availability probe; its owned probe process was stopped. A fresh Codex CLI session reviewed the inline artifact without tools or filesystem access. Full supplied material and findings are in [independent-review.txt](./independent-review.txt) and [independent-followup.txt](./independent-followup.txt). These reviews establish only what is visible in the supplied text.
+The implementer reviewed the source and diff first. Claude did not respond during a bounded availability probe; its owned probe process was stopped. A fresh Codex CLI session reviewed the inline artifact without tools or filesystem access. Transcript trailing whitespace was normalized for repository hygiene. Full supplied material and findings are in [independent-review.txt](./independent-review.txt) and [independent-followup.txt](./independent-followup.txt). These reviews establish only what is visible in the supplied text.
 
 Initial findings:
 
