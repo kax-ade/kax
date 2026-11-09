@@ -154,6 +154,10 @@ libc = "0.2"
 # Safe uid checks and unreaped process-group settlement on supported Unix hosts.
 rustix = { version = "1.1.4", features = ["process", "fs", "time"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Tripo Studio sessions belong in Keychain; already locked through native TLS.
+security-framework = "3.7"
+
 # The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it
 # needs `OpenProcess` + `GetProcessMemoryInfo`. Same pin and same features as
 # `cadre-daemon-support`, which measures itself from inside with the same API.

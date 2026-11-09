@@ -35,6 +35,7 @@ import gamePreviewManifest from "../../../../plugins/game-preview/manifest.json"
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
 import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.json" with { type: "json" };
 import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
+import tripoManifest from "../../../../plugins/tripo/manifest.json" with { type: "json" };
 import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
 import coreManifest from "../../../../plugins/core/manifest.json" with { type: "json" };
 import perforceManifest from "../../../../plugins/perforce/manifest.json" with { type: "json" };
@@ -73,6 +74,7 @@ export const BUNDLED_PLUGIN_ROSTER: readonly MachinePluginStateMsg[] = [
   perforceManifest,
   phoneCheckManifest,
   coordinatorManifest,
+  tripoManifest,
   uiStudioManifest,
   zeroThemeManifest,
 ].map(entry);

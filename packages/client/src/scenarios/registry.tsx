@@ -1,3 +1,4 @@
+import {installTripoFixture} from "./tripoFixture.js";
 import {installToolboxFixture} from "./toolboxFixture.js";
 import { installGameAssetsFixture } from "./gameAssetsFixture.js";
 import { installGameDesignFixture } from "./gameDesignFixture.js";
@@ -3466,11 +3467,11 @@ function WorkbenchBoot({
           const { openPlugin: openAssets } = await import("../components/openPlugin.js");
           await openAssets({ store }, { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", title: target.title },
             { machineId: WORKBENCH_PROJECT.machineId, ...(gearZeroGeneration ? { sessionId: store.getState().activeSessionId ?? "session-editor" } : store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
-        } else if (openPlugin === "cadre.phone-check") {
+        } else if (openPlugin === "cadre.phone-check" || openPlugin === "cadre.tripo") {
           const { openPlugin: openCheck } = await import("../components/openPlugin.js");
-          const outcome = await openCheck({ store }, { pluginId: "cadre.phone-check", contributionId: "cadre.phone-check.editor", title: target.title },
+          const outcome = await openCheck({ store }, { pluginId: openPlugin, contributionId: `${openPlugin}.editor`, title: target.title },
             { machineId: WORKBENCH_PROJECT.machineId, ...(store.getState().sessions.has("session-editor") ? { sessionId: "session-editor" } : { workspacePath: WORKBENCH_PROJECT.path }) });
-          if (outcome !== "opened") throw new Error(`Phone Check did not open: ${JSON.stringify(outcome)}`);
+          if (outcome !== "opened") throw new Error(`${target.title} did not open: ${JSON.stringify(outcome)}`);
         } else if (openPlugin === "gear-zero-delivery") {
           // Delivery is reached from a downloaded task, not offered in the store.
           const { openPlugin: openDelivery } = await import("../components/openPlugin.js");
@@ -4134,6 +4135,8 @@ function workbenchScenario(
      * being seen (#1103).
      */
     corePluginEnabled?: boolean;
+    tripoEnabled?: boolean;
+    tripoUncertain?: boolean;
     phoneCheckEnabled?: boolean;
     gamePreviewEnabled?: boolean;
     gamePreviewUnsupported?: boolean;
@@ -4244,6 +4247,7 @@ function workbenchScenario(
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "cadre.zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
+        || (options.tripoEnabled === true && plugin.manifest.id === "cadre.tripo")
         || (options.phoneCheckEnabled === true && plugin.manifest.id === "cadre.phone-check")
         || (options.gamePreviewEnabled === true && plugin.manifest.id === "cadre.game-preview")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
@@ -4287,6 +4291,7 @@ function workbenchScenario(
     if (options.gameDesignEnabled) installGameDesignFixture();
     if (options.gameAssetsEnabled) installGameAssetsFixture(store, controller);
     if (options.toolboxEnabled) installToolboxFixture(store,controller);
+    if (options.tripoEnabled) installTripoFixture(options.tripoUncertain);
     if (options.gameLibraryEnabled) installGameLibraryFixture(store);
     if (options.gameIdeasEnabled) installGameIdeasFixture(store);
     if (options.gameBuildEnabled) installGameBuildFixture(store);
@@ -5715,7 +5720,8 @@ const PLUGIN_OPEN_TARGETS = {
   "cadre.game-design.assets": { action: "cadre.game-design:cadre.game-design.assets", title: "Game Assets", openTitle: "Game Assets" },
   "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
   "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
-  "cadre.phone-check": { action: "cadre.phone-check:cadre.phone-check.editor", title: "Phone Check" },
+  "cadre.tripo": {action:"cadre.tripo:cadre.tripo.editor",title:"Tripo Membership"},
+ "cadre.phone-check": { action: "cadre.phone-check:cadre.phone-check.editor", title: "Phone Check" },
   "cadre.game-preview": { action: "cadre.game-preview:cadre.game-preview.editor", title: "Game Preview" },
   "cadre.project-coordinator": { action: "cadre.project-coordinator:cadre.project-coordinator.editor", title: "Project Coordinator", openTitle: "Project Coordinator" },
   "coordinated-build": { action: "cadre.game-build:cadre.game-build.execution-editor", title: "Run Game Build", openTitle: "Run Game Build" },
@@ -9138,6 +9144,9 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 }
 
 export const SCENARIOS: Scenario[] = [
+ {id:"tripo-membership-chat",title:"Tripo Membership",description:"Own-credit account and once-only native text-model review through real host controls with fake API.",render(){return workbenchScenario({themeMode:"light",layoutMode:"buddy",pluginEnabled:true,tripoEnabled:true,openPlugin:"cadre.tripo"});}},
+ {id:"tripo-membership-uncertain",title:"Tripo recovery",description:"Unverified candidate adoption preserves the unresolved charge.",render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,tripoEnabled:true,tripoUncertain:true,openPlugin:"cadre.tripo"});}},
+ {id:"toolbox-tripo-chat",title:"Toolbox own Tripo",description:"Automatic own-credit text-model route and explicit coin exception.",render(){return workbenchScenario({themeMode:"light",layoutMode:"buddy",pluginEnabled:true,toolboxEnabled:true,tripoEnabled:true,gearZeroAssetsEnabled:true,openPlugin:"cadre.game-design.toolbox"});}},
  {id:"toolbox-execution-chat",title:"Toolbox execution",description:"Fake provider calls through real Toolbox host intent and callback controls.",render(){return workbenchScenario({themeMode:"light",layoutMode:"buddy",pluginEnabled:true,toolboxEnabled:true,gearZeroAssetsEnabled:true,openPlugin:"cadre.game-design.toolbox"});}},
  {id:"toolbox-chat",title:"Toolbox",description:"Bound service discovery, durable drafts and immutable result versions.",render(){return workbenchScenario({themeMode:"light",layoutMode:"buddy",pluginEnabled:true,toolboxEnabled:true,openPlugin:"cadre.game-design.toolbox"});}},
   {id:"game-assets-chat",title:"Game Assets in a chat",description:"Bound unsent composer insertion through the product host bridge.",render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.game-design.assets"});}},

@@ -2389,6 +2389,7 @@ mod tests {
                 "cadre.perforce",
                 "cadre.phone-check",
                 "cadre.project-coordinator",
+                "cadre.tripo",
                 "cadre.ui-studio",
                 // **Twenty-four since the Unreal family** (AlayaGear/gear-cadre-plugins#15).
                 "cadre.unreal-assets",
