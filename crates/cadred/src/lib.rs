@@ -235,6 +235,7 @@ pub mod provider_settings;
 pub mod providers;
 #[cfg(test)]
 mod relay_forwarding;
+pub mod rewind_files;
 mod round_history;
 pub mod search;
 pub mod session_commits;

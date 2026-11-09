@@ -208,3 +208,5 @@ pub use plugin_prompts::PluginPrompts;
 pub use registry::{AdapterAdvertisement, AdapterRegistry};
 
 mod context_controls;
+/// File checkpoints are supplied by the machine composition root.
+pub mod rewind_files;

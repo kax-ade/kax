@@ -558,6 +558,8 @@ pub(crate) struct Inner {
     /// Reads a branch's source transcript (#1027). Late-bound: see
     /// [`crate::branch::BranchSource`].
     pub(crate) branch_source: RwLock<Option<Arc<dyn crate::branch::BranchSource>>>,
+    pub(crate) file_launch_gate: Arc<tokio::sync::RwLock<()>>,
+    pub(crate) file_checkpoints: RwLock<Option<Arc<dyn crate::rewind_files::FileCheckpoints>>>,
     pub(crate) deps: Arc<Deps>,
 }
 
@@ -955,6 +957,8 @@ impl SessionManager {
             archiver_starts: Mutex::new(HashMap::new()),
             disk_commands: crate::disk_commands::DiskCommandCache::new(deps.vendor_home.clone()),
             branch_source: RwLock::new(None),
+            file_launch_gate: Arc::new(tokio::sync::RwLock::new(())),
+            file_checkpoints: RwLock::new(None),
             deps,
         });
         Self { inner }
