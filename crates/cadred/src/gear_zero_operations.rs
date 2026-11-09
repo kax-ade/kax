@@ -4,6 +4,11 @@ use crate::{
 };
 use serde_json::{json, Value};
 type Result<T> = std::result::Result<T, StudioError>;
+
+/// Gear Zero Desktop accepts one generation input up to 32 MiB. Keep this bound
+/// explicit at the local custody boundary so the upload never reads an unbounded
+/// workspace file into memory.
+const MAX_GENERATION_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const OPERATIONS: &[&str] = &[
     "gemini.generate",
     "gemini.edit",
@@ -328,7 +333,7 @@ pub(super) fn local_input(
         .unwrap_or("")
         .to_ascii_lowercase();
     let image = ["png", "jpg", "jpeg", "webp"].contains(&format.as_str());
-    let sound = ["wav", "mp3", "ogg", "m4a"].contains(&format.as_str());
+    let sound = ["wav", "mp3", "ogg", "m4a", "flac"].contains(&format.as_str());
     let takes_image = [
         "gemini.generate",
         "gemini.edit",
@@ -343,8 +348,11 @@ pub(super) fn local_input(
             "The selected operation cannot use this input kind.",
         ));
     }
-    let bytes =
-        crate::asset_studio::native_files::read(root, std::path::Path::new(path), 4 * 1024 * 1024)?;
+    let bytes = crate::asset_studio::native_files::read(
+        root,
+        std::path::Path::new(path),
+        MAX_GENERATION_INPUT_BYTES,
+    )?;
     let sha256 = crate::gear_zero_api::digest(&bytes);
     if bytes.is_empty() || params["expectedInputSha256"] != sha256 {
         return Err(invalid(

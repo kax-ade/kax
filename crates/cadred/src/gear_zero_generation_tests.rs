@@ -599,6 +599,50 @@ async fn local_input_upload_is_fingerprinted_and_failed_upload_never_spends_gene
     assert!(posts[0].get("inputPath").is_none());
     assert!(posts[0].get("expectedInputSha256").is_none());
 }
+
+#[tokio::test]
+async fn flac_voice_input_uses_the_desktop_media_bound() {
+    let f = Fixture::new().await;
+    f.grant(20).await;
+    let voice = b"reviewed flac voice";
+    std::fs::write(f.dir.path().join("voice.flac"), voice).unwrap();
+    let params = json!({
+        "requestId":"request_flac_input01",
+        "operation":"elevenlabs.voice-change",
+        "prompt":"clean narration",
+        "inputPath":"voice.flac",
+        "expectedInputSha256":digest(voice),
+        "expectedCoinCost":10
+    });
+    f.invoke("chat-one", "generation.submit", params)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cloud.uploads.lock().unwrap().as_slice(),
+        &[voice.to_vec()]
+    );
+    assert_eq!(f.cloud.posts.lock().unwrap()[0]["inputId"], "geninput_1");
+
+    let oversized = vec![0_u8; 32 * 1024 * 1024 + 1];
+    std::fs::write(f.dir.path().join("oversized.flac"), &oversized).unwrap();
+    let refused = f
+        .invoke(
+            "chat-one",
+            "generation.submit",
+            json!({
+                "requestId":"request_flac_input02",
+                "operation":"elevenlabs.voice-change",
+                "prompt":"clean narration",
+                "inputPath":"oversized.flac",
+                "expectedInputSha256":digest(&oversized),
+                "expectedCoinCost":10
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "NATIVE_IMAGE_IO");
+    assert_eq!(f.cloud.posts.lock().unwrap().len(), 1);
+}
 #[tokio::test]
 async fn multiview_uploads_pin_each_side_and_invalid_options_never_dispatch() {
     let f = Fixture::new().await;
