@@ -41,6 +41,7 @@ struct Inner {
     serial: tokio::sync::Semaphore,
     blender: crate::blender_tools::Results,
     editors: crate::blender_tools::editors::Editors,
+    programs: crate::blender_tools::programs::Programs,
 }
 struct Cleanup(PathBuf);
 impl Drop for Cleanup {
@@ -138,6 +139,7 @@ impl Router {
             authorizer,
             blender: crate::blender_tools::Results::new(state.clone()),
             editors: crate::blender_tools::editors::Editors::new(state.clone()),
+            programs: crate::blender_tools::programs::Programs::new(state.clone()),
             state,
             enabled: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -305,6 +307,12 @@ impl Router {
             ))
             .map_err(io)?;
             let scope = serde_json::to_string(&(ctx.connection_id(), instance)).map_err(io)?;
+            if call.method == "blender.program.discover" {
+                return self.0.programs.discover();
+            }
+            if call.method == "blender.program.reset" {
+                return self.0.programs.reset(&p);
+            }
             if call.method == "blender.editor.storage" {
                 return self.0.editors.storage();
             }
@@ -346,11 +354,30 @@ impl Router {
             if call.method == "blender.run" {
                 self.0.blender.admit()?;
             }
+            if call.method == "blender.program.select" {
+                text(&p, "executable")?;
+                self.0.programs.check(&p)?;
+            }
             let engine = blender::executable(&p)?;
+            let program_identity = if call.method == "blender.program.select" {
+                Some(blender::programs::identity(&engine)?)
+            } else {
+                None
+            };
             std::fs::create_dir_all(&self.0.state).map_err(io)?;
             let scratch = tempfile::tempdir_in(&self.0.state).map_err(io)?;
             let check = || self.admitted(generation, &cancelled);
             let version = blender::probe(&engine, scratch.path(), &check).await?;
+            if call.method == "blender.program.select" {
+                self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                    .await?;
+                if program_identity.as_ref() != Some(&blender::programs::identity(&engine)?) {
+                    return Err(error(
+                        "Blender changed during its version check. Check it again explicitly.",
+                    ));
+                }
+                return self.0.programs.select(&p, &engine, &version);
+            }
             if call.method == "blender.probe" {
                 return Ok(
                     json!({"version":version,"executable":engine,"operations":["simplify","repair","fit"],"notice":"Runs with your OS access. Fixed static-mesh tools only; no isolation or automatic installation."}),
@@ -917,6 +944,7 @@ mod tests {
         connection: &str,
         generation: u64,
         cancelled: bool,
+        method: &str,
     ) -> String {
         use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
         struct Sessions;
@@ -948,7 +976,7 @@ mod tests {
             root.path().join("state"),
         );
         crate::plugins::ServicePlugin::set_enabled(&router, true);
-        let call: PluginCall = serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root.path().canonicalize().unwrap()},"method":"blender.probe","params":{"executable":"/does/not/exist/Blender"}})).unwrap();
+        let call: PluginCall = serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root.path().canonicalize().unwrap()},"method":method,"params":{"executable":"/does/not/exist/Blender"}})).unwrap();
         router
             .answer(
                 &call,
@@ -963,21 +991,243 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn blender_requires_local_owner_and_current_lifecycle_before_any_program_probe() {
-        assert!(blender_refusal(Role::Collaborator, "local-one", 1, false)
+        assert!(
+            blender_refusal(Role::Collaborator, "local-one", 1, false, "blender.probe")
+                .await
+                .contains("local workspace owner")
+        );
+        assert!(
+            blender_refusal(Role::Observer, "local-one", 1, false, "blender.probe")
+                .await
+                .contains("read-only")
+        );
+        assert!(
+            blender_refusal(Role::Owner, "relay:remote", 1, false, "blender.probe")
+                .await
+                .contains("local Mac")
+        );
+        assert!(
+            blender_refusal(Role::Owner, "local-one", 0, false, "blender.probe")
+                .await
+                .contains("cancelled")
+        );
+        assert!(
+            blender_refusal(Role::Owner, "local-one", 1, true, "blender.probe")
+                .await
+                .contains("cancelled")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn blender_program_changes_require_local_owner_and_current_lifecycle() {
+        for method in [
+            "blender.program.discover",
+            "blender.program.select",
+            "blender.program.reset",
+        ] {
+            assert!(
+                blender_refusal(Role::Collaborator, "local-one", 1, false, method)
+                    .await
+                    .contains("local workspace owner")
+            );
+            assert!(
+                blender_refusal(Role::Owner, "relay:remote", 1, false, method)
+                    .await
+                    .contains("local Mac")
+            );
+            assert!(blender_refusal(Role::Owner, "local-one", 0, false, method)
+                .await
+                .contains("cancelled"));
+            assert!(blender_refusal(Role::Owner, "local-one", 1, true, method)
+                .await
+                .contains("cancelled"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    struct ProgramWire;
+    #[cfg(target_os = "macos")]
+    impl ReplyContext for ProgramWire {
+        fn connection_id(&self) -> &str {
+            "local-program"
+        }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    #[cfg(target_os = "macos")]
+    fn program_fixture() -> (tempfile::TempDir, Router, Arc<AtomicBool>) {
+        use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
+        struct Sessions;
+        impl crate::asset_studio::SessionWorkspaces for Sessions {
+            fn cwd_of(&self, _: &str) -> Option<String> {
+                None
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let owner = Arc::new(AtomicBool::new(true));
+        let grant = Arc::clone(&owner);
+        let authorizer = FsAuthorizer::new(
+            Arc::new(move || vec![FsRootGrant::new("game", FsRootKind::Project, &path)]),
+            Arc::new(move |_| {
+                Some(if grant.load(Ordering::SeqCst) {
+                    Role::Owner
+                } else {
+                    Role::Collaborator
+                })
+            }),
+        );
+        let router = Router::new(
+            StudioAuthorizer::new(Arc::new(Sessions), Arc::new(authorizer)),
+            root.path().join("state"),
+        );
+        crate::plugins::ServicePlugin::set_enabled(&router, true);
+        (root, router, owner)
+    }
+    #[cfg(target_os = "macos")]
+    fn program_call(root: &Path, method: &str, params: Value) -> PluginCall {
+        serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"program-tab","context":{"machineId":"m","workspacePath":root.canonicalize().unwrap()},"method":method,"params":params})).unwrap()
+    }
+    #[cfg(target_os = "macos")]
+    async fn ask_program(
+        router: &Router,
+        root: &Path,
+        method: &str,
+        params: Value,
+    ) -> StudioResult<Value> {
+        router
+            .answer(
+                &program_call(root, method, params),
+                &ProgramWire,
+                1,
+                Arc::new(AtomicBool::new(false)),
+            )
             .await
-            .contains("local workspace owner"));
-        assert!(blender_refusal(Role::Observer, "local-one", 1, false)
+    }
+    #[cfg(target_os = "macos")]
+    fn fake_program(root: &Path, code: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join("Blender");
+        std::fs::write(&path, format!("#!/usr/bin/python3\n{code}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn blender_program_probe_failure_keeps_previous_choice_and_discovery_never_executes() {
+        let (root, router, _) = program_fixture();
+        let engine = fake_program(root.path(), "print('Blender 4.5.3')");
+        let selected = ask_program(
+            &router,
+            root.path(),
+            "blender.program.select",
+            json!({"executable":engine,"expectedChoice":null}),
+        )
+        .await
+        .unwrap();
+        fake_program(
+            root.path(),
+            "from pathlib import Path; Path(__file__).with_suffix('.executed').write_text('ran'); print('invalid version')",
+        );
+        let discovered = ask_program(&router, root.path(), "blender.program.discover", json!({}))
             .await
-            .contains("read-only"));
-        assert!(blender_refusal(Role::Owner, "relay:remote", 1, false)
+            .unwrap();
+        assert_eq!(selected["revision"], discovered["revision"]);
+        assert!(!engine.with_extension("executed").exists());
+        assert!(ask_program(
+            &router,
+            root.path(),
+            "blender.program.select",
+            json!({"executable":engine,"expectedChoice":selected["revision"]})
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            ask_program(&router, root.path(), "blender.program.discover", json!({}))
+                .await
+                .unwrap()["revision"],
+            selected["revision"]
+        );
+        ask_program(
+            &router,
+            root.path(),
+            "blender.program.reset",
+            json!({"expectedChoice":selected["revision"]}),
+        )
+        .await
+        .unwrap();
+        assert!(engine.is_file());
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn blender_program_cancellation_or_owner_revocation_after_probe_cannot_publish_choice() {
+        for revoke in [false, true] {
+            let (root, router, owner) = program_fixture();
+            let engine = fake_program(
+                root.path(),
+                "from pathlib import Path; import time; Path(__file__).with_suffix('.started').write_text('started'); time.sleep(0.3); print('Blender 4.5.3')",
+            );
+            let flag = Arc::new(AtomicBool::new(false));
+            let cancel = Arc::clone(&flag);
+            let r = router.clone();
+            let call = program_call(
+                root.path(),
+                "blender.program.select",
+                json!({"executable":engine,"expectedChoice":null}),
+            );
+            let task = tokio::spawn(async move { r.answer(&call, &ProgramWire, 1, flag).await });
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !engine.with_extension("started").exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
             .await
-            .contains("local Mac"));
-        assert!(blender_refusal(Role::Owner, "local-one", 0, false)
-            .await
-            .contains("cancelled"));
-        assert!(blender_refusal(Role::Owner, "local-one", 1, true)
-            .await
-            .contains("cancelled"));
+            .unwrap();
+            if revoke {
+                owner.store(false, Ordering::SeqCst);
+            } else {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            assert!(task.await.unwrap().is_err());
+            assert!(router.0.programs.discover().unwrap()["selected"].is_null());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires explicit CADRE_TEST_BLENDER_PROGRAM official Blender path"]
+    async fn real_blender_program_choice_round_trip() {
+        let engine = PathBuf::from(
+            std::env::var_os("CADRE_TEST_BLENDER_PROGRAM").expect("set official Blender path"),
+        );
+        let (root, router, _) = program_fixture();
+        let saved = ask_program(
+            &router,
+            root.path(),
+            "blender.program.select",
+            json!({"executable":engine,"expectedChoice":null}),
+        )
+        .await
+        .unwrap();
+        assert!(saved["selected"]["version"]
+            .as_str()
+            .unwrap()
+            .starts_with("Blender "));
+        let restarted = crate::blender_tools::programs::Programs::new(root.path().join("state"));
+        assert_eq!(restarted.discover().unwrap()["revision"], saved["revision"]);
+        ask_program(
+            &router,
+            root.path(),
+            "blender.program.reset",
+            json!({"expectedChoice":saved["revision"]}),
+        )
+        .await
+        .unwrap();
+        assert!(engine.is_file());
     }
 
     /// Explicit external-runtime check; never pretend a fake process proves Blender integration.
@@ -1305,7 +1555,7 @@ mod tests {
     fn scene_snapshot_strips_scripts_fences_dependencies_and_changes_fingerprint() {
         let project = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("project.godot"), "config_version=5").unwrap();
-        let source="[gd_scene format=3]\n[ext_resource type=\"Script\" path=\"res://danger.gd\" id=\"1\"]\n[node name=\"Chest\" type=\"Node3D\"]\nscript = ExtResource(\"1\")\n";
+        let source = "[gd_scene format=3]\n[ext_resource type=\"Script\" path=\"res://danger.gd\" id=\"1\"]\n[node name=\"Chest\" type=\"Node3D\"]\nscript = ExtResource(\"1\")\n";
         std::fs::write(project.path().join("chest.tscn"), source).unwrap();
         let mut a = Snapshot::default();
         a.add(project.path(), "chest.tscn").unwrap();
@@ -1372,7 +1622,7 @@ mod tests {
             .expect("Set CADRE_SCENE_GODOT_BIN to run this explicit integration test");
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("project.godot"), "config_version=5\n").unwrap();
-        let source="[gd_scene format=3]\n[ext_resource type=\"Script\" path=\"res://danger.gd\" id=\"1\"]\n[sub_resource type=\"StandardMaterial3D\" id=\"mat\"]\nalbedo_color = Color(0.1,0.6,0.2,1)\n[sub_resource type=\"BoxMesh\" id=\"box\"]\n[node name=\"World\" type=\"Node3D\"]\nscript = ExtResource(\"1\")\n[node name=\"KeyChest\" type=\"StaticBody3D\" parent=\".\"]\n[node name=\"Lid\" type=\"MeshInstance3D\" parent=\"KeyChest\"]\nmesh = SubResource(\"box\")\nmaterial_override = SubResource(\"mat\")\n";
+        let source = "[gd_scene format=3]\n[ext_resource type=\"Script\" path=\"res://danger.gd\" id=\"1\"]\n[sub_resource type=\"StandardMaterial3D\" id=\"mat\"]\nalbedo_color = Color(0.1,0.6,0.2,1)\n[sub_resource type=\"BoxMesh\" id=\"box\"]\n[node name=\"World\" type=\"Node3D\"]\nscript = ExtResource(\"1\")\n[node name=\"KeyChest\" type=\"StaticBody3D\" parent=\".\"]\n[node name=\"Lid\" type=\"MeshInstance3D\" parent=\"KeyChest\"]\nmesh = SubResource(\"box\")\nmaterial_override = SubResource(\"mat\")\n";
         std::fs::write(root.path().join("scene.tscn"), source).unwrap();
         std::fs::write(root.path().join("danger.gd"),"extends Node3D\nfunc _init():\n\tFileAccess.open(\"res://executed.txt\",FileAccess.WRITE).store_string(\"bad\")\n").unwrap();
         let mut snapshot = Snapshot::default();
@@ -1414,9 +1664,11 @@ mod tests {
         let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let json: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
         assert_eq!(json["meshes"].as_array().unwrap().len(), 1);
-        assert!(json["nodes"].as_array().unwrap().iter().any(|n| n["name"]
-            .as_str()
-            .is_some_and(|n| n.starts_with("CadreNode_"))));
+        assert!(json["nodes"].as_array().unwrap().iter().any(|n| {
+            n["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("CadreNode_"))
+        }));
         assert!(
             json["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"][1]
                 .as_f64()

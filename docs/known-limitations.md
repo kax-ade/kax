@@ -758,3 +758,5 @@ expiration; copy restoration does not preserve source timestamps/permissions. In
 staging/trash data requires outside inspection. The inherited Game Design lock/CAS/no-follow checks
 coordinate normal project edits; portable Node path APIs do not sandbox a hostile concurrent OS
 owner swapping components between final checks and mutations. Links/hardlinks are refused for writes.
+
+Blender program discovery inspects only the remembered path and fixed system/user Applications locations, without execution. A separately confirmed successful check remembers a path machine-locally. File metadata detects common replacement; it is not signed provenance or protection against arbitrary OS-owner races. Each later job probes its exact executable again. No installer or automatic download is included.

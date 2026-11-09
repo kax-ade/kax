@@ -217,7 +217,9 @@ impl Results {
         let mut records = Vec::new();
         for (index, entry) in std::fs::read_dir(directory).map_err(io)?.enumerate() {
             if index >= 200 {
-                return Err(error("Blender receipt storage exceeds its entry limit. Inspect private custody before continuing."));
+                return Err(error(
+                    "Blender receipt storage exceeds its entry limit. Inspect private custody before continuing.",
+                ));
             }
             let entry = entry.map_err(io)?;
             let name = entry.file_name();
@@ -272,7 +274,9 @@ impl Results {
         let mut records = self.records(&directory)?;
         self.maintain(&directory, &mut records)?;
         if records.len() >= 64 {
-            return Err(error("Blender history is full (64 receipts). Explicitly forget old receipts before running again."));
+            return Err(error(
+                "Blender history is full (64 receipts). Explicitly forget old receipts before running again.",
+            ));
         }
         let mut files = 0;
         for entry in std::fs::read_dir(&directory).map_err(io)? {
@@ -406,7 +410,7 @@ impl Results {
                     "running"
                 } else {
                     "interrupted"
-                }
+                };
             }
             _ => {}
         }
@@ -437,7 +441,9 @@ impl Results {
         let mut outputs = Vec::new();
         for (index, entry) in std::fs::read_dir(directory).map_err(io)?.enumerate() {
             if index >= 200 {
-                return Err(error("Private Blender storage exceeds its directory-entry limit. Inspect the owner-only custody directory."));
+                return Err(error(
+                    "Private Blender storage exceeds its directory-entry limit. Inspect the owner-only custody directory.",
+                ));
             }
             let entry = entry.map_err(io)?;
             let name = entry.file_name();
@@ -469,7 +475,9 @@ impl Results {
             {
                 identity(id)?;
             } else {
-                return Err(error("Unknown private Blender file; inspect the owner-only custody directory before continuing."));
+                return Err(error(
+                    "Unknown private Blender file; inspect the owner-only custody directory before continuing.",
+                ));
             }
         }
         for id in &outputs {
@@ -587,11 +595,15 @@ impl Results {
                 ));
             }
             if r.status == "importing" && r.boot == self.boot {
-                return Err(error("An import is still in progress. Wait for its receipt; if the host was lost, restart the daemon to mark it uncertain."));
+                return Err(error(
+                    "An import is still in progress. Wait for its receipt; if the host was lost, restart the daemon to mark it uncertain.",
+                ));
             }
             let uncertain = r.status == "uncertain" || r.status == "importing";
             if uncertain && params["reconcileUncertain"].as_bool() != Some(true) {
-                return Err(error("An import may already have committed. Inspect existing assets, then explicitly reconcile the uncertain receipt before another import."));
+                return Err(error(
+                    "An import may already have committed. Inspect existing assets, then explicitly reconcile the uncertain receipt before another import.",
+                ));
             }
             let mut candidate = r.clone();
             if uncertain {
@@ -620,7 +632,9 @@ impl Results {
             .get(id)
             .is_some_and(|lease| lease.0 == scope && lease.1 == generation)
         {
-            return Err(error("Restore this retained result explicitly in the current workspace/tab before using it."));
+            return Err(error(
+                "Restore this retained result explicitly in the current workspace/tab before using it.",
+            ));
         }
         if method == "blender.discard" {
             if r.status == "importing" && r.boot == self.boot {
@@ -666,7 +680,9 @@ impl Results {
             return Ok(Self::view(&r, "imported"));
         }
         if self.status(&directory, &r, root) != "ready" {
-            return Err(error("Blender result is stale, missing, modified, expired or import-uncertain; refresh retained history."));
+            return Err(error(
+                "Blender result is stale, missing, modified, expired or import-uncertain; refresh retained history.",
+            ));
         }
         let bytes = Self::bytes(&directory, &r)?;
         if method == "blender.bindIntent" {
