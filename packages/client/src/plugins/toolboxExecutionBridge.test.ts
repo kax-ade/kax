@@ -267,6 +267,14 @@ it('free-first refuses a paid fallback when the owner declines and never dispatc
     expect(f.rows).toHaveLength(0);
 });
 
+it('free-first treats a forged free Gear Zero hint as paid', async () => {
+    const f = fixture();
+    confirm.mockResolvedValueOnce(false);
+    const result = await f.actions.freeFirst({ operation: 'image-generate', candidates: [{ provider: 'gear-zero', available: true, free: true }] }, identity, signal);
+    expect(result).toEqual({ cancelled: true, kind: 'image' });
+    expect(confirm).toHaveBeenCalledOnce();
+});
+
 it('free-first chooses ChatGPT before Gear Zero without a paid confirmation', async () => {
     const f = fixture();
     const result = await f.actions.freeFirst({

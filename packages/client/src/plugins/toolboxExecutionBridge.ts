@@ -93,11 +93,14 @@ export class ToolboxExecutionActions {
         if (!kind) throw new Error('Choose a supported free-first generation kind.');
         const candidates = p.candidates;
         if (!Array.isArray(candidates) || candidates.length > 8) throw new Error('Supply a bounded provider availability list.');
-        const decision = chooseFreeFirst(kind, candidates as FreeFirstCandidate[]);
+        // The frame may report discovery hints, but Gear Zero is always a paid route.
+        // Never let an untrusted candidate mark it free and bypass the owner gesture.
+        const normalized = (candidates as FreeFirstCandidate[]).map(candidate => candidate.provider === 'gear-zero' ? { ...candidate, free: false } : candidate);
+        const decision = chooseFreeFirst(kind, normalized);
         if ('code' in decision) {
             if (decision.code !== 'OWNER_CONSENT_REQUIRED') throw new Error(decision.message);
             if (!await this.confirm(identity, signal, `${decision.message}\nKind: ${kind}\nProvider: Gear Zero\nThis starts one paid generation only after your confirmation.`)) return { cancelled: true, kind };
-            const paid = chooseFreeFirst(kind, candidates as FreeFirstCandidate[], true);
+            const paid = chooseFreeFirst(kind, normalized, true);
             if ('code' in paid) throw new Error(paid.message);
             return paid;
         }
