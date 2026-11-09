@@ -154,6 +154,9 @@ importers:
       '@cadre/game-library-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-library
+      '@cadre/game-preview-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/game-preview
       '@cadre/gear-zero-assets-plugin':
         specifier: workspace:*
         version: link:../../plugins/gear-zero-assets

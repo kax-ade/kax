@@ -1808,6 +1808,35 @@ Changing worktrees needs the machine's owner or collaborator role; anyone who ca
 can see the list. On a shared machine, the actions are simply not shown to a reader who could not
 perform them.
 
+### Game Preview
+
+Enable **Game Preview** in the Plugin Store, then open it from the project's or
+chat's plugin menu on the local Mac desktop. Enter a relative built-output folder
+(default `dist`) and HTML entry (default `index.html`). **Inspect build** reports
+its captured revision and size. **Play** captures the current public export and
+renders it in a separate native game view. No install scripts or build commands
+run. Only the local machine owner can use the player.
+
+The revision shown while playing stays fixed. A source-change hint means the
+current files differ from that capture. **Reload build** stops the old player,
+captures again, and starts the new revision. **Stop**, closing the tab, hiding the
+tab/document, disabling the plugin or losing its connection stops the run; Play
+captures again when you return. Host menus briefly hide the game surface.
+
+**Read game state** displays optional `window.cadreGame` v1 output, labelled
+untrusted. Ordinary canvas games can play without that contract. Load completion,
+a drawn canvas and a game's own `ready` value do not establish a successful
+playtest. **Capture game** takes only this game's native view, with a 2,048-pixel
+axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
+The optional contract also accepts validated key, normalized pointer and reset
+actions through its fixed input method; it receives no arbitrary script API.
+
+Only public static exports are supported. Keep credentials and private material
+out of the output folder. This player uses fresh temporary WebKit storage,
+restricted navigation, CSP and denied OS permissions; it has no OS network sandbox
+or CPU/memory quota. Trusted build/Vite execution and hidden automated playtests
+remain separate work. See [limitations](known-limitations.md#game-preview).
+
 ## 3. Working with other people
 
 Everything in this section needs **Settings › Experiments › Remote workspaces** switched on in the
