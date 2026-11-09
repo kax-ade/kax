@@ -26,7 +26,13 @@ describe("reply fence commands", () => {
     expect(runnableReplyCommand("echo one\necho two", "sh")).toBe(false);
     expect(runnableReplyCommand("echo one", "typescript")).toBe(false);
   });
-  it.each([{pathStyle:"windows"},{settled:false},{reply:false},{context:"remote"},{mode:"pty"},{text:"```sh\necho one\necho two\n```"},{text:"```js\nalert(1)\n```"}])("hides execution in unsupported contexts: %j", (options) => {
+  it("offers Windows execution explicitly and keeps the exact command text", () => {
+    const r = fixture({pathStyle:"windows",text:"```shell\necho 'Windows & 雪'\n```"});
+    expect(r.sent).toEqual([]);
+    fireEvent.click(screen.getByRole("button",{name:"Run"}));
+    expect(r.sent[0]).toMatchObject({type:"reply.command.run",sessionId:"s",command:"echo 'Windows & 雪'"});
+  });
+  it.each([{settled:false},{reply:false},{context:"remote"},{mode:"pty"},{text:"```sh\necho one\necho two\n```"},{text:"```js\nalert(1)\n```"}])("hides execution in unsupported contexts: %j", (options) => {
     const r = fixture(options); expect(screen.queryByRole("button",{name:"Run"})).toBeNull(); expect(r.sent).toEqual([]);
   });
   it("starts on click, shows streamed output folded, and stops the same run", async () => {

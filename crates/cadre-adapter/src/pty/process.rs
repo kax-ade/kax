@@ -360,7 +360,7 @@ impl PtyHandle {
 
 /// The channel half: what the daemon hands to viewers.
 pub struct PtyProcess {
-    master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
+    master: Mutex<Option<Box<dyn portable_pty::MasterPty + Send>>>,
     /// Shared with the reader thread, which needs it for [`ANSWER_STARTUP_DSR`].
     writer: Arc<Mutex<Box<dyn std::io::Write + Send>>>,
     listeners: Listeners,
@@ -383,6 +383,8 @@ pub struct PtyProcess {
     rows: AtomicU16,
     paused: Arc<(Mutex<bool>, Condvar)>,
     exited: Arc<AtomicBool>,
+    /// Closing the console must drain even when wait failed and the child is still killable.
+    reader_closing: AtomicBool,
     pid: u32,
 }
 
@@ -398,6 +400,12 @@ impl std::fmt::Debug for PtyProcess {
 }
 
 impl PtyProcess {
+    #[cfg(any(windows, test))]
+    fn resume_for_close(&self) {
+        self.reader_closing.store(true, Ordering::SeqCst);
+        self.resume();
+    }
+
     /// Register a listener for live output only.
     fn on_live_data_arc(&self, id: u64, listener: Listener) -> Subscription {
         self.listeners
@@ -493,9 +501,13 @@ impl PtyChannel for PtyProcess {
 
     fn pause(&self) -> bool {
         let (lock, _) = &*self.paused;
-        *lock
+        let mut paused = lock
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.exited.load(Ordering::SeqCst) || self.reader_closing.load(Ordering::SeqCst) {
+            return false;
+        }
+        *paused = true;
         true
     }
 
@@ -516,6 +528,9 @@ impl PtyChannel for PtyProcess {
             .master
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(master) = master.as_ref() else {
+            return false;
+        };
         // A resize of a PTY whose child has just gone fails on some platforms. The terminal is
         // ending either way, and a failed resize is not a reason to take the caller down with it.
         if master
@@ -590,7 +605,7 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
 }
 
 /// Reply commands retain the child identity until all terminal output has drained.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) fn spawn_command_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error> {
     spawn_pty_inner(options, true)
 }
@@ -684,7 +699,7 @@ fn spawn_pty_inner(
     let writer = Arc::new(Mutex::new(writer));
     let answering = Arc::clone(&writer);
     let process = Arc::new(PtyProcess {
-        master: Mutex::new(pair.master),
+        master: Mutex::new(Some(pair.master)),
         writer: Arc::clone(&writer),
         listeners: Arc::clone(&listeners),
         next_listener: AtomicU64::new(0),
@@ -694,6 +709,7 @@ fn spawn_pty_inner(
         rows: AtomicU16::new(options.rows),
         paused: Arc::clone(&paused),
         exited: Arc::clone(&exited),
+        reader_closing: AtomicBool::new(false),
         pid,
     });
 
@@ -806,6 +822,8 @@ fn spawn_pty_inner(
     let reaped = Arc::clone(&exited);
     let reap_gate = Arc::new(Mutex::new(()));
     let reaper_gate = Arc::clone(&reap_gate);
+    #[cfg(windows)]
+    let command_terminal = retain_pid_until_reader.then(|| Arc::clone(&process));
     std::thread::Builder::new()
         .name(format!("cadre-pty-wait-{pid}"))
         .spawn(move || {
@@ -862,7 +880,9 @@ fn spawn_pty_inner(
                     }
                 }
             }
-            let _reap = retain_pid_until_reader.then(|| {
+            // Windows retains native process handles rather than a Unix PID. Do not take a gate
+            // before its blocking wait: Stop must still be able to terminate the supervisor.
+            let _reap = (retain_pid_until_reader && !cfg!(windows)).then(|| {
                 reaper_gate
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -878,9 +898,28 @@ fn spawn_pty_inner(
                     let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
                 }
             }
-            match child.wait() {
+            let status = child.wait();
+            if status.is_ok() {
+                reaped.store(true, Ordering::SeqCst);
+            }
+            #[cfg(windows)]
+            if let Some(terminal) = &command_terminal {
+                if status.is_err() {
+                    let _ = child.kill();
+                }
+                // ClosePseudoConsole must run while another thread drains its output;
+                // keeping the master alive until after reader EOF deadlocks on Windows.
+                // Resume backpressure before closing, and drop outside the resize lock.
+                terminal.resume_for_close();
+                let master = terminal
+                    .master
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                drop(master);
+            }
+            match status {
                 Ok(status) => {
-                    reaped.store(true, Ordering::SeqCst);
                     let _ = exit_tx.send(Some(PtyExit::child(status.exit_code())));
                 }
                 Err(error) => {
@@ -1344,10 +1383,37 @@ mod tests {
     async fn pause_and_resume_are_offered_by_a_real_channel() {
         // Presence is the capability: a daemon that finds `pause` absent bounds its own buffer
         // instead. A real PTY has to answer yes, or every viewer falls back to buffering.
-        let handle = spawn_pty(&echo()).expect("a PTY and a shell");
+        let handle = spawn_pty(&waiting_for_input()).expect("a PTY and a shell");
         let channel = handle.channel();
         assert!(channel.pause());
         assert!(channel.resume());
         handle.kill();
+    }
+
+    fn waiting_for_input() -> SpawnPtyOptions {
+        let args = if cfg!(windows) {
+            vec!["/c".into(), "set /p cadre=".into()]
+        } else {
+            vec!["-c".into(), "read cadre".into()]
+        };
+        SpawnPtyOptions { args, ..echo() }
+    }
+
+    #[tokio::test]
+    async fn closing_a_console_rejects_new_pauses_without_retiring_a_live_child() {
+        let handle = spawn_pty(&waiting_for_input()).expect("a PTY and a shell");
+        assert!(handle.channel.pause());
+        // A wait failure starts console closure without proving the child has exited.
+        handle.channel.resume_for_close();
+        assert!(!handle.exited.load(Ordering::SeqCst));
+        assert!(
+            !handle.channel.pause(),
+            "ClosePseudoConsole must keep draining"
+        );
+        assert!(!*handle.channel.paused.0.lock().unwrap());
+        handle.kill();
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle.wait())
+            .await
+            .expect("closure must leave a live child's held killer usable");
     }
 }
