@@ -10,19 +10,41 @@ authorized open workspace directory handle**, a relative built-output directory
 and an HTML entry. The caller must pin and authorize that exact handle, rather
 than authorize a pathname and reopen it later. Capture accepts no workspace
 pathname; renames and replacements of the authorized root cannot redirect it.
-This API does not authorize a caller. Before exposing it through a service, that
-service must require a local owner, an enabled plugin generation and an exact
+This capture API does not authorize a caller. The internal, **unregistered**
+router requires a local owner, an enabled plugin generation and an exact
 context/instance/connection identity. Native attachment must reauthorize those
 identities. Connection loss, plugin disable, surface teardown and daemon shutdown
-must stop the preview; neither plugins nor games may renew its lease themselves.
+stop the preview; neither plugins nor games may renew its lease themselves.
+The router remains unavailable until a separately reviewed native consumer and
+optional plugin are registered. It supplies inspection/start/poll/stop replies
+without a bearer URL. Only a separate authenticated owner connection can attach
+and renew the native lease. Its native identity marker distinguishes connections;
+it does not attest an executable. The plugin frame bridge must enumerate only
+the public operations and must never expose raw protocol calls.
+
+The pinned-handle authorizer independently checks the descriptor's kernel path
+against current filesystem policy, compares its device/inode with the authorized
+context, and checks owner and session-anchor continuity. The router checks it
+before capture, before publication, and on each native attachment/renewal. This
+is authorization at those decision points, not an atomic filesystem transaction
+or an OS sandbox against another process running as the same user.
 
 The capture copies public files to a private temporary directory, using pinned
 directory descriptors and no-follow component traversal. It excludes hidden
 entries and refuses visible symlinks, hard links, special files, dependency trees,
 non-UTF-8 names and malformed paths. Limits are 4,096 files, 16,384 directory
-entries, 32 nested directories, 128 MiB per file and 256 MiB total. Blocking
-capture jobs must be bounded and cancelled by their service owner. These limits
-deliberately reject some large exports.
+entries, 32 nested directories, 128 MiB per file and 256 MiB total. Authorization,
+capture and source-check jobs share a limit of two concurrent jobs, with at most
+32 pending service requests and eight active runs. Authorization/open/copy/check
+requests have a 15-second waiting deadline once admitted; an occupied job budget
+returns busy immediately.
+Cancellation is cooperative between filesystem operations: a kernel
+syscall blocked on storage cannot be interrupted. A late job retains its permit
+until it exits and cannot publish a result; repeated timeouts cannot create an
+unbounded worker pool. Two permanently stuck storage syscalls leave further
+capture/check requests busy until the storage recovers or the daemon restarts;
+this initial in-process implementation does not claim to recover stuck kernel
+I/O. These limits deliberately reject some large exports.
 
 Public asset names, selected entries and decoded HTTP paths use canonical Unicode NFC spelling.
 Distinct directory entries that normalize to the same name are refused. Capture compares the
@@ -58,3 +80,25 @@ It must obtain the URL through the authenticated daemon, never from game or
 plugin parameters. Game contract state is untrusted game output. Native WebView
 isolation, viewport controls, game-only capture/input, readiness, stale UI,
 hidden playtests and resource guards remain separate work; G17 is incomplete.
+
+`Capture::source_watch()` retains the exact workspace handle and bounded source
+metadata (device/inode/type/link count/size/mtime/ctime and names). Checks read no
+asset payloads and follow the same traversal limits. The router checks at most
+once per five seconds per run. A change or unavailable source marks the frozen
+revision stale until explicit stop/start; polls never renew the lease. This is a
+metadata hint, not another cryptographic content identity or an atomic snapshot.
+
+The desktop's custom command dispatcher admits only the `main` WebView. Its
+capability also names only that WebView; a window-wide grant would implicitly
+grant all native children. An opt-in macOS fixture creates a host and a child in
+one actual native window and checks both custom commands and the core ACL:
+
+```sh
+cd packages/client/src-tauri
+cargo run --example ipc_isolation_probe --features ipc-isolation-probe
+```
+
+`CADRE_IPC_PROBE_UNGUARDED=1` removes the app guard and
+`CADRE_IPC_PROBE_WINDOW_GRANT=1` restores a broad window capability. Each negative
+control must fail. This fixture supplies no general game WebView or screenshot
+API and does not connect to the interactive development daemon.
