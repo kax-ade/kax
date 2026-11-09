@@ -117,7 +117,7 @@ to the attached native console otherwise. A real Windows missing-shell regressio
 checks the visible diagnostic and status. The final fresh inline Codex pass found no concrete defects in the diagnostic correction,
 verified redirected stderr and console fallback, and explicitly retained the Windows runtime
 limitation. These were reviews of supplied text, not independent test runs. Final relevant
-checks are recorded below as they complete.
+checks are recorded below.
 
 A further fresh inline Codex session reviewed the final scope, evidence and source-audit
 documentation. It found no concrete defects and confirmed that the unexecuted Windows
@@ -180,4 +180,13 @@ in light and dark mode: [desktop light](../images/windows-reply-commands/light-1
 and a running command with Stop; the capture also asserts no horizontal overflow.
 These fixtures establish presentation only, not native Windows execution.
 
-The broad browser suite and separate timing run remain pending.
+The first full Chromium invocation passed **1,196 tests**, with **five skipped**, in
+**20.1 minutes**, using two workers, the immutable exact-source CLI and the already-built
+plugin packages. No retries were enabled. All seven reply-command cases passed within
+that broad run as well.
+
+The separate timing project passed **one test** in **21.9 seconds**, with dependencies
+disabled and one worker. Root, build-board and phone agents confirmed no competing heavy
+work during that run. The measured title-frame cost was **10.9 ms**, below its **30 ms**
+ceiling. Native Windows execution remains unverified, and the existing sandbox-enabled
+Windows PTY refusal remains in place; these browser results do not establish either.
