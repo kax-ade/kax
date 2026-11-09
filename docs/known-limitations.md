@@ -890,17 +890,25 @@ admin-only internal feed has no equivalent Cadre feed or authorization endpoint 
 
 ## Commands run from replies
 
-Reply commands currently support macOS and Linux, local owners, live SDK sessions, and one-line
-`sh`, `bash`, `zsh` or `shell` fences in completed assistant replies. Windows, relay connections,
+Reply commands support macOS, Linux and unsandboxed Windows hosts, local owners, live SDK sessions, and one-line
+`sh`, `bash`, `zsh` or `shell` fences in completed assistant replies. Relay connections,
 agent PTYs, mirrors and archives do not provide this execution path. A fence's language labels the
-example; execution uses the host's default shell, so choose commands compatible with that shell.
+example; execution uses the host's default shell on macOS/Linux. Windows selects full-path Git Bash
+(machine installation before user installation), falling back to system Windows PowerShell without
+a profile. Choose commands compatible with that shell. Windows sandboxed PTYs still refuse: this
+does not supply a sandbox-compatible stdio command runtime. The production sandbox defaults remain
+in effect; Windows execution requires an explicit unsandboxed daemon. Twelve real Windows ConPTY
+cases passed during review, covering output drain, input/resize, failures, Stop, daemon death,
+descendants, process identity, service deduplication and login-profile cwd preservation.
 
 The daemon retains at most four running commands and 128 run records per lifetime, including
 startup failures. After 128, restart the daemon to clear the history. Each output screen retains
 at most 256 KiB; the result sent to the agent contains at most the last 16,384 characters. These
 are tails, so older output may be missing. Commands and output are not a sandbox: they have the
-same OS access as the daemon's user. Stop signals the command's process group; a process
-that deliberately detaches into another group/session can survive and needs separate cleanup.
+same OS access as the daemon's user. On macOS/Linux Stop signals the command's process group; a
+process that deliberately detaches into another group/session can survive and needs separate cleanup.
+Windows commands belong to a native job before their shell starts. Stop, normal completion and
+daemon death end that job, including background descendants; incompatible enclosing jobs refuse.
 
 Run IDs deduplicate retries while that daemon lives. They are not durable across a daemon restart;
 restarting ends its commands. UI run references survive a connection drop and switching between

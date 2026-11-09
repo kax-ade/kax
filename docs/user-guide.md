@@ -910,12 +910,21 @@ clipboard accepts it; if copying fails, select the code and copy it yourself.
 
 ![A code block with its Copy button](images/markdown-code-copy/light.png)
 
-On macOS and Linux, a completed assistant reply's single-line `sh`, `bash`, `zsh` or `shell`
+On macOS, Linux and unsandboxed Windows hosts, a completed assistant reply's single-line `sh`, `bash`, `zsh` or `shell`
 block also offers **Run** in a live local SDK session. It runs only when you click, in that
-session's folder, using the host's default shell. **Stop** ends the process group, **Run again**
+session's folder. macOS and Linux use the host's default shell. Windows chooses Git for Windows'
+Bash (machine installation, then user installation), or system Windows PowerShell without a profile
+when Git Bash is absent. The fence label does not translate the command; use syntax that shell accepts.
+The displayed exit code is the shell's status. PowerShell normally reports `1` for a failed native
+command; use an explicit `exit $LASTEXITCODE` when its original native code is needed.
+Windows requires the daemon's sandbox to be explicitly off: the current sandbox runtime does not
+preserve PTY handles, so a sandboxed Windows command refuses. **Stop** ends the process group
+on macOS/Linux or the command's Windows job, **Run again**
 starts a new run, and **Command output** unfolds the retained output. **Open terminal** opens
 that same command, with keyboard input while it is running; closing the view leaves it running.
 The Copy button still copies the original command.
+
+![Reply commands on a Windows host, with completed output and Stop for a running command](images/windows-reply-commands/light-1280.png)
 
 A command that exits normally (including a nonzero exit code) submits its result once to the
 agent, waiting in the ordinary input queue if the agent is busy. The transcript labels and folds

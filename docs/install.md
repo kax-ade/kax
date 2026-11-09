@@ -46,6 +46,12 @@ An older engine cannot provide recovery; update it if the preview never answers.
 captures bounded file checkpoints for new managed turns on macOS/Linux; older turns and Windows
 keep project files unchanged. See [the rewind guide](./user-guide.md#rewinding-a-conversation).
 
+Running a command from an assistant reply on Windows needs an updated desktop and engine,
+and an explicitly unsandboxed daemon. It uses installed Git Bash (machine before user install)
+or system Windows PowerShell; no separate shell download is required for the fallback.
+The current Windows sandbox cannot preserve PTY handles, so its default protected launch refuses
+these commands. See [reply commands](./user-guide.md#reading-what-the-agent-did).
+
 You **do** need Node.js 22 or newer for Claude sessions: CADRE drives Claude through Anthropic's
 Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. The installer
 ships the SDK itself (as `claude-host/host.mjs`, beside the app), so there is nothing else to
