@@ -615,6 +615,9 @@ importers:
       pbr-render:
         specifier: file:vendor/pbr-render-0.1.0-cadre.8.tgz
         version: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz
+      three:
+        specifier: 0.185.1
+        version: 0.185.1
     devDependencies:
       jsdom:
         specifier: ^24.0.0
@@ -678,6 +681,9 @@ importers:
       '@cadre/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
+      fflate:
+        specifier: 0.8.3
+        version: 0.8.3
     devDependencies:
       jsdom:
         specifier: ^24.0.0
