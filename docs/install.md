@@ -650,5 +650,9 @@ the saved local files and source base while they still match the applied result;
 a later successful upload ends this undo option. New local edits, stale cloud
 versions or changed permissions require another review. Interrupted writes must
 be recovered before another operation. Folder names that differ only by case
-across versions require a consistent local rename before merging. The feature
-requires an updated daemon and source service, and is unavailable in Help delivery.
+across versions require a consistent local rename before merging. The feature requires an updated daemon and source service, and is unavailable in Help delivery.
+
+The bundled Game Design plugin includes **Game Assets → 2D rigs** for existing
+assembled-character data files. It needs no provider account or external runtime
+for data-move playback. See the
+[assembled-character guide](user-guide.md#assembled-2d-character-moves).

@@ -210,3 +210,8 @@ versions or changed permissions require another review. Interrupted writes must
 be recovered before another operation. Folder names that differ only by case
 across versions require a consistent local rename before merging. The feature
 requires an updated daemon and source service, and is unavailable in Help delivery.
+
+Game Assets also plays assembled **2D rigs**: articulated picture parts, named
+data moves, frame controls and local tuning dials. Explicit confirmed saves check
+the complete source snapshot and preserve unrelated values-file bytes. See the
+[assembled-character guide](docs/user-guide.md#assembled-2d-character-moves).
