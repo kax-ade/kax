@@ -931,7 +931,7 @@ mod tests {
         }));
         SearchService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             index,
         )
     }
@@ -1580,6 +1580,7 @@ mod tests {
                         mcp_servers: None,
                         mode: None,
                         model: None,
+                        profile_id: None,
                         rows: None,
                     },
                     conversation_id: None,
@@ -1631,7 +1632,7 @@ mod tests {
     fn ringonly_service(manager: &SessionManager) -> Arc<SearchService> {
         SearchService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             MirrorIndex::new(),
         )
     }

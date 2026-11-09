@@ -30,6 +30,7 @@ pub mod adapter;
 pub mod approval_gate;
 pub mod approval_hook;
 pub mod process;
+mod reply_shell;
 pub mod session_approvals;
 pub mod shell;
 

@@ -5,6 +5,9 @@ use cadre_protocol::generated::Role;
 
 use super::{StudioError, StudioResult};
 
+#[cfg(all(test, target_os = "macos"))]
+mod pinned_tests;
+
 pub trait SessionWorkspaces: Send + Sync {
     fn cwd_of(&self, session_id: &str) -> Option<String>;
 }
@@ -41,6 +44,30 @@ pub struct StudioAuthorizer {
 }
 
 impl StudioAuthorizer {
+    /// A synchronous final session identity fence after asynchronous authorization.
+    /// The role and canonical native cwd must still match the authorized workspace.
+    pub(crate) fn check_session_root(
+        &self,
+        session_id: &str,
+        requester: &FsRequester,
+        expected_root: &str,
+    ) -> StudioResult<()> {
+        if self.fs.role_of(requester) != Some(Role::Owner)
+            || self
+                .sessions
+                .cwd_of(session_id)
+                .and_then(|cwd| std::fs::canonicalize(cwd).ok())
+                .as_deref()
+                != Some(std::path::Path::new(expected_root))
+        {
+            return Err(StudioError::recoverable(
+                "WORKSPACE_CHANGED",
+                "The native chat or its workspace changed. No generation was admitted.",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn role_of(&self, requester: &FsRequester) -> Option<Role> {
         self.fs.role_of(requester)
     }
@@ -123,6 +150,65 @@ impl StudioAuthorizer {
                 "This call needs a project directory or a chat.",
             )),
         }
+    }
+
+    /// Authorize the exact pinned directory a native surface will capture.
+    /// Checking its kernel path as well as the context prevents a pathname
+    /// replacement between ordinary authorization and opening the directory.
+    #[cfg(target_os = "macos")]
+    pub async fn resolve_pinned_context(
+        &self,
+        context: &cadre_protocol::generated::PluginContextRef,
+        requester: &FsRequester,
+        directory: &std::fs::File,
+    ) -> StudioResult<Workspace> {
+        let refused = || {
+            StudioError::denied(
+                "workspace-changed",
+                "The pinned workspace or its owner permission changed.",
+            )
+        };
+        if self.fs.role_of(requester) != Some(Role::Owner) {
+            return Err(refused());
+        }
+        let session_anchor = context
+            .session_id
+            .as_deref()
+            .map(|id| (id, self.sessions.cwd_of(id)));
+        let pinned = directory.metadata().map_err(|_| refused())?;
+        if !pinned.is_dir() {
+            return Err(refused());
+        }
+        let path = rustix::fs::getpath(directory).map_err(|_| refused())?;
+        let path = path.to_str().map_err(|_| refused())?;
+        // The descriptor's current kernel path must independently satisfy the
+        // protected-path floor and current workspace grants.
+        if !matches!(
+            self.fs.authorize(requester, path, FsAccess::Write).await,
+            FsDecision::Allowed { .. }
+        ) {
+            return Err(refused());
+        }
+        let workspace = self
+            .resolve_context(context, requester, FsAccess::Write)
+            .await?;
+        if workspace.role != Role::Owner || self.fs.role_of(requester) != Some(Role::Owner) {
+            return Err(refused());
+        }
+        let current = tokio::fs::metadata(&workspace.root)
+            .await
+            .map_err(|_| refused())?;
+        use std::os::unix::fs::MetadataExt;
+        let after = rustix::fs::getpath(directory).map_err(|_| refused())?;
+        if self.fs.role_of(requester) != Some(Role::Owner)
+            || session_anchor.is_some_and(|(id, before)| self.sessions.cwd_of(id) != before)
+            || after.to_str().map_err(|_| refused())? != path
+            || current.dev() != pinned.dev()
+            || current.ino() != pinned.ino()
+        {
+            return Err(refused());
+        }
+        Ok(workspace)
     }
 
     /// Reauthorize an exact retained directory through a current grant's own spelling.

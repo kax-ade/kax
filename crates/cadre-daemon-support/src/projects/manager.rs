@@ -149,11 +149,18 @@ impl ProjectManager {
         self.shell_cwds.query()
     }
 
+    /// Resolve the registration root without registering a project or writing state.
+    pub async fn inspect_root(
+        &self,
+        path: &str,
+    ) -> Result<cadre_vcs::registry::VcsDetection, ProjectError> {
+        self.registry.inspect_root(path).await
+    }
+
     /// Handle one project/worktree command.
     ///
-    /// Never returns an error: the TypeScript wraps the whole body in `try/catch` and answers a
-    /// failure as a `session.event{error}` on the *reply* channel, because a command that fails
-    /// must not tear the connection down. [`Reply`] carries that.
+    /// Never returns an error: failures are answered on the reply channel rather than
+    /// tearing down the connection.
     pub async fn handle(&self, command: ProjectCommand, reply: &Reply) {
         let request_id = match &command {
             ProjectCommand::WorktreeCreate { request_id, .. }

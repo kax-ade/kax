@@ -775,6 +775,10 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
 /// block per service plugin -- which is how the local host came to hold two identical ones -- and
 /// the two surfaces drift the first time a third plugin is added to one of them.
 pub trait ServicePlugin: Send + Sync {
+    /// Real supervised background activity, used by the keep-awake monitor.
+    fn has_active_work(&self) -> bool {
+        false
+    }
     /// A local connection disappeared. Most stateless plugins have nothing to release.
     fn on_disconnect(&self, _connection_id: &str) {}
     /// See `asset_studio::Router::generation`: read beside the enabled check, then carried into the
@@ -826,6 +830,10 @@ pub trait ServicePlugin: Send + Sync {
 }
 
 impl ServicePlugin for crate::asset_studio::Router {
+    fn has_active_work(&self) -> bool {
+        self.supervisor().has_active_work()
+    }
+
     fn generation(&self) -> u64 {
         crate::asset_studio::Router::generation(self)
     }
@@ -857,6 +865,10 @@ impl ServicePlugin for crate::asset_studio::Router {
 }
 
 impl ServicePlugin for node_service::Router {
+    fn has_active_work(&self) -> bool {
+        self.supervisor().has_active_work()
+    }
+
     fn generation(&self) -> u64 {
         node_service::Router::generation(self)
     }
@@ -1178,6 +1190,18 @@ impl PluginsShared {
             services.entry(plugin_id).or_insert(service);
         }
         self.settle_services();
+    }
+
+    /// Sample service activity without holding the registry lock during plugin work.
+    pub(crate) fn has_active_work(&self) -> bool {
+        let services: Vec<_> = self
+            .services
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        services.iter().any(|service| service.has_active_work())
     }
 
     /// Attach `service` under `plugin_id`, **settling whatever router was there**.

@@ -57,6 +57,10 @@ same-file = "1"
 # One non-blocking `peek` on an accepted debugger socket (`godot_play/runtime.rs`): Windows reports
 # a reset only to a read, and tokio's own reads wait on readiness rather than asking the socket.
 socket2 = "0.6"
+# Bounded HTTP parsing and UTF-8 URL decoding for the static-preview substrate.
+# Both are already resolved by the transport stack in Cargo.lock.
+httparse = "1.10.1"
+percent-encoding = "2.3.2"
 # The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 cadre-adapter = { path = "../cadre-adapter" }
@@ -148,6 +152,8 @@ semver = "1"
 # Atomic O_NOFOLLOW opens for the private build journal/lock; already in the workspace lockfile.
 libc = "0.2"
 # Safe uid checks and unreaped process-group settlement on supported Unix hosts.
+# Descriptor-relative no-follow Blender snapshots and safe uid checks on Unix. Keep the exited
+# Godot leader unreaped until its process group is killed; this waitid wrapper supports Darwin.
 rustix = { version = "1.1.4", features = ["process", "fs", "time"] }
 
 # The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it

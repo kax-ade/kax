@@ -59,6 +59,7 @@ export const CADRE_ENTRYPOINT = "sdk-rs";
  */
 const SUBTYPES = {
   setModel: "set_model",
+  getUsage: "get_usage",
   interrupt: "interrupt",
   setPermissionMode: "set_permission_mode",
   setEffort: "apply_flag_settings",
@@ -68,6 +69,33 @@ const SUBTYPES = {
 /** The refusal the SDK throws for exactly `subtype`, and nothing else. */
 const unsupportedFor = (subtype) =>
   `Unsupported control request subtype: ${subtype}`;
+
+/** Internal vision turns carry bounded inline PNG bytes, never paths the SDK could read. */
+function imageContent(text, images) {
+  if (typeof text !== "string" || text.length > 65_536
+      || !Array.isArray(images) || images.length < 1 || images.length > 4) {
+    throw new Error("image input requires text and one to four bounded PNG captures");
+  }
+  let total = 0;
+  const blocks = images.map((data) => {
+    if (typeof data !== "string" || data.length > 2_796_204) {
+      throw new Error("PNG capture exceeds the image input limit");
+    }
+    const bytes = Buffer.from(data, "base64");
+    total += bytes.length;
+    if (bytes.length < 24 || bytes.length > 2 * 1024 * 1024 || total > 4 * 1024 * 1024
+        || bytes.toString("base64") !== data
+        || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+        || bytes.readUInt32BE(8) !== 13 || bytes.toString("ascii", 12, 16) !== "IHDR"
+        || bytes.readUInt32BE(16) < 1 || bytes.readUInt32BE(20) < 1
+        || bytes.readUInt32BE(16) > 8192 || bytes.readUInt32BE(20) > 8192
+        || bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > 16_777_216) {
+      throw new Error("image input requires bounded, canonical PNG bytes");
+    }
+    return { type: "image", source: { type: "base64", media_type: "image/png", data } };
+  });
+  return [{ type: "text", text }, ...blocks];
+}
 
 /**
  * The environment the SDK hands `claude`.
@@ -515,13 +543,21 @@ export class Session {
    * message starts (`user_message_uuid`), and that is how the driver tells an interrupted turn's late
    * `result` from the next turn's (#1372). Omitted when absent, which is what the CLI saw before.
    */
-  input(text, uuid) {
+  input(text, uuid, images) {
     if (this.#closed) {
       return { accepted: false, reason: "the session has ended" };
     }
+    let content = text;
+    if (images !== undefined) {
+      try {
+        content = imageContent(text, images);
+      } catch (err) {
+        return { accepted: false, reason: err.message };
+      }
+    }
     this.#turns.push({
       type: "user",
-      message: { role: "user", content: text },
+      message: { role: "user", content },
       parent_tool_use_id: null,
       ...(typeof uuid === "string" && uuid !== "" ? { uuid } : {}),
     });
@@ -550,6 +586,11 @@ export class Session {
   async control(op, value) {
     try {
       switch (op) {
+        case "getUsage": {
+          const read = this.#started.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+          if (typeof read !== "function") return { unsupported: true, reason: "this SDK cannot read provider quota" };
+          return await read.call(this.#started, { skipBehaviors: true });
+        }
         case "setModel":
           await this.#started.setModel(value ?? undefined);
           return { ok: true };

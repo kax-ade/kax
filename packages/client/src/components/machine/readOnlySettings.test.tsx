@@ -118,7 +118,7 @@ function mount(section: MachineSettingsSection, permission?: "none" | "read" | "
   render(
     <AppProvider value={{ store, controller }}>
       <MachineSettingsPage
-        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section, nonce: 1 }}
+        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section, nonce: 1, ...(section === "providers" ? { vendor: "claude" as const } : {}) }}
       />
     </AppProvider>,
   );
@@ -222,7 +222,7 @@ describe("machine settings, read-only", () => {
     // Including the disclosure that would reveal the form, so the page does not offer to open a
     // credential editor it would then refuse to save.
     expect(disabled("show the form for adding a Claude profile")).toBe(true);
-    for (const field of ["Name", "Base URL", "Token", "Model ids"]) {
+    for (const field of ["Name", "Base URL", "API key / setup token", "Model ids"]) {
       expect((screen.getByLabelText(field) as HTMLInputElement).disabled).toBe(true);
     }
     // And the read-only half is still there: this is the account the machine is actually using.

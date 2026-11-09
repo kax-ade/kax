@@ -511,8 +511,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     deps.vault = Some(Arc::new(
         cadre_daemon_support::conversation::TranscriptVault::new(state_dir.join("transcripts")),
     ));
-    deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts));
-    deps.vendor_transcript_path = Some(Arc::new(crate::transcripts::VendorTranscripts));
+    deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts::new(&state_dir)));
+    deps.vendor_transcript_path = Some(Arc::new(crate::transcripts::VendorTranscripts::new(&state_dir)));
     // The portable CADRE transcript every archive seals beside the raw one at finalize. Wired
     // whether or not `archive` is (it is not, below): it is consulted only by an archiver, so it
     // costs nothing until archiving is turned on, and turning it on then needs no second plumbing.
@@ -914,14 +914,14 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let mirror_index = crate::search::MirrorIndex::new();
     let search = crate::search::SearchService::new(
         manager.clone(),
-        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::new(crate::transcripts::VendorTranscripts::default()),
         Arc::clone(&mirror_index),
     );
     // The same index, and for the same reason it is shared with `search`: a scroll-up over a
     // binding must reach the transcripts a local one reaches. See [`crate::history`].
     let history = crate::history::HistoryService::new(
         manager.clone(),
-        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::new(crate::transcripts::VendorTranscripts::default()),
         Arc::clone(&mirror_index),
     );
     // `session.branch` reads its source through the same lookup (#1027).
@@ -2244,7 +2244,7 @@ mod tests {
     fn test_search(manager: &SessionManager) -> Arc<crate::search::SearchService> {
         crate::search::SearchService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             crate::search::MirrorIndex::new(),
         )
     }
@@ -2253,7 +2253,7 @@ mod tests {
     fn test_history(manager: &SessionManager) -> Arc<crate::history::HistoryService> {
         crate::history::HistoryService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             crate::search::MirrorIndex::new(),
         )
     }
