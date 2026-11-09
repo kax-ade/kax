@@ -39,6 +39,7 @@ export interface BundledBridgeDeps {
   ideas?: GameIdeasSupport;
   library?: GameLibrarySupport;
   build?: GameBuildSupport;
+  catalogue?: GameCatalogueSupport;
 }
 
 /** Host decisions for a projectless idea; the plugin never supplies a credential or destination. */
@@ -63,8 +64,15 @@ export interface GameLibrarySupport extends Pick<GameIdeasSupport, "scope" | "cu
   openReviewedDraft(identity: PluginMachineBridgeIdentity, path: string, registrationRoot: string, prompt: string, signal: AbortSignal): Promise<void>;
 }
 
+export interface GameCatalogueSupport {
+ scope(identity: PluginMachineBridgeIdentity): string;
+ current(identity: PluginMachineBridgeIdentity): boolean;
+ prepare(identity: PluginMachineBridgeIdentity, text: string): boolean;
+ open(identity: PluginMachineBridgeIdentity, target: import("../gameCatalogueBridge.js").CatalogueTarget, game: string, signal: AbortSignal, expectedGameId?: string): Promise<boolean>;
+}
+
 /** The host callbacks only bundled plugins call, built from the boot path's store and controller. */
-export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "library" | "build">;
+export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "library" | "build" | "catalogue">;
 /** Narrow host decisions for the build library. Custom skill content is frozen per prepared run. */
 export interface GameBuildSupport extends Pick<GameIdeasSupport, "scope" | "current" | "watch" | "draftAvailable" | "openDraft"> {
   chooseProject(identity: PluginMachineBridgeIdentity, signal: AbortSignal): Promise<string | undefined>;
