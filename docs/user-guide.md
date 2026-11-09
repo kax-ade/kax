@@ -687,8 +687,11 @@ choose a chat on your behalf.
 In a chat, **Review current retained document** separately confirms an export. Check and remember
 your Blender program in the studio first. The card distinguishes the observed save digest from
 the current document and the digest captured for review: Cadre does not archive historical
-`.blend` bytes for each event. Inspect the export/recovery report, then separately confirm
-**Put reviewed edits back**. Recovered exports require **Restore reviewed export** first.
+`.blend` byte snapshot with its exact size and SHA-256, so review exports the selected save even
+after the live document moves on. Cards written by older daemons may have no snapshot; they remain
+readable and dismissible, while an older card without bytes is refused rather than exported under a
+newer document's identity. Inspect the export/recovery report, then separately confirm **Put reviewed
+edits back**. Recovered exports require **Restore reviewed export** first.
 A newer save remains a separate waiting card. Interrupted or uncertain exports/imports require
 inspection in retained Blender history; no recovery action repeats automatically. **Close
 inspected review** releases that review slot and records its result state; it does not assert

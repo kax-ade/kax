@@ -26,7 +26,7 @@ function setup(){
 it('renders immutable save evidence separately from the current document and never sends a turn',async()=>{
  const f=setup();render(<BlenderSaveCards {...props}/>);
  await screen.findByLabelText('Blender save 1 for crate');
- expect(screen.getByText(/Historical save bytes are not archived/)).toBeDefined();expect(screen.getByText(/Current retained revision 2/)).toBeDefined();
+ expect(screen.getByText(/Each new card keeps an owner-only byte snapshot/)).toBeDefined();expect(screen.getByText(/Current retained revision 2/)).toBeDefined();
  expect(action).not.toHaveBeenCalled();expect(f.sendInput).not.toHaveBeenCalled();
  fireEvent.click(screen.getByRole('button',{name:'Not now'}));await waitFor(()=>expect(action).toHaveBeenCalled());
  expect(action.mock.calls[0][0]).toMatchObject({machineId:'m',sessionId:'chat',workspacePath:'/game',contextId:'local'});
@@ -35,7 +35,7 @@ it('renders immutable save evidence separately from the current document and nev
 it('reviews only after a gesture and retains both observed save and current document identities',async()=>{
  const f=setup();render(<BlenderSaveCards {...props}/>);await screen.findByLabelText('Blender save 1 for crate');
  fireEvent.click(screen.getByRole('button',{name:'Review current retained document'}));await waitFor(()=>expect(action).toHaveBeenCalled());
- expect(action.mock.calls[0][1]).toBe('blender.editor.export');expect(action.mock.calls[0][2]).toMatchObject({id:editorId,saveId,expectedSavedVersion:row.editor.savedVersion,expectedVersion:digest,thing:'crate'});
+ expect(action.mock.calls[0][1]).toBe('blender.editor.export');expect(action.mock.calls[0][2]).toMatchObject({id:editorId,saveId,expectedSavedVersion:row.save.version,expectedVersion:digest,thing:'crate'});
  expect(screen.queryByRole('button',{name:'Put reviewed edits back'})).toBeNull();expect(f.sendInput).not.toHaveBeenCalled();
 });
 it('drops a late feed after unmounting instead of moving it to the next chat',async()=>{

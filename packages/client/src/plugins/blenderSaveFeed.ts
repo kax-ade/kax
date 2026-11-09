@@ -14,8 +14,9 @@ const Save = z.object({
   id: uuid, revision: count.min(1), version: digest, at: count,
   status: z.enum(['waiting', 'superseded', 'dismissed', 'reviewing', 'reviewed', 'completed']),
   resultId: uuid.optional(), reviewedVersion: digest.optional(), closedResultStatus: z.string().max(64).optional(),
+  snapshotSize: count.max(64 * 1024 * 1024).optional(), snapshotSha256: digest.optional(),
 });
-const Row = z.object({ editor: Editor, save: Save, available: z.boolean() });
+const Row = z.object({ editor: Editor, save: Save, available: z.boolean(), snapshotAvailable: z.boolean().optional() });
 const Page = z.object({ generation: digest, offset: count, rows: z.array(Row).max(8), next: count.nullable(), total: count.max(4096), older: count });
 export type BlenderSaveRow = z.infer<typeof Row>;
 export interface BlenderSaveFeed { rows: BlenderSaveRow[]; older: number }
