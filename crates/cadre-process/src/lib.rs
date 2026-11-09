@@ -27,9 +27,8 @@
 //! the set the race leaks: a socket caught between its two calls is still unmarked in the child,
 //! because the parent marked it after the fork. Everything marked close-on-exec is left alone, as
 //! `exec` closes it anyway, and that includes the pipe `std` uses to report a failed `exec` back to
-//! the parent, so `spawn` still reports `NotFound` for a missing program. No call site in the
-//! workspace passes a child a descriptor above 2 on purpose; one that ever needs to must not use
-//! this.
+//! the parent, so `spawn` still reports `NotFound` for a missing program. Explicit custody files may be handed to one child through [`inherit_custody_files`],
+//! whose later hook preserves only those owned descriptors.
 //!
 //! The hook makes `std` fork and exec instead of using `posix_spawn`, which costs about 0.7 ms per
 //! spawn (measured: 0.66 ms against 1.3-1.4 ms, with a 50 MB or a 1 GB heap alike).
@@ -69,6 +68,64 @@ pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
 #[must_use]
 pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     tokio::process::Command::from(command(program))
+}
+
+/// Start in an already retained macOS directory, including after its pathname
+/// is renamed or replaced. Later `current_dir` calls do not override this hook.
+/// The descriptor is closed on exec and is never handed to the new program.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // pre_exec and fchdir are isolated here for safe callers.
+pub fn tokio_command_in_directory(
+    program: impl AsRef<OsStr>,
+    directory: &std::fs::File,
+) -> std::io::Result<tokio::process::Command> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let pinned = directory.try_clone()?;
+    let mut command = command(program);
+    // SAFETY: the cloned File owns a CLOEXEC descriptor, preserved by the
+    // earlier inherited-descriptor scrub and closed by exec. The hook captures
+    // ownership in the parent and runs only fchdir in the child; no allocation,
+    // locks or pathname lookup occurs between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fchdir(pinned.as_raw_fd()) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    Ok(tokio::process::Command::from(command))
+}
+
+/// Intentionally retain owned custody files in one macOS child. The ordinary
+/// descriptor scrub runs first; only these cloned CLOEXEC files are then made
+/// inheritable, without exposing a fork race in the parent. The child must keep
+/// them open for the full lifetime of the resource they guard.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // Only fcntl runs in the child; ownership remains in the hook.
+pub fn inherit_custody_files(
+    command: &mut tokio::process::Command,
+    files: &[&std::fs::File],
+) -> std::io::Result<()> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let retained: Vec<_> = files
+        .iter()
+        .map(|file| file.try_clone())
+        .collect::<std::io::Result<_>>()?;
+    // SAFETY: descriptors remain owned by the hook until spawn. Iterating the
+    // already allocated vector and calling fcntl is async-signal-safe.
+    unsafe {
+        command.as_std_mut().pre_exec(move || {
+            for file in &retained {
+                if libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

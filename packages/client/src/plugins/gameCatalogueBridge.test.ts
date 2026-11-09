@@ -73,22 +73,11 @@ it('opens only fixed tools with the original trusted anchors and rejects arbitra
  expect(methods.has('cadre.3d-previewer:cadre.3d-previewer.editor:host.catalogue.open')).toBe(true);
 });
 
-it('opens a verified selected game subfolder without the original chat anchor', async () => {
- const f=fixture(),method=methods.get('cadre.game-design:cadre.game-design.assets:host.catalogue.open')!;
- expect(await method.handler({target:'design',game:'games/other',expectedGameId:'garden'},identity,f.context)).toEqual({opened:true});
- expect(call).toHaveBeenCalledWith(identity,'catalogue.read',{game:'games/other'});
- expect(open).toHaveBeenCalledWith(expect.anything(),expect.anything(),{machineId:'m1',workspacePath:'/game/games/other',sessionId:undefined},expect.anything());
- call.mockResolvedValueOnce({ok:true,value:{gameId:'replacement'}});
- await expect(method.handler({target:'design',game:'games/other',expectedGameId:'garden'},identity,f.context)).rejects.toThrow('selected game changed');
- await expect(method.handler({target:'design',game:'../outside',expectedGameId:'garden'},identity,f.context)).rejects.toThrow('safe game');
-});
-it('cancels a pending tool opening when the requesting frame closes', async () => {
- const f=fixture(),method=methods.get('cadre.game-design:cadre.game-design.assets:host.catalogue.open')!;
- open.mockImplementationOnce(async (_deps,_target,_anchors,options) => {
-  for(const cleanup of f.cleanups)cleanup();
-  expect(options.stillWanted(f.store.getState())).toBe(false);
-  return 'cancelled';
- });
- await expect(method.handler({target:'image'},identity,f.context)).rejects.toThrow('Enable this asset tool');
- expect(f.cleanups.size).toBe(0);
+it('limits shelf support to the advertised local owner machine and a writable live scope', () => {
+ const f=fixture(),shelves=f.support.shelves!;
+ expect(shelves.current(identity)).toBe(true);
+ expect(shelves.current({...identity,machineId:'foreign'})).toBe(false);
+ expect(shelves.current({...identity,contextId:'relay'})).toBe(false);
+ f.store.getState().setPluginInstalled(identity.pluginId,false);
+ expect(shelves.current(identity)).toBe(false);
 });

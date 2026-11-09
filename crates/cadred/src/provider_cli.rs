@@ -147,10 +147,14 @@ impl ProviderCliUpdater {
         let _resting = VendorUpdateMark::begin(&self.manager, cmd.vendor);
         // The confirmed chats only: one started after the plan was never shown, so it keeps running
         // (its process then appears below as unconfirmed rather than being closed).
-        let sessions = self
+        let sessions = match self
             .manager
             .stop_sessions(cmd.vendor, &cmd.session_ids)
-            .await;
+            .await
+        {
+            Ok(sessions) => sessions,
+            Err(why) => return refuse(format!("could not stop Cadre's {label} sessions: {why}")),
+        };
         // Read again *after* CADRE's own sessions have stopped: what is still running now is what
         // has to be closed. Each confirmed process is matched on pid, executable and start time.
         let now_running = self.cli_processes(cmd.vendor, &target.executable);

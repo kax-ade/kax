@@ -2,12 +2,14 @@ import gameDesignManifest from "../../../../../plugins/game-design/manifest.json
 /** `#bundled-plugins/manifests`: the manifests this build ships packages for. See `api.ts`. */
 import type { PluginManifestMsg } from "@cadre/protocol";
 import gameLibraryManifest from "../../../../../plugins/game-library/manifest.json" with { type: "json" };
+import coordinatorManifest from "../../../../../plugins/project-coordinator/manifest.json" with { type: "json" };
 import gameBuildManifest from "../../../../../plugins/game-build/manifest.json" with { type: "json" };
 import gameIdeasManifest from "../../../../../plugins/game-ideas/manifest.json" with { type: "json" };
 import assetStudioManifest from "../../../../../plugins/asset-studio/manifest.json" with { type: "json" };
 import desktopPetManifest from "../../../../../plugins/desktop-pet/manifest.json" with { type: "json" };
 import uiStudioManifest from "../../../../../plugins/ui-studio/manifest.json" with { type: "json" };
 import threeDPreviewerManifest from "../../../../../plugins/3d-previewer/manifest.json" with { type: "json" };
+import phoneCheckManifest from "../../../../../plugins/phone-check/manifest.json" with { type: "json" };
 import gamePreviewManifest from "../../../../../plugins/game-preview/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" with { type: "json" };
 import zeroThemeManifest from "../../../../../plugins/zero-theme/manifest.json" with { type: "json" };
@@ -32,6 +34,8 @@ import unrealFarmManifest from "../../../../../plugins/unreal-farm/manifest.json
 import type { BundledManifests } from "./api.js";
 
 export const BUNDLED_MANIFESTS: BundledManifests = [
-  gameBuildManifest, gameDesignManifest, gameIdeasManifest, gameLibraryManifest,
-  assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, gamePreviewManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest, unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest,
+  coordinatorManifest,
+  gameBuildManifest,
+  gameIdeasManifest, gameLibraryManifest, gameDesignManifest,
+  assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, gamePreviewManifest, phoneCheckManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest, unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest,
 ].map((manifest) => manifest as PluginManifestMsg);

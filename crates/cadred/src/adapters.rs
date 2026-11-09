@@ -372,6 +372,21 @@ impl dm::AgentAdapter for BridgedAdapter {
         let native_account_authorized = opts.native_account_authorized;
         let tool_free_planning = opts.tool_free_planning;
         let mut opts = to_adapter_options(opts);
+        // A paid internal image judge quotes the active provider route before owner consent.
+        // Consume this host-only fence here; it is not a vendor CLI argument.
+        let expected_provider = opts.args.remove("expectedProviderVersion");
+        if let Some(expected) = &expected_provider {
+            let Some(providers) = &self.providers else {
+                return Err(dm::AgentError::new(
+                    "The quoted provider route is unavailable.",
+                ));
+            };
+            if expected.as_str() != Some(providers.version(self.inner.vendor()).as_str()) {
+                return Err(dm::AgentError::new(
+                    "The provider changed after the judge quote. Review a fresh quote.",
+                ));
+            }
+        }
         // `profileId` is a CADRE binding key. It must never reach an adapter, including the
         // provider-less fake and worker paths below.
         let profile_id = opts
@@ -416,6 +431,13 @@ impl dm::AgentAdapter for BridgedAdapter {
             let mut env = providers
                 .session_env_for(self.inner.vendor(), profile_id.as_deref())
                 .map_err(dm::AgentError::new)?;
+            if expected_provider.as_ref().is_some_and(|expected| {
+                expected.as_str() != Some(providers.version(self.inner.vendor()).as_str())
+            }) {
+                return Err(dm::AgentError::new(
+                    "The provider changed while preparing the judge. No turn was submitted.",
+                ));
+            }
             if profile_id.is_none()
                 && tool_session.is_none()
                 && route == cadre_protocol::generated::ProviderAuthMode::Cli
@@ -828,6 +850,14 @@ impl dm::AgentSession for BridgedSession {
         self.inner.send(text).await.map_err(|e| agent_error(&e))
     }
 
+    async fn send_pngs(&self, text: &str, images: &[&[u8]]) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
+        self.inner
+            .send_pngs(text, images)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
     async fn respond_permission(
         &self,
         request_id: &str,
@@ -961,6 +991,13 @@ impl dm::AgentSession for BridgedSession {
 
     async fn stop(&self) -> Result<(), dm::AgentError> {
         self.inner.stop().await.map_err(|e| agent_error(&e))
+    }
+
+    async fn wait_for_exit(&self) -> Result<(), dm::AgentError> {
+        self.inner
+            .wait_for_exit()
+            .await
+            .map_err(|e| agent_error(&e))
     }
 
     fn vendor_session_id(&self) -> Option<String> {

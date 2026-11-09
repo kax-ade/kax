@@ -85,6 +85,7 @@ async fn a_queued_result_does_not_follow_a_restarted_binding() {
                     vendor: None,
                     mode: None,
                     model: None,
+                    profile_id: None,
                     permission_mode: None,
                     endpoint: None,
                     mcp_servers: None,

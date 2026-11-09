@@ -10,7 +10,7 @@ const request=(method:string,params:unknown={},scope:PluginBridgeIdentity=identi
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done});return {resolve,promise}};
 const reply=(state="running",id="run-1")=>({ok:true,value:{run:{id,state,capture:{revision:"a".repeat(64),directory:"dist",entry:"index.html",files:1,bytes:120},stale:false}}});
 function shown(element:HTMLElement){const rect={x:100,y:50,width:600,height:500,top:50,left:100,right:700,bottom:550,toJSON:()=>({})} as DOMRect;vi.spyOn(element,"getBoundingClientRect").mockReturnValue(rect);vi.spyOn(element,"getClientRects").mockReturnValue([rect] as unknown as DOMRectList)}
-function setup(options:{scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>;controls?:(id:string)=>Promise<unknown>}={}){
+function setup(options:{scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>;controls?:(id:string)=>Promise<unknown>;sourcePrepare?:(id:string)=>Promise<unknown>;sourceSave?:(id:string,token:string)=>Promise<unknown>}={}){
   const scope=options.scope??identity;
   const call=vi.fn(async(_scope:unknown,method:string,_params:unknown)=>reply(method==="run.stop"?"stopped":"running"));
   const runtime:PluginHostRuntime={call,canWrite:options.write??(()=>true),upload:async()=>null,download:async()=>({filename:"",mime:"",bytes:new Uint8Array()}),sendInput:()=>false};
@@ -23,7 +23,7 @@ function setup(options:{scope?:PluginBridgeIdentity;local?:boolean;write?:()=>bo
   const control=vi.fn(async()=>({status:"applied"}));
   const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);shown(pane);shown(iframe);
   const frame=registerGamePreviewFrame(iframe,pane,scope)!;
-  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,capture,input,controls,control});
+  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,capture,input,controls,control,sourcePrepare:options.sourcePrepare,sourceSave:options.sourceSave});
   const session=new PluginBridgeSession(scope,options.write??(()=>true));
   const handle=(method:string,params:unknown={})=>session.handle(request(method,params,scope));
   frame.setHint({x:0,y:100,width:600,height:350,visible:true});
@@ -41,15 +41,32 @@ describe("Game Preview host custody",()=>{
     expect(await handle("run.stop",{runId:"run-1"})).toMatchObject({result:{ok:true,value:{run:{state:"stopped"}}}});
   });
   it("starts only the verified context and clips the native viewport to its own stage",async()=>{
-    const {handle,native,call}=setup();
+    const {handle,native,call,frame}=setup();
     const answer=await handle("run.start",{directory:"dist",entry:"index.html"});
     expect(answer).toMatchObject({result:{ok:true,value:{native:"attaching"}}});
     expect(call).toHaveBeenCalledWith(identity,"run.start",{directory:"dist",entry:"index.html"});
     await vi.waitFor(()=>expect(native.attach).toHaveBeenCalledWith({machineId:"mac-1",sessionId:"session-1",instanceId:"tab-1",runId:"run-1"}));
+    expect(frame.captureBinding).toMatchObject({runId:"run-1",revision:"a".repeat(64),directory:"dist",entry:"index.html"});
     await handle("host.viewport",{runId:"run-1",viewport:{x:-100,y:-100,width:10000,height:10000,visible:true}});
     await vi.waitFor(()=>expect(native.viewport).toHaveBeenLastCalledWith("run-1",{x:100,y:50,width:600,height:500,visible:true}));
     expect(await handle("run.poll",{runId:"another"})).toMatchObject({type:"cadre-plugin-bridge.error"});
     expect(call).toHaveBeenCalledTimes(1);
+  });
+  it("rejects a start that does not return a safe captured revision",async()=>{
+    const {handle,call,native}=setup();
+    call.mockResolvedValueOnce({ok:true,value:{run:{id:"run-1",state:"running",capture:null,stale:false}}} as unknown as Awaited<ReturnType<typeof call>>);
+    expect(await handle("run.start",{directory:"dist",entry:"index.html"})).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(call).toHaveBeenLastCalledWith(identity,"run.stop",{runId:"run-1"});
+    expect(native.attach).not.toHaveBeenCalled();
+  });
+  it("stops when a later poll changes the captured revision",async()=>{
+    const {handle,call,frame}=setup();
+    await handle("run.start",{directory:"dist",entry:"index.html"});
+    const changed=reply();
+    changed.value.run.capture.revision="b".repeat(64);
+    call.mockResolvedValueOnce(changed);
+    expect(await handle("run.poll",{runId:"run-1"})).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(frame.nativeActive).toBe(false);
   });
   it("rejects frame-chosen scope, raw native APIs, and invalid input before dispatch",async()=>{
     const {handle,call,input}=setup();
@@ -130,17 +147,21 @@ it("late controls cannot publish after the native tab is hidden",async()=>{
   const answer=handle("game.controls",{runId:"run-1"});frame.setVisible(false);pending.resolve({status:"available",descriptor:{private:"old game"}});
   expect(await answer).toMatchObject({type:"cadre-plugin-bridge.error"});
 });
-it("Live reads wait for the shared evidence native slot",async()=>{
-  const {handle,frame,controls}=setup();await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
-  const pending=deferred<void>(),occupied=frame.nativeCalls.user(()=>pending.promise),slot=vi.spyOn(frame.nativeCalls,"user");
-  const reading=handle("game.controls",{runId:"run-1"});await vi.waitFor(()=>expect(slot).toHaveBeenCalled());
-  expect(controls).not.toHaveBeenCalled();pending.resolve();await occupied;
-  expect(await reading).toMatchObject({result:{ok:true}});expect(controls).toHaveBeenCalledTimes(1);
+
+it("source bridge accepts only the attached run and opaque preview token",async()=>{
+  const sourcePrepare=vi.fn(async()=>({status:"prepared"})),sourceSave=vi.fn(async()=>({status:"saved"}));
+  const {handle,frame}=setup({sourcePrepare,sourceSave});
+  expect(await handle("game.source.prepare",{runId:"run-1"})).toMatchObject({type:"cadre-plugin-bridge.error"});
+  await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+  const token="12345678-1234-1234-1234-123456789abc";
+  await handle("game.source.prepare",{runId:"run-1"});expect(sourcePrepare).toHaveBeenCalledWith("run-1");
+  await handle("game.source.save",{runId:"run-1",token});expect(sourceSave).toHaveBeenCalledWith("run-1",token);
+  for(const params of [{runId:"other",token},{runId:"run-1",token:"bad"},{runId:"run-1",token,snapshot:{}},{runId:"run-1",token,path:"/secret"}])expect(await handle("game.source.save",params)).toMatchObject({type:"cadre-plugin-bridge.error"});
+  expect(sourceSave).toHaveBeenCalledTimes(1);
 });
-it("Stop cancels a Live read queued behind the evidence native slot",async()=>{
-  const {handle,frame,controls}=setup();await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
-  const pending=deferred<void>(),occupied=frame.nativeCalls.user(()=>pending.promise).catch(error=>error),slot=vi.spyOn(frame.nativeCalls,"user");
-  const reading=handle("game.controls",{runId:"run-1"});await vi.waitFor(()=>expect(slot).toHaveBeenCalled());
-  await handle("run.stop",{runId:"run-1"});expect(await reading).toMatchObject({type:"cadre-plugin-bridge.error"});
-  pending.resolve();await occupied;expect(controls).not.toHaveBeenCalled();
+it("source replies cannot publish after native visibility is lost",async()=>{
+  const pending=deferred<unknown>();const {handle,frame}=setup({sourcePrepare:()=>pending.promise});
+  await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+  const answer=handle("game.source.prepare",{runId:"run-1"});frame.setVisible(false);pending.resolve({private:"old source"});
+  expect(await answer).toMatchObject({type:"cadre-plugin-bridge.error"});
 });

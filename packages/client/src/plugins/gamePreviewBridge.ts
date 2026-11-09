@@ -3,22 +3,25 @@ import type { EvidenceScope } from "../evidence/schema.js";
 import type { EvidenceDraft } from "../evidence/controller.js";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime, pluginHostRuntime } from "./hostRuntime.js";
-import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNative, resetGamePreviewFrames, type GamePreviewFrame } from "./gamePreviewNative.js";
-import type { GodotNativeApi } from "./godotPlayNative.js";
+import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNative, resetGamePreviewFrames } from "./gamePreviewNative.js";
+import { registerGamePreviewBuildBridge, type GamePreviewBuildOptions } from "./gamePreviewBuildBridge.js";
+import type { Run } from "@cadre/game-preview-plugin/contract";
 
-type Options = { isLocal(identity: PluginMachineBridgeIdentity): boolean; native?: GodotNativeApi;
+type Options = GamePreviewBuildOptions & {
   evidenceScope?(identity: PluginMachineBridgeIdentity): EvidenceScope | undefined;
   prepareEvidence?(identity: PluginMachineBridgeIdentity, draft: EvidenceDraft, current: () => boolean): Promise<unknown>;
   observe?(runId: string): Promise<unknown>; capture?(runId: string): Promise<unknown>;
   controls?(runId: string): Promise<unknown>; control?(runId: string, command: Record<string, unknown>): Promise<unknown>;
+  sourcePrepare?(runId: string): Promise<unknown>; sourceSave?(runId: string, token: string): Promise<unknown>;
   input?(runId: string, actions: unknown[]): Promise<unknown> };
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 4096 && !value.includes("\0");
 function paramsFor(method: string, value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || !value || Array.isArray(value)) throw new Error("Invalid game preview parameters");
   const params = value as Record<string, unknown>;
-  const keys = ["inspect", "run.start"].includes(method) ? ["directory", "entry"] : method === "host.capabilities" ? [] : method === "game.input" ? ["runId", "actions"] : method === "game.control" ? ["runId", "command"] : ["runId"];
+  const keys = ["inspect", "run.start"].includes(method) ? ["directory", "entry"] : method === "host.capabilities" ? [] : method === "game.input" ? ["runId", "actions"] : method === "game.control" ? ["runId", "command"] : method === "game.source.save" ? ["runId", "token"] : ["runId"];
   if (Object.keys(params).some(key => !keys.includes(key)) || keys.some(key => !["actions", "command"].includes(key) && !text(params[key]))) throw new Error("Invalid game preview parameters");
   if (method === "game.control") validateControl(params.command);
+  if (method === "game.source.save" && (typeof params.token !== "string" || !/^[a-f0-9-]{36}$/.test(params.token))) throw new Error("Invalid source preview token");
   if (method === "game.input") {
     if (!Array.isArray(params.actions) || params.actions.length < 1 || params.actions.length > 32) throw new Error("Invalid game input");
     for (const action of params.actions) {
@@ -70,10 +73,10 @@ function validateControl(command: unknown): asserts command is Record<string, un
 export function registerGamePreviewBridge(options: Options): () => void {
   const native = options.native ?? gamePreviewNative;
   const supported = (identity: PluginMachineBridgeIdentity) => native.supported() && options.isLocal(identity);
-  const starts = new WeakSet<GamePreviewFrame>();
-  const disposers: (() => void)[] = [];
+  const disposers: (() => void)[] = [registerGamePreviewBuildBridge(options)];
   if (options.evidenceScope) disposers.push(registerGamePreviewEvidenceBridge({
-    scopeFor: identity => supported(identity) ? options.evidenceScope!(identity) : undefined, native,
+    scopeFor: identity => supported(identity) ? options.evidenceScope!(identity) : undefined,
+    native,
     capture: options.capture ?? (async runId => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_capture", { runId }); }),
     ...(options.prepareEvidence ? { prepare: options.prepareEvidence } : {}),
   }));
@@ -81,13 +84,13 @@ export function registerGamePreviewBridge(options: Options): () => void {
     handler: (params, identity, context) => {
       paramsFor("host.capabilities", params);
       let evidence = false;
-      try { evidence = supported(identity) && context.canWrite && !!options.evidenceScope && options.evidenceScope(identity) !== undefined; } catch { /* Storage unavailable is a capability, not a silent identity reset. */ }
-      return { native: supported(identity), canWrite: context.canWrite, evidence,
+      try { evidence = supported(identity) && context.canWrite && !!options.evidenceScope && options.evidenceScope(identity) !== undefined; } catch { /* Storage availability is reported as a capability. */ }
+      return { receiptHandoff: true, native: supported(identity), canWrite: context.canWrite, evidence,
         evidenceReason: evidence ? undefined : "Local evidence custody or storage is unavailable in this profile.",
         reason: !supported(identity) ? "Game Preview requires a direct connection to this Mac's desktop." : !context.canWrite ? "Only the local machine owner can play a build." : undefined };
     },
   }));
-  for (const method of ["inspect", "run.start", "run.poll", "run.stop", "game.observe", "game.capture", "game.input", "game.controls", "game.control"]) {
+  for (const method of ["inspect", "run.start", "run.poll", "run.stop", "game.observe", "game.capture", "game.input", "game.controls", "game.control", "game.source.prepare", "game.source.save"]) {
     disposers.push(registerMachinePluginBridgeMethod(GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, method, {
       requiresWrite: true,
       handler: async (params, identity, context) => {
@@ -95,10 +98,18 @@ export function registerGamePreviewBridge(options: Options): () => void {
         if (!frame) throw new Error("This preview tab is no longer available");
         if (!supported(identity)) throw new Error("Game Preview requires the local Mac desktop");
         if (!["inspect", "run.start"].includes(method) && payload.runId !== frame.runId) throw new Error("This preview belongs to another tab");
-        context.registerCleanup(frame.revoke);
+        let cancelled = false, ownedRunId: string | undefined;
+        if (method !== "run.start") {
+          // Inspection owns no run; other operations retain only their original run.
+          const operationRunId = method === "inspect" ? undefined : frame.runId;
+          context.registerCleanup(() => {
+            cancelled = true;
+            if (operationRunId && frame.runId === operationRunId) frame.revoke();
+          });
+        }
         const runtime = requirePluginHostRuntime();
         const startEligible = method === "run.start" ? frame.startEligibility() : () => true;
-        const current = () => gamePreviewFrame(identity) === frame && supported(identity) && pluginHostRuntime() === runtime
+        const current = () => !cancelled && gamePreviewFrame(identity) === frame && supported(identity) && pluginHostRuntime() === runtime
           && runtime.canWrite(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId) && startEligible();
         if (!current()) throw new Error("The preview context changed");
         if (method.startsWith("game.")) {
@@ -120,6 +131,12 @@ export function registerGamePreviewBridge(options: Options): () => void {
           } else if (method === "game.control") {
             const control = options.control ?? (async (id: string, command: Record<string, unknown>) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_control", { runId: id, command }); });
             answer = await control(runId, payload.command as Record<string, unknown>);
+          } else if (method === "game.source.prepare") {
+            const prepare = options.sourcePrepare ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_source_prepare", {runId:id}); });
+            answer = await prepare(runId);
+          } else if (method === "game.source.save") {
+            const save = options.sourceSave ?? (async (id: string, token: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_source_save", {runId:id,token}); });
+            answer = await save(runId,payload.token as string);
           } else {
             const input = options.input ?? (async (id: string, actions: unknown[]) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_input", { runId: id, actions }); });
             answer = await input(runId, payload.actions as unknown[]);
@@ -137,27 +154,34 @@ export function registerGamePreviewBridge(options: Options): () => void {
           }
           return { ok: true, value: answer };
         }
-        if (method === "run.stop") frame.nativeCalls.invalidate();
-        if (method === "run.start" && (starts.has(frame) || frame.nativeActive)) throw new Error("Stop the current game before starting another build");
-        if (method === "run.start") starts.add(frame);
+        const reservation = method === "run.start" ? frame.reserveStart() : undefined;
+        if (method === "run.start") {
+          if (!reservation) throw new Error("Stop the current game before starting another build");
+          context.registerCleanup(() => {
+            cancelled = true; reservation.release();
+            if (ownedRunId && frame.runId === ownedRunId) frame.revoke();
+          });
+        }
         try {
-          const answer = await runtime.call(identity, method, payload) as { ok?: boolean; value?: {run?: {id?: string; state?: string; capture?: {revision?: unknown; directory?: unknown; entry?: unknown}}} };
+          if (method === "run.start" && (!current() || !reservation?.valid())) throw new Error("The preview context changed");
+          const answer = await runtime.call(identity, method, payload) as { ok?: boolean; value?: {run?: Run} };
           const run = answer?.ok === true ? answer.value?.run : undefined;
-          if (!current()) {
-            if (method === "run.start" && run && text(run.id)) await runtime.call(identity, "run.stop", {runId: run.id});
+          if (!current() || method === "run.start" && (!reservation?.valid() || frame.nativeActive || frame.nativeAttached)) {
+            if (method === "run.start" && run && text(run.id)) await runtime.call(identity, "run.stop", {runId: run.id}).catch(() => undefined);
             throw new Error("The preview context changed");
           }
           if (run && text(run.id)) {
             if (method === "run.start") {
               const capture = run.capture;
               if (!capture || typeof capture.revision !== "string" || !/^[a-f0-9]{64}$/.test(capture.revision)
-                || !text(capture.directory) || !text(capture.entry) || capture.entry.startsWith("/") || capture.entry.includes("\\")
+                || !text(capture.directory) || !text(capture.entry)
+                || capture.entry.startsWith("/") || capture.entry.includes("\\")
                 || capture.entry.includes(":") || capture.entry.split("/").some(part => !part || part === "." || part === "..")) {
-                await runtime.call(identity, "run.stop", {runId: run.id});
+                await runtime.call(identity, "run.stop", {runId: run.id}).catch(() => undefined);
                 throw new Error("The preview did not return a valid captured revision");
               }
-              frame.bind(run.id, native, current, runId => runtime.call(identity, "run.stop", {runId}));
-              frame.captureBinding = Object.freeze({runId: run.id, revision: capture.revision, directory: capture.directory, entry: capture.entry, startedAt: performance.now()});
+              ownedRunId = run.id;
+              frame.bindCaptured(run, native, current, runId => runtime.call(identity, "run.stop", {runId}));
             }
             else if (run.id !== frame.runId || payload.runId !== frame.runId) throw new Error("Preview returned another run's status");
             if (method === "run.poll" && frame.captureBinding && (run.capture?.revision !== frame.captureBinding.revision
@@ -170,7 +194,7 @@ export function registerGamePreviewBridge(options: Options): () => void {
               ...(frame.failure ? {nativeError: frame.failure} : {})}};
           }
           return answer;
-        } finally { if (method === "run.start") starts.delete(frame); }
+        } finally { reservation?.release(); }
       },
     }));
   }

@@ -1,5 +1,8 @@
 //! Isolated actual WebKit player fixture. Its parent owns a fresh daemon and run.
 #[cfg(target_os = "macos")]
+#[path = "game_preview_probe/build_preview.rs"]
+mod build_preview_probe;
+#[cfg(target_os = "macos")]
 #[path = "../src/game_preview/mod.rs"]
 mod game_preview;
 #[cfg(target_os = "macos")]
@@ -11,6 +14,9 @@ mod live_controls_probe;
 #[cfg(target_os = "macos")]
 #[path = "../src/native_daemon.rs"]
 mod native_daemon;
+#[cfg(target_os = "macos")]
+#[path = "game_preview_probe/source_values.rs"]
+mod source_values_probe;
 #[cfg(target_os = "macos")]
 mod paths {
     pub fn state_dir() -> Result<std::path::PathBuf, String> {
@@ -87,6 +93,8 @@ fn main() {
             game_preview::game_preview_detach, game_preview::game_preview_observe,
             game_preview::game_preview_input, game_preview::game_preview_capture, probe_secret,
             game_preview::game_preview_controls, game_preview::game_preview_control,
+            game_preview::game_preview_source_prepare, game_preview::game_preview_source_save,
+            game_preview::game_preview_build_start,
         ]))
         .register_uri_scheme_protocol("game-probe", |_, _| tauri::http::Response::builder().header("Content-Type", "text/html").body(b"<!doctype html><body style='margin:0;background:#ff00ff'><h1>HOST ONLY</h1>".to_vec()).unwrap())
         .on_window_event(|window,event| {if matches!(event,tauri::WindowEvent::Destroyed) {game_preview::window_closed(window.label())}})
@@ -97,7 +105,12 @@ fn main() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let run_test = async {
-                    let identity = Identity {machine_id:machine,session_id:None,workspace_path:Some(project),instance_id:"native-fixture-tab".into(),run_id:run.clone()};
+                    let mut run = run;
+                    let mut identity = Identity {machine_id:machine,session_id:None,workspace_path:Some(project),instance_id:"native-fixture-tab".into(),run_id:run.clone()};
+                    if mode == "build-preview" {
+                        run = build_preview_probe::verify(&main,&identity,&output).await?;
+                        identity.run_id = run.clone();
+                    }
                     game_preview::game_preview_attach(handle.clone(),main.as_ref().clone(),identity.clone()).await?;
                     game_preview::game_preview_viewport(handle.clone(),run.clone(),serde_json::from_value(json!({"x":40,"y":70,"width":320,"height":240,"visible":true})).unwrap()).await?;
                     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -117,6 +130,11 @@ fn main() {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     if ipc_answer.as_deref()!=Some("This run already has a native surface") {return Err(format!("host attach IPC extraction failed: {ipc_answer:?}"));}
+                    if mode == "source-values" {
+                        source_values_probe::verify(&handle,&run,&output).await?;
+                        game_preview::game_preview_detach(handle.clone(),run.clone()).await?;
+                        return Ok(());
+                    }
                     if mode == "live-controls" {
                         live_controls_probe::verify(&handle,&run,&output).await?;
                         game_preview::game_preview_detach(handle.clone(),run.clone()).await?;

@@ -35,9 +35,8 @@ is **experimental** in this alpha: see [known limitations](./known-limitations.m
 
 **Game Library** is bundled and enabled through the Plugin Store. Folder review needs an updated daemon with read-only project inspection and machine-owner access. Godot starters require Godot 4 to run; dependency-free Web starters open in a browser. Creating/adopting a game starts no agent. See [Game Library](./user-guide.md#game-library-starters-and-existing-folders).
 
-**Game Build** is bundled and optional in the Plugin Store. Flow/skill authoring needs no model call. Individual packaged-skill controls require an updated daemon; prepared work uses a normal chat provider when you press Send. See [Game Build](./user-guide.md#game-build-flows-skills-and-recipes).
-
-**Game Design** is an optional bundled plugin. Enable it in the Plugin Store, then open it from a project or chat. It uses the existing Node service runtime and needs a game created or adopted by Game Library (or Game Ideas). No model, account or engine launch is needed to edit files. See [Game Design](./user-guide.md#game-design-in-project-files). The same package includes [Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence); update both the client and daemon for its catalogue methods.
+**Game Design** is an optional bundled plugin. Enable it in the Plugin Store, then open it from a project or chat. It uses the existing Node service runtime and needs a game created or adopted by Game Library (or Game Ideas). No model, account or engine launch is needed to edit files. See [Game Design](./user-guide.md#game-design-in-project-files). The same package includes [Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence); update both the client and daemon for its catalogue and [Toolbox](./user-guide.md#toolbox-drafts-and-local-result-versions) methods. Toolbox uses the same Node runtime and needs no additional provider account to save drafts or local snapshots.
+**Game Build** is bundled and optional in the Plugin Store. Flow/skill authoring and the Builds board need no model call; update Cadre and the plugin for native journal observations, text morning exports and report imports. Native observations require a connected local-owner registered project. Individual packaged-skill controls require an updated daemon; prepared work uses a normal chat provider when you press Send. See [Game Build](./user-guide.md#game-build-flows-skills-and-recipes). The project-scoped **Run Game Build** editor needs an updated macOS/Linux daemon, Git, a clean named branch and your installed Claude/Codex provider. Programs run as your local account with ordinary provider approvals; choose explicit check executables and arguments before accepting an unattended run. Native capture evidence, exact playable handoff and vision appraisals additionally require macOS and matching current Game Preview, Phone Check and Game Build plugins. Vision appraisals require an installed configured Claude provider and an explicit model; every paid turn requires its own host confirmation. See [coordinated execution](./user-guide.md#coordinated-build-execution).
 
 **Game Ideas** is bundled and can be enabled in the Plugin Store. Its text assistance requires an updated daemon advertising idea support and an enabled Claude model in that machine’s **Prompt enhancement** settings. Browsing/editing a brief needs no separate account. A Godot handover creates starter files without launching Godot; install Godot to run the game. See [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project).
 
@@ -579,20 +578,45 @@ finder a workspace membership, not just a machine, and `cadre login --key` leave
 recipient's shell history. A short `--ttl` limits all three. `deploy/README.md` covers this in
 more depth, including why a relay you hand keys out for needs TLS.
 
+## 14. Gear Zero generation
+
+Gear Zero generation additionally requires a Gear Zero server/account that exposes generated assets, asset generation and coin billing. It uses the existing local macOS account connection; each native chat and build starts with a zero local allowance and requires a reviewed finite grant in Asset Library. For a build, open Asset Library from its original project and select the native build under **Generation budget**. For per-message funding, enable **Review message coins on Send** in the SDK composer’s **Message coins** control. A zero-coin Send records accepted exact words for later spoken review; a nonzero proposal requires its own host confirmation. Message receipts and their spending history live in the same daemon state profile. No separate OAuth setup is added by this feature. To opt into unlimited automatic generation spending, use **Settings → Account → Gear Zero automatic spending** on the local macOS desktop after connecting the account. This is off by default and requires a separate host review naming the account, environment and machine. It applies to the current login across restarts; a changed login needs another review. Disable it in Settings to stop new automatic spending. Finite grants remain the default.
+
 ---
 
 When something breaks, start at [troubleshooting.md](./troubleshooting.md). When you are done with
 it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login auto-start entry,
 `~/.cadre` and what stays on the relay.
 
+Sprite Actions uses the browser's local image/video decoder; no FFmpeg install or new provider key is required. See [supported sources and limits](./user-guide.md#sprite-actions-in-2d-asset-studio). Generated grids use Asset Studio's existing configured image provider and cost confirmation.
+For Asset Studio's native subscription image option on macOS/Linux, install a current Codex CLI
+and sign in to it with ChatGPT. **Check native Codex** verifies sign-in and image capability;
+an API-key Codex account is refused by this route. Gear Zero sign-in is separate. See the
+[image workflow](./user-guide.md#draw-with-the-native-codex-chatgpt-sign-in) for usage and limits.
 ### Optional Game Preview
 
 Game Preview is disabled initially. Enable it in the Plugin Store on the local
-Mac desktop, then open it from a project or chat. It needs an existing static
-HTML export; no extra engine, build tool or development server is installed.
+Mac desktop, then open it from a project or chat. Play needs an existing static
+HTML export. **Build and preview** additionally requires an installed npm, pnpm,
+yarn or bun and the project’s existing dependencies and `package.json` build
+script. Cadre adds no dependency-install or development-server action; the
+reviewed project script or package manager can itself download or install code.
+The build runs with your owner access, outside a sandbox. Export assets must use
+relative URLs (for Vite, configure `base: "./"`).
 Browser, relay, Windows and Linux connections show an unavailable state. See
 [the player guide](user-guide.md#game-preview) for controls and limits.
 
 Cooperative Live controls require the game to integrate the plugin's bundled
 `live-controls` runtime/skill or the matching versioned contract. This installs
 no engine or build tool and never starts a build or wipes saves automatically.
+Updated build coordinators require a matching daemon and bundled Claude host for [native writer custody](./known-limitations.md#native-writer-custody). An older host cannot confirm managed Claude shutdown, so custody remains fenced.
+
+Source persistence is optional: a cooperative game must declare the supported
+values-file path and the exact source hash used by its build. The Live panel
+provides separate explicit preview/save actions. See
+[Game Preview](user-guide.md#game-preview) for the source-save workflow.
+The optional Project Coordinator plugin uses the installed Cadre daemon and Git. Native worker access uses the same Claude/Codex installation and approvals as ordinary chats; no separate OAuth registration is needed.
+
+### Optional hidden playtests
+
+Phone Check requires the local Mac desktop, configured Node runtime, installed Google Chrome and its enabled plugin browser dependency package. Rebuild bundled packages after updating plugins. The daemon runs its compiled-in checker; the package supplies Playwright, not a project report writer. See [Phone Check](user-guide.md#phone-check-desktop-simulation) for phased checks, native retention and the optional exact-source build path. Exact-source builds do not install or reuse workspace dependencies.

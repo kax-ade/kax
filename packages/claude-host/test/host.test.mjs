@@ -205,6 +205,40 @@ describe("the start frame, through the host and the real SDK, to the process it 
     return { reply, launch: JSON.parse(readFileSync(recordPath, "utf8")) };
   }
 
+  it("delivers exact inline PNG bytes through the host and real SDK to the fake CLI", { timeout: 60_000 }, async () => {
+    const inputDir = mkdtempSync(join(tmpdir(), "cadre-image-input-"));
+    try {
+      const input = join(inputDir, "input.json");
+      const { reply } = await startAgainstFake({ env: { CADRE_FAKE_CLAUDE_INPUT: input } });
+      expect(reply.error).toBeUndefined();
+      const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=";
+      running.send(request(2, METHOD.INPUT, { text: "Judge this capture", uuid: "capture-turn", images: [png] }));
+      expect((await running.next((h) => h.id === 2)).result.accepted).toBe(true);
+      await running.next((h) => h.method === "event" && h.params?.message?.type === "result");
+      const received = JSON.parse(readFileSync(input, "utf8"));
+      expect(received.uuid).toBe("capture-turn");
+      expect(received.message.content).toEqual([
+        { type: "text", text: "Judge this capture" },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: png } },
+      ]);
+    } finally {
+      rmSync(inputDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports the managed Claude child exit before acknowledging graceful close", { timeout: 60_000 }, async () => {
+    const { reply } = await startAgainstFake({});
+    expect(reply.error).toBeUndefined();
+    expect(running.heads.some((head) => head.method === "writer_exit")).toBe(false);
+    running.send(request(2, METHOD.CLOSE));
+    await running.next((head) => head.id === 2, 10_000);
+    const receipt = running.heads.findIndex((head) => head.method === "writer_exit");
+    const acknowledged = running.heads.findIndex((head) => head.id === 2);
+    expect(receipt).toBeGreaterThanOrEqual(0);
+    expect(receipt).toBeLessThan(acknowledged);
+    expect(running.heads[receipt].params.observed).toBe(true);
+  });
+
   it("forwards extraArgs onto the spawned claude's argv, a null value as a bare flag", { timeout: 60_000 }, async () => {
     const { reply, launch } = await startAgainstFake({
       extraArgs: { "strict-mcp-config": null, "append-system-prompt": "be brief" },

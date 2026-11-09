@@ -396,6 +396,16 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// A turn from a client, typed or sent into the agent on the user's behalf.
     async fn send(&self, text: &str) -> Result<(), AdapterError>;
 
+    /// An internal vision turn with exact inline PNG bytes. Unsupported drivers must refuse;
+    /// converting a capture to a text path or caption would misrepresent what the model saw.
+    /// The caller retains custody of the images and must bound and authorize the paid turn.
+    async fn send_pngs(&self, text: &str, images: &[&[u8]]) -> Result<(), AdapterError> {
+        let _ = (text, images);
+        Err(AdapterError::BadRequest(
+            "this adapter cannot submit inline PNG image inputs".into(),
+        ))
+    }
+
     /// Answer a pending `permission_request`.
     async fn respond_permission(
         &self,
@@ -546,6 +556,14 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
 
     /// End the session.
     async fn stop(&self) -> Result<(), AdapterError>;
+
+    /// Wait for an observed operating-system child exit. A kill request or event EOF is not
+    /// evidence. Drivers without a reaper fail closed.
+    async fn wait_for_exit(&self) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "the adapter cannot confirm native process exit".into(),
+        ))
+    }
 
     /// Whether `scope: session` means anything to this agent — i.e. whether "allow, and stop
     /// asking" really persists a rule.

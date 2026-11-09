@@ -40,6 +40,38 @@ function mount() {
 
 afterEach(() => { resetPluginConfirm(); });
 
+it("describes a purchase and future-spending boundary in the host dialog", () => {
+  mount();
+  act(() => { void confirmPluginAction(question({pluginId:"cadre.gear-zero-assets",method:"assets.purchase",params:{text:"Spend exactly 6 Gear Zero coins"}}), {pluginName:"Gear Zero Assets",effectLabel:"plugin.confirm.effectPurchase"}); });
+  expect(screen.getByText("Confirm Gear Zero Assets purchase")).toBeTruthy();
+  expect(screen.getByRole("note").textContent).toMatch(/does not approve future spending/);
+  expect(screen.getByText("Buy account ownership of this asset at the exact coin price shown.")).toBeTruthy();
+  expect(screen.queryByRole("button",{name:"Allow for this chat"})).toBeNull();
+});
+
+it("states that finite allowance grants permit future generation while keeping agent approvals", () => {
+  mount();
+  act(() => { void confirmPluginAction(question({pluginId:"cadre.gear-zero-assets",method:"generation.grant",params:{text:"Set total to 50 coins"}}), {pluginName:"Gear Zero Assets",effectLabel:"plugin.confirm.effectAllowance"}); });
+  expect(screen.getByText("Confirm Gear Zero Assets generation allowance")).toBeTruthy();
+  expect(screen.getByText("Authorize the finite total shown for the named generation budget and account.")).toBeTruthy();
+  expect(screen.getByRole("button",{name:"Set allowance"})).toBeTruthy();
+  expect(screen.queryByRole("button",{name:"Allow once"})).toBeNull();
+  expect(screen.getByRole("note").textContent).toMatch(/Future generations can use this allowance/);
+  expect(screen.getByRole("note").textContent).toMatch(/already admitted requests may still charge/);
+  expect(screen.queryByRole("button",{name:"Allow for this chat"})).toBeNull();
+});
+
+it("shows the complete unlimited Settings review with an explicit financial decision", () => {
+  mount();
+  const text = `NO TOTAL COIN LIMIT\n${"Account detail ".repeat(200)}\nReal account balance still applies.`;
+  act(() => { void confirmPluginAction(question({ method: "settings.automaticSpending", params: { text } }), { pluginName: "Gear Zero Assets", effectLabel: "plugin.confirm.effectAutomaticSpending" }); });
+  expect(screen.getByRole("heading", { name: "Enable unlimited Gear Zero spending?" })).toBeTruthy();
+  expect(screen.getByText(/NO TOTAL COIN LIMIT/).textContent).toBe(text);
+  expect(screen.getByRole("button", { name: "Enable unlimited automatic spending" })).toBeTruthy();
+  expect(screen.getByRole("note").textContent).toContain("without another coin-budget review");
+  expect(screen.queryByRole("button", { name: "Allow for this chat" })).toBeNull();
+});
+
 describe("the open-a-web-address confirmation", () => {
   it("shows the exact destination, host first, and opens only on the host's own button", async () => {
     mount();
@@ -138,5 +170,46 @@ describe("destinationOf", () => {
     expect(destinationOf({ url: "file:///etc/passwd" })).toBeUndefined();
     expect(destinationOf({ url: "https://github.com@evil.example/" })).toBeUndefined();
     expect(destinationOf(undefined)).toBeUndefined();
+  });
+});
+
+describe("the build-and-preview confirmation", () => {
+  const label = {pluginName: "Game Preview", effectLabel: "plugin.confirm.effectBuildPreview"};
+  it("shows a complete long quote as text, warns about hooks and downloads, and grants once", async () => {
+    mount();
+    const quote = "<script>untrusted</script>" + "x".repeat(4096) + " END OF BUILD SCRIPT";
+    let answer: Promise<boolean> | undefined;
+    act(() => {answer = confirmPluginAction(question({method:"host.build",params:{text:quote}}),label);});
+    expect(screen.getByText(quote).textContent).toBe(quote);
+    expect(document.querySelector("[role=dialog] script")).toBeNull();
+    expect(screen.getByText(/package manager may run lifecycle hooks/).textContent).toMatch(/install or download/);
+    expect(screen.getByRole("note").textContent).toBe("Cadre asks before every build. This approval applies only to the project, command and script shown above.");
+    expect(screen.queryByRole("button",{name:"Allow for this chat"})).toBeNull();
+    await userEvent.click(screen.getByRole("button",{name:"Build and preview"}));
+    await expect(answer).resolves.toBe(true);
+  });
+  it.each([{text:"x".repeat(32_769)},{text:"review",command:"hidden"},{text:""}])("disables approval for a quote it cannot show whole", params => {
+    mount();act(() => {void confirmPluginAction(question({method:"host.build",params}),label);});
+    expect((screen.getByRole("button",{name:"Build and preview"}) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("message coin review", () => {
+  const label = { pluginName: "Gear Zero Assets", effectLabel: "plugin.confirm.effectMessageCoins" };
+  it("shows the entire exact long message and final financial disclosure", async () => {
+    mount();
+    const text = "Exact message:\n" + "x".repeat(32_768) + "\nEND OF EXACT MESSAGE\nAccount: owner";
+    let answer: Promise<boolean> | undefined;
+    act(() => { answer = confirmPluginAction(question({ method: "message.send", params: { text } }), label); });
+    expect(screen.getByText((_, element) => element?.tagName === "P" && element.textContent === text).textContent).toBe(text);
+    expect(screen.getByRole("note").textContent).toMatch(/standing plugin consent does not skip/);
+    expect(screen.queryByRole("button", { name: "Allow for this chat" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Send with message allowance" }));
+    await expect(answer).resolves.toBe(true);
+  });
+  it.each([{ text: "x".repeat(40_001) }, { text: "review", hidden: "different destination" }, { text: "" }])("disables approval for incomplete message disclosure", params => {
+    mount();
+    act(() => { void confirmPluginAction(question({ method: "message.spokenGrant", params }), label); });
+    expect((screen.getByRole("button", { name: "Set message allowance" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
