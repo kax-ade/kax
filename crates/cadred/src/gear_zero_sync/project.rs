@@ -225,7 +225,7 @@ fn scan_scoped_inner(
     playable: bool,
     source_paths: &BTreeSet<String>,
     rules: &super::ignore::Rules,
-    strict: bool,
+    _strict: bool,
 ) -> Result<Vec<File>> {
     check_build(build)?;
     let mut ignored = if playable {
@@ -291,9 +291,6 @@ fn scan_scoped_inner(
             }
             let size = entry.metadata().map_err(io)?.len();
             if size > MAX_FILE {
-                if !strict && !playable && !source_paths.contains(&rel) {
-                    continue;
-                }
                 return Err(fail(
                     "PROJECT_FILE_TOO_LARGE",
                     &format!(
@@ -303,9 +300,6 @@ fn scan_scoped_inner(
                 ));
             }
             if total > MAX_TOTAL - size {
-                if !strict && !playable && !source_paths.contains(&rel) {
-                    continue;
-                }
                 return Err(fail("PROJECT_TOTAL_TOO_LARGE", &format!("总大小超限：扫描至 {rel} 时累计超过 512 MiB。请在 .gitignore 中排除验收产物。")));
             }
             total += size;
@@ -342,6 +336,104 @@ fn scan_scoped_inner(
                 sha256: digest(&bytes),
                 size: bytes.len() as u64,
                 mode,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// Metadata inventory before any source-limit decision or file read. Strict merge scans stay separate.
+pub fn inventory_scoped(
+    root: &Path,
+    build: &Build,
+    source_paths: &BTreeSet<String>,
+    rules: &super::ignore::Rules,
+) -> Result<Vec<super::source_plan::Measured>> {
+    check_build(build)?;
+    let folded_paths = source_paths.iter().map(|p| p.to_lowercase()).collect();
+    let folded_build = Build {
+        kind: build.kind.clone(),
+        output_dir: build.output_dir.to_lowercase(),
+    };
+    let mut ignored = Some(super::ignore::Matcher::new(rules)?);
+    let mut out = Vec::new();
+    let mut queue = vec![root.to_owned()];
+    let mut seen = BTreeSet::new();
+    let mut entries = 0usize;
+    let mut report_bytes = 0usize;
+    while let Some(dir) = queue.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            entries += 1;
+            if entries > 100_000 {
+                return Err(fail(
+                    "SOURCE_PLAN_LIMIT",
+                    "Source inventory exceeds 100000 entries; narrow the explicit source scope.",
+                ));
+            }
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .ok_or_else(|| fail("PATH_ENCODING", "文件名必须是 UTF-8。"))?
+                .replace('\\', "/");
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let kind = entry.file_type().map_err(io)?;
+            // Explicit project rules take precedence over historic cloud paths.
+            // Prune before stat/read/count, including large excluded directories.
+            if let Some(matcher) = &mut ignored {
+                if matcher.excludes(&rel, kind.is_dir())? {
+                    continue;
+                }
+            }
+            let excluded = !selected_source(&rel.to_lowercase(), &folded_build, &folded_paths)
+                || secret(&rel) && name != ".gitmodules";
+            // Keep cloud-tracked source even under ordinary cache/output names,
+            // but never adopt untracked generated siblings in those directories.
+            if excluded
+                && !source_paths.contains(&rel)
+                && !rules.files.contains_key(&rel)
+                && !rules
+                    .files
+                    .keys()
+                    .any(|p| p.starts_with(&format!("{rel}/")))
+                && !source_paths
+                    .range(format!("{rel}/")..)
+                    .next()
+                    .is_some_and(|p| p.starts_with(&format!("{rel}/")))
+            {
+                continue;
+            }
+            safe(&rel)?;
+            if kind.is_symlink() {
+                return Err(fail("SYMLINK", &format!("不能同步符号链接：{rel}")));
+            }
+            if kind.is_dir() {
+                if rel.split('/').count() > 32 {
+                    return Err(fail("PROJECT_TOO_DEEP", "项目目录过深。"));
+                }
+                queue.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                return Err(fail("SPECIAL_FILE", "只支持普通文件。"));
+            }
+            let size = entry.metadata().map_err(io)?.len();
+            if !seen.insert(rel.to_lowercase()) {
+                return Err(fail("CASE_COLLISION", "文件名仅大小写不同，无法安全同步。"));
+            }
+            report_bytes = report_bytes.saturating_add(rel.len());
+            if report_bytes > 4 * 1024 * 1024 {
+                return Err(fail(
+                    "SOURCE_PLAN_LIMIT",
+                    "Source inventory names exceed 4 MiB; narrow the explicit source scope.",
+                ));
+            }
+            out.push(super::source_plan::Measured {
+                path: rel,
+                bytes: size,
             });
         }
     }
