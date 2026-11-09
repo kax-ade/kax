@@ -573,7 +573,7 @@ The evidence view separates worker completion, integration, exact-revision comma
 actual landing. Every check uses a fresh worktree of the same committed candidate and records its
 exit, output/command hashes, elapsed time and tracked-tree integrity. Commands need their own
 installed programs/dependencies; one command's generated files are not copied into another check.
-These results do not measure gameplay, visual quality or a judge score. First/latest passing
+These command results do not measure gameplay or visual quality. First/latest passing
 commits remain referenced even if a later candidate fails. Landing refuses an original branch or
 revision that changed, uncommitted work and an incomplete/mismatched command bundle. Waiting for
 manual landing retains a clean paused budget; after restart, reconcile that pause before a fresh
@@ -613,10 +613,31 @@ and grants no execution or spending authority. Refresh explicitly; reconnecting,
 project registration or plugin state invalidates pending reads. An unavailable/mismatched journal
 is shown as unavailable instead of using a saved result.
 
-Trusted judge/capture readers and native preview handoff remain unavailable. Scores and media
-appear only after an explicit external JSON import tied to the saved snapshot. Every such report
-is labeled **origin unverified**. Configured command checks do not establish gameplay quality,
-phone performance or the current playable version; Builds support remains partial.
+On macOS, a selected native run also reads application-owned capture receipts. **Worker game
+screens** appears only while the exact native task, session and capture are running; stale or
+unavailable frames disappear. A receipt shows its captured source digest separately from observed
+Git HEAD. Only a native build from a private checkout proves an exact Git revision. **Play this
+exact captured build** opens its retained bytes in Game Preview after rechecking native custody
+and integrity. This does not land code or modify the original project. The current-player label
+requires an actually attached matching player; saved receipt metadata alone is insufficient.
+
+In **Run Game Build**, select exact native target/build captures, enter an explicit Claude model
+and judging instructions, and request a quote. Review the full frozen prompt, provider configuration
+and image hashes, then accept the single appraisal. Cadre's own confirmation shows both exact
+images and the complete prompt before sending one paid tool-free Claude image turn. This
+confirmation is required even when standing confirmations are disabled. Changing the provider,
+images, quote or daemon invalidates acceptance. Codex image judging is unsupported. Cancel requests
+native shutdown; an unconfirmed exit remains uncertain and keeps the isolated slot quarantined.
+A daemon restart preserves interrupted judgments as uncertain and never replays them.
+
+Each appraisal retains the requested model, provider-reported model when available, exact PNG and
+source hashes, full prompt, raw reply and scoring uncertainty. The daemon sums the four bounded
+criteria only when every score is known. These model opinions do not certify complete gameplay,
+frame pacing or physical-phone performance. They are separate from command checks and landing.
+
+External scores and media still require an explicit JSON import tied to the saved snapshot. Every
+such report is labeled **origin unverified**; it cannot create a trusted native receipt, live worker
+image, playable handoff or paid-turn authority.
 
 Version-1 reports preserve exact full heads, reading revisions, round times and judge call ids,
 requested/served provider and model, fallback/parse status and prompt/response hashes. The current

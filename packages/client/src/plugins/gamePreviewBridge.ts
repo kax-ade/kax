@@ -1,6 +1,6 @@
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime, pluginHostRuntime } from "./hostRuntime.js";
-import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNative, resetGamePreviewFrames, type GamePreviewFrame } from "./gamePreviewNative.js";
+import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNative, resetGamePreviewFrames } from "./gamePreviewNative.js";
 import { registerGamePreviewBuildBridge, type GamePreviewBuildOptions } from "./gamePreviewBuildBridge.js";
 
 type Options = GamePreviewBuildOptions & {
@@ -67,12 +67,11 @@ function validateControl(command: unknown): asserts command is Record<string, un
 export function registerGamePreviewBridge(options: Options): () => void {
   const native = options.native ?? gamePreviewNative;
   const supported = (identity: PluginMachineBridgeIdentity) => native.supported() && options.isLocal(identity);
-  const starts = new WeakSet<GamePreviewFrame>();
   const disposers: (() => void)[] = [registerGamePreviewBuildBridge(options)];
   disposers.push(registerMachinePluginBridgeMethod(GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, "host.capabilities", {
     handler: (params, identity, context) => {
       paramsFor("host.capabilities", params);
-      return { native: supported(identity), canWrite: context.canWrite,
+      return { receiptHandoff: true, native: supported(identity), canWrite: context.canWrite,
         reason: !supported(identity) ? "Game Preview requires a direct connection to this Mac's desktop." : !context.canWrite ? "Only the local machine owner can play a build." : undefined };
     },
   }));
@@ -84,10 +83,18 @@ export function registerGamePreviewBridge(options: Options): () => void {
         if (!frame) throw new Error("This preview tab is no longer available");
         if (!supported(identity)) throw new Error("Game Preview requires the local Mac desktop");
         if (!["inspect", "run.start"].includes(method) && payload.runId !== frame.runId) throw new Error("This preview belongs to another tab");
-        context.registerCleanup(frame.revoke);
+        let cancelled = false, ownedRunId: string | undefined;
+        if (method !== "run.start") {
+          // Inspection owns no run; other operations retain only their original run.
+          const operationRunId = method === "inspect" ? undefined : frame.runId;
+          context.registerCleanup(() => {
+            cancelled = true;
+            if (operationRunId && frame.runId === operationRunId) frame.revoke();
+          });
+        }
         const runtime = requirePluginHostRuntime();
         const startEligible = method === "run.start" ? frame.startEligibility() : () => true;
-        const current = () => gamePreviewFrame(identity) === frame && supported(identity) && pluginHostRuntime() === runtime
+        const current = () => !cancelled && gamePreviewFrame(identity) === frame && supported(identity) && pluginHostRuntime() === runtime
           && runtime.canWrite(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId) && startEligible();
         if (!current()) throw new Error("The preview context changed");
         if (method.startsWith("game.")) {
@@ -127,24 +134,31 @@ export function registerGamePreviewBridge(options: Options): () => void {
           }
           return { ok: true, value: answer };
         }
-        if (method === "run.start" && (starts.has(frame) || frame.nativeActive)) throw new Error("Stop the current game before starting another build");
-        if (method === "run.start") starts.add(frame);
+        const reservation = method === "run.start" ? frame.reserveStart() : undefined;
+        if (method === "run.start") {
+          if (!reservation) throw new Error("Stop the current game before starting another build");
+          context.registerCleanup(() => {
+            cancelled = true; reservation.release();
+            if (ownedRunId && frame.runId === ownedRunId) frame.revoke();
+          });
+        }
         try {
+          if (method === "run.start" && (!current() || !reservation?.valid())) throw new Error("The preview context changed");
           const answer = await runtime.call(identity, method, payload) as { ok?: boolean; value?: {run?: {id?: string; state?: string}} };
           const run = answer?.ok === true ? answer.value?.run : undefined;
-          if (!current()) {
-            if (method === "run.start" && run && text(run.id)) await runtime.call(identity, "run.stop", {runId: run.id});
+          if (!current() || method === "run.start" && (!reservation?.valid() || frame.nativeActive || frame.nativeAttached)) {
+            if (method === "run.start" && run && text(run.id)) await runtime.call(identity, "run.stop", {runId: run.id}).catch(() => undefined);
             throw new Error("The preview context changed");
           }
           if (run && text(run.id)) {
-            if (method === "run.start") frame.bind(run.id, native, current, runId => runtime.call(identity, "run.stop", {runId}));
+            if (method === "run.start") { ownedRunId = run.id; frame.bind(run.id, native, current, runId => runtime.call(identity, "run.stop", {runId})); }
             else if (run.id !== frame.runId || payload.runId !== frame.runId) throw new Error("Preview returned another run's status");
             if (run.state !== "running") frame.finish();
             if (frame.failure) return {ok: false, error: {code: "NATIVE_UNAVAILABLE", message: frame.failure}};
             return {...answer, value: {...answer.value, native: frame.nativeAttached ? "attached" : frame.nativeActive ? "attaching" : "detached"}};
           }
           return answer;
-        } finally { if (method === "run.start") starts.delete(frame); }
+        } finally { reservation?.release(); }
       },
     }));
   }

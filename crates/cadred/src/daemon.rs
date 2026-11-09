@@ -725,17 +725,19 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         ),
     );
     #[cfg(unix)]
-    plugins_shared.set_service(
-        crate::build_execution::router::PLUGIN_ID,
-        Arc::new(crate::build_execution::router::Router::new(
+    {
+        let builds = crate::build_execution::router::Router::new(
             crate::asset_studio::StudioAuthorizer::new(
                 Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
                 crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
             ),
             manager.clone(),
             config_dir.clone(),
-        )),
-    );
+        );
+        #[cfg(target_os = "macos")]
+        let builds = builds.with_proofs(hidden_store.clone(), registry.clone(), providers.clone());
+        plugins_shared.set_service(crate::build_execution::router::PLUGIN_ID, Arc::new(builds));
+    }
     plugins_shared.set_service(
         crate::coordinator::router::PLUGIN_ID,
         Arc::new(crate::coordinator::router::Router::new(
