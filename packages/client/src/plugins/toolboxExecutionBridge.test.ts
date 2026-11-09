@@ -253,6 +253,33 @@ it('uses automatic funding with zero finite remainder and retains it for reads a
     expect(confirm).toHaveBeenCalledOnce();
 });
 
+it('free-first refuses a paid fallback when the owner declines and never dispatches', async () => {
+    const f = fixture();
+    f.request.operation = 'tripo.text';
+    confirm.mockResolvedValueOnce(false);
+    const result = await f.actions.freeFirst({
+        operation: 'tripo.text',
+        candidates: [{ provider: 'gear-zero', available: true, free: false, model: 'tripo' }],
+    }, identity, signal);
+    expect(result).toEqual({ cancelled: true, kind: 'model' });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(f.seen).not.toContain('generation.submit');
+    expect(f.rows).toHaveLength(0);
+});
+
+it('free-first chooses ChatGPT before Gear Zero without a paid confirmation', async () => {
+    const f = fixture();
+    const result = await f.actions.freeFirst({
+        operation: 'image-generate',
+        candidates: [
+            { provider: 'gear-zero', available: true, free: false, model: 'gemini' },
+            { provider: 'chatgpt', available: true, free: true, model: 'gpt-image' },
+        ],
+    }, identity, signal);
+    expect(result).toEqual({ kind: 'image', provider: 'chatgpt', model: 'gpt-image', free: true });
+    expect(confirm).not.toHaveBeenCalled();
+});
+
 it('retains finite and message funding identities across later native funding changes', async () => {
     for (const messageId of [undefined,'44444444-4444-4444-8444-444444444444']) {
         const f=fixture(),impl=call.getMockImplementation()!;f.request.operation='tripo.text';

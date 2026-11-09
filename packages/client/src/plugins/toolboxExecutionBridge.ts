@@ -5,6 +5,7 @@ import { grantGearZeroAllowance } from './gearZeroAllowance.js';
 import { DownloadToken } from './assetStudioContract.js';
 import type { GameCatalogueSupport } from './bundled/api.js';
 import { IndexedToolboxExecutions, type ToolboxExecution, type ToolboxExecutionRepository, type ToolboxRoute } from './toolboxExecutions.js';
+import { chooseFreeFirst, operationKind, type FreeFirstCandidate, type FreeFirstKind } from './freeFirstGeneration.js';
 type ObjectValue = Record<string, unknown>;
 type Draft = {
     id: string;
@@ -84,6 +85,24 @@ export class ToolboxExecutionActions {
         await this.call(who, 'view.reset', { viewGeneration: opened.viewGeneration }).catch(() => undefined);
     } }
     async capabilities(raw: unknown, identity: Identity, signal: AbortSignal) { const s = scope(raw), original = this.support.scope(identity); this.check(identity, signal, original, 'gear-zero'); await this.page(identity, s); return this.withGearZero(identity, signal, async (who, view) => { this.check(identity, signal, original, 'gear-zero'); return this.call(who, 'generation.operations', view); }); }
+    /** Resolve the cheapest available provider before any dispatch. A paid answer always gets a fresh owner gesture. */
+    async freeFirst(raw: unknown, identity: Identity, signal: AbortSignal) {
+        const p = object(raw), original = this.support.scope(identity);
+        this.check(identity, signal, original);
+        const kind = typeof p.kind === 'string' && ['image', 'model', 'action', 'sound'].includes(p.kind) ? p.kind as FreeFirstKind : operationKind(typeof p.operation === 'string' ? p.operation : '');
+        if (!kind) throw new Error('Choose a supported free-first generation kind.');
+        const candidates = p.candidates;
+        if (!Array.isArray(candidates) || candidates.length > 8) throw new Error('Supply a bounded provider availability list.');
+        const decision = chooseFreeFirst(kind, candidates as FreeFirstCandidate[]);
+        if ('code' in decision) {
+            if (decision.code !== 'OWNER_CONSENT_REQUIRED') throw new Error(decision.message);
+            if (!await this.confirm(identity, signal, `${decision.message}\nKind: ${kind}\nProvider: Gear Zero\nThis starts one paid generation only after your confirmation.`)) return { cancelled: true, kind };
+            const paid = chooseFreeFirst(kind, candidates as FreeFirstCandidate[], true);
+            if ('code' in paid) throw new Error(paid.message);
+            return paid;
+        }
+        return decision;
+    }
     async list(raw: unknown, identity: Identity, signal: AbortSignal) { const s = scope(raw), original = this.support.scope(identity); this.check(identity, signal, original); const p = await this.page(identity, s); this.check(identity, signal, original); const input=object(raw),offset=input.offset??0;if(!Number.isSafeInteger(offset)||Number(offset)<0||Number(offset)>64||Number(offset)%4)throw new Error('Choose a valid execution page.');const rows=await this.repository.list(this.key(identity,s,p.root,p.custody));const executions=rows.slice(Number(offset),Number(offset)+4).map(row=>({id:row.id,requestId:row.requestId,route:row.route,operation:row.operation,phase:row.phase,status:row.status,jobId:row.jobId,assetCount:row.route==='gear-zero'?row.assets?.length??0:row.jobId?1:0,error:row.error?.slice(0,160),copies:row.copies?.map(copy=>({path:copy.path,snapshotId:copy.snapshotId}))}));return {executions,offset,total:rows.length,next:rows.length>Number(offset)+4?Number(offset)+4:null}; }
     async grant(raw: unknown, identity: Identity, signal: AbortSignal) { const p = object(raw), s = scope(raw), original = this.support.scope(identity); this.check(identity, signal, original, 'gear-zero'); await this.page(identity, s); if (!Number.isSafeInteger(p.limit) || Number(p.limit) < 0 || Number(p.limit) > 200)
         throw new Error('Choose a total allowance from 0 to 200 coins.'); return this.withGearZero(identity, signal, async (who, view) => { this.check(identity, signal, original, 'gear-zero'); const runtime=requirePluginHostRuntime(); return grantGearZeroAllowance({...runtime,call:(provider,method,params)=>{this.check(identity,signal,original,'gear-zero');return runtime.call(provider,method,params);}}, who, { ...view, limit: p.limit }, signal); }); }
@@ -366,7 +385,7 @@ export class ToolboxExecutionActions {
         throw new Error('Choose an active tracked provider job.'); this.check(identity, signal, original, receipt.route); if (receipt.route === 'gear-zero')
         throw new Error('This Gear Zero service exposes no safe cancellation contract. Read the existing job; it will never be resubmitted.'); await this.call(target(identity, receipt.route), receipt.route === 'native' ? 'nativeImages.cancel' : 'cancelOperation', receipt.route === 'native' ? { id: receipt.jobId } : { projectId: receipt.projectId, operationId: receipt.jobId }); return this.refresh({ ...s, id: receipt.id }, identity, signal); }
 }
-export function registerToolboxExecutionBridge(support: GameCatalogueSupport, repository?: ToolboxExecutionRepository) { const actions = new ToolboxExecutionActions(support, repository); const off = (['list', 'grant', 'start', 'refresh', 'cancel', 'copy', 'capabilities'] as const).map(method => registerMachinePluginBridgeMethod('cadre.game-design', 'cadre.game-design.toolbox', `host.toolbox.execution.${method}`, { requiresWrite: true, effect: 'read', async handler(raw, identity, context: PluginBridgeCallContext) { const controller = new AbortController(), cleanup = context.registerCleanup(() => controller.abort()); try {
+export function registerToolboxExecutionBridge(support: GameCatalogueSupport, repository?: ToolboxExecutionRepository) { const actions = new ToolboxExecutionActions(support, repository); const off = (['list', 'grant', 'start', 'refresh', 'cancel', 'copy', 'capabilities', 'freeFirst'] as const).map(method => registerMachinePluginBridgeMethod('cadre.game-design', 'cadre.game-design.toolbox', `host.toolbox.execution.${method}`, { requiresWrite: true, effect: 'read', async handler(raw, identity, context: PluginBridgeCallContext) { const controller = new AbortController(), cleanup = context.registerCleanup(() => controller.abort()); try {
         return await actions[method](raw, identity, controller.signal);
     }
     finally {

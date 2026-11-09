@@ -1,0 +1,84 @@
+/**
+ * Provider policy for Toolbox generation. Free providers are always considered first;
+ * a paid provider is selected only after an owner gesture. The frame can suggest
+ * availability, but this module keeps the vocabulary and bounds host-owned.
+ */
+export type FreeFirstKind = "image" | "model" | "action" | "sound";
+export type FreeFirstProvider = "chatgpt" | "blender" | "action-library" | "freesound" | "gear-zero";
+
+export type FreeFirstCandidate = {
+  provider: FreeFirstProvider;
+  model?: string;
+  available: boolean;
+  free: boolean;
+  reason?: string;
+};
+
+export type FreeFirstChoice = {
+  kind: FreeFirstKind;
+  provider: FreeFirstProvider;
+  model?: string;
+  free: boolean;
+};
+
+export type FreeFirstRefusal = {
+  code: "FREE_PROVIDER_UNAVAILABLE" | "OWNER_CONSENT_REQUIRED";
+  message: string;
+  kind: FreeFirstKind;
+};
+
+const ORDER: Record<FreeFirstKind, readonly FreeFirstProvider[]> = {
+  image: ["chatgpt", "gear-zero"],
+  model: ["blender", "action-library", "gear-zero"],
+  action: ["action-library", "blender", "gear-zero"],
+  sound: ["freesound", "gear-zero"],
+};
+const MAX_CANDIDATES = 8;
+const MAX_MODEL = 128;
+const MAX_REASON = 256;
+const PROVIDERS: readonly FreeFirstProvider[] = ["chatgpt", "blender", "action-library", "freesound", "gear-zero"];
+
+export function operationKind(operation: string): FreeFirstKind | null {
+  if (operation === "image-generate" || operation === "image-edit" || operation === "gemini.generate" || operation === "gemini.edit") return "image";
+  if (operation === "tripo.text" || operation === "tripo.image" || operation === "tripo.multiview" || operation === "tripo.character" || operation === "tripo.texture" || operation === "tripo.lowpoly" || operation === "tripo.stylize" || operation === "tripo.convert" || operation === "tripo.prerig" || operation === "tripo.rig") return "model";
+  if (operation === "sprite-grid" || operation === "sprite-video" || operation === "tripo.animate") return "action";
+  if (operation === "elevenlabs.sfx" || operation === "elevenlabs.music" || operation === "elevenlabs.tts" || operation === "elevenlabs.isolate" || operation === "elevenlabs.voice-change") return "sound";
+  return null;
+}
+
+function validCandidate(value: FreeFirstCandidate): boolean {
+  return PROVIDERS.includes(value.provider)
+    && typeof value.provider === "string"
+    && (value.model === undefined || (typeof value.model === "string" && value.model.length <= MAX_MODEL && !value.model.includes("\0")))
+    && typeof value.available === "boolean"
+    && typeof value.free === "boolean"
+    && (value.reason === undefined || (typeof value.reason === "string" && value.reason.length <= MAX_REASON && !value.reason.includes("\0")));
+}
+
+/**
+ * Pick a provider without silently spending. `ownerConsent` applies only to a paid
+ * fallback; free candidates never need a second confirmation.
+ */
+export function chooseFreeFirst(
+  kind: FreeFirstKind,
+  candidates: readonly FreeFirstCandidate[],
+  ownerConsent = false,
+): FreeFirstChoice | FreeFirstRefusal {
+  if (!Array.isArray(candidates) || candidates.length > MAX_CANDIDATES || candidates.some(candidate => !validCandidate(candidate))) {
+    return { code: "FREE_PROVIDER_UNAVAILABLE", message: "The provider list is invalid or too large.", kind };
+  }
+  const order = ORDER[kind];
+  const byProvider = new Map<FreeFirstProvider, FreeFirstCandidate>();
+  for (const candidate of candidates) {
+    if (!order.includes(candidate.provider) || byProvider.has(candidate.provider)) continue;
+    byProvider.set(candidate.provider, candidate);
+  }
+  for (const provider of order) {
+    const candidate = byProvider.get(provider);
+    if (candidate?.available && candidate.free) return { kind, provider, ...(candidate.model ? { model: candidate.model } : {}), free: true };
+  }
+  const paid = order.map(provider => byProvider.get(provider)).find(candidate => candidate?.available && !candidate.free);
+  if (paid && ownerConsent) return { kind, provider: paid.provider, ...(paid.model ? { model: paid.model } : {}), free: false };
+  if (paid) return { code: "OWNER_CONSENT_REQUIRED", message: "No free provider is available. Confirm this paid fallback before generation.", kind };
+  return { code: "FREE_PROVIDER_UNAVAILABLE", message: "No provider is available for this generation.", kind };
+}
