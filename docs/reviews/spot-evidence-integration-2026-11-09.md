@@ -41,9 +41,16 @@ report review's request for explicit regression evidence was accepted.
 
 Focused host core: 78 passed in 11 files, using real fake-indexeddb transactions
 and a controlled unit decoder; daemon/plugin global setup was explicitly omitted.
-Plugin: 76 passed with no skips. Narrow plugin TypeScript and host evidence/
+Plugin: 78 passed with no skips after the final plugin corrections. Narrow host evidence/
 Transcript ESLint passed. The independent final atomic-discard and release
-correction reviews found no further concrete defect in supplied code.
+correction reviews were followed by a fresh final diff review. It found five
+concrete plugin defects: sticky action disabled flags; retained host handles
+lost during revocation/reset; stale model evidence after a 3D selection change;
+an unnecessarily global ten-minute bridge timeout; and stale uncertain-stop
+state across an explicit context reset. All five were corrected and covered by
+the final package run or direct source verification. The concern that closing
+an uncertain still should clear Stop state was rejected because unresolved Stop
+must remain blocking and the Retry stop panel stays visible.
 
 Current checkpoint: final main/plugin pin integration, full typecheck, packaged
 browser/codecs/model pixels, GUI captures, broad suites and delivery remain due.
