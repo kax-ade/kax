@@ -4,7 +4,7 @@ import { pluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.
 import { pbrAnimationExampleFiles } from "./pbrAnimationExamples.js";
 import { fixturePng } from "./threeDPreviewerFixture.js";
 
-declare global { interface Window { __gearZeroAssetsFixture?: { mode: string; calls: string[]; purchases?: number; purchased?: boolean; walletFailure?: boolean; purchaseUncertain?: boolean; imported?: string; revealed?: string; holdDetail?: boolean; releaseDetail?: () => void; holdRead?: boolean; releaseRead?: () => void } } }
+declare global { interface Window { __gearZeroAssetsFixture?: { mode: string; calls: string[]; generationUncertain?: boolean; generationRefund?: boolean; generationPosts?: number; purchases?: number; purchased?: boolean; walletFailure?: boolean; purchaseUncertain?: boolean; imported?: string; revealed?: string; holdDetail?: boolean; releaseDetail?: () => void; holdRead?: boolean; releaseRead?: () => void } } }
 let installed = false;
 /** Real plugin, bridge and renderer. Only desktop HTTP/file operations are doubled. */
 export function installGearZeroAssetsFixture() {
@@ -50,6 +50,9 @@ export function installGearZeroAssetsFixture() {
   let nextView = 0;
   const views = new Map<string, number>();
   const quotes = new Map<string,{assetId:string;cost:number}>();
+  type GenerationReceipt={requestId:string;cost:number;phase:string;status:string;jobId?:string};
+  const purses=new Map<string,{active:boolean;limit:number;requests:GenerationReceipt[]}>();
+  const grants=new Map<string,{key:string;owner:string;limit:number}>();
   const tokens = new Map<string, { bytes: Uint8Array; mime: string; filename: string; owner: string }>();
   setPluginHostRuntime({
     ...previous!, canWrite: (...args) => previous?.canWrite(...args) ?? true,
@@ -64,7 +67,27 @@ export function installGearZeroAssetsFixture() {
       if (fixture.mode === "view-lost") { views.delete(owner); fixture.mode = "normal"; }
       if (params.viewGeneration !== views.get(owner)) return {ok:false,error:{code:"REQUEST_CHANGED",message:"View is closed."}};
       if (method === "status" && ["status-error","revoked"].includes(fixture.mode)) return {ok:false,error:{code:fixture.mode === "revoked" ? "desktop_login_required" : "NETWORK",message:"Test: connection temporarily interrupted"}};
-      if (method === "status") return ok({connected:fixture.mode !== "logged-out",accountId:"admin",name:"Staging Admin",server:params.environment || "https://zero-staging.alayalab.ai",canBrowseGeneratedAssets:!["denied", "generator"].includes(fixture.mode),canGenerateAssets:fixture.mode === "generator",capabilities:fixture.mode === "old-server" ? {} : {generatedAssets:1,...(fixture.mode === "coins" ? {coinBilling:1} : {})}});
+      if (method === "status") return ok({connected:fixture.mode !== "logged-out",accountId:"admin",name:"Staging Admin",server:params.environment || "https://zero-staging.alayalab.ai",canBrowseGeneratedAssets:!["denied", "generator"].includes(fixture.mode),canGenerateAssets:fixture.mode === "generator" || !!identity.sessionId,capabilities:fixture.mode === "old-server" ? {} : {generatedAssets:1,...(fixture.mode === "coins" || !!identity.sessionId ? {coinBilling:1,assetGenerations:1} : {})}});
+      if (method.startsWith("generation.") || method.startsWith("cadre-plugin-bridge.gearZero.allowance.")) {
+        if (!identity.sessionId) return {ok:false,error:{code:"SESSION_REQUIRED",message:"Open from a native chat."}};
+        const key=JSON.stringify([params.environment,identity.sessionId]);
+        const purse=purses.get(key) ?? {active:false,limit:0,requests:[]};purses.set(key,purse);
+        const usage=()=>{const spent=purse.requests.filter(r=>r.phase==="accepted").reduce((n,r)=>n+r.cost,0),held=purse.requests.filter(r=>r.phase==="dispatched").reduce((n,r)=>n+r.cost,0);return{spent,held,remaining:purse.active ? Math.max(0,purse.limit-spent-held):0};};
+        const answer=()=>({accountId:"admin",sessionId:identity.sessionId,server:params.environment,authorizationCurrent:purse.active,allowance:{...purse,...usage()}});
+        if(method==="generation.allowance")return ok(answer());
+        if(method==="generation.capabilities")return ok({cost:10,coins:100,operation:"gemini.generate"});
+        if(method==="cadre-plugin-bridge.gearZero.allowance.quote") {const token=crypto.randomUUID().replaceAll("-","");grants.set(token,{key,owner,limit:Number(params.limit)});return ok({token,limit:params.limit,...usage(),remaining:Math.max(0,Number(params.limit)-usage().spent-usage().held),coins:100,server:params.environment,sessionId:identity.sessionId,accountId:"admin"});}
+        if(method==="cadre-plugin-bridge.gearZero.allowance.confirm"){const grant=grants.get(String(params.token));grants.delete(String(params.token));if(!grant||grant.key!==key||grant.owner!==owner)return{ok:false,error:{code:"QUOTE_EXPIRED",message:"Review expired."}};purse.limit=grant.limit;purse.active=true;return ok(answer());}
+        if(method==="generation.revoke"){purse.active=false;return ok(answer());}
+        if(method==="generation.submit"){
+          const prior=purse.requests.find(r=>r.requestId===params.requestId);if(prior)return ok({request:prior,state:answer()});
+          if(!purse.active||usage().remaining<10)return{ok:false,error:{code:"ALLOWANCE_REQUIRED",message:"Review a finite chat allowance first."}};
+          fixture.generationPosts=(fixture.generationPosts??0)+1;
+          const receipt:GenerationReceipt={requestId:String(params.requestId),cost:10,phase:fixture.generationUncertain?"dispatched":"accepted",status:fixture.generationUncertain?"uncertain":"queued",...(fixture.generationUncertain?{}:{jobId:`genjob_${String(params.requestId)}`})};purse.requests.push(receipt);
+          return fixture.generationUncertain ? {ok:false,error:{code:"GENERATION_UNCERTAIN",message:"Reply lost. Reservation retained. Cadre will not submit it again."}} : ok({request:receipt,state:answer()});
+        }
+        if(method==="generation.job"){const r=purse.requests.find(r=>r.requestId===params.requestId);if(r?.jobId&&fixture.generationRefund){r.phase="refunded";r.status="failed";}return ok({request:r,state:answer()});}
+      }
       if (method === "wallet.read") return fixture.walletFailure ? {ok:false,error:{code:"NETWORK",message:"Wallet unavailable"}} : ok({coins:30-(fixture.purchased ? 6 : 0),policyRevision:4,prices:{image:2}});
       if (method === "wallet.ledger") return ok({entries:fixture.purchased ? [{id:2,amount:-6,occurredAt:"2026-11-07T10:00:00Z",reason:"generated_asset_purchase",castleTitle:null}] : [{id:1,amount:30,occurredAt:"2026-11-07T09:00:00Z",reason:"admin_top_up",castleTitle:null}]});
       if (method === "cadre-plugin-bridge.gearZero.purchase.quote") {
