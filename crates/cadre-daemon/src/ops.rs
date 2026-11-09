@@ -885,7 +885,11 @@ impl SessionManager {
                         .session_meta
                         .records()
                         .iter()
-                        .filter(|row| row.pending_branch_seed.is_some())
+                        .filter(|row| {
+                            row.pending_branch_seed.is_some()
+                                || row.suspension.is_some()
+                                || row.rewind_ledger.is_some()
+                        })
                         .count()
                         >= state.deps.session_meta_cap
                     {
@@ -931,6 +935,20 @@ impl SessionManager {
                     },
                 );
             });
+        }
+        if let Some(operation_id) = branch
+            .as_ref()
+            .and_then(|branch| branch.rewind_request_id.as_deref())
+        {
+            let source_id = &branch.as_ref().expect("rewind branch").origin.session_id;
+            if let Err(error) = self
+                .reserve_rewind_target(source_id, operation_id, &session_id, ctx)
+                .await
+            {
+                self.inner
+                    .with_state(|state| state.emit_error(&session_id, &error, None));
+                return None;
+            }
         }
         self.start_managed(
             &session_id,
@@ -1019,6 +1037,11 @@ impl SessionManager {
                 cols: split.binding.cols,
                 rows: split.binding.rows,
                 session_id: Some(session_id.to_owned()),
+                provider_account_source: p
+                    .branched_from
+                    .as_ref()
+                    .filter(|origin| origin.machine_id == p.machine_id && origin.vendor == p.vendor)
+                    .map(|origin| origin.session_id.clone()),
                 owner_local: p.owner_local,
                 native_account_authorized: false,
             })
@@ -1897,6 +1920,10 @@ impl SessionManager {
                     Some(&command.client_msg_id)));
                 return;
             }
+            let admission = self
+                .rewind_delivery_gate(&command.session_id)
+                .read_owned()
+                .await;
             /*
               **A plugin prompt becomes its text here, before anything else reads it** -- the
               `user_message` logged below, a queue that holds it, the turn that delivers it. See
@@ -2025,8 +2052,8 @@ impl SessionManager {
                 }
                 // State next, and before the session lookup: a conversation nothing of ours executes
                 // is unwritable whether or not its tailer has been materialised.
-                if state.provider_suspended(&session_id) {
-                    state.reply_error(ctx, &session_id, "this session is suspended because its provider was switched; resume it explicitly before sending", Some(&msg_id));
+                if state.provider_suspended(&session_id) || state.stopping.contains(&session_id) {
+                    state.reply_error(ctx, &session_id, "this session is suspended or being stopped; resume it explicitly before sending", Some(&msg_id));
                     return Next::Done;
                 }
                 match state.state_of(&session_id) {
@@ -2838,9 +2865,11 @@ impl SessionManager {
                     }
                 }
                 Next::Steer(agent, queued_id) => {
+                    drop(admission);
                     self.steer_queued(&session_id, agent, &queued_id, ctx).await;
                 }
                 Next::Awaken => {
+                    drop(admission);
                     // The model chosen while the conversation was resting, if one was. This is the
                     // moment it becomes honourable — there was no agent to tell until now, which is
                     // why `session.setModel` parked it instead of starting one. See
@@ -3306,6 +3335,16 @@ impl SessionManager {
     /// user whose message was in fact sent. An id belonging to somebody else misses for the same
     /// reason it is not authorised: see `Session::remove_queued`.
     pub(crate) async fn queue_remove(&self, command: SessionQueueRemove, ctx: &ReplyContext) {
+        let _admission = self
+            .rewind_delivery_gate(&command.session_id)
+            .read_owned()
+            .await;
+        if self
+            .inner
+            .with_state(|state| state.stopping.contains(&command.session_id))
+        {
+            return;
+        }
         // A steer the agent holds is withdrawn from it first; one it already read cannot be removed —
         // it has been said — and its own delivery takes it out of the queue (#1443).
         //
@@ -3353,6 +3392,16 @@ impl SessionManager {
     /// it has been said and its delivery logs it. Clearing it would leave the agent acting on an
     /// instruction the log never shows (independent review).
     pub(crate) async fn queue_clear(&self, command: SessionQueueClear, ctx: &ReplyContext) {
+        let _admission = self
+            .rewind_delivery_gate(&command.session_id)
+            .read_owned()
+            .await;
+        if self
+            .inner
+            .with_state(|state| state.stopping.contains(&command.session_id))
+        {
+            return;
+        }
         let steering = self.inner.with_state(|state| {
             let who = identity_of(ctx, Some(&command.user_id));
             if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
@@ -3422,6 +3471,16 @@ impl SessionManager {
 
     /// `session.queue.defer` — take a steer the agent has not read back, to wait for the turn's end.
     pub(crate) async fn queue_defer(&self, command: SessionQueueDefer, ctx: &ReplyContext) {
+        let _admission = self
+            .rewind_delivery_gate(&command.session_id)
+            .read_owned()
+            .await;
+        if self
+            .inner
+            .with_state(|state| state.stopping.contains(&command.session_id))
+        {
+            return;
+        }
         let session_id = command.session_id.clone();
         let agent = self.inner.with_state(|state| {
             let who = identity_of(ctx, Some(&command.user_id));
@@ -3438,7 +3497,11 @@ impl SessionManager {
             return;
         };
         if agent.unsteer(&command.queued_id).await.unwrap_or(false) {
-            self.unmark_steer(&session_id, &command.queued_id).await;
+            let flush = self.unmark_steer(&session_id, &command.queued_id);
+            drop(_admission);
+            if flush {
+                self.flush_queue(&session_id).await;
+            }
         } else {
             self.inner.with_state(|state| {
                 state.reply_error(
@@ -3465,6 +3528,7 @@ impl SessionManager {
         queued_id: &str,
         ctx: &ReplyContext,
     ) {
+        let _admission = self.rewind_delivery_gate(session_id).read_owned().await;
         let delivery = self.inner.with_state(|state| {
             state
                 .sessions
@@ -3476,7 +3540,7 @@ impl SessionManager {
             None => None,
         };
         let text = self.inner.with_state(|state| {
-            if state.provider_suspended(session_id) {
+            if state.provider_suspended(session_id) || state.stopping.contains(session_id) {
                 return None;
             }
             let session = state.sessions.get_mut(session_id)?;
@@ -3500,16 +3564,18 @@ impl SessionManager {
         };
         let outcome = agent.steer(queued_id, &text).await;
         drop(delivery);
-        match outcome {
-            Ok(cadre_protocol::lifecycle::SteerOutcome::Pending) => {}
-            Ok(cadre_protocol::lifecycle::SteerOutcome::Delivered) => self
-                .inner
-                .with_state(|state| state.deliver_steer(session_id, queued_id, false)),
+        let flush = match outcome {
+            Ok(cadre_protocol::lifecycle::SteerOutcome::Pending) => false,
+            Ok(cadre_protocol::lifecycle::SteerOutcome::Delivered) => {
+                self.inner
+                    .with_state(|state| state.deliver_steer(session_id, queued_id, false));
+                false
+            }
             Ok(cadre_protocol::lifecycle::SteerOutcome::NoTurn) => {
-                self.unmark_steer(session_id, queued_id).await;
+                self.unmark_steer(session_id, queued_id)
             }
             Err(err) => {
-                self.unmark_steer(session_id, queued_id).await;
+                let flush = self.unmark_steer(session_id, queued_id);
                 self.inner.with_state(|state| {
                     state.reply_error(
                         ctx,
@@ -3521,13 +3587,20 @@ impl SessionManager {
                         None,
                     );
                 });
+                flush
             }
+        };
+        // A waiting rewind writer makes recursive delivery reads block. Complete the steer's
+        // queue mutation under its admission, then let a possible flush acquire its own guard.
+        drop(_admission);
+        if flush {
+            self.flush_queue(session_id).await;
         }
     }
 
     /// Put a steer the agent does not hold back to waiting, and release it if the turn it was meant
     /// for has already ended cleanly — that turn's settle found nothing waiting, so nothing else will.
-    async fn unmark_steer(&self, session_id: &str, queued_id: &str) {
+    fn unmark_steer(&self, session_id: &str, queued_id: &str) -> bool {
         let flush = self.inner.with_state(|state| {
             let session = state.sessions.get_mut(session_id)?;
             if !session.set_steering(queued_id, false) {
@@ -3539,9 +3612,7 @@ impl SessionManager {
             state.emit_queue_state(session_id);
             Some(flush)
         });
-        if flush == Some(true) {
-            self.flush_queue(session_id).await;
-        }
+        flush == Some(true)
     }
 
     /// Withdraw every steer `agent` holds unread, putting each back to waiting. See the interrupt.
@@ -3748,20 +3819,23 @@ impl SessionManager {
     /// front of itself. Both re-read under the state lock, so whichever arrives second finds it
     /// empty and returns.
     pub(crate) async fn flush_queue(&self, session_id: &str) {
+        let _admission = self.rewind_delivery_gate(session_id).read_owned().await;
         let vendor = self
             .inner
             .with_state(|state| state.summaries.get(session_id).map(|s| s.vendor));
         if vendor.is_some_and(|vendor| self.provider_refusal(vendor).is_some()) {
             return;
         }
-        if self
-            .inner
-            .with_state(|state| state.provider_suspended(session_id))
-        {
+        if self.inner.with_state(|state| {
+            state.provider_suspended(session_id) || state.stopping.contains(session_id)
+        }) {
             return;
         }
         // The agent, what to send it, and whether a refusal is this session's news.
         let next = self.inner.with_state(|state| {
+            if state.provider_suspended(session_id) || state.stopping.contains(session_id) {
+                return None;
+            }
             // The agent is resolved **before** anything is drained. Draining first and then finding
             // no session would delete messages nobody had been given, which is precisely the
             // stranding this feature exists to prevent.
@@ -5578,6 +5652,65 @@ impl SessionManager {
         // held, records a late native id (Codex) and retires the terminal row. Awaited, so the
         // caller's next step -- the update command replacing the binary -- finds the process gone.
         self.inner.await_pump(session_id, epoch).await;
+    }
+
+    /// A rewind reads final recovery only after the vendor and its pump have both stopped.
+    /// A failed or stuck stop leaves the durable source barrier in place.
+    pub(crate) async fn end_agent_checked(&self, session_id: &str) -> Result<(), String> {
+        self.settle_rebind(session_id).await;
+        let handle = self.inner.with_state(|state| {
+            state.sessions.get(session_id).map(|session| {
+                let ended = state.summaries.get(session_id).is_some_and(|summary| {
+                    summary.status != cadre_protocol::generated::SessionStatus::Running
+                });
+                (Arc::clone(&session.agent), session.epoch, ended)
+            })
+        });
+        let Some((agent, epoch, ended)) = handle else {
+            return Ok(());
+        };
+        let bound = std::time::Duration::from_secs(20);
+        // A Reserved retry after a failed final read still finds the ended agent object. Its
+        // terminal pump already recorded the end; do not invoke vendor stop a second time.
+        if !ended {
+            let stopped = tokio::time::timeout(bound, agent.stop())
+                .await
+                .map_err(|_| {
+                    "the agent did not stop in time; the source remains suspended".to_owned()
+                })
+                .and_then(|result| {
+                    result.map_err(|error| {
+                        format!(
+                            "the agent could not be stopped: {error}; the source remains suspended"
+                        )
+                    })
+                });
+            if let Err(error) = stopped {
+                // The agent can exit naturally while stop is in flight. Its terminal event is
+                // stronger evidence than a closed transport's refusal, for this same epoch only.
+                let ended_during_stop = self.inner.with_state(|state| {
+                    state
+                        .sessions
+                        .get(session_id)
+                        .is_some_and(|session| session.epoch == epoch)
+                        && state.summaries.get(session_id).is_some_and(|summary| {
+                            summary.status != cadre_protocol::generated::SessionStatus::Running
+                        })
+                });
+                if !ended_during_stop {
+                    return Err(error);
+                }
+            }
+            self.inner
+                .with_state(|state| state.note_operation(session_id, LifecycleOperation::Stop));
+        }
+        tokio::time::timeout(bound, self.inner.await_pump(session_id, epoch))
+            .await
+            .map_err(|_| {
+                "the agent's final transcript did not settle in time; the source remains suspended"
+                    .to_owned()
+            })?;
+        Ok(())
     }
 
     /// Tear down every session. Sets `stopping_all` **before** awaiting anything, so work queued
