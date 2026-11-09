@@ -304,6 +304,31 @@ impl RunStore {
         Ok(result)
     }
 
+    /// Trusted native caller asserts manual cleanup of every recorded interrupted build writer.
+    /// This closes at the original time ceiling; it cannot resume or recover uncertain budget.
+    pub fn abandon_interrupted_build(
+        &self,
+        fence: Fence,
+        prior_runtime: Uuid,
+        settled_sessions: Vec<String>,
+    ) -> Result<Run> {
+        let _lock = self.lock()?;
+        let mut document = self.load()?;
+        let run = document
+            .runs
+            .iter_mut()
+            .find(|run| run.fence() == fence && run.runtime_owner == prior_runtime)
+            .ok_or(Error::Stale)?;
+        if run.admission.purpose != Purpose::Build || run.phase != Phase::RecoveryRequired {
+            return Err(Error::Phase);
+        }
+        run.runtime_owner = self.runtime_owner;
+        apply(run, Change::AbandonInterrupted { settled_sessions })?;
+        let result = run.clone();
+        self.publish(&document)?;
+        Ok(result)
+    }
+
     /// Explicit local-owner reconciliation of coordinator custody after manual process cleanup.
     /// The exact receipt set is an audited caller assertion, never an observed shutdown claim.
     /// Timed builds cannot use this escape hatch or recover spendable time through it.

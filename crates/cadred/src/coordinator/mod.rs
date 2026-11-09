@@ -1,6 +1,7 @@
 //! Explicit project working threads. Git facts are never presented as game-health evidence.
 mod engine;
-mod git;
+pub(crate) mod git;
+pub(crate) mod nested;
 pub mod router;
 mod store;
 pub use engine::{Coordinator, Create};
@@ -11,6 +12,7 @@ pub use store::Store;
 use uuid::Uuid;
 
 pub type Result<T> = std::result::Result<T, String>;
+pub(crate) type LandingAdmission = std::sync::Arc<dyn Fn() -> Result<()> + Send + Sync>;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -110,6 +112,8 @@ pub struct Thread {
     pub git_dir: Option<DirectoryIdentity>,
     pub repository: DirectoryIdentity,
     pub base: String,
+    #[serde(default)]
+    pub requested_base: Option<String>,
     pub vendor: String,
     pub model: Option<String>,
     pub turns: Vec<Turn>,
@@ -190,6 +194,9 @@ impl Project {
                 || t.turns.len() > 64
                 || !matches!(t.vendor.as_str(), "claude" | "codex")
                 || !git::sha(&t.base)
+                || t.requested_base
+                    .as_ref()
+                    .is_some_and(|base| !git::sha(base))
                 || t.model
                     .as_ref()
                     .is_some_and(|m| m.is_empty() || m.len() > 256)

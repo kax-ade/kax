@@ -1,0 +1,14 @@
+   Compiling cadred v0.2.25 (/Users/you/gear/wt/zero-build-landing-repair/crates/cadred)
+    Finished `test` profile [unoptimized] target(s) in 19.91s
+     Running unittests src/lib.rs (/Users/you/gear/wt/zero-reply-commands/crates/target/debug/deps/cadred-d6fa42464c85f0d2)
+
+running 6 tests
+test build_execution::router::tests::landing_delivery_receipt_records_checked_source_and_containing_project_separately ... ok
+test build_execution::router::tests::landing_repair_checkpoint_stop_restart_and_completed_checkpoint_retry ... ok
+test build_execution::router::tests::landing_repair_disable_at_creation_retains_the_operation_without_replaying_merge ... ok
+test build_execution::router::tests::landing_repair_refuses_external_git_programs_before_checkout_or_status ... ok
+test build_execution::router::tests::landing_repair_merges_newer_owner_work_then_requires_fresh_checks_and_explicit_landing ... ok
+test build_execution::router::tests::landing_repair_retains_real_conflicts_and_refuses_a_changed_destination ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1391 filtered out; finished in 31.05s
+

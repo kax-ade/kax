@@ -20,12 +20,41 @@ unchanged.
 
 ## Game Build
 
+Finished-build landing repairs use a separate actual Git merge, with manual owner
+conflict resolution and explicit acceptance. Old checks never establish the new
+merge: fresh review/checks consume the original remaining ceiling, and landing
+needs another owner action. Only the original clean named branch can be adopted;
+up to eight exact handoffs are retained. Interrupted preparation is not replayed.
+Git filters/external merge drivers, replacement/grafted/shallow history and
+unreconciled writers require manual handling. The delivery-verification receipt
+observes ancestry; it does not run checks on the containing project commit.
+
 [Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
 IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
 switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
 chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
-prepared instructions, not an execution engine or a promise that checks have run. Recipes need an
+prepared instructions and do not imply that checks ran. The separate project-scoped
+[Run Game Build](./user-guide.md#coordinated-build-execution) editor executes native coordinated
+builds on macOS/Linux for the local owner; it requires clean named Git branches. Nested repositories require an exact snapshot review and
+owner consent in Project Coordinator; first conversion always pauses for explicit owner landing. Managed shutdown receipts and owned check process groups do not isolate programs
+from your OS account or guarantee deliberately escaped descendants stopped. Ownership is checked
+when integrating committed changes; it is not filesystem confinement. Ownership uses ASCII paths
+only. Unknown provider errors/reset times require explicit reconciliation; no reset is inferred
+from prose. Active restart uncertainty cannot restore spending or automatically replay input,
+merge, check or landing. Checks run in separate fresh worktrees on the same commit, use mutable
+local tools/environment, and establish only their own configured command results. Gameplay, visual
+quality and judge scores remain unmeasured. Retained worktrees, check copies and Git refs consume
+disk until you explicitly clean them outside this editor. Recipes need an
 explicit reported failure. Automatic learning and outcome statistics are disabled.
+Builds reads actual project sessions/children, held turns and selected-chat repository commits.
+Explicitly selected native runs expose joined execution/custody facts, frozen-command evidence,
+retained passing commits and text morning exports for registered local-owner projects. Reads fail
+closed when scope or journal identities change. The reported spendable sample is not new spending
+authority. Trusted judge/capture readers and native playable-version handoff remain unavailable,
+so G16 acceptance is partial. Supplemental imported score/result/merge/capture claims
+are always unverified; hashes check bytes, not capture custody. No live worker screens, automatic
+judging, play launch, phone verification or current preview identity is inferred. See the
+[Builds guide](./user-guide.md#builds-board-and-external-reports).
 Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
 project registration already sent while authorized may still finish; it is not rolled back.
 
@@ -699,4 +728,4 @@ uncertain coordinator operation. These in-memory fences cover one daemon's manag
 external editors, other daemons and arbitrary tool/background descendants remain outside this
 coordination boundary. Protected workspace isolation (G09) remains deferred.
 
-- Project Coordinator currently requires a local owner on macOS/Linux. Nested repositories and gitlinks are refused and retained; explicit adoption/landing of nested repositories remains pending for G10. No timed scheduler or automatic process recovery is provided. Deleted threads preserve their worktrees and Git refs and consume disk until explicitly cleaned up outside the coordinator.
+- Project Coordinator currently requires a local owner on macOS/Linux. Nested repositories and initialized gitlinks require explicit review and consent before Project Coordinator or Game Build work. Only clean committed bytes, direct-child standalone repositories and recursively initialized gitlinks are supported; repositories outside that graph, staged parent index entries, checkout transformations/filters, split indexes, any preexisting nested Git worktrees namespace (including stale or interrupted registrations), different Git object formats and existing backup collisions are refused. Ignored child data must remain ignored under candidate parent rules. Snapshots are bounded to 16 repositories, 4,096 files, 4 MiB per file and 64 MiB overall, with a 100,000-entry filesystem inspection bound. This is one-time conversion to parent-tracked files, not independent multi-repository merging. First landing retains each original .git as .git.cadre-backup and cannot happen automatically. Interrupted conversion holds both coordinators until the owner manually establishes, then natively verifies, an exact recorded terminal state; no restore/reset/clean/replay API is provided. No timed scheduler or automatic process recovery is provided. Deleted threads preserve their worktrees and Git refs and consume disk until explicitly cleaned up outside the coordinator.

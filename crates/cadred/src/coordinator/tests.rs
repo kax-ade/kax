@@ -75,6 +75,47 @@ fn request(operation_id: Uuid) -> Create {
 }
 
 #[tokio::test]
+async fn build_forks_exact_integration_revision_and_fences_changed_retry_base() {
+    let f = Fixture::new();
+    let origin = git::head(&f.root).await.unwrap();
+    let first = f.create().await;
+    let integration = commit(&first.worktree, "feature.txt", "first part\n");
+    let operation = Uuid::new_v4();
+    let next = f
+        .coordinator
+        .create_from(&f.root, request(operation), Some(&integration))
+        .await
+        .unwrap();
+    assert_eq!(next.base, integration);
+    assert_eq!(git::head(&next.worktree).await.unwrap(), integration);
+    assert_eq!(git::head(&f.root).await.unwrap(), origin);
+    assert_eq!(
+        f.coordinator
+            .create_from(&f.root, request(operation), Some(&integration))
+            .await
+            .unwrap(),
+        next
+    );
+    assert!(f
+        .coordinator
+        .create_from(&f.root, request(operation), Some(&origin))
+        .await
+        .is_err());
+    assert!(f
+        .coordinator
+        .create_from(&f.root, request(Uuid::new_v4()), Some("main"))
+        .await
+        .is_err());
+    git_cmd(&first.worktree, &["checkout", "--orphan", "unrelated"]);
+    let unrelated = commit(&first.worktree, "other.txt", "unrelated\n");
+    assert!(f
+        .coordinator
+        .create_from(&f.root, request(Uuid::new_v4()), Some(&unrelated))
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn independent_threads_preserve_before_after_and_landed_work_after_delete() {
     let f = Fixture::new();
     let before = git::head(&f.root).await.unwrap();
