@@ -1,5 +1,14 @@
 import {test,expect} from './_fixtures.js';
+import type {Locator,Page} from '@playwright/test';
 import {gotoScenario} from './_ready.js';
+
+async function captureVisibleCards(page:Page,cards:Locator,path:string){
+ const bounds=await cards.boundingBox(),viewport=page.viewportSize();
+ if(!bounds||!viewport)throw new Error('Action cards are not visible.');
+ const y=Math.max(0,bounds.y),height=Math.min(viewport.height,bounds.y+bounds.height)-y;
+ if(height<=0)throw new Error('Action cards are outside the viewport.');
+ await page.screenshot({path,clip:{x:bounds.x,y,width:bounds.width,height}});
+}
 
 test.use({viewport:{width:1920,height:1080}});
 test('offline actions render a real service-produced skinned preview before an explicit confirmed apply',async({page})=>{
@@ -26,7 +35,7 @@ test('offline actions render a real service-produced skinned preview before an e
  const singleCalls=await page.evaluate(()=>window.__cadreThreeDPreviewerFixture?.modelCalls);
  expect(singleCalls?.filter(call=>call.method==='model.preview').at(-1)?.params).toMatchObject({actions:['ual1-sword-attack']});
  expect(singleCalls?.some(call=>call.method==='model.apply')).toBe(false);
- await panel.locator('.library-action-cards').screenshot({path:'screenshots/offline-action-thumbnail-cards-dark.png'});
+ await captureVisibleCards(page,panel.locator('.library-action-cards'),'screenshots/offline-action-thumbnail-cards-dark.png');
  await panel.getByLabel('Sword Attack · 1.5s',{exact:true}).check();
  await panel.getByLabel('Sword Aerial Combo Loop · 1.0s · loop',{exact:true}).check();
  await panel.getByRole('button',{name:'Preview selected offline actions',exact:true}).click();
@@ -63,6 +72,6 @@ test('offline action thumbnails remain legible in the light theme',async({page})
  await panel.getByLabel('Search offline actions',{exact:true}).fill('sword');
  await panel.getByRole('button',{name:'Search offline actions',exact:true}).click();
  await expect(panel.locator('.library-action-card svg')).toHaveCount(32);
- await panel.locator('.library-action-cards').screenshot({path:'screenshots/offline-action-thumbnail-cards-light.png'});
+ await captureVisibleCards(page,panel.locator('.library-action-cards'),'screenshots/offline-action-thumbnail-cards-light.png');
  expect((await page.evaluate(()=>window.__cadreThreeDPreviewerFixture?.modelCalls))?.some(call=>['model.preview','model.apply'].includes(call.method))).toBe(false);
 });
