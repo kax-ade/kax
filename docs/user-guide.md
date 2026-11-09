@@ -606,7 +606,9 @@ checks `/Applications/Blender.app/Contents/MacOS/Blender` by default. Enter anot
 Blender executable path if needed. **Check Blender** asks for host confirmation before running
 its version probe. Cadre does not download or install Blender.
 
-Choose **Fewer triangles**, **Repair mesh**, or **Height and facing**. The triangle target is
+**Inspect model with Blender** asks for confirmation and returns bounded triangle, vertex and height
+measurements without retaining an output or changing the game. Choose **Fewer triangles**, **Repair mesh**,
+or **Height and facing** for a retained result. The triangle target is
 12–50,000; height is 0.05–50 metres and facing turns in 90-degree steps. Only fields used by the
 chosen operation affect its job. **Run fixed Blender tool** asks for confirmation, copies the
 inspected source into private temporary storage and runs the fixed operation. A changed source
