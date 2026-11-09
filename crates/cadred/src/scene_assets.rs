@@ -279,7 +279,7 @@ impl Router {
             let version = blender::probe(&engine, scratch.path(), &check).await?;
             if call.method == "blender.probe" {
                 return Ok(
-                    json!({"version":version,"executable":engine,"operations":["simplify","repair","fit"],"notice":"Runs with your OS access. Fixed static-mesh tools only; no isolation or automatic installation."}),
+                    json!({"version":version,"executable":engine,"operations":["inspect","simplify","repair","fit"],"notice":"Runs with your OS access. Fixed static-mesh tools only; no isolation or automatic installation."}),
                 );
             }
             let options = blender::options(&p)?;
@@ -289,6 +289,12 @@ impl Router {
                 return Err(error(
                     "The selected model changed. Inspect it before running Blender.",
                 ));
+            }
+            if call.method == "blender.inspect" {
+                let report =
+                    blender::inspect(&engine, scratch.path(), &input, &options, &check).await?;
+                self.admitted(generation, &cancelled)?;
+                return Ok(json!({"report":report,"sourceVersion":source_hash,"version":version}));
             }
             let (bytes, report) =
                 blender::run(&engine, scratch.path(), &input, &options, &check).await?;

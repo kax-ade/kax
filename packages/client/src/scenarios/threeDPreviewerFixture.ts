@@ -275,10 +275,11 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
   if (modelActions) {
     let history: {id:string;status:string;thing:string;before:string;after:string}[] = [];
     // Deliberate frontend double: real native Blender output is checked separately.
-    for (const method of ["blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
-      requiresWrite:true, effect:["blender.probe","blender.run","blender.import"].includes(method)?"confirm":"read",
+    for (const method of ["blender.probe", "blender.inspect", "blender.run", "blender.import", "blender.discard", "blender.cancel"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
+      requiresWrite:true, effect:["blender.probe","blender.inspect","blender.run","blender.import"].includes(method)?"confirm":"read",
       handler(raw) {
         if (method === "blender.probe") return {ok:true,value:{version:"Blender 4.5.3 LTS (scenario double)"}};
+        if (method === "blender.inspect") return {ok:true,value:{version:"Blender 4.5.3 LTS (scenario double)",sourceVersion:"fixture-model",report:{before:{triangles:12,height:1},after:{triangles:12,height:1},warning:"Read-only inspection; no Blender asset was exported."}}};
         if (method === "blender.run") {
           const input = raw as { path?: string; operation?: string };
           if (input.path !== THREE_D_PREVIEWER_FIXTURE_GLB || input.operation !== "repair") throw new Error("This explicit Blender scenario double only repairs the static crate fixture.");
