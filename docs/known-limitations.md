@@ -674,9 +674,13 @@ Uncaught document exceptions and rejected promises are counted without forwardin
 Worker diagnostics and browser-internal network/CSP messages have no document-console quota.
 
 The desktop host measures its own physical memory footprint with the native OS API. At 4 GiB
-it refuses another preview; at 6 GiB it closes active previews. This is host pressure admission,
-not renderer memory accounting. Per-view CPU, JavaScript heap and renderer PID containment,
-audio limits and JavaScript instruction quotas remain unimplemented. A busy WebKit renderer
+it refuses another preview; at 6 GiB it closes active previews. `game.telemetry` exposes that
+bounded host reading and the latest bounded console counters without evaluating the game page,
+so a busy renderer can still be diagnosed safely. This is host pressure admission, not renderer
+memory accounting. Per-view CPU, JavaScript heap and renderer PID containment,
+audio limits and JavaScript instruction quotas remain unimplemented. The telemetry response keeps
+those renderer fields explicitly null because public WKWebView APIs do not provide a stable
+per-view renderer identity; the desktop never guesses a PID or kills a shared process. A busy WebKit renderer
 can consume CPU or memory before a timeout or close takes effect; shared renderer processes
 are never guessed or killed. WebKit permissions, navigation,
 temporary storage, CSP and the initialization guard are browser boundaries;
