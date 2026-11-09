@@ -36,6 +36,8 @@ pub(super) struct Scope {
     pub build: Option<Build>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<uuid::Uuid>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -56,7 +58,8 @@ impl Scope {
             && self.root.len() <= 4096
             && self
                 .message
-                .is_none_or(|id| !id.is_nil() && self.build.is_none())
+                .is_none_or(|id| !id.is_nil() && self.build.is_none() && self.automatic.is_none())
+            && self.automatic.is_none_or(|id| !id.is_nil())
             && self.build.as_ref().is_none_or(|build| {
                 !build.run.is_nil()
                     && self.session == format!("build:{}", build.run)
@@ -76,6 +79,8 @@ pub(super) struct Purse {
     pub active: bool,
     pub limit: u64,
     pub authorization: String,
+    #[serde(default)]
+    pub unlimited: bool,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -109,12 +114,32 @@ pub(super) struct Settlement<'a> {
     pub refunded: bool,
 }
 
+/// One Settings decision, bound to this account/environment and current native login.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Automatic {
+    pub id: uuid::Uuid,
+    pub server: String,
+    pub account: String,
+    pub authorization: String,
+    pub revision: u64,
+    pub enabled: bool,
+}
+impl Automatic {
+    fn matches(&self, scope: &Scope) -> bool {
+        scope.automatic == Some(self.id)
+            && scope.server == self.server
+            && scope.account == self.account
+    }
+}
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct State {
     version: u32,
     purses: Vec<Purse>,
     requests: Vec<Request>,
+    #[serde(default)]
+    automatic: Vec<Automatic>,
 }
 
 pub(super) fn request_id(value: &str) -> bool {
@@ -139,15 +164,57 @@ fn hash(value: &str) -> bool {
 }
 
 impl State {
+    fn check_automatic(&self, scope: &Scope, snapshot: Option<&Automatic>) -> Result<()> {
+        match (scope.automatic, snapshot) {
+            (None, None) => Ok(()),
+            (Some(_), Some(snapshot))
+                if snapshot.matches(scope)
+                    && self.automatic.iter().any(|p| {
+                        p.id == snapshot.id
+                            && p.enabled
+                            && p.revision == snapshot.revision
+                            && p.authorization == snapshot.authorization
+                    }) =>
+            {
+                Ok(())
+            }
+            _ => Err(fail(
+                "AUTOMATIC_CHANGED",
+                "Automatic spending changed. This invocation cannot use a newer Settings decision.",
+            )),
+        }
+    }
     fn validate(&self) -> Result<()> {
         if self.version != 1 || self.purses.len() > MAX_PURSES || self.requests.len() > MAX_REQUESTS
         {
             return Err(invalid());
         }
+        if self.automatic.len() > 16 {
+            return Err(invalid());
+        }
+        for (index, policy) in self.automatic.iter().enumerate() {
+            if policy.id.is_nil()
+                || policy.server.is_empty()
+                || policy.server.len() > 256
+                || policy.account.is_empty()
+                || policy.account.len() > 256
+                || !hash(&policy.authorization)
+                || policy.revision == 0
+                || self.automatic[..index].iter().any(|p| {
+                    p.id == policy.id || (p.server == policy.server && p.account == policy.account)
+                })
+            {
+                return Err(invalid());
+            }
+        }
         for (index, purse) in self.purses.iter().enumerate() {
             if !purse.scope.valid()
                 || purse.key != purse.scope.key()
                 || purse.limit > MAX_ALLOWANCE
+                || purse.unlimited != purse.scope.automatic.is_some()
+                || (purse.unlimited
+                    && (purse.limit != 0
+                        || !self.automatic.iter().any(|p| p.matches(&purse.scope))))
                 || !hash(&purse.authorization)
                 || self.purses[..index].iter().any(|p| p.key == purse.key)
             {
@@ -162,7 +229,12 @@ impl State {
                 .ok_or_else(invalid)?;
             if !request_id(&request.request_id)
                 || !hash(&request.fingerprint)
-                || request.cost > MAX_ALLOWANCE
+                || request.cost
+                    > if purse.unlimited {
+                        9_007_199_254_740_991
+                    } else {
+                        MAX_ALLOWANCE
+                    }
                 || request.policy > 9_007_199_254_740_991
                 || request.revision > purse.revision
                 || request.prepared_at.is_empty()
@@ -216,6 +288,7 @@ impl State {
             limit,
             spent,
             held,
+            unlimited: purse.is_some_and(|p| p.unlimited),
             remaining: if active {
                 limit.saturating_sub(spent + held)
             } else {
@@ -244,6 +317,7 @@ pub(super) struct View {
     pub spent: u64,
     pub held: u64,
     pub remaining: u64,
+    pub unlimited: bool,
     pub capacity: bool,
     pub requests: Vec<Request>,
 }
@@ -392,6 +466,158 @@ impl Journal {
         }
         self.transact(false, |state| Ok(state.view(scope)))
     }
+    pub fn original_scope(&self, scope: &Scope, id: &str) -> Result<Scope> {
+        self.transact(false, |state| {
+            state
+                .requests
+                .iter()
+                .find_map(|r| {
+                    if r.request_id != id {
+                        return None;
+                    }
+                    let original = &state.purses.iter().find(|p| p.key == r.purse)?.scope;
+                    (original.server == scope.server
+                        && original.account == scope.account
+                        && original.session == scope.session
+                        && original.root == scope.root
+                        && original.build == scope.build)
+                        .then(|| original.clone())
+                })
+                .ok_or_else(|| {
+                    fail(
+                        "REQUEST_NOT_FOUND",
+                        "The original request is not in this account and native scope.",
+                    )
+                })
+        })
+    }
+    pub fn history(&self, scope: &Scope, offset: usize) -> Result<(Vec<serde_json::Value>, usize)> {
+        self.transact(false, |state| {
+            let all = state
+                .requests
+                .iter()
+                .filter_map(|request| {
+                    let purse = state.purses.iter().find(|p| p.key == request.purse)?;
+                    let original = &purse.scope;
+                    if original.server != scope.server
+                        || original.account != scope.account
+                        || original.session != scope.session
+                        || original.root != scope.root
+                        || original.build != scope.build
+                    {
+                        return None;
+                    }
+                    Some((request, original))
+                })
+                .collect::<Vec<_>>();
+            let total = all.len();
+            let mut page = all
+                .into_iter()
+                .rev()
+                .skip(offset)
+                .take(8)
+                .filter_map(|(request, original)| {
+                    let mut value = serde_json::to_value(request).ok()?;
+                    value["funding"] = if let Some(id) = original.automatic {
+                        serde_json::json!({"automaticId":id})
+                    } else if let Some(id) = original.message {
+                        serde_json::json!({"messageId":id})
+                    } else {
+                        serde_json::json!({"originalFinite":true})
+                    };
+                    Some(value)
+                })
+                .collect::<Vec<_>>();
+            page.reverse();
+            Ok((page, total))
+        })
+    }
+    pub fn automatic(&self) -> Result<Vec<Automatic>> {
+        self.transact(false, |state| Ok(state.automatic.clone()))
+    }
+    pub fn set_automatic(
+        &self,
+        server: &str,
+        account: &str,
+        authorization: &str,
+        revision: u64,
+        enabled: bool,
+    ) -> Result<Automatic> {
+        if server.is_empty()
+            || server.len() > 256
+            || account.is_empty()
+            || account.len() > 256
+            || !hash(authorization)
+        {
+            return Err(invalid());
+        }
+        self.transact(true, |state| {
+            let index = state
+                .automatic
+                .iter()
+                .position(|p| p.server == server && p.account == account);
+            if index.map_or(0, |i| state.automatic[i].revision) != revision {
+                return Err(fail(
+                    "AUTOMATIC_CHANGED",
+                    "Automatic spending changed. Review Settings again.",
+                ));
+            }
+            let next = revision.checked_add(1).ok_or_else(invalid)?;
+            let policy = Automatic {
+                id: index.map_or_else(uuid::Uuid::new_v4, |i| state.automatic[i].id),
+                server: server.into(),
+                account: account.into(),
+                authorization: authorization.into(),
+                revision: next,
+                enabled,
+            };
+            if let Some(i) = index {
+                state.automatic[i] = policy.clone();
+            } else {
+                if state.automatic.len() >= 16 {
+                    return Err(fail(
+                        "ALLOWANCE_FULL",
+                        "Automatic spending account storage is full.",
+                    ));
+                }
+                state.automatic.push(policy.clone());
+            }
+            Ok(policy)
+        })
+    }
+    pub fn ensure_automatic(&self, scope: &Scope, snapshot: &Automatic) -> Result<View> {
+        if !scope.valid() {
+            return Err(invalid());
+        }
+        self.transact(true, |state| {
+            state.check_automatic(scope, Some(snapshot))?;
+            let key = scope.key();
+            if let Some(purse) = state.purses.iter_mut().find(|p| p.key == key) {
+                if !purse.active || purse.authorization != snapshot.authorization {
+                    purse.revision = purse.revision.checked_add(1).ok_or_else(invalid)?;
+                    purse.authorization = snapshot.authorization.clone();
+                    purse.active = true;
+                }
+            } else {
+                if state.purses.len() >= MAX_PURSES {
+                    return Err(fail(
+                        "ALLOWANCE_FULL",
+                        "Generation allowance storage is full.",
+                    ));
+                }
+                state.purses.push(Purse {
+                    key,
+                    scope: scope.clone(),
+                    revision: 1,
+                    active: true,
+                    limit: 0,
+                    authorization: snapshot.authorization.clone(),
+                    unlimited: true,
+                });
+            }
+            Ok(state.view(scope))
+        })
+    }
     pub fn set_limit(
         &self,
         scope: &Scope,
@@ -400,7 +626,11 @@ impl Journal {
         authorization: &str,
         check: impl FnOnce(&View) -> Result<()>,
     ) -> Result<View> {
-        if !scope.valid() || limit > MAX_ALLOWANCE || !hash(authorization) {
+        if !scope.valid()
+            || scope.automatic.is_some()
+            || limit > MAX_ALLOWANCE
+            || !hash(authorization)
+        {
             return Err(fail(
                 "INVALID_PARAMS",
                 "The chat allowance must be between 0 and 200 coins.",
@@ -419,7 +649,7 @@ impl Journal {
             }
             else {
                 if state.purses.len() >= MAX_PURSES { return Err(fail("ALLOWANCE_FULL", "Generation allowance storage is full. Existing requests can still be reconciled or revoked.")); }
-                state.purses.push(Purse { key, scope: scope.clone(), revision: next, active: true, limit, authorization: authorization.to_owned() });
+                state.purses.push(Purse { key, scope: scope.clone(), revision: next, active: true, limit, authorization: authorization.to_owned(), unlimited: false });
             }
             Ok(state.view(scope))
         })
@@ -465,17 +695,23 @@ impl Journal {
         }
         Ok(None)
     }
-    pub fn reserve(
+    #[cfg(test)]
+    pub fn reserve(&self, scope: &Scope, request: Request, wallet_balance: u64) -> Result<Request> {
+        self.reserve_automatic(scope, request, wallet_balance, None)
+    }
+    pub fn reserve_automatic(
         &self,
         scope: &Scope,
         mut request: Request,
         wallet_balance: u64,
+        automatic: Option<&Automatic>,
     ) -> Result<Request> {
         self.transact(true, |state| {
+            state.check_automatic(scope, automatic)?;
             if Self::find_prior(state, scope, &request.request_id, &request.fingerprint)?.is_some() { return Err(fail("REQUEST_REUSED", "This request already has a retained result or reservation. It will not be submitted again.")); }
             let view = state.view(scope);
             if !view.active || view.revision != request.revision { return Err(fail("ALLOWANCE_CHANGED", "The generation allowance is disabled or changed. Nothing was submitted.")); }
-            if request.cost > view.remaining { return Err(fail("ALLOWANCE_REQUIRED", "This budget's remaining allowance does not cover the generation.")); }
+            if !view.unlimited && request.cost > view.remaining { return Err(fail("ALLOWANCE_REQUIRED", "This budget's remaining allowance does not cover the generation.")); }
             let account_holds: u64 = state.requests.iter().filter(|r| matches!(r.phase, Phase::Reserved | Phase::Dispatched) && state.purses.iter().find(|p| p.key == r.purse).is_some_and(|p| p.scope.server == scope.server && p.scope.account == scope.account)).map(|r| r.cost).sum();
             if account_holds + request.cost > wallet_balance { return Err(fail("GENERATION_BALANCE_HELD", "The server balance after this account's unresolved generation holds does not cover the request. Read existing requests before starting different work.")); }
             if state.requests.len() >= MAX_REQUESTS { return Err(fail("ALLOWANCE_FULL", "Generation request storage is full. Existing requests can still be reconciled or revoked.")); }
@@ -485,13 +721,24 @@ impl Journal {
         })
     }
     /// The closure must synchronously verify current native authority. No provider IO here.
+    #[cfg(test)]
     pub fn dispatch(
         &self,
         scope: &Scope,
         id: &str,
         check: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        self.dispatch_automatic(scope, id, None, check)
+    }
+    pub fn dispatch_automatic(
+        &self,
+        scope: &Scope,
+        id: &str,
+        automatic: Option<&Automatic>,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         self.transact(true, |state| {
+            state.check_automatic(scope, automatic)?;
             let purse = state
                 .purses
                 .iter()
@@ -569,10 +816,14 @@ impl Journal {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+    mod automatic_tests {
+        include!("gear_zero_auto_journal_tests.rs");
+    }
     fn scope() -> Scope {
         Scope {
             build: None,
             message: None,
+            automatic: None,
             server: "https://gearzero.ai".into(),
             account: "one".into(),
             session: "session-one".into(),

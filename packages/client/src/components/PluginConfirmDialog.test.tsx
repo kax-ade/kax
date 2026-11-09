@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
-import { PLUGIN_GESTURE_COOLDOWN_MS, confirmPluginAction, grantStandingConsent, pluginConfirmPending, resetPluginConfirm } from "../plugins/pluginConfirm.js";
+import { TRIPO_CONFIRM_EFFECT, PLUGIN_GESTURE_COOLDOWN_MS, confirmPluginAction, grantStandingConsent, pluginConfirmPending, resetPluginConfirm } from "../plugins/pluginConfirm.js";
 import { PLUGIN_BRIDGE_OPEN_EXTERNAL_METHOD } from "../plugins/pluginBridgeOpen.js";
 import type { PluginConfirmRequest } from "../workbench/pluginBridge.js";
 import { PluginConfirmDialog, destinationOf } from "./PluginConfirmDialog.js";
@@ -40,6 +40,12 @@ function mount() {
 
 afterEach(() => { resetPluginConfirm(); });
 
+it('shows the complete Tripo request and financial source despite standing consent',()=>{
+ mount();grantStandingConsent('cadre.tripo','s-1');const text='Account: original Tripo\nPUBLIC\n'+ '完整模型 '.repeat(1000)+'\nExact funding: original accepted message';
+ act(()=>{void confirmPluginAction(question({pluginId:'cadre.tripo',method:'tripo.owner-review',params:{text}}),{pluginName:'Tripo Membership',effectLabel:TRIPO_CONFIRM_EFFECT});});
+ expect(screen.getByText('Review Tripo account work')).toBeTruthy();expect(screen.getByText((_content,node)=>node?.tagName==='P'&&node.textContent===text)).toBeTruthy();expect(screen.getByRole('note').textContent).toContain('cannot approve Tripo credits');expect(screen.queryByRole('button',{name:'Allow for this chat'})).toBeNull();
+});
+
 it("describes a purchase and future-spending boundary in the host dialog", () => {
   mount();
   act(() => { void confirmPluginAction(question({pluginId:"cadre.gear-zero-assets",method:"assets.purchase",params:{text:"Spend exactly 6 Gear Zero coins"}}), {pluginName:"Gear Zero Assets",effectLabel:"plugin.confirm.effectPurchase"}); });
@@ -59,6 +65,17 @@ it("states that finite allowance grants permit future generation while keeping a
   expect(screen.getByRole("note").textContent).toMatch(/Future generations can use this allowance/);
   expect(screen.getByRole("note").textContent).toMatch(/already admitted requests may still charge/);
   expect(screen.queryByRole("button",{name:"Allow for this chat"})).toBeNull();
+});
+
+it("shows the complete unlimited Settings review with an explicit financial decision", () => {
+  mount();
+  const text = `NO TOTAL COIN LIMIT\n${"Account detail ".repeat(200)}\nReal account balance still applies.`;
+  act(() => { void confirmPluginAction(question({ method: "settings.automaticSpending", params: { text } }), { pluginName: "Gear Zero Assets", effectLabel: "plugin.confirm.effectAutomaticSpending" }); });
+  expect(screen.getByRole("heading", { name: "Enable unlimited Gear Zero spending?" })).toBeTruthy();
+  expect(screen.getByText(/NO TOTAL COIN LIMIT/).textContent).toBe(text);
+  expect(screen.getByRole("button", { name: "Enable unlimited automatic spending" })).toBeTruthy();
+  expect(screen.getByRole("note").textContent).toContain("without another coin-budget review");
+  expect(screen.queryByRole("button", { name: "Allow for this chat" })).toBeNull();
 });
 
 describe("the open-a-web-address confirmation", () => {

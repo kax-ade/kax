@@ -618,3 +618,143 @@ async fn pending_revoke(generation_route: bool) {
     n.f.submit("reviewed_pending_0001").await.unwrap();
     assert_eq!(n.f.cloud.posts.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn automatic_settings_explicitly_overrides_zero_message_budget_without_rewriting_it() {
+    let n = Native::new(FakeAdapterOptions::default()).await;
+    let quote = n
+        .host(
+            input_routes::QUOTE,
+            json!({"text":"a zero funded native message","limit":0}),
+        )
+        .await
+        .unwrap();
+    n.host(input_routes::CONFIRM, json!({"token":quote["token"]}))
+        .await
+        .unwrap();
+    n.accepted().await;
+    let message = n.host(input_routes::STATUS, json!({})).await.unwrap();
+    let receipt = message["receipt"]["id"].clone();
+    assert!(n.f.submit("automatic_message_off1").await.is_err());
+    let policy = super::automatic::enable(&n.f).await;
+    n.f.invoke(
+        "chat-one",
+        "generation.capabilities",
+        json!({"operation":"tripo.text"}),
+    )
+    .await
+    .unwrap();
+    n.f.invoke("chat-one", "generation.operations", json!({}))
+        .await
+        .unwrap();
+    let paid = n.f.submit("automatic_message_on01").await.unwrap();
+    assert_eq!(paid["state"]["allowance"]["unlimited"], true);
+    assert!(paid["state"]["messageId"].is_null());
+    super::automatic::host(
+        &n.f,
+        crate::gear_zero_assets::auto_routes::DISABLE,
+        json!({"id":policy["id"]}),
+    )
+    .await
+    .unwrap();
+    assert!(n.f.submit("automatic_message_off2").await.is_err());
+    let original = n.host(input_routes::STATUS, json!({})).await.unwrap();
+    assert_eq!(original["receipt"]["id"], receipt);
+    assert_eq!(original["allowance"]["limit"], 0);
+    assert_eq!(original["allowance"]["spent"], 0);
+}
+
+#[tokio::test]
+async fn automatic_companion_bounds_host_message_aggregate_responses_at_journal_capacity() {
+    let n = Native::new(FakeAdapterOptions::default()).await;
+    let text = format!("use fifty coins {}", "x".repeat(31_900));
+    let quote = n
+        .host(input_routes::QUOTE, json!({"text":text,"limit":50}))
+        .await
+        .unwrap();
+    n.host(input_routes::CONFIRM, json!({"token":quote["token"]}))
+        .await
+        .unwrap();
+    n.accepted().await;
+    n.f.submit("message_history_seed1").await.unwrap();
+    let path =
+        n.f.router
+            .0
+            .client
+            .state_dir
+            .join("gear-zero-generation/journal.json");
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let original = stored["requests"][0].clone();
+    stored["requests"] = json!((0..512)
+        .map(|index| {
+            let mut row = original.clone();
+            row["requestId"] = json!(format!("message_full_{index:05}"));
+            row["jobId"] = json!(format!("genjob_message_{index:05}"));
+            row["cost"] = json!(0);
+            row
+        })
+        .collect::<Vec<_>>());
+    std::fs::write(path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    let status = n.host(input_routes::STATUS, json!({})).await.unwrap();
+    assert_eq!(status["allowance"]["requests"].as_array().unwrap().len(), 0);
+    assert!(serde_json::to_vec(&status).unwrap().len() < 64 * 1024);
+    let grant = n
+        .host(
+            input_routes::QUOTE,
+            json!({"words":"fifty coins","limit":50}),
+        )
+        .await
+        .unwrap();
+    let confirmed = n
+        .host(input_routes::CONFIRM, json!({"token":grant["token"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        confirmed["allowance"]["requests"].as_array().unwrap().len(),
+        0
+    );
+    assert!(serde_json::to_vec(&confirmed).unwrap().len() < 64 * 1024);
+}
+
+#[tokio::test]
+async fn automatic_quotes_and_operations_work_while_message_funding_is_revoked_and_paused() {
+    let n = Native::new(FakeAdapterOptions::default()).await;
+    let quote = n
+        .host(
+            input_routes::QUOTE,
+            json!({"text":"a paused native message","limit":0}),
+        )
+        .await
+        .unwrap();
+    n.host(input_routes::CONFIRM, json!({"token":quote["token"]}))
+        .await
+        .unwrap();
+    let id = n.accepted().await;
+    n.host(input_routes::REVOKE, json!({"receiptId":id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        n.f.invoke(
+            "chat-one",
+            "generation.capabilities",
+            json!({"operation":"tripo.text"})
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "MESSAGE_ALLOWANCE_UNAVAILABLE"
+    );
+    super::automatic::enable(&n.f).await;
+    n.f.invoke(
+        "chat-one",
+        "generation.capabilities",
+        json!({"operation":"tripo.text"}),
+    )
+    .await
+    .unwrap();
+    n.f.invoke("chat-one", "generation.operations", json!({}))
+        .await
+        .unwrap();
+    n.f.submit("automatic_paused_paid1").await.unwrap();
+    assert_eq!(n.f.cloud.posts.lock().unwrap().len(), 1);
+}

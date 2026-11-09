@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "gear_zero_auto_routes.rs"]
+mod auto_routes;
 #[path = "gear_zero_generation.rs"]
 mod generations;
 #[path = "gear_zero_input_routes.rs"]
@@ -126,6 +128,8 @@ struct Inner {
     inputs: Option<Arc<crate::gear_zero_input::Controller>>,
     input_manager: Option<cadre_daemon::SessionManager>,
     input_reviews: Mutex<HashMap<String, input_routes::Review>>,
+    auto_reviews: Mutex<HashMap<String, auto_routes::Review>>,
+    tripo: Option<crate::tripo::Router>,
     #[cfg(unix)]
     builds: Option<crate::build_execution::router::Router>,
 }
@@ -142,6 +146,8 @@ impl Router {
             inputs: None,
             input_manager: None,
             input_reviews: Mutex::new(HashMap::new()),
+            auto_reviews: Mutex::new(HashMap::new()),
+            tripo: None,
             #[cfg(unix)]
             builds: None,
             authorizer,
@@ -175,6 +181,12 @@ impl Router {
                         .is_some_and(|token| digest(token.as_bytes()) == receipt.authorization)
             })
         }));
+        self
+    }
+    pub(crate) fn with_tripo(mut self, tripo: crate::tripo::Router) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("attach Tripo gate before sharing assets")
+            .tripo = Some(tripo);
         self
     }
     #[cfg(unix)]
@@ -259,6 +271,11 @@ impl Router {
         phase: Arc<Mutex<ImportPhase>>,
     ) -> Result<Value> {
         // Capture before the first await: later input cannot retarget this invocation's purse.
+        let automatic = if call.method.starts_with("generation.") {
+            self.0.generations.journal.automatic()?
+        } else {
+            Vec::new()
+        };
         let input = self.0.inputs.as_ref().map_or(
             crate::gear_zero_input::Selection::Standing(None),
             |inputs| inputs.capture(call.context.session_id.as_deref()),
@@ -352,6 +369,7 @@ impl Router {
                         server: &server,
                         credential: &credential,
                         input: input.clone(),
+                        automatic: automatic.clone(),
                     },
                     &params,
                 )
@@ -453,6 +471,7 @@ impl Router {
                         server: &server,
                         credential: credential.as_deref().unwrap_or(""),
                         input,
+                        automatic,
                     },
                     &params,
                 )
@@ -954,6 +973,11 @@ impl ServicePlugin for Router {
     }
     fn on_disconnect(&self, connection_id: &str) {
         let prefix = format!("{connection_id}:");
+        self.0
+            .auto_reviews
+            .lock()
+            .unwrap()
+            .retain(|_, r| !r.owner.starts_with(&prefix));
         self.0.purchases.forget_connection(&prefix);
         self.0.generations.forget_connection(&prefix);
         self.0
@@ -984,6 +1008,7 @@ impl ServicePlugin for Router {
         }
         if !enabled {
             self.0.input_reviews.lock().unwrap().clear();
+            self.0.auto_reviews.lock().unwrap().clear();
             self.0.purchases.clear();
             self.0.generations.clear();
             self.0.pending.lock().unwrap().clear();
@@ -998,6 +1023,13 @@ impl ServicePlugin for Router {
     ) -> futures::future::BoxFuture<'static, ()> {
         let router = self.clone();
         Box::pin(async move {
+            if auto_routes::is_host(&call.method) {
+                let result = router
+                    .automatic_answer(&call, ctx.clone(), generation)
+                    .await;
+                crate::asset_studio::router::reply(ctx.as_ref(), &call, result);
+                return;
+            }
             if input_routes::is_host(&call.method) {
                 let result = router.input_answer(&call, ctx.clone(), generation).await;
                 crate::asset_studio::router::reply(ctx.as_ref(), &call, result);
