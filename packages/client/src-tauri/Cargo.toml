@@ -94,7 +94,7 @@ gtk = "0.18"
 
 [dev-dependencies]
 # Decode actual WebKit snapshots in the isolated game-player fixture.
-png = "0.17"
+png = "0.18"
 # `menu.rs`'s tests parse accelerators with the same `FromStr` tauri uses, and compare them as values.
 # Already in the tree as tauri's menu backend; no features of its own.
 muda = { version = "0.19", default-features = false }
