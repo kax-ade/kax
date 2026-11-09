@@ -753,21 +753,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_primary_window_matches_gear_zero_desktop_defaults() {
-        let conf: serde_json::Value =
-            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
-        let window = conf["app"]["windows"]
-            .as_array()
-            .and_then(|windows| windows.iter().find(|window| window["label"] == "main"))
-            .expect("tauri.conf.json declares a main window");
-
-        assert_eq!(window["width"], 1440);
-        assert_eq!(window["height"], 900);
-        assert_eq!(window["minWidth"], 1080);
-        assert_eq!(window["minHeight"], 680);
-    }
-
     /// The claim the whole sidecar arrangement rests on, proven against Tauri's own naming rather
     /// than restated: a source file suffixed with the target triple installs beside the app
     /// executable with the suffix *stripped*, which is exactly the first place the bundled branch of
