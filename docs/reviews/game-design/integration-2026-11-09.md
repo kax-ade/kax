@@ -59,3 +59,35 @@ regression failed with35 passing; the correction presents the original stored
 document without persisting presentation fields, then rechecks caller scope.
 All36 host cases passed after correction. The independent correction pass found
 no further concrete defect in the supplied production source and regression.
+
+Final current-main validation passed workspace typecheck, all three lint floors
+(including Tauri), production build, notices, a fresh CLI build, and60 focused
+native/host/frame cases. Full native:5,250 passed,59 ignored, one uninstall-purge
+failure reporting a stopped daemon PID still running. Running the already-built uninstall executable
+directly passed all9 cases; the first Cargo rerun instead collided with the
+client suite holding cadre.exe open. The original aggregate remains red.
+Full client:8,365 passed,32 skipped; the existing macOS-icon helper parser suite
+failed and four main.test.ts teardown promises referenced a destroyed window.
+Other packages:23 commands passed, five failed in existing Windows/platform
+fixtures. Go/Postgres failed only the existing loadgen zero-median assertion.
+Doc links reported149 existing CRLF anchor failures. These are retained failures,
+not a green full-suite claim.
+
+The complete browser run finished1,202 passed, two conversation-memory timeouts,
+one intentional web-only CSP skip and one unrun roster-performance case. Both
+memory cases passed the explicit one-worker rerun, measuring retained-heap growth
+below the asserted8MiB limit. The four Game Design workflows separately passed.
+The explicit roster-performance rerun passed, covering the unrun case.
+All seven feature captures were inspected. No runtime code changed during the
+full browser run. The shared development pair now runs this worktree's
+review/game-design-editor branch; old and new daemons each reported zero active
+sessions at restart. Main CI remains pending/red: Tauri failed before checkout
+because its runner lacked pwsh, rather than in a product build.
+
+The final report review questioned baseline attribution because it had received
+totals without prior logs. That missing-context finding was rejected after
+checking the preceding provider-controls report and actual diagnostics: the same
+icon parser/platform failures, zero-p50 loadgen assertion and CRLF anchor parser
+problem recur. It also correctly distinguished an uninstall timing hypothesis
+from observed evidence; wording now states the actual stopped-PID diagnostic
+and passing direct rerun, without claiming that rerun proves a fix.
