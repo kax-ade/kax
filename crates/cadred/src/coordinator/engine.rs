@@ -15,6 +15,17 @@ pub struct Create {
     pub prompt: String,
 }
 impl Coordinator {
+    pub(crate) fn nested(&self) -> nested::Authority {
+        self.store.nested()
+    }
+    pub(crate) async fn original_base(&self, root: &Path) -> Result<String> {
+        match self.nested().original(root).await? {
+            Some(snapshot) => snapshot
+                .commit
+                .ok_or("The accepted nested snapshot has no commit.".into()),
+            None => git::head(root).await,
+        }
+    }
     pub fn new(store: Store) -> Self {
         Self {
             store,
@@ -98,7 +109,7 @@ impl Coordinator {
             if t.title != request.title
                 || t.vendor != request.vendor
                 || t.model != request.model
-                || base.is_some_and(|base| t.base != base)
+                || base.is_some_and(|base| t.requested_base.as_deref().unwrap_or(&t.base) != base)
                 || t.turns
                     .first()
                     .is_none_or(|turn| turn.prompt != request.prompt)
@@ -114,18 +125,27 @@ impl Coordinator {
             return Err("This project already retains 64 threads. No work was discarded.".into());
         }
         git::branch(root).await?;
-        git::no_nested(root).await?;
-        git::clean(root).await?;
+        let nested = self.nested().original(root).await?;
         let project_head = git::head(root).await?;
-        let before = if let Some(base) = base {
+        let mut before = if let Some(base) = base {
             if !git::sha(base) {
                 return Err("The build fork must name an exact commit.".into());
             }
             ancestor(root, &project_head, base).await?;
             base.to_owned()
         } else {
-            project_head
+            project_head.clone()
         };
+        if let Some(snapshot) = nested {
+            let conversion = snapshot
+                .commit
+                .ok_or("The accepted nested snapshot has no commit.")?;
+            if before == project_head {
+                before = conversion;
+            } else {
+                ancestor(root, &conversion, &before).await.map_err(|_| "This work fork does not contain the current consented nested snapshot. Prepare a fresh repair; prior work was retained.".to_owned())?;
+            }
+        }
         let id = Uuid::new_v4();
         let worktree = self.store.worktree(id);
         let _execution = self.exclusive(&worktree).await?;
@@ -141,6 +161,7 @@ impl Coordinator {
             git_dir: None,
             repository: locked.project.as_ref().unwrap().repository.clone(),
             base: before.clone(),
+            requested_base: base.map(str::to_owned),
             vendor: request.vendor,
             model: request.model,
             turns: vec![Turn {
@@ -265,6 +286,9 @@ impl Coordinator {
     }
     /// Reservation survives a lost caller. A second call never resends an uncertain request.
     pub async fn reserve_dispatch(&self, root: &Path, id: Uuid, revision: u64) -> Result<Thread> {
+        if self.nested().pending(root)? {
+            self.nested().original(root).await?;
+        }
         let mut locked = self.project(root).await?;
         let t = locked.project.as_mut().unwrap().thread_mut(id)?;
         t.expect(revision)?;
@@ -524,11 +548,13 @@ impl Coordinator {
         let _execution = self.exclusive(&t.worktree).await?;
         t.idle()?;
         check_thread(t).await?;
-        git::clean(root).await?;
+        let original = self.nested().original(root).await?;
         git::clean(&t.worktree).await?;
-        git::no_nested(root).await?;
         git::no_nested(&t.worktree).await?;
         let source = git::head(&t.worktree).await?;
+        if let Some(snapshot) = original {
+            ancestor(root, snapshot.commit.as_deref().ok_or("Missing nested conversion commit.")?, &source).await.map_err(|_| "This candidate does not contain the current nested consent. Prepare a repair thread; old work was retained.".to_owned())?;
+        }
         if t.turns
             .last()
             .is_none_or(|turn| turn.after.as_ref() != Some(&source))
@@ -609,9 +635,8 @@ impl Coordinator {
         }
         t.idle()?;
         check_thread(t).await?;
-        git::clean(root).await?;
+        let destination = self.original_base(root).await?;
         git::clean(&t.worktree).await?;
-        let destination = git::head(root).await?;
         if destination != t.base {
             return Err(
                 "The destination advanced before repair; the unused worktree was retained.".into(),
@@ -655,9 +680,10 @@ impl Coordinator {
         ticket: Uuid,
         settled: bool,
     ) -> Result<Thread> {
-        self.land_admitted(root, id, revision, ticket, settled, None)
+        self.land_admitted(root, id, revision, ticket, settled, None, true)
             .await
     }
+    #[allow(clippy::too_many_arguments)] // Explicit first nested conversion approval is independent of ordinary settled-worker and late admission fences.
     pub(crate) async fn land_admitted(
         &self,
         root: &Path,
@@ -666,6 +692,7 @@ impl Coordinator {
         ticket: Uuid,
         settled: bool,
         admission: Option<LandingAdmission>,
+        explicit_nested: bool,
     ) -> Result<Thread> {
         if !settled {
             return Err("A native worker still owns this worktree. Stop it before landing.".into());
@@ -682,9 +709,8 @@ impl Coordinator {
             .clone()
             .filter(|l| l.id == ticket && !l.applied)
             .ok_or("This landing preview expired. Review a new preview.")?;
-        git::clean(root).await?;
+        self.nested().original(root).await?;
         git::clean(&t.worktree).await?;
-        git::no_nested(root).await?;
         git::no_nested(&t.worktree).await?;
         if git::head(root).await? != landing.destination
             || git::branch(root).await? != landing.destination_branch
@@ -696,22 +722,30 @@ impl Coordinator {
             );
         }
         ancestor(root, &landing.destination, &landing.source).await?;
+        let mut nested_landing = self
+            .nested()
+            .begin_landing(root, &landing.source, &t.worktree, explicit_nested)
+            .await?;
         // A durable uncertainty marker prevents replay after a crash between Git and publication.
         t.phase = Phase::Checkpointing;
         t.change()?;
         locked.save()?;
-        git::fast_forward_admitted(
+        git::fast_forward_converted_admitted(
             root,
             &landing.destination,
             &landing.source,
             &landing.destination_branch,
             admission.as_deref(),
+            nested_landing.as_mut(),
         )
         .await?;
         if git::head(root).await? != landing.source
             || git::branch(root).await? != landing.destination_branch
         {
             return Err("The destination changed during landing. Work and preservation refs were retained; inspect it before recovery.".into());
+        }
+        if let Some(nested) = &mut nested_landing {
+            nested.finish(root).await?;
         }
         git::preserve(root, id, "landed", &landing.source).await?;
         let t = locked.project.as_mut().unwrap().thread_mut(id)?;

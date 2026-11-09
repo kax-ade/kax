@@ -4,6 +4,12 @@ pub(crate) fn sha(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 pub(crate) async fn run(root: &Path, args: &[&str]) -> Result<String> {
+    run_with_index(root, args, None).await
+}
+pub(crate) async fn run_index(root: &Path, index: &Path, args: &[&str]) -> Result<String> {
+    run_with_index(root, args, Some(index)).await
+}
+async fn run_with_index(root: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
     #[cfg(test)]
     test_barriers::wait(root, args).await;
     use tokio::io::AsyncReadExt as _;
@@ -42,6 +48,9 @@ pub(crate) async fn run(root: &Path, args: &[&str]) -> Result<String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
     let mut child = command.spawn().map_err(message)?;
     let stdout = child.stdout.take().ok_or("Missing Git output.")?;
     let stderr = child.stderr.take().ok_or("Missing Git diagnostics.")?;
@@ -243,6 +252,11 @@ pub(crate) async fn no_nested(root: &Path) -> Result<()> {
             if seen > 100_000 {
                 return Err("Nested-repository inspection reached its file bound.".into());
             }
+            if item.file_name() == ".git.cadre-backup" {
+                // Retained original administration is deliberately excluded from the parent
+                // tree. It is not an active/invisible nested checkout.
+                continue;
+            }
             if item.file_name() == ".git" {
                 if path != root {
                     return Err("A nested repository was found. It was retained; open that repository separately before coordinating work.".into());
@@ -269,12 +283,23 @@ pub(crate) async fn fast_forward(
 ) -> Result<()> {
     fast_forward_admitted(root, before, after, expected_branch, None).await
 }
+#[cfg(test)]
 pub(crate) async fn fast_forward_admitted(
     root: &Path,
     before: &str,
     after: &str,
     expected_branch: &str,
     admission: Option<&(dyn Fn() -> Result<()> + Send + Sync)>,
+) -> Result<()> {
+    fast_forward_converted_admitted(root, before, after, expected_branch, admission, None).await
+}
+pub(crate) async fn fast_forward_converted_admitted(
+    root: &Path,
+    before: &str,
+    after: &str,
+    expected_branch: &str,
+    admission: Option<&(dyn Fn() -> Result<()> + Send + Sync)>,
+    mut conversion: Option<&mut super::nested::Landing>,
 ) -> Result<()> {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -342,9 +367,18 @@ pub(crate) async fn fast_forward_admitted(
                 .into(),
         );
     }
-    clean(root).await?;
+    if let Some(nested) = &conversion { nested.validate(root).await?; }
+    else { clean(root).await?; }
     if let Some(admit) = admission { admit()?; }
-    run(root, &["read-tree", "-m", "-u", before, after]).await?;
+    let index_before = if let Some(nested) = &mut conversion {
+        nested.install_conversion(root, admission).await?;
+        nested.conversion().to_owned()
+    } else { before.to_owned() };
+    run(root, &["read-tree", "-m", "-u", &index_before, after]).await?;
+    if let Some(nested) = &mut conversion {
+        super::nested::fault(root, "files-written")?;
+        nested.files_installed()?;
+    }
     // Git writers require index.lock. Acquire it after read-tree, then validate both index and
     // worktree while retaining the lock through ref publication.
     let index = run(root, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).await?;
@@ -427,6 +461,7 @@ pub(crate) mod test_barriers {
     };
     use tokio::sync::Notify;
     struct State {
+        command: String,
         nth: usize,
         calls: AtomicUsize,
         reached: Notify,
@@ -442,9 +477,13 @@ pub(crate) mod test_barriers {
     }
     impl Barrier {
         pub fn install(root: &Path, nth_status: usize) -> Self {
+            Self::install_command(root, "status", nth_status)
+        }
+        pub fn install_command(root: &Path, command: &str, nth: usize) -> Self {
             let root = root.canonicalize().unwrap();
             let state = Arc::new(State {
-                nth: nth_status,
+                command: command.into(),
+                nth,
                 calls: AtomicUsize::new(0),
                 reached: Notify::new(),
                 released: Notify::new(),
@@ -470,12 +509,14 @@ pub(crate) mod test_barriers {
         }
     }
     pub(super) async fn wait(root: &Path, args: &[&str]) {
-        if !args.contains(&"status") {
+        let Ok(root) = root.canonicalize() else {
             return;
-        }
-        let root = root.canonicalize().unwrap();
+        };
         let state = registry().lock().unwrap().get(&root).cloned();
         if let Some(state) = state {
+            if !args.contains(&state.command.as_str()) {
+                return;
+            }
             if state.calls.fetch_add(1, Ordering::SeqCst) + 1 == state.nth {
                 state.reached.notify_one();
                 state.released.notified().await;

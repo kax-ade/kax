@@ -71,8 +71,8 @@ impl Router {
             }
             return Ok(record);
         }
-        git::clean(root).await?;
-        git::no_nested(root).await?;
+        services.coordinator.nested().owner(root, owner)?;
+        services.coordinator.original_base(root).await?;
         let record = Record {
             version: 1,
             id: request.operation_id,
@@ -259,7 +259,7 @@ impl Router {
                 actors.insert(original.id, cancel.clone());
             }
             let result = self
-                .land(services, &original, ctx.as_ref(), generation, false)
+                .land(services, &original, ctx.as_ref(), generation, true)
                 .await;
             if let Err(error) = &result {
                 if services.store.read(original.id)?.intent.is_some() {
