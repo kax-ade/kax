@@ -71,6 +71,12 @@ The auto-start entry `cadre uninstall` removes is `~/Library/LaunchAgents/dev.ca
 
 ### Windows
 
+To remove the shared agent sandbox too, first stop running agents and use **Uninstall sandbox**
+in Quick Setup's **Daemon** step, or run `cadre sandbox uninstall`. Accept the UAC prompt.
+This removes the shared sandbox account and network filters and affects Gear Zero and other apps
+using the runtime. App removal and `cadre uninstall` leave this shared setup alone. Runtime CA files
+in `%ProgramData%\sandbox-runtime` and `%LOCALAPPDATA%\sandbox-runtime` remain.
+
 Uninstall **Gear Cadre** from *Settings → Apps*. The uninstaller asks whether to stop the CADRE
 background daemon and remove its login auto-start, then runs `cadre uninstall` for you if you say
 yes. The default answer is **No**, which is the right one if you are only reinstalling or upgrading.

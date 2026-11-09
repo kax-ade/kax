@@ -14,7 +14,7 @@ describe("effort popup navigation", () => {
     const props = { vendor: "codex" as const, model, models: [model], menu: [model], endpoint: {},
       label: "Custom", effort: "high", writable, modelDisabled: !writable, why: undefined,
       whyId: "why", atLongContext: false, openRequest: 0, onModel: vi.fn(), onEffort,
-      providers: { available: true, options: [{ vendor: "codex" as const, disabled: false }], select: vi.fn() } };
+      providers: { available: true, options: [{ vendor: "codex" as const, disabled: false }], select: vi.fn(), selectProfile: vi.fn() } };
     const store = createSessionStore();
     const controller = new Proxy({}, { get: () => vi.fn(async () => undefined) }) as Controller;
     const view = render(<ModelEffortPicker {...props} />, { wrapper: ({ children }) => <AppProvider value={{ store, controller }}>{children}</AppProvider> });
@@ -41,7 +41,7 @@ describe("effort popup navigation", () => {
       lastSeenAt: new Date().toISOString(), models: [{ vendor: "claude", id: "sonnet", label: "Sonnet", source: "vendor" }] }]);
     const select = vi.fn();
     rerender(<ModelEffortPicker {...props} machineId="m" openRequest={1} providers={{ available: true,
-      options: [{ vendor: "codex", disabled: false }, { vendor: "claude", disabled: false }], select }} />);
+      options: [{ vendor: "codex", disabled: false }, { vendor: "claude", disabled: false }], select, selectProfile: vi.fn() }} />);
     fireEvent.click(await screen.findByRole("button", { name: "Custom" }));
     fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "Claude" }));
     expect(select).not.toHaveBeenCalled();

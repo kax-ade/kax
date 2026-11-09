@@ -244,7 +244,7 @@ describe("WorkspaceRail", () => {
 
     const rail = screen.getByRole("navigation", { name: "workspaces" });
     const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["local workspace", "add workspace", "servers", "auto-hide workspace rail", "open settings"]);
+    expect(labels).toEqual(["local workspace", "add workspace", "Notifications (0 need attention)", "servers", "auto-hide workspace rail", "open settings"]);
   });
 
   /**
@@ -299,7 +299,7 @@ describe("WorkspaceRail", () => {
 
     const rail = screen.getByRole("navigation", { name: "workspaces" });
     const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["local workspace", "Alpha Team", "add workspace", "servers", "auto-hide workspace rail", "open settings"]);
+    expect(labels).toEqual(["local workspace", "Alpha Team", "add workspace", "Notifications (0 need attention)", "servers", "auto-hide workspace rail", "open settings"]);
   });
 
   // Every icon is a workspace: the Chats pane toggle that used to sit above Local is gone, and
@@ -353,7 +353,7 @@ describe("WorkspaceRail", () => {
    * and Settings. A joined, connected server with a workspace is still not shown - the switch hides
    * the way there, whatever is already on file.
    */
-  it("shows only Local and Settings while remote workspaces are off", () => {
+  it("shows Local, notifications and Settings while remote workspaces are off", () => {
     const store = createSessionStore();
     seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
     const { controller } = controllerWithSpy();
@@ -362,7 +362,7 @@ describe("WorkspaceRail", () => {
 
     const rail = screen.getByRole("navigation", { name: "workspaces" });
     const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["local workspace", "auto-hide workspace rail", "open settings"]);
+    expect(labels).toEqual(["local workspace", "Notifications (0 need attention)", "auto-hide workspace rail", "open settings"]);
   });
 
   /*
@@ -406,7 +406,7 @@ describe("WorkspaceRail", () => {
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
-    expect(screen.queryByRole("button", { name: "hide chat list" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "hide sidebar" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "auto-hide workspace rail" }));
     expect(store.getState().workspaceRailAutoHide).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "keep workspace rail open" }));

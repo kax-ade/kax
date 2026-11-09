@@ -1,0 +1,3 @@
+Fresh independent Codex session; supplied inline artifacts only, no source reads or test execution.
+
+- **P1 — `gameBuildProofBridge.ts`, `proof.play` pending handoff / `host.receipt.play` watcher creation:** The target-session watcher starts only when `host.receipt.play` begins. If the target session loses permission and regains it while `openBuildProofPlayer` is awaiting or the handoff is pending, only the original scope is watched. Adoption then captures the restored target authority and starts the native run. Create and retain the target watcher when the handoff identifies the target, before awaiting the player opening.

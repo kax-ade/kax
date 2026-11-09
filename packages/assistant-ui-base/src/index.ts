@@ -1,5 +1,5 @@
 /// <reference types="@assistant-ui/core/react" />
-export { useAuiState } from "@assistant-ui/store";
+export { useAui, useAuiState } from "@assistant-ui/store";
 export type { AppendMessage, AttachmentAdapter, CompleteAttachment, PendingAttachment, ThreadMessageLike } from "@assistant-ui/core";
 export type { DataMessagePartComponent, TextMessagePartComponent } from "@assistant-ui/core/react";
 export { unstable_useThreadMessageIds } from "@assistant-ui/core/react";

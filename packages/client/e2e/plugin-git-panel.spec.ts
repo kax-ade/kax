@@ -1,5 +1,6 @@
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
+import { openSummaryCard } from "./_summary.js";
 
 const SECTION = "[data-cadre-plugin-section='cadre.git-panel:cadre.git-panel.summary']";
 

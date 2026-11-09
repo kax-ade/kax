@@ -261,6 +261,31 @@ const vscodeCssAsString: Plugin = {
   },
 };
 
+// Resolve the evidence stylesheet before Vite applies package exports to the query suffix. The
+// plugin package exports the real CSS file, while the host needs its text for a local style node.
+const gamePreviewEvidenceCssAsString: Plugin = {
+  name: "resolve-game-preview-evidence-css",
+  enforce: "pre",
+  resolveId(source, importer) {
+    if (source !== "@cadre/game-preview-plugin/evidence.css?inline" || !importer) return undefined;
+    const file = createRequire(importer).resolve("@cadre/game-preview-plugin/evidence.css").replace(/\\/g, "/");
+    return file + "?raw";
+  },
+};
+
+const gamePreviewEvidenceCssEsbuild = {
+  name: "resolve-game-preview-evidence-css",
+  setup(build: { onResolve(options: { filter: RegExp }, callback: (args: { path: string; importer: string }) => unknown): void; onLoad(options: { filter: RegExp; namespace: string }, callback: (args: { path: string }) => unknown): void }) {
+    build.onResolve({ filter: /^@cadre\/game-preview-plugin\/evidence\.css\?inline$/ }, args => {
+      const file = createRequire(args.importer).resolve("@cadre/game-preview-plugin/evidence.css");
+      return { path: file, namespace: "cadre-game-preview-evidence-css" };
+    });
+    build.onLoad({ filter: /\.css$/, namespace: "cadre-game-preview-evidence-css" }, args => ({
+      contents: readFileSync(args.path, "utf8"), loader: "text",
+    }));
+  },
+} as unknown as OptimizeEsbuildPlugin;
+
 // @codingame/monaco-vscode-api declares both "./vscode/*.css" and "./vscode/*"
 // in its exports map, and Vite 5's exports resolver lets the first shadow the
 // second for any subpath merely *containing* "css": ".../browser/cssValue"
@@ -447,7 +472,7 @@ export default defineConfig(({ mode, command }) => {
     // build is not merely redundant but breaks the app outright.
     // The phone app carries no plugin frames: its entry runs no plugin host.
     plugins: [
-      vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(),
+      gamePreviewEvidenceCssAsString, vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(),
       ...(isCapacitor ? [capacitorCspMeta, mobileEntryAsIndex] : [pluginFrames, ...(isWeb ? [cspMeta] : [])]),
     ],
     clearScreen: false,
@@ -466,7 +491,7 @@ export default defineConfig(({ mode, command }) => {
     // node_modules, where that URL is already correct.
     optimizeDeps: {
       exclude: ["@vscode/diff"],
-      esbuildOptions: { plugins: [importMetaUrl] },
+      esbuildOptions: { plugins: [importMetaUrl, gamePreviewEvidenceCssEsbuild] },
     },
     // Emit an ASCII-only bundle: non-ASCII glyphs become \uXXXX escapes
     // instead of raw multibyte UTF-8.

@@ -1,10 +1,121 @@
 # Known limitations
 
+## Clerk sign-in and recovery
+
+The official relay accepts AlayaLab/Clerk browser sign-in only. Self-hosted relays keep local
+password login unless their operator enables Clerk. Older desktop builds that only offer a
+password form need updating for a Clerk-only relay; CLI browser device approval still works.
+
+Clerk sign-in does not recover CADRE encryption keys. Keep the first-device recovery code or
+an exported recovery key, or approve the new device from one that holds the key. Existing local
+accounts require an operator to link their verified Clerk identity; email matching never links
+accounts automatically. Passwordless account deletion uses the relay's browser account page.
+
 CADRE is an **alpha**. This page lists what it does not do yet, what it does differently from
 what you might expect, and the few places where the app shows something that does not work.
 It describes the current release. Where a limitation is tracked, the issue is linked.
 
 If you only read one section, read [Sessions live on one machine](#sessions-live-on-one-machine).
+
+## Interface languages
+
+Cadre's catalog is available in English, Simplified Chinese and Japanese. Some account screens,
+the embedded editor, plugin-provided interfaces and daemon/provider messages still use their
+own language. Changing the interface language does not translate existing conversations.
+The separate **Agent reply language** setting controls reminders added to new messages.
+
+## Video references use file paths
+
+Attached video files are limited to 32 MiB each. The composer previews supported local codecs,
+but forwards the original file through a path in the prompt. CADRE does not send native video
+input to Claude, Codex or other agents, extract frames, or guarantee that an agent can analyze
+the file. The prompt retains the original filename and byte size as source provenance. The
+preview is local to the composer; a sent video is represented in the transcript by its reference
+text and staged path. See [Video references](./user-guide.md#video-references).
+
+## Composer plan review
+
+The [one-message plan review](./user-guide.md#reviewing-a-plan-before-starting) uses only Claude
+configured in the target machine's Prompt enhancement settings; Codex/Gemini assistance is
+unavailable, although either can execute an approved message. It requires an updated daemon and
+a Claude CLI that accepts `--safe-mode`; older CLIs fail visibly. Generation has no tools or
+repository/media access, is bounded to 120 seconds and 20,000 characters per request/revision,
+and spends that machine's provider credits. The plan is local to the mounted composer, with no
+pending-review persistence across closing, navigation or relaunch. Approval sends the original
+request and reviewed plan through the existing session path and leaves native permission mode
+unchanged.
+
+## Game Library
+
+[Game Library](./user-guide.md#game-library-starters-and-existing-folders) stores organization, local display-name/cover overrides and the default games directory in this client's IndexedDB, separated by connection/machine/viewer. There is no cross-device sync; clearing browser data loses that organization while retaining machine game files/manifests. Up to 200 entries and 512 KiB metadata are stored. Covers accept PNG/JPEG/WebP up to 512 KiB, 4096 pixels per side and 16 megapixels. Mutations require Web Locks; arbitrary folder inspection requires an updated daemon and machine-owner access.
+
+Inspection scans selected/immediate-child game roots and bounds nested-repository/configuration discovery to 4,000 entries and 6 levels, reporting incomplete trees. Explicit trust covers the whole named scope, not a frozen content signature; normal Send/tool approvals still govern agent execution. Inspection uses the existing Git/Perforce detection probes and shows their warnings. The existing filesystem check-then-use symlink race remains; exclusive creation prevents replacement of existing target files. Adoption performs no Git conversion, dependency install or project-hook execution. Partial folders are retained for manual inspection, with no automatic repair/cleanup. Resolve a retained-folder notice by inspecting and explicitly adopting/restoring that folder before another creation or adoption can write into a different path. Copied duplicate manifest IDs and replaced/missing retained manifests are refused; there is no fork-ID UI yet. An authorized Open may leave its non-destructive project registration after the frame closes or connection changes; it will not create a stale draft. If storage remains unavailable during failure recording, the saved operation can remain marked as interrupted or running; its retained folder path is still shown. Original starters are minimal starting points; Godot launch and gameplay are separate from creating files.
+
+An unresolved folder notice can be explicitly dismissed with **Dismiss notice and keep files**.
+This forgets its recovery notice only; it never deletes, repairs or changes the folder. Copy
+the shown path before dismissing it if you want to inspect the retained files later.
+
+## Game Build
+
+[Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
+IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
+switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
+chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
+prepared instructions, not an execution engine or a promise that checks have run. Recipes need an
+explicit reported failure. Automatic learning and outcome statistics are disabled.
+Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
+project registration already sent while authorized may still finish; it is not rolled back.
+
+## Game Design
+
+[Game Design](./user-guide.md#game-design-in-project-files) edits game files, rather than syncing separate browser metadata. Local drafts last while the frame remains open; save before closing. A valid game manifest and a relative `NOTES.md` are required. Legacy Ideas references can be read up to 4 MiB. New images are static PNG/JPEG/WebP, up to 512 KiB and 16 million pixels; 24 linked references, 96 retained upload files and 32 MiB retained images are allowed. Files are never deleted automatically; manage retained files outside the editor when full. Language/leaderboard settings are design plans, not translations, published score services or a runtime settings contract.
+
+The service refuses linked paths, special files and hardlinked write targets, bounds reads, and rechecks fingerprints/file identity before atomic replacement. Portable Node paths cannot prevent a malicious concurrent process swapping directory components during reads/opens/replacements or writing after the final check; this is not a transactional sandbox. Reads are per file, not a cross-file snapshot. A dispatched write can finish after the tab closes. Chapters use unique title and exact body identity: moving unchanged text is allowed, and delete/recreate with identical text is indistinguishable.
+
+A stopped writer can leave `.cadre-design.lock`. An error offers **Recover stopped owner lock**, which only removes a verified stopped local host/PID after rechecking the lock. Unknown, remote or live owners remain for manual inspection; PID reuse safely refuses recovery. Refresh and retry explicitly after recovery.
+## Game Build
+[Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
+IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
+switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
+chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
+prepared instructions and do not imply that checks ran. The separate project-scoped
+[Run Game Build](./user-guide.md#coordinated-build-execution) editor executes native coordinated
+builds on macOS/Linux for the local owner; it requires clean named Git branches and rejects nested
+repositories. Managed shutdown receipts and owned check process groups do not isolate programs
+from your OS account or guarantee deliberately escaped descendants stopped. Ownership is checked
+when integrating committed changes; it is not filesystem confinement. Ownership uses ASCII paths
+only. Unknown provider errors/reset times require explicit reconciliation; no reset is inferred
+from prose. Active restart uncertainty cannot restore spending or automatically replay input,
+merge, check or landing. Checks run in separate fresh worktrees on the same commit, use mutable
+local tools/environment, and establish only their own configured command results. Separate Claude
+image appraisals are opinions of retained captures; they do not certify gameplay or performance. Retained worktrees, check copies and Git refs consume
+disk until you explicitly clean them outside this editor. Recipes need an
+explicit reported failure. Automatic learning and outcome statistics are disabled.
+Builds reads actual project sessions/children, held turns and selected-chat repository commits.
+Explicitly selected native runs expose joined execution/custody facts, frozen-command evidence,
+retained passing commits and text morning exports for registered local-owner projects. Reads fail
+closed when scope or journal identities change. The reported spendable sample is not new spending
+authority. Native capture evidence and exact retained playable handoff currently require macOS;
+coordinated execution itself also supports Linux. Live worker images require matching running native
+task/session/capture custody and disappear when unavailable. A clean observed HEAD does not prove a
+build came from that commit; exact provenance requires the native private-checkout build path.
+Vision judging supports Claude only, requires an explicit model and fresh confirmation for each
+paid turn, and may leave the actual served model unknown. Missing criterion scores keep the total
+unknown. Cancel requests shutdown; an unconfirmed exit quarantines its isolated slot until daemon
+shutdown. Restarted running judgments become uncertain and are never replayed. Captures/appraisals
+do not certify full gameplay, frame pacing or physical phones. Supplemental imported
+score/result/merge/capture claims remain unverified and grant no native authority. See the
+[Builds guide](./user-guide.md#builds-board-and-external-reports).
+Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
+project registration already sent while authorized may still finish; it is not rolled back.
+
+## Game Ideas
+
+Chat assistance reserves space for its largest accepted reply before using provider credits, so it can refuse before the saved conversation reaches 256 KiB. Retry a failed reply with **Retry idea reply** to reuse its saved question. Incomplete project paths are retained across handover retries; if the path history fills operation storage, further project creation is refused before any folder is created.
+
+[Game Ideas](./user-guide.md#game-ideas-before-creating-a-project) stores up to 24 ideas, 40 conversation messages per idea and four reference images (4 MiB each, at most 4096 pixels per side / 16 megapixels) in this client's IndexedDB. Clearing site data loses ideas that have not been handed over; there is no cross-device sync. Save brief edits before closing the frame. Unsent message drafts survive switching ideas only while the frame stays open.
+
+Assistance and handover require browser support for Web Locks so live operations coordinate across windows; unsupported hosts refuse these actions visibly. Assistance currently requires the machine's enabled Claude model and updated tool-free idea capability; it is text/caption-only, has no file or image access, and uses that machine's provider credits. Recent conversation context is bounded without truncating the saved archive. Conversation/brief storage has a 256 KiB bound and a separate 128 KiB reserve for the required check, plus 64 KiB for operation status and paths. The design check is model advice, not a playtest. It remains available at the conversation limit, with the result saved separately. Interrupted assistance or folder operations can take up to 150 seconds before a reopened window can recover their saved status. Handover copies selected original images as visual references, creates a minimal starter rather than a finished game, and prepares a chat that starts only on **Send**. Partial folders remain for inspection after interrupted writes; they are never silently removed or reused.
 
 ## Sessions live on one machine
 
@@ -110,7 +221,76 @@ restart is uncertain; inspect the created chat before retrying to avoid repeatin
 Provider switching also requires a daemon that advertises deferred-input support; older machines
 show an update-required message before creating a fork.
 
+Rewind requires an updated daemon and a managed Claude or Codex chat on the same machine. It
+keeps the original chat as a suspended audit record and creates a continuation only on explicit
+Send. Optional file restoration is available on macOS/Linux for turns captured by the updated
+daemon; Windows and earlier turns keep files unchanged. Only explicitly selected, conflict-free
+paths are restored. Files changed between answers or after the last answer are disabled; changes
+made concurrently during an answer cannot be attributed separately, so pause other writers.
+A second managed agent running in the same, parent or child folder prevents restoration.
+Checkpoints exclude hidden paths (including `.env` and `.git`), instruction files, ignored paths,
+nested repositories, dependencies/build output, key files, links and special files. Each capture
+holds at most 4,096 files, 4 MiB per file and 64 MiB total; each session keeps at most 128 cuts.
+A preview offers at most 4,096 paths; additional paths are counted as omitted and kept unchanged.
+Scans stop after a two-second work budget; incomplete captures make affected rewinds keep files.
+A slow or unresponsive filesystem can delay sending beyond this budget while an active filesystem
+call finishes; scans are awaited so they cannot publish file provenance after sending begins.
+Checkpoint blobs are capped at 512 MiB and metadata at 64 MiB, with 8 MiB per metadata document.
+Oversized writes retain the previous readable document; affected incomplete captures keep files.
+Retained staging/backups reserve
+at most 512 MiB across 1,024 restore operations; capacity exhaustion refuses new restoration
+without deleting recovery. Backups remain beside affected files as hidden `.cadre-rewind-*`
+files, even after recovery is discarded. An interrupted restore can be partial; retry the saved
+operation or explicitly resume the source to cancel further writes. External processes running
+as the same OS user are not isolated: detected races stop restoration and retain displaced bytes
+for manual recovery. Ordinary permission bits are preserved. Files with extended attributes or
+ACLs, and directories with inherited ACLs, are excluded or refuse restoration; an unreadable ACL
+also refuses. Owner and group are preserved; inability to set them refuses restoration.
+Files carrying special permission bits are excluded. A missing parent directory disables its
+files rather than recreating unknown ownership, permissions or inherited access settings.
+Checkpoint storage must belong to the daemon user. Its configured state-directory ancestry is
+trusted administrative configuration, not an untrusted project path; same-user tampering with
+that private storage is outside this protection boundary.
+Directory identity is rechecked around writes, but a
+same-user process can still relocate a directory between the final check and the filesystem call.
+Missing media, ambiguous message locations, an unsupported native fork point, an earlier
+image-only input without a native cut identity, or recovery exceeding 2 MiB refuses the operation.
+Any steered input or another person's or plugin's waiting input must be settled or withdrawn
+before rewind. The daemon retains at most four recovery payloads and 128 operation records per
+source, within 16 MiB of total rewind history. Discard completed recoveries to release their bytes.
+The original chat stays suspended until explicitly resumed, including after a failed stop.
+An uncertain continuation launch is never repeated automatically; inspect the machine before
+retrying. Recovered sends whose acceptance was lost remain uncertain after a client restart.
+Sending stays blocked until you inspect the created chat and explicitly mark the input delivered
+or prepare another send. The daemon does not deduplicate a repeated input by its client message ID.
+Referenced local images use the shared filesystem authorizer's path-based policy. As documented
+in `crates/cadre-fs/src/authorizer.rs`, it cannot bind authorization to an opened filesystem object:
+a concurrent writer replacing an ancestor with a link can redirect a read after authorization.
+Read-only callers cannot perform that swap through the filesystem API, but a cooperating writer
+can. Rewind inherits this limitation; actual byte ceilings do not close the pathname race.
+
 **Claude Code and Codex** are the supported agents in this alpha.
+
+**Native provider accounts require the machine owner.**
+[`cadre provider-accounts`](./user-guide.md#separate-provider-login-accounts) and the desktop
+Providers page create isolated Claude/Codex login homes and select one for future new CLI-auth
+chats. Login runs locally through the vendor CLI; authenticated relay machine owners can manage
+and launch accounts remotely. Collaborators cannot read the private account list or restart a
+protected account. Provider **Test** and owner-started prompt enhancement use the selected login.
+Per-account quota refresh needs a matching running session with native quota support; it never
+starts a paid turn. Missing measurements remain unknown and old readings are marked stale.
+Retirement keeps credentials and existing sessions;
+it does not sign an account out. A login interrupted with CADRE must be retired and replaced,
+so a surviving vendor login cannot change credentials under a session. Codex transcript restoration remains unavailable if the vendor
+has swept the original rollout file.
+Managed profiles require a CADRE-owned state directory. An unclaimed directory can continue
+running ambient sessions, but refuses account management and does not store account pins.
+Managed native launches and probes are currently unavailable when the process sandbox is enabled,
+including the desktop default. CADRE refuses before sealing or pinning the account because the
+runtime cannot yet grant its private home refresh access while preserving the state boundary.
+Use an ambient or endpoint account for sandboxed sessions. This prerequisite supports managed
+accounts in the standalone CLI engine without the process sandbox. Ambient home overrides cannot
+point into any reserved `provider-accounts` tree, including another state directory's store.
 
 **Claude needs the Claude host that ships with the app.** Installers 0.2.20 to 0.2.22 were built
 without it (#1366), so on those versions Claude is unavailable and only Codex can start a chat.
@@ -355,8 +535,9 @@ reading in full rather than skimming:
   its history read to the start in the background — the Summary toggle shows a small pulsing dot
   while that runs — so its Goals list does not depend on how far you scrolled. That history lives in
   memory, so it is capped: **24 MiB of events per chat**, and **96 MiB across all chats in every
-  workspace**. Past the total, a chat you have closed gives its older history back, least recently
-  viewed first (opening it again reads it again); a chat that is still open never does, so with
+  workspace**. Closing the last pane for a chat releases its replay, older history and loaded Review
+  events immediately. Reopening reads the history again; the desktop keeps a small saved preview
+  for the first paint. A chat that is still open keeps its history, so with
   several very long chats open at once the one being read stops short instead. A page read in
   the background while you are scrolled up lands above what you are reading without moving it. A chat larger than the per-chat budget — on one developer's machine, about 1% of
   transcripts — is read in the background only that far: its Goals list says an older plan may
@@ -399,6 +580,8 @@ reading in full rather than skimming:
 - **One unreadable plugin no longer hides the rest.** A package CADRE cannot read is dropped **on
   its own** and named under **Not loaded** in the plugin Store, with the reason; the other plugins
   on that machine are unaffected. A package built for a newer CADRE is the usual cause.
+  Large lists of malformed contributions are repaired the same way, including when the schema
+  parser cannot collect all of their errors; readable contributions and neighbouring packages remain.
 - **The Summary card's git section is the Git plugin, so turning the plugin off removes it.** There
   is no built-in git section any more ([#1226](https://github.com/AlayaGear/gear-cadre/pull/1226)).
   Git (`cadre.git-panel`) is on by default, and is turned on once when an app or engine is
@@ -608,10 +791,32 @@ without `app-server daemon restart` report an error when this action is requeste
 A project folder is a place CADRE's file tools may write anywhere inside, so the engine refuses to
 add a drive or file-system root, your home folder, a folder above it, or a system folder as a
 project. Pick the project's own folder instead. A chat started in one of those folders still runs,
-but CADRE's file tools will not write there, and the chat shows a notice saying so. The agent
-itself is not affected: it runs as you and writes wherever you can.
+but CADRE's file tools will not write there, and the chat shows a notice saying so. Desktop agent
+launches also run under the process sandbox, so their child processes receive the sandbox's
+workspace and temporary-directory grants rather than unrestricted access to your account. The
+daemon, browser clients, relay peers and plugins still use the separate `fs.*` authorizer, which is
+why that API protection remains in place. A process started directly from a terminal is outside
+this default unless its caller sets `CADRE_SANDBOX=on` and supplies the sandbox runtime.
 
-## The window has no title bar
+On Windows, **Uninstall sandbox** in Quick Setup (or `cadre sandbox uninstall`) removes the
+shared account and network filters, so it also affects Gear Zero and other apps using the runtime.
+Stop agents first. Runtime CA files remain, and agents require **Enable sandbox** again afterward.
+
+The pinned Windows sandbox uses pipe-based stdio, so sandboxed PTY adapters refuse to launch;
+use SDK or ACP mode. Windows cancellation terminates the supervised process tree. Abrupt death
+cannot run the JavaScript cleanup callback; the runtime's next initialization performs its
+documented ACL crash recovery. This change does not add a provider login/profile-copy flow.
+SDK and ACP input uses a local named pipe because the native runner consumes its own stdin.
+The pipe limits access to its owner and sandbox account and requires a random capability before
+forwarding environment or protocol bytes. The inner executor generates that capability and returns
+it through the runtime's private output channel; it is absent from command lines and files.
+
+The sandbox runtime and its Node dependency directories must be outside writable workspace and
+temporary-directory grants. A launch refuses an overlapping installation, including a development
+checkout used as the agent's own workspace. Select a separately installed runtime with
+`CADRE_SANDBOX_RUNTIME` for that case.
+
+## Windows and Linux window controls
 
 The desktop app draws its own window buttons on Windows and Linux. Two things the system's own title
 bar did are missing:
@@ -650,6 +855,16 @@ not opened in this window** therefore does not produce a notification. An @-ment
 the relay sends mention counts for every session. In the local workspace every session on this
 machine can notify, open or not.
 
+The persistent bell inbox follows the same event-delivery boundaries. Existing entries survive
+workspace switches and restarts, but it cannot discover new requests in an unconnected workspace.
+Plan/task state is based on the latest transcript received, not a separate job monitor. A request
+answered while disconnected is reconciled when that session's events arrive again. Read state is
+per device; it is not synchronized between windows or devices. The inbox retains at most 200 rows.
+
+OS app badges use the host's supported badge API: macOS Dock and supporting Linux desktops;
+Tauri does not provide a numeric Windows taskbar badge. Browser badges depend on browser/install
+support. The in-app bell count works on every desktop target, even without OS notification permission.
+
 A few platform limits apply too:
 
 - **macOS:** only the packaged app can post notifications. A development build run from `target/`
@@ -658,9 +873,258 @@ A few platform limits apply too:
   the installer registers CADRE's own application id.
 - **Linux:** notifications need a running notification daemon (most desktops have one).
 
+## Context compaction and provider limits
+
+Manual compaction requires a live supported adapter: Codex app-server, or a Claude SDK session
+whose CLI advertises `compact`. It is unavailable on mirrors, terminal bindings, and unsupported
+ACP adapters. Dispatch acknowledgement does not establish that compaction succeeded; the vendor's
+transcript is the completion evidence. Custom compaction instructions are not supported.
+If a provider accepts compaction but never reports its terminal event, restart that session
+before sending more work; CADRE keeps the operation reserved rather than inferring completion.
+Claude result correlation relies on the SDK echoing client UUIDs on triggered turn results.
+Older producers that omit those UUIDs have not been verified for late compaction results
+arriving after a newer prompt begins.
+
+Provider limits are read explicitly from the running session. Older Claude builds, API keys,
+proxies, and providers without structured plan telemetry may report no limits. Missing readings
+stay unknown, and expired readings stay stale until refreshed; displayed quota never changes the
+account or automatically retries work. Quota controls add no provider login or credential-copy flow.
+
+## Game Preview
+
+The optional player currently requires the local Mac desktop and machine owner.
+It plays a public static HTML export. Its explicit **Build and preview** action
+can run the project’s existing package-manager build script after fresh desktop
+confirmation. It does not offer dependency installation, a development server,
+LAN publishing or hidden automated playtests.
+
+Builds execute owner-access code without an OS sandbox. Project scripts and
+package managers can modify arbitrary accessible files, use the network and
+download or install code. A filtered environment and temporary HOME do not
+confine that access. Review binds the manifest, recognized lockfile contents,
+selected executable identity and output fields; it does not freeze the rest of
+the project, dependencies or tool code. Stop nonparticipating writers first.
+The five-minute execution deadline requests termination; exit confirmation and
+filesystem work can take longer. The 64 KiB limit bounds retained diagnostics,
+not script resource use or filesystem writes. Process groups can contain
+ordinary descendants, but escaped processes and daemon-crash orphans are not
+contained. Export assets need relative URLs (Vite `base: "./"`); absolute-root
+asset paths are outside the private serving path and can leave a built game blank.
+An unconfirmed child exit holds the build/writer fence until daemon
+restart. Builds are not rolled back, and restart is not proof that all project
+processes have exited. A failed build/capture keeps the previous player; a native
+attachment failure or a lost finish reply after publication follows the existing
+player teardown and does not restore the prior player. No automatic retry is made.
+Windows, Linux, browser and relay connections explicitly report unavailable.
+
+Game output is frozen until explicit reload. A tab/document becoming hidden stops
+the game; returning does not restore in-memory game progress. Desktop or daemon
+restart does not resume runs. Capture/source checks can reject concurrent file
+changes; they do not promise an atomic filesystem snapshot against another process
+writing several files. No persistent game profile is shared between runs.
+
+Game-reported state and readiness are untrusted observations. Contract input uses
+named validated actions, and does not synthesize trusted OS input. Snapshots contain
+only the native game view and are bounded to 2,048 pixels on each axis and 4 MiB.
+Requests time out and tear down a stalled surface, but CPU, memory, audio and
+JavaScript instruction quotas are not implemented. WebKit permissions, navigation,
+temporary storage, CSP and the initialization guard are browser boundaries;
+Game Preview is not an OS network sandbox. An engine/browser exploit is outside
+those guarantees. Keep secrets out of any public build folder.
+
+Spot evidence currently uses local profile custody, not relay-verified identity or
+machine public-key pins. Relay accounts and shared-machine viewers cannot capture
+or prepare these drafts. Clearing the local profile identity does not migrate old
+records. IndexedDB storage is not encrypted; quotas are logical application
+budgets, not guarantees of browser disk availability. Nothing is automatically
+reinserted or sent after a crash. Staged attachment files may remain after a
+cancelled review and can change independently of the retained operation.
+
+Model-view pixels and settings come from the sandboxed viewer; the host hashes
+resource reads but cannot prove the rendered pixels depict those resources. Spot
+marks are image coordinates, not mesh/world positions. Comparisons neither align
+different cameras nor judge an improvement. History contains bounded sampled
+thumbnails, not a video recording or a paused game state. Browser scenarios use
+explicit daemon/native doubles; they do not establish real macOS native capture
+or WebKit persistence behavior.
+
+Live controls require explicit game integration. Pause and 1×/2×/4× apply to the
+bundled cooperative fixed-step simulation, not arbitrary timers, audio, network,
+third-party scripts or a generic engine. Its catch-up budget reports dropped
+simulation debt. Callbacks must be synchronous and must not schedule work outside
+that simulation; already-scheduled arbitrary work cannot be canceled. A callback
+failure faults progression until explicit reset; arbitrary callback rollback is
+not promised. Command failures may have partially changed an untrusted game.
+
+Apply changes values temporarily. Optional source bindings add a separate
+explicit preview/save flow. Runtime saves are bounded memory
+for one player; ordinary reset preserves them, scoped clearing requires a fresh
+explicit confirmation and reload discards the whole temporary player. The seeded
+random algorithm is versioned, but seed/start alone are not a replay recording:
+initial values, saves, callbacks, input and step sequence also matter. Moment
+observations and control receipts are game-reported, not independently verified
+success, phone performance or automated pacing evidence. Engine adapters,
+generic source adapters and automatic pacing playtests remain separate work.
+
+Optional Live source persistence accepts only a complete matching grouped JSON
+values file at `data/values.json` or `public/data/values.json` (256 KiB maximum).
+The runtime's source hash is a cooperative declaration. Saving marks the captured
+game stale; it neither rebuilds nor reloads. Single-use previews are never retried
+automatically. Native-process/exclusive custody does not fence generic fs, sync,
+shell or external writers. Retained no-follow handles and final checks refuse
+observed file/ancestor replacement, but nonparticipants can race the final
+destination or temporary-candidate comparison/rename, or move a parent after its
+last check. Negative-zero values are unsupported for source persistence. An
+unknown native save closes its player so later controls cannot overlap the
+unobserved write. Read the file before retrying. Stop other writers first.
+
 ## Where these come from
 
 The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-build-plan) under
 "Tracked follow-ups". The alpha scope decisions are in
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
+
+### Feedback reports
+
+Settings → About can prepare a local JSON feedback report containing reviewed, redacted text
+and an optional screenshot. The app has no support-desk upload or replies integration; attach
+the exported file to an issue yourself. Image contents are not redacted. Drafts last only while
+the dialog is open. The existing public app updater remains the release channel: Gear Zero's
+admin-only internal feed has no equivalent Cadre feed or authorization endpoint to reuse.
+
+## Commands run from replies
+
+Reply commands support macOS, Linux and unsandboxed Windows hosts, local owners, live SDK sessions, and one-line
+`sh`, `bash`, `zsh` or `shell` fences in completed assistant replies. Relay connections,
+agent PTYs, mirrors and archives do not provide this execution path. A fence's language labels the
+example; execution uses the host's default shell on macOS/Linux. Windows selects full-path Git Bash
+(machine installation before user installation), falling back to system Windows PowerShell without
+a profile. Choose commands compatible with that shell. Windows sandboxed PTYs still refuse: this
+does not supply a sandbox-compatible stdio command runtime. The production sandbox defaults remain
+in effect; Windows execution requires an explicit unsandboxed daemon. Twelve real Windows ConPTY
+cases passed during review, covering output drain, input/resize, failures, Stop, daemon death,
+descendants, process identity, service deduplication and login-profile cwd preservation.
+
+The daemon retains at most four running commands and 128 run records per lifetime, including
+startup failures. After 128, restart the daemon to clear the history. Each output screen retains
+at most 256 KiB; the result sent to the agent contains at most the last 16,384 characters. These
+are tails, so older output may be missing. Commands and output are not a sandbox: they have the
+same OS access as the daemon's user. On macOS/Linux Stop signals the command's process group; a
+process that deliberately detaches into another group/session can survive and needs separate cleanup.
+Windows commands belong to a native job before their shell starts. Stop, normal completion and
+daemon death end that job, including background descendants; incompatible enclosing jobs refuse.
+
+Run IDs deduplicate retries while that daemon lives. They are not durable across a daemon restart;
+restarting ends its commands. UI run references survive a connection drop and switching between
+chats, but are lost on a full app reload or a context switch. The daemon still completes and
+submits an already running command's result when its originating UI disconnects. Results use the
+normal session role, lease and queue rules; a refused result is reported as a session error, with
+no automatic retry. A queued result has the same in-memory lifetime as the ordinary input queue.
+
+## Coordinated build prerequisites
+
+Coordinated build execution is not registered. Its journal prerequisite currently
+requires Unix directory synchronization; Windows public construction refuses with
+an unsupported-platform error before creating storage. Windows state-machine and
+cross-process lock tests use a test-only constructor and do not establish durable
+custody across a machine crash. Native execution, deadlines, process reconciliation
+and Windows durable publication remain prerequisites for enabling this workflow.
+
+## Game Assets catalogue
+
+[Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence) supports bounded arrays
+or version 1 `things`/`needs`/`assets` documents, up to 128 rows per source. Unknown supported fields
+and container shape are preserved; ambiguous/future/malformed sources are read-only. Drafts live
+only while the frame remains open. Static literal-path evidence misses computed/runtime references;
+absence is not integration proof. Sources and files are read individually, not transactionally.
+
+Scans cap depth 12, 2,048 entries per walk, 512 assets (4 MiB each/64 MiB total), and 512 supported
+source files (128 KiB each/4 MiB total). Exceeding limits reports warnings and Unknown negative usage.
+Reference shelves hold 32 paths; remaining references stay in their requirement rows and are
+fingerprinted with requirement bindings in one cache, up to 128 unique reads / 64 MiB per snapshot. Changed or
+unreadable selected references refuse draft preparation. Snapshots last
+two minutes and four are retained per service process. Large metadata may exceed the 60 KiB page
+bound and requires shorter source content. Explicit baselines are local project files; there is no
+build/chat attribution. Prepared quoted context caps 24,000 characters; pending composer seeds cap
+48,000. Draft preparation never sends a turn or proves a paid-generation consent.
+
+Imports allow two retained staged files of 4 MiB each, using full 24 KiB chunks (except the last)
+and 32 KiB receipts with per-chunk fingerprints. Trash holds 32 files/64 MiB and has no automatic
+expiration; copy restoration does not preserve source timestamps/permissions. Incomplete unknown
+staging/trash data requires outside inspection. Completed retained imports expose **Finish import**
+for publication/cleanup retry. Known regular interrupted parts can be discarded; unknown files
+retain their receipt. Restore can reconcile an interrupted trash move that left the original
+unchanged. Empty imported files cannot be trashed. Closing a frame stops subsequent requests,
+but a mutation already dispatched can finish. The inherited Game Design lock/CAS/no-follow checks
+coordinate normal project edits; portable Node path APIs do not sandbox a hostile concurrent OS
+owner swapping components between final checks and mutations. Links/hardlinks are refused for writes.
+
+### Sprite actions
+
+Sprite Actions samples local video and splits local/generated image grids; it does not generate action videos or synthesize missing frames. Codec support and finite duration depend on the browser. Floor/edge/background cleanup and endpoint trimming are visual controls, not physical or seamless-loop guarantees. Imported sheets and timing metadata update supported `data/things.json` declarations; runtime integration still needs verification. Late source conflicts retain newly imported files for recovery. See [the workflow and bounds](./user-guide.md#sprite-actions-in-2d-asset-studio).
+
+## Toolbox supported scope
+
+[Toolbox](./user-guide.md#toolbox-drafts-and-local-result-versions) implements bound-machine studio discovery, durable validated drafts/retries, explicit native/API/Gear Zero orchestration, provider status polling and game-scoped immutable result snapshots. Studio availability does not establish provider readiness or cost. Saving or retrying a draft does not execute a job. Toolbox reuses existing service readiness, native subscription image execution, API image/action-grid jobs and the Gear Zero generation vocabulary for models/video/audio. Host confirmation is mandatory; Gear Zero additionally requires native funding (a finite chat/build allowance or the separate Settings automatic-spending opt-in) and an authoritative server price. Provider availability and server parameter validation still apply. Status callbacks are polling of retained provider jobs, not external webhooks. A lost native/API dispatch reply without a job ID cannot be reconciled automatically and is never replayed; consult provider history. Gear Zero can reconcile its deterministic native request ID but does not expose cancellation here. Execution receipts are local to this app profile, with 64 per game/chat and 256 total; no eviction or deletion UI is supplied. Origin checks are macOS/Linux only and do not provide a hostile-OS sandbox; the existing Gear Zero desktop account surface is local macOS. No shared remote execution shelf is supplied. Cross-game browsing reads metadata from listed games in the current local owner’s Game Library only. It reports partial failures, does not fingerprint result bytes and cannot import foreign results into the loaded game. Opening the origin requires an existing registered project or project subfolder; no project registration is performed. Searches expire after five minutes and invalidate on library/connection changes.
+
+Snapshots are explicit copies of selected local bytes, bounded to 4 MiB each, 64 entries and 64 MiB per game. They are not media conversion or runtime integration proof. Models must be self-contained GLB; sidecar-based GLTF/FBX and GLB external references are refused. Reference recording stays outside assets; importing a version is a separate confirmation and creates a unique asset file. Thing changes use whole-file fingerprints; late conflicts retain copied files and return recovery paths. There is no shelf deletion/garbage-collection UI yet; keep external backups and inspect `.cadre/toolbox/` recovery files before manual cleanup.
+Native Codex images in Asset Studio use an existing native Codex ChatGPT sign-in, with a
+capability check before generation. This route currently supports macOS and Linux and one
+static PNG per request; Windows is unavailable. It does not sign in to Gear Zero or fall back
+to an image API. Included Codex limits apply, and image generations use those limits 3–5 times
+faster on average. Cancelling cannot refund usage already consumed. Requests interrupted by a
+daemon restart are retained as uncertain and never automatically replayed.
+
+Native image results are retained separately from the project, up to 16 requests per workspace
+and 32 MiB per PNG (4096 pixels per side, 16 million pixels). Discard a retained request to free its Cadre slot and retained copy. Native Codex also keeps
+originals in its own `generated_images` directory; Cadre does not delete or bound those originals,
+including outputs from cancelled or failed requests. Manage that storage through native Codex. Explicit reference placement uses `references/generated`; explicit asset import uses
+`assets/imported` and the catalogue's 4 MiB limit. Importing a result does not bind requirements,
+mark it Final or establish that the game uses it. This is not a protected workspace: Codex runs
+with the machine owner's access, and filesystem isolation remains deferred.
+A native image thread that still advertises external MCP servers is refused before its
+image turn starts. Use a native Codex setup without those external servers for this route.
+## Gear Zero API parity
+
+Gear Zero Asset Library supports server-granted browsing and known-ID access for generation-enabled
+accounts. Purchase-aware account lookup uses `libraryPurchases=1`; Gear Zero still authorizes
+browsing and each asset. Accounts with coin billing can read wallet/ledger and explicitly buy an
+asset at a fresh exact price through host confirmation. Buying ownership and importing bytes are
+separate. A failed import does not refund a purchase; refunds and wallet movements belong to the
+server. Servers omitting `downloadCoinCost` remain preview-only.
+
+Cadre flushes a local intent before purchase submission. An uncertain result is never automatically
+retried, even after restart. If ownership is still not confirmed by Gear Zero, another POST for
+that account/origin/asset is conservatively refused, including rejected requests recorded as
+uncertain. The journal permanently retains up to 256 intents across accounts/environments,
+including successful purchases. There is no retirement or cleanup UI; full or unreadable storage
+refuses further paid purchases.
+If permission or quote expiry changes while the intent is being flushed, no POST is sent and the
+intent remains retained, so a later purchase attempt is also refused conservatively.
+The wallet/library-purchase path does not buy coin balances or refund library purchases.
+Finite chat and native build generation allowance and refund accounting are described below. The owner-only native service
+trusts direct calls by the machine owner; plugin frames use host confirmation. OAuth sign-in is
+handled separately.
+
+Current Gear Zero source-update parity is incomplete: Cadre Sync retains its existing explicit
+managed-file overwrite workflow and head/version conflict checks; it does not provide the newer
+line/value merge editor or durable mine/cloud conflict resolution. The account/asset update does
+not change source download, upload or recovery semantics.
+
+Gear Zero generation provides finite manually reviewed chat and native build purses, each capped at 200 coins and initially zero. Existing tools support image, model, video and audio operations and supported local-file uploads; the allowance panel itself generates text-only images. Native build workers share only their own build purse and retain their own checkout access. Stopped, wrapping, disabled or stale native builds cannot admit new spending; retained requests and original-purse refunds remain readable. Per-message defaults are saved proposals, not standing payment authorization: each nonzero Send needs a host review. Exact spoken proposals require a separate owner review against a sealed current native receipt. Ordinary input is not retroactively sealed; select zero-coin reviewed Send first if you want a later spoken grant. Attachments, mentions, terminal sessions, fork drafts, build workers and remote connections use their existing paths. Quotes are literal case-sensitive substrings of at most 200 characters and expire one hour after the receipt. Native overlaps, uncertain sends and restart pause message funding. Unlimited automatic generation spending is an off-by-default local macOS Settings opt-in for a reviewed account/environment and current login. When enabled, it takes precedence over finite chat/build/message budgets, including zero or paused message funding; revoking a finite allowance does not disable it. Disable automatic spending in Settings to stop new automatic dispatches; admitted requests may charge. Agent tool approvals, real balance, unresolved holds and native process/build custody still apply. Changed credentials require a new owner review, and retained decisions can be disabled without login. There are at most 16 retained account/environment decisions; automatic purses share the journal limits below. Library purchases keep separate review. Generation history is paginated in eight-request pages across the same native scope and account. Automatic recovery of an ambiguous submission without a known job ID remains unavailable. Agent tool approvals remain. Server prices, balances, capability grants and refund facts are authoritative. The local journal retains at most 64 purses and 512 requests within 8 MiB, with no eviction UI. Exact native message receipts separately retain at most 512 records, 64 tracked sessions and 8 MiB; each text is limited to 32 KiB. Receipt capacity is not reclaimed automatically. Validation uses fake server/fixture billing; no production paid generation is claimed.
+## Native writer custody
+Daemon-owned Git coordination excludes ordinary Cadre agent launches in overlapping canonical
+folders, including symlink aliases. A stop request or an ended chat stream does not release a
+writer fence. The daemon requires an observed native process exit; the Claude SDK host must
+report the actual managed Claude child exit, so killing only its Node host remains uncertain.
+A cancelled or failed launch that returns no process handle remains fenced because its outcome
+cannot be proved. Internal coordinator errors identify the held folder; the daemon exposes
+`native_writer_fences()` for inspection and `retry_native_writer_exit(id)` to retry a known
+reaper. There is no force-clear API. Launches with no returned handle need process inspection;
+restarting the daemon is not proof that a writer stopped and does not authorize replaying an
+uncertain coordinator operation. These in-memory fences cover one daemon's managed writers;
+external editors, other daemons and arbitrary tool/background descendants remain outside this
+coordination boundary. Protected workspace isolation (G09) remains deferred.
+- Project Coordinator currently requires a local owner on macOS/Linux. Nested repositories and gitlinks are refused and retained; explicit adoption/landing of nested repositories remains pending for G10. No timed scheduler or automatic process recovery is provided. Deleted threads preserve their worktrees and Git refs and consume disk until explicitly cleaned up outside the coordinator.
+Phone Check is a local Mac owner desktop Chrome simulation, not physical-phone certification. Exports must work inside the frozen synthetic origin without external requests, WebSockets or child frames; self/blob workers are allowed. Cooperative starts, reset and seed readback are game-reported and may be unsupported. JS heap/main-thread workload are Chrome metrics; WASM/audio/canvas estimates are partial and GPU/process memory is unavailable. Heap growth is not a leak diagnosis. Checks are bounded across same-user daemons and native receipts/sources expire under retention budgets. Exact-source builds require a clean repository root, reject tracked symlinks/submodules, and do not install or reuse workspace dependencies; they check tracked inputs after execution but do not sandbox build scripts. Ordinary captures/builds cannot prove source-commit ancestry. No model inference or paid remediation runs automatically.

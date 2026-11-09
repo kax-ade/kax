@@ -1,0 +1,3 @@
+Fresh independent Codex session; supplied inline artifacts only, no source reads or test execution.
+
+- **P2 — `gameBuildProofBridge.ts`, `host.receipt.play`’s `revoke`:** `playing.delete(key(item.identity))` can delete another handoff’s active playback. If build tab X already plays in target A and starts adoption into target B, temporary permission loss on B invokes this callback while B’s `run.receipt` awaits. It removes A’s playing record but stops only B’s frame. A disappears from `proof.selection`, and bridge teardown no longer finds A to stop it. Delete the entry only when its guards belong to this adoption.

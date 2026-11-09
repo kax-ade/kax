@@ -9,7 +9,7 @@ import { pluginLevelOf, takeoverRefusal, type PluginAnchors, type SessionSummary
 import type { DownloadTokenMsg } from "./assetStudioContract.js";
 import type { Engine } from "../engine/engine.js";
 import type { FileSystem } from "../fs/types.js";
-import { selectViewerUserId } from "../store/context.js";
+import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { createStagingAttachmentAdapter, placeable, type AttachmentStagingDeps } from "../components/transcript/attachmentAdapter.js";
 import {
@@ -31,6 +31,7 @@ import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 // Through the seam (`bundled/api.ts`): nothing to register in a checkout without `plugins/` (#740).
 import { registerBundledBridges } from "#bundled-plugins/host";
+import type { GameBuildSupport, GameIdeasSupport, GameLibrarySupport, GameCatalogueSupport } from "./bundled/api.js";
 
 /**
  * The slice of the store {@link pluginSessionWritable} reads, and the whole of it.
@@ -42,7 +43,7 @@ import { registerBundledBridges } from "#bundled-plugins/host";
 export type PluginWriteState = Pick<
   SessionState,
   "active" | "contexts" | "servers" | "userId" | "presence" | "sessions"
-> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus" | "installedPlugins" | "pluginWidgets" | "setPluginWidgets" | "pluginConfirmationsOff">>;
+> & Partial<Pick<SessionState, "machines" | "machineAccess" | "relayScoped" | "machineAccessStatus" | "installedPlugins" | "pluginWidgets" | "setPluginWidgets" | "pluginConfirmationsOff" | "connection" | "projects">>;
 
 /** The absolute workspace owned by this exact machine/session pair, if it is still live. */
 export function pluginSessionWorkspace(
@@ -222,6 +223,11 @@ export function installWidgetPrefs(store: { getState(): Pick<PluginWriteState, "
 
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
 export interface PluginHostDeps {
+  ideas?: GameIdeasSupport;
+  library?: GameLibrarySupport;
+  build?: GameBuildSupport;
+  catalogue?: GameCatalogueSupport;
+  openBuildProofPlayer?: PluginHostRuntime["openBuildProofPlayer"];
   chooseGodotDirectory?: PluginHostRuntime["chooseGodotDirectory"];
   chooseSyncFolder?: PluginHostRuntime["chooseSyncFolder"];
   helpProjectRoots?: PluginHostRuntime["helpProjectRoots"];
@@ -336,7 +342,7 @@ const EMPTY_OPENERS: PluginOpenDeps = {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, openBuildProofPlayer, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby, ideas, build, library, catalogue }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -523,7 +529,16 @@ function hostConfirmNonce(): string {
     pluginBridgeOpenRegistration(request, open ?? EMPTY_OPENERS) ?? pluginExtensionRegistration(request, extensions);
 
   const runtime: PluginHostRuntime = {
-    chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby,
+    openBuildProofPlayer, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby,
+    buildProofScope(identity, registeredProjectRoot = identity.workspacePath) {
+      const state = store.getState(), owner = selectViewerUserId(state);
+      const project = [...(state.projects?.values() ?? [])].find(project => project.machineId === identity.machineId && project.path === registeredProjectRoot);
+      const workspace = pluginWorkspace(state, identity);
+      if (state.connection !== "connected" || state.active.contextId !== "local" || (identity.contextId ?? "local") !== "local"
+        || selectLocalMachineId(state) !== identity.machineId || !owner || !project || workspace !== identity.workspacePath
+        || !pluginTargetWritable(state, identity)) return undefined;
+      return JSON.stringify([owner, identity.machineId, project.projectId, project.path, identity.sessionId, workspace]);
+    },
     currentContextId: () => store.getState().active.contextId,
     // Read through to `store.getState()` on **every** call, never captured: that is the whole
     // reason `canWrite` is a function on the seam. A role change arrives as a `presence` event, and
@@ -664,7 +679,7 @@ function hostConfirmNonce(): string {
   // -- and where each widget sits, which lives in the GUI document rather than a localStorage key.
   const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
-  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace });
+  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, ideas, build, library, catalogue });
   let disposed = false;
 
   return {
