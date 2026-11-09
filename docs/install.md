@@ -555,3 +555,5 @@ more depth, including why a relay you hand keys out for needs TLS.
 When something breaks, start at [troubleshooting.md](./troubleshooting.md). When you are done with
 it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login auto-start entry,
 `~/.cadre` and what stays on the relay.
+
+Sprite Actions uses the browser's local image/video decoder; no FFmpeg install or new provider key is required. See [supported sources and limits](./user-guide.md#sprite-actions-in-2d-asset-studio). Generated grids use Asset Studio's existing configured image provider and cost confirmation.

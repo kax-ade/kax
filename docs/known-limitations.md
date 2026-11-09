@@ -765,3 +765,7 @@ expiration; copy restoration does not preserve source timestamps/permissions. In
 staging/trash data requires outside inspection. The inherited Game Design lock/CAS/no-follow checks
 coordinate normal project edits; portable Node path APIs do not sandbox a hostile concurrent OS
 owner swapping components between final checks and mutations. Links/hardlinks are refused for writes.
+
+### Sprite actions
+
+Sprite Actions samples local video and splits local/generated image grids; it does not generate action videos or synthesize missing frames. Codec support and finite duration depend on the browser. Floor/edge/background cleanup and endpoint trimming are visual controls, not physical or seamless-loop guarantees. Imported sheets and timing metadata update supported `data/things.json` declarations; runtime integration still needs verification. Late source conflicts retain newly imported files for recovery. See [the workflow and bounds](./user-guide.md#sprite-actions-in-2d-asset-studio).

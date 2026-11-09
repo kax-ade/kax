@@ -23,6 +23,8 @@ configured in the target machine's Prompt enhancement settings, including when t
 
 **Game Design** edits project-backed notes, names, art direction, values, leaderboard plans and reference images. Its **Game Assets** catalogue groups things/needs requirements, file descriptions, explicit Final declarations and static usage evidence; reviewed make requests stay unsent. The existing 3D Asset Studio includes [fixed local Blender mesh tools with retained review receipts](./docs/user-guide.md#fixed-local-blender-mesh-tools) and supports [offline and imported humanoid actions](./docs/user-guide.md#offline-and-imported-model-actions), with library-person thumbnail cards, individual previews on your model and [explicit local FBX intake](./docs/user-guide.md#convert-fbx-for-offline-actions) for supported textured humanoids. [Open a game design](./docs/user-guide.md#game-design-in-project-files) to save files that people and agents share.
 
+**Sprite actions** in 2D Asset Studio turn [local grids and videos into editable animations](./docs/user-guide.md#sprite-actions-in-2d-asset-studio), with cleanup, timing preview and versioned sheet import into a game's thing declarations.
+
 **Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
