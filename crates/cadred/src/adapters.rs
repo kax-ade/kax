@@ -367,6 +367,7 @@ impl dm::AgentAdapter for BridgedAdapter {
             return Err(dm::AgentError::new(reason));
         }
         let tool_session = opts.session_id.clone();
+        let account_source_session = opts.provider_account_source.clone();
         let owner_local = opts.owner_local;
         let native_account_authorized = owner_local || opts.native_account_authorized;
         let mut opts = to_adapter_options(opts);
@@ -482,10 +483,17 @@ impl dm::AgentAdapter for BridgedAdapter {
                         });
                     let session_id = session_id.to_owned();
                     let launch = tokio::task::spawn_blocking(move || {
-                        store.prepare(
+                        store.prepare_with_source(
                             vendor,
                             &session_id,
-                            native_source.as_deref(),
+                            native_source
+                                .as_deref()
+                                .map(crate::provider_accounts::AccountSource::Native)
+                                .or_else(|| {
+                                    account_source_session
+                                        .as_deref()
+                                        .map(crate::provider_accounts::AccountSource::Cadre)
+                                }),
                             &ambient,
                             route == cadre_protocol::generated::ProviderAuthMode::Cli,
                             allow_managed,
@@ -2193,6 +2201,11 @@ mod tests {
         dm::AgentAdapter::start(&bridged, request("first", Some("native-first")))
             .await
             .expect("A resume");
+        let mut seeded = request("first-prompt-rewind", None);
+        seeded.provider_account_source = Some("first".into());
+        dm::AgentAdapter::start(&bridged, seeded)
+            .await
+            .expect("A zero-context continuation");
         let seen = inner.starts.lock().unwrap().clone();
         assert!(seen.iter().all(|opts| opts.isolated_provider_account));
         assert!(std::path::Path::new(&seen[0].env["CLAUDE_CONFIG_DIR"]).ends_with(&a.id));
@@ -2205,6 +2218,11 @@ mod tests {
             seen[3].env["CLAUDE_CONFIG_DIR"],
             seen[0].env["CLAUDE_CONFIG_DIR"]
         );
+        assert_eq!(
+            seen[4].env["CLAUDE_CONFIG_DIR"],
+            seen[0].env["CLAUDE_CONFIG_DIR"]
+        );
+        assert!(!seen[4].args.contains_key("resume"));
         for key in [
             "ANTHROPIC_AUTH_TOKEN",
             "ANTHROPIC_BASE_URL",
@@ -2226,7 +2244,7 @@ mod tests {
         assert!(dm::AgentAdapter::start(&bridged, untrusted).await.is_err());
         assert_eq!(
             inner.starts.lock().unwrap().len(),
-            4,
+            5,
             "refused requests reached the vendor"
         );
     }

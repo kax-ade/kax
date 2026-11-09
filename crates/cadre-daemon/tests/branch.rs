@@ -65,6 +65,7 @@ impl BranchSource for FakeSource {
 
 fn read_of(vendor: Vendor) -> BranchRead {
     BranchRead {
+        recovered_inputs: None,
         vendor,
         native_id: Some(
             if vendor == Vendor::Claude {
@@ -214,6 +215,7 @@ fn branch(vendor: Vendor) -> SessionBranch {
         cwd: None,
         defer_input: None,
         provider_switch: None,
+        rewind_request_id: None,
         follow_up: None,
         machine_id: "m".into(),
         model: None,
@@ -1088,7 +1090,10 @@ async fn a_provider_switch_stops_then_reads_latest_history_and_locks_the_source(
         .unwrap();
     assert_eq!(source.state, cadre_protocol::generated::SessionState::Dead);
     let suspension = source.suspension.unwrap();
-    assert_eq!(suspension.reason, "provider-switched");
+    assert_eq!(
+        suspension.reason,
+        cadre_protocol::generated::SessionSummarySuspensionReason::ProviderSwitched
+    );
     assert_eq!(suspension.target_session_id.as_deref(), Some("s-branch"));
     assert!(b.codex.sessions()[0].sent().is_empty());
     let asked = b.source.asked.lock().unwrap();

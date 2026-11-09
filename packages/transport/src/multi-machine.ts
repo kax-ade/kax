@@ -317,6 +317,7 @@ export class MultiMachineTransport implements SessionTransport {
       // general, which is why neither may fall to the session-scoped default below.
       case "session.branch":
       case "session.branchExport":
+      case "session.rewind":
         return route(this.clients.get(command.machineId), command);
       case "client.hello":
       case "session.list":
@@ -472,7 +473,13 @@ export class MultiMachineTransport implements SessionTransport {
       case "shell.snapshot":
       case "shell.claim":
       case "shell.close":
-        // Plain shell terminals are **local-only**, and this pool is a set of *remote* machines. A
+      case "reply.command.run":
+      case "reply.command.attach":
+      case "reply.command.detach":
+      case "reply.command.stop":
+      case "reply.command.input":
+      case "reply.command.resize":
+        // Shell and reply terminals are **local-only**, and this pool is a set of *remote* machines. A
         // shell command sent over it would be refused at the far end anyway — the daemon requires a
         // server-verified local transport — so forwarding it would spend a round trip to be told no,
         // and broadcasting one would ask every machine in the pool. Dropped here for the same reason
