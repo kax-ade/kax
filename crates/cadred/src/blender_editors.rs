@@ -105,7 +105,9 @@ impl Editors {
         let mut ids = Vec::new();
         for (i, entry) in std::fs::read_dir(self.base()?).map_err(io)?.enumerate() {
             if i >= MAX_EDITORS {
-                return Err(error("Sixteen retained Blender editors are full; close Blender and explicitly forget an old editor."));
+                return Err(error(
+                    "Sixteen retained Blender editors are full; close Blender and explicitly forget an old editor.",
+                ));
             }
             let entry = entry.map_err(io)?;
             let id = entry
@@ -260,7 +262,9 @@ impl Editors {
             || p["path"].as_str() != Some(r.source_path.as_str())
             || p["expectedVersion"].as_str() != Some(r.source_version.as_str())
         {
-            return Err(error("The original Blender editor, saved revision or model selection changed. Refresh before exporting."));
+            return Err(error(
+                "The original Blender editor, saved revision or model selection changed. Refresh before exporting.",
+            ));
         }
         let bytes = self.document(&r.id)?;
         if hash(&bytes) != r.saved_version {

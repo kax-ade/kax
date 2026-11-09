@@ -547,3 +547,5 @@ it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login
 `~/.cadre` and what stays on the relay.
 
 For [retained Blender editing](./user-guide.md#retained-editing-in-blender), update the client, daemon, Game Design and 3D Asset Studio together. The selected executable must belong to a Blender.app bundle; editing remains local-owner macOS. Private `.blend` files stay in daemon state outside game exports.
+
+**Blender program** in 3D Asset Studio finds the remembered, system or user Applications path without executing it. Explicitly check and remember a path to reuse it across windows/restarts. Install Blender yourself; this discovery feature does not download it.

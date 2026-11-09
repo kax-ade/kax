@@ -20,6 +20,9 @@ pub const METHODS: &[&str] = &[
     "blender.editor.forgetStored",
     "blender.editor.export",
     "blender.editor.forget",
+    "blender.program.discover",
+    "blender.program.select",
+    "blender.program.reset",
     "blender.probe",
     "blender.run",
     "blender.page",
@@ -50,6 +53,8 @@ mod receipts;
 pub use receipts::Results;
 #[path = "blender_editors.rs"]
 pub mod editors;
+#[path = "blender_programs.rs"]
+pub mod programs;
 
 pub fn executable(params: &Value) -> StudioResult<PathBuf> {
     let selected = params["executable"]
@@ -499,7 +504,9 @@ mod tests {
             Ok(script) => assert_eq!(HELPER, script, "Rebuild after changing the plugin helper."),
             Err(_) => {
                 assert!(HELPER.is_empty());
-                eprintln!("SKIPPED helper comparison: plugins/ was not checked out; no helper was checked.");
+                eprintln!(
+                    "SKIPPED helper comparison: plugins/ was not checked out; no helper was checked."
+                );
             }
         }
     }
@@ -580,7 +587,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let scratch = tempfile::tempdir().unwrap();
         // Apple's /usr/bin/python3 launcher adds SDK/locale variables after env_clear.
-        let engine=fake(root.path(), "import sys,os,json,shutil\nif '--version' in sys.argv:\n print('Blender 4.5.0');sys.exit(0)\nassert '--factory-startup' in sys.argv and '--disable-autoexec' in sys.argv\nassert os.path.realpath(os.environ.get('HOME')) == os.getcwd()\nassert set(os.environ) <= {'HOME','TMPDIR','PATH','BLENDER_USER_RESOURCES','LC_CTYPE','__CF_USER_TEXT_ENCODING','SDKROOT','CPATH','LIBRARY_PATH','MANPATH'}\nassert json.load(open('request.json')) == {'operation':'repair'}\nshutil.copyfile('input.glb','output.glb')\njson.dump({'before':{'height':1},'after':{'height':1}},open('report.json','w'))");
+        let engine = fake(
+            root.path(),
+            "import sys,os,json,shutil\nif '--version' in sys.argv:\n print('Blender 4.5.0');sys.exit(0)\nassert '--factory-startup' in sys.argv and '--disable-autoexec' in sys.argv\nassert os.path.realpath(os.environ.get('HOME')) == os.getcwd()\nassert set(os.environ) <= {'HOME','TMPDIR','PATH','BLENDER_USER_RESOURCES','LC_CTYPE','__CF_USER_TEXT_ENCODING','SDKROOT','CPATH','LIBRARY_PATH','MANPATH'}\nassert json.load(open('request.json')) == {'operation':'repair'}\nshutil.copyfile('input.glb','output.glb')\njson.dump({'before':{'height':1},'after':{'height':1}},open('report.json','w'))",
+        );
         assert_eq!(
             probe(&engine, scratch.path(), &|| Ok(())).await.unwrap(),
             "Blender 4.5.0"
