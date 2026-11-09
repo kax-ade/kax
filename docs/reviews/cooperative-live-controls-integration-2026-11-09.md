@@ -46,5 +46,31 @@ compile or runtime check here. Historical author WebKit measurements in
 cooperative-live-controls/ are historical evidence only; browser fixtures
 use explicit native/service doubles and do not establish actual gameplay.
 
-Final main integration, plugin version/package validation, broad suites,
-browser captures and delivery remain pending at this report revision.
+The final integration includes main 35635e5b and pins merged plugin #40 at
+e84bf758. Its tree is identical to reviewed, signed plugin commit 7b212aa6.
+The independent main-integration pass found no further concrete defect.
+
+Final validation on Windows:
+
+- Chromium: 1,225 passed, one intentional CSP skip, no failures or unrun cases.
+  Separate timing project: one passed, 16.9 ms per title frame (30 ms ceiling).
+  Focused packaged workflows: six passed with explicit native/daemon doubles.
+  Live screenshots at 390 and 1,280 pixels were inspected for legibility and
+  overflow; the native surface is intentionally a blank fixture, not gameplay.
+- Rust workspace: 5,316 passed, zero failed, 60 ignored, using the built real
+  Go relay. Own CLI build, all-target/all-feature Clippy, and both Rust trees'
+  formatting checks passed. Windows Tauri: 159 unit and seven policy tests,
+  with all-target/all-feature Clippy passed.
+- Client: 8,425 passed, 32 skipped; aggregate failed on the existing macOS icon
+  helper parser suite on Windows. Other packages: 24 commands passed, seven
+  failed on Windows symlink/path/line-ending fixtures, Zero Sync token styling,
+  Godot skills, and the Go loadgen zero-median assertion. Postgres-backed Go
+  database, registry and relay suites passed. These aggregates remain red.
+- Frozen install, prerequisite/plugin builds, plugin version check against
+  exact merged base e3f25eb6, TypeScript typecheck/lint, Go lint, production
+  frontend, development desktop build and notices checks passed.
+- Doc links retain 158 inherited CRLF anchor failures. A diagnostic using the
+  same parser with line endings normalized passed all four changed current
+  docs (README, install, known limitations and user guide). The aggregate is red.
+
+No new macOS compile/runtime or live gameplay claim follows from these checks.
