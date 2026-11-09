@@ -53,8 +53,9 @@ fn record(dir: &Path, state: &str, warning: Option<&str>) -> std::io::Result<()>
     let payload = serde_json::to_vec(
         &serde_json::json!({"schema":1,"state":state,"warning":warning,"updatedAt":updated}),
     )?;
-    // Exclusive temporary file + rename replaces a destination link itself. No token, command,
-    // workspace path, provider output or arbitrary error text is recorded.
+    // Exclusive temporary file + platform replacement keeps readers from observing a partial
+    // payload. No token, command, workspace path, provider output or arbitrary error text is
+    // recorded.
     let temporary = dir.join(format!(
         ".sleep-prevention-{}-{updated}.tmp",
         std::process::id()
@@ -65,12 +66,28 @@ fn record(dir: &Path, state: &str, warning: Option<&str>) -> std::io::Result<()>
             .create_new(true)
             .open(&temporary)?;
         file.write_all(&payload)?;
-        std::fs::rename(&temporary, dir.join("sleep-prevention.json"))
+        replace_status(&temporary, &dir.join("sleep-prevention.json"))
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
     written
+}
+
+fn replace_status(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+    match std::fs::rename(temporary, destination) {
+        Ok(()) => Ok(()),
+        Err(_error) if destination.is_file() => {
+            std::fs::remove_file(destination)?;
+            std::fs::rename(temporary, destination).map_err(|replacement| {
+                std::io::Error::new(
+                    replacement.kind(),
+                    format!("could not replace status file after removing the old payload: {replacement}"),
+                )
+            })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn run(node: &Path, script: &Path, dir: &Path) -> Result<u8, String> {
@@ -182,6 +199,7 @@ fn check(guard: &mut Inhibitor) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     #[test]
     fn only_an_exact_early_helper_invocation_is_dispatched() {
         assert!(dispatch(["cadre", "status"].map(OsString::from)).is_none());
@@ -197,5 +215,19 @@ mod tests {
             dispatch(["cadre", FLAG, "node", "runner.mjs", "."].map(OsString::from)),
             Some(ExitCode::from(2))
         );
+    }
+
+    #[test]
+    fn status_record_replaces_an_existing_payload() {
+        let dir =
+            std::env::temp_dir().join(format!("cadre plugin status-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        record(&dir, "held", None).unwrap();
+        record(&dir, "released", Some("done")).unwrap();
+        let status: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("sleep-prevention.json")).unwrap()).unwrap();
+        assert_eq!(status["state"], "released");
+        assert_eq!(status["warning"], "done");
+        fs::remove_dir_all(dir).unwrap();
     }
 }
