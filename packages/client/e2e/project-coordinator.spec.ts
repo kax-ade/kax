@@ -1,0 +1,52 @@
+import { test, expect } from "./_fixtures.js";
+import { gotoScenario } from "./_ready.js";
+import { mkdirSync } from "node:fs";
+test.beforeAll(() => { mkdirSync("screenshots", { recursive: true }); });
+test("coordinator package renders results and routes reviewed landing through host confirmation", async ({ page }) => {
+  await gotoScenario(page, "project-coordinator-dark");
+  const view = page.frameLocator('iframe[title="Project Coordinator"]');
+  await view.getByRole("button", { name: "Improve player movement · ready", exact: true }).click();
+  await expect(view.getByText("1. decision: Keep keyboard controls", { exact: true })).toBeVisible();
+  await expect(view.locator("pre").filter({ hasText: "player/controller.gd" })).toBeVisible();
+  await view.getByRole("button", { name: "Preview landing", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Allow once", exact: true }).click();
+  await expect(view.getByRole("heading", { name: "Review landing", exact: true })).toBeVisible();
+  await page.screenshot({ path: "screenshots/project-coordinator-dark.png" });
+  await view.getByRole("button", { name: "Land reviewed changes", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Allow once", exact: true }).click();
+  await expect(view.getByRole("button", { name: "Land reviewed changes", exact: true })).toHaveCount(0);
+});
+test("coordinator frame remains usable in the light narrow layout", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 900 }); await gotoScenario(page, "project-coordinator-light");
+  const view = page.frameLocator('iframe[title="Project Coordinator"]');
+  await expect(view.getByRole("heading", { name: "Project Coordinator", exact: true })).toBeVisible();
+  await expect(view.locator("html")).not.toHaveClass(/dark/);
+  await expect(view.locator("html")).toHaveCSS("background-color", /rgb\(2\d\d, 2\d\d, 2\d\d\)/);
+  await view.getByRole("button", { name: "Improve player movement · ready", exact: true }).click();
+  await expect(view.getByRole("button", { name: "Stop and checkpoint", exact: true })).toBeVisible();
+  await page.screenshot({ path: "screenshots/project-coordinator-light.png" });
+});
+
+test("nested file snapshot review and consent stay separate behind host confirmation", async ({ page }) => {
+  await gotoScenario(page, "project-coordinator-dark");
+  await page.getByRole("button", { name: /Maximize Top Pane/ }).click();
+  const view = page.frameLocator('iframe[title="Project Coordinator"]');
+  await view.getByRole("button", { name: "Review nested repositories", exact: true }).click();
+  await expect(view.getByRole("button", { name: "Accept this nested snapshot", exact: true })).toHaveCount(0);
+  await page.getByRole("dialog").getByRole("button", { name: "Allow once", exact: true }).click();
+  await expect(view.locator("pre").filter({ hasText: "File-bearing fork: " + "c".repeat(40) })).toBeVisible();
+  await expect(view.locator("pre").filter({ hasText: "Parent gitlink: " + "d".repeat(40) })).toBeVisible();
+  await view.getByRole("checkbox", { name: "I accept this exact nested snapshot and understand its first-landing Git conversion.", exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "screenshots/project-coordinator-nested-review.png" });
+  await expect(view.getByRole("button", { name: "Accept this nested snapshot", exact: true })).toBeDisabled();
+  await view.getByRole("checkbox", { name: "I accept this exact nested snapshot and understand its first-landing Git conversion.", exact: true }).check();
+  await view.getByRole("button", { name: "Accept this nested snapshot", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Allow once", exact: true }).click();
+  await expect(view.getByText(/Game Build automatic landing pauses for this decision/)).toBeVisible();
+  await expect(view.getByText("Original nested files and Git metadata remain intact.", { exact: true })).toBeVisible();
+  await view.getByText(/Game Build automatic landing pauses for this decision/).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "screenshots/project-coordinator-nested-accepted.png" });
+  await page.setViewportSize({ width: 760, height: 900 });
+  await view.getByText(/Game Build automatic landing pauses for this decision/).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "screenshots/project-coordinator-nested-accepted-narrow.png" });
+});
