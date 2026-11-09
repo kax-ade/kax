@@ -371,3 +371,84 @@ fn source_check_uses_pinned_workspace_and_checks_cancellation_before_io() {
         .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted));
     assert!(watch.changed(&AtomicBool::new(false)).is_err());
 }
+
+#[test]
+fn touch_controls_transform_only_the_frozen_capture_and_identify_every_served_byte() {
+    let root = fixture();
+    std::fs::create_dir(root.path().join("dist/data")).unwrap();
+    let original = "<!doctype html><html><body><canvas></canvas></body></html>";
+    std::fs::write(root.path().join("dist/index.html"), original).unwrap();
+    std::fs::write(
+        root.path().join("dist/data/touch.json"),
+        r#"{"stick":"arrows","buttons":[{"key":"Space","label":"Jump"}]}"#,
+    )
+    .unwrap();
+    let a = capture(root.path()).unwrap();
+    assert!(contents(&a, "index.html").contains("data-cadre-touch-controls"));
+    assert!(contents(&a, "cadre-touch-controls.js").contains("const layout ="));
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("dist/index.html")).unwrap(),
+        original
+    );
+    assert!(!root.path().join("dist/cadre-touch-controls.js").exists());
+    assert_eq!(a.info.files, a.assets.len());
+    let mut bytes = 0;
+    for (path, asset) in &a.assets {
+        let data = contents(&a, path);
+        bytes += data.len() as u64;
+        assert_eq!(
+            crate::node_runtime::sha256_hex(data.as_bytes()),
+            asset.digest
+        );
+    }
+    assert_eq!(a.info.bytes, bytes);
+    std::fs::write(
+        root.path().join("dist/data/touch.json"),
+        r#"{"stick":"wasd"}"#,
+    )
+    .unwrap();
+    let b = capture(root.path()).unwrap();
+    assert_ne!(a.info.revision, b.info.revision);
+    assert!(contents(&a, "cadre-touch-controls.js").contains("ArrowUp"));
+}
+#[test]
+fn touch_nested_entry_invalid_schema_and_reserved_asset_collision_are_checked() {
+    let root = fixture();
+    std::fs::create_dir(root.path().join("dist/data")).unwrap();
+    std::fs::create_dir(root.path().join("dist/game")).unwrap();
+    std::fs::write(root.path().join("dist/game/play.html"), "<body></body>").unwrap();
+    std::fs::write(
+        root.path().join("dist/data/touch.json"),
+        r#"{"stick":"wasd"}"#,
+    )
+    .unwrap();
+    let a = from_path(
+        root.path(),
+        "dist",
+        "game/play.html",
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(contents(&a, "game/play.html").contains("../cadre-touch-controls.js"));
+    std::fs::write(root.path().join("dist/CADRE-TOUCH-CONTROLS.JS"), "source").unwrap();
+    assert!(from_path(
+        root.path(),
+        "dist",
+        "game/play.html",
+        &AtomicBool::new(false)
+    )
+    .is_err());
+    std::fs::remove_file(root.path().join("dist/CADRE-TOUCH-CONTROLS.JS")).unwrap();
+    std::fs::write(
+        root.path().join("dist/data/touch.json"),
+        r#"{"stick":"arrows","script":"project.js"}"#,
+    )
+    .unwrap();
+    assert!(from_path(
+        root.path(),
+        "dist",
+        "game/play.html",
+        &AtomicBool::new(false)
+    )
+    .is_err());
+}

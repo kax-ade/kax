@@ -408,3 +408,33 @@ async fn unknown_range_units_are_ignored_and_byte_unit_is_case_insensitive() {
     assert_eq!(split(&response).1, b"<h");
     preview.stop().await;
 }
+
+#[tokio::test]
+async fn real_http_serves_the_touch_runtime_and_transformed_html_from_one_frozen_revision() {
+    let root = fixture();
+    std::fs::create_dir(root.path().join("data")).unwrap();
+    std::fs::write(
+        root.path().join("index.html"),
+        "<!doctype html><body><canvas></canvas></body>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("data/touch.json"), r#"{"stick":"wasd"}"#).unwrap();
+    let mut preview = preview(root.path()).await;
+    let html = get(&preview, "index.html", "").await;
+    assert!(std::str::from_utf8(split(&html).1)
+        .unwrap()
+        .contains("data-cadre-touch-controls"));
+    let runtime = get(&preview, "cadre-touch-controls.js", "").await;
+    let (headers, body) = split(&runtime);
+    assert!(headers.contains("Content-Type: text/javascript"));
+    assert!(std::str::from_utf8(body)
+        .unwrap()
+        .contains("const layout ="));
+    std::fs::write(
+        root.path().join("data/touch.json"),
+        "invalid changed project",
+    )
+    .unwrap();
+    assert_eq!(get(&preview, "cadre-touch-controls.js", "").await, runtime);
+    preview.stop().await;
+}
