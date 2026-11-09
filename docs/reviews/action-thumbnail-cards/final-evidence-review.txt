@@ -1,0 +1,6 @@
+[]
+
+Fresh ephemeral inline Codex review of the supplied final test/evidence diff.
+No tools, filesystem reads, tests or image inspection. Actual client counts
+and PNG dimensions were supplied; browser/native checks were still explicitly
+pending in the reviewed draft. Subsequent results were added from actual logs.
