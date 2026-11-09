@@ -16,7 +16,7 @@
     "build:sidecar": "node scripts/pack-sidecar.mjs",
     "bundle:budget": "node scripts/bundle-budget.mjs",
     "bundle:report": "node scripts/bundle-budget.mjs --report",
-    "test": "vitest run",
+    "test": "vitest run && node --test src-tauri/src/game_preview/*.test.mjs",
     "typecheck": "node scripts/tsc.mjs --noEmit",
     "screenshots": "playwright test --config playwright.screenshots.config.ts",
     "test:e2e": "playwright test",

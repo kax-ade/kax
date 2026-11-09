@@ -10,7 +10,7 @@ const request=(method:string,params:unknown={},scope:PluginBridgeIdentity=identi
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done});return {resolve,promise}};
 const reply=(state="running",id="run-1")=>({ok:true,value:{run:{id,state,capture:{revision:"a".repeat(64),directory:"dist",entry:"index.html",files:1,bytes:120},stale:false}}});
 function shown(element:HTMLElement){const rect={x:100,y:50,width:600,height:500,top:50,left:100,right:700,bottom:550,toJSON:()=>({})} as DOMRect;vi.spyOn(element,"getBoundingClientRect").mockReturnValue(rect);vi.spyOn(element,"getClientRects").mockReturnValue([rect] as unknown as DOMRectList)}
-function setup(options:{scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>}={}){
+function setup(options:{scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>;controls?:(id:string)=>Promise<unknown>}={}){
   const scope=options.scope??identity;
   const call=vi.fn(async(_scope:unknown,method:string,_params:unknown)=>reply(method==="run.stop"?"stopped":"running"));
   const runtime:PluginHostRuntime={call,canWrite:options.write??(()=>true),upload:async()=>null,download:async()=>({filename:"",mime:"",bytes:new Uint8Array()}),sendInput:()=>false};
@@ -19,13 +19,15 @@ function setup(options:{scope?:PluginBridgeIdentity;local?:boolean;write?:()=>bo
   const observe=options.observe??vi.fn(async()=>({source:"untrusted-game",state:{score:2}}));
   const capture=vi.fn(async()=>({source:"untrusted-game",mime:"image/png",width:32,height:32,base64:"iVBORw0KGgo="}));
   const input=vi.fn(async()=>({supported:true,delivered:1,trusted:false}));
+  const controls=options.controls??vi.fn(async()=>({status:"available",descriptor:{schemaRevision:"schema-1"}}));
+  const control=vi.fn(async()=>({status:"applied"}));
   const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);shown(pane);shown(iframe);
   const frame=registerGamePreviewFrame(iframe,pane,scope)!;
-  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,capture,input});
+  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,capture,input,controls,control});
   const session=new PluginBridgeSession(scope,options.write??(()=>true));
   const handle=(method:string,params:unknown={})=>session.handle(request(method,params,scope));
   frame.setHint({x:0,y:100,width:600,height:350,visible:true});
-  return {frame,session,handle,native,observe,capture,input,call,runtime,dispose};
+  return {frame,session,handle,native,observe,capture,input,controls,control,call,runtime,dispose};
 }
 afterEach(()=>{resetGamePreviewFrames();resetPluginBridgeMethods();resetPluginHostRuntime();document.body.replaceChildren();vi.restoreAllMocks()});
 describe("Game Preview host custody",()=>{
@@ -110,4 +112,21 @@ describe("Game Preview host custody",()=>{
     const scope={...identity,sessionId:undefined,workspacePath:"/games/forest"};const {frame}=setup({scope});expect(gamePreviewFrame(scope)).toBe(frame);
     for(const changed of [{machineId:"other"},{workspacePath:"/games/other"},{contextId:"other"}])expect(gamePreviewFrame({...scope,...changed})).toBeUndefined();
   });
+});
+
+it("Live controls bind the attached frame and reject frame-chosen sequences, code and malformed commands",async()=>{
+  const {handle,frame,controls,control}=setup();
+  await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+  await handle("game.controls",{runId:"run-1"});expect(controls).toHaveBeenCalledWith("run-1");
+  const commands=[{kind:"pause",schemaRevision:"schema-1",paused:true},{kind:"rate",schemaRevision:"schema-1",rate:4},{kind:"start",schemaRevision:"schema-1",startId:"finish",seed:42},{kind:"reset",schemaRevision:"schema-1",seed:42,clearRuntimeSaves:true,saveScope:{id:"sample",revision:"v1"}},{kind:"setValues",schemaRevision:"schema-1",changes:[{id:"speed",value:2.5}]}];
+  for(const command of commands){await handle("game.control",{runId:"run-1",command});expect(control).toHaveBeenLastCalledWith("run-1",command);}
+  for(const command of [{...commands[0],sequence:1},{...commands[0],commandId:"frame-chosen"},{...commands[0],script:"attack()"},{...commands[0],schemaRevision:"bad/revision"},{...commands[1],rate:8},{...commands[2],seed:-1},{...commands[3],saveScope:undefined},{...commands[3],saveScope:{id:"sample",revision:"v1",all:true}},{...commands[4],changes:[{id:"speed",value:Infinity}]},{...commands[4],changes:[{id:"speed",value:2},{id:"speed",value:3}]}])expect(await handle("game.control",{runId:"run-1",command})).toMatchObject({type:"cadre-plugin-bridge.error"});
+  expect(await handle("game.control",{runId:"another",command:commands[0]})).toMatchObject({type:"cadre-plugin-bridge.error"});
+  expect(control).toHaveBeenCalledTimes(5);
+});
+it("late controls cannot publish after the native tab is hidden",async()=>{
+  const pending=deferred<unknown>();const {handle,frame}=setup({controls:()=>pending.promise});
+  await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+  const answer=handle("game.controls",{runId:"run-1"});frame.setVisible(false);pending.resolve({status:"available",descriptor:{private:"old game"}});
+  expect(await answer).toMatchObject({type:"cadre-plugin-bridge.error"});
 });

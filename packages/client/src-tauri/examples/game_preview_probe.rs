@@ -6,6 +6,9 @@ mod game_preview;
 #[path = "../src/host_ipc.rs"]
 mod host_ipc;
 #[cfg(target_os = "macos")]
+#[path = "game_preview_probe/live_controls.rs"]
+mod live_controls_probe;
+#[cfg(target_os = "macos")]
 #[path = "../src/native_daemon.rs"]
 mod native_daemon;
 #[cfg(target_os = "macos")]
@@ -83,6 +86,7 @@ fn main() {
             game_preview::game_preview_attach, game_preview::game_preview_viewport,
             game_preview::game_preview_detach, game_preview::game_preview_observe,
             game_preview::game_preview_input, game_preview::game_preview_capture, probe_secret,
+            game_preview::game_preview_controls, game_preview::game_preview_control,
         ]))
         .register_uri_scheme_protocol("game-probe", |_, _| tauri::http::Response::builder().header("Content-Type", "text/html").body(b"<!doctype html><body style='margin:0;background:#ff00ff'><h1>HOST ONLY</h1>".to_vec()).unwrap())
         .on_window_event(|window,event| {if matches!(event,tauri::WindowEvent::Destroyed) {game_preview::window_closed(window.label())}})
@@ -113,6 +117,12 @@ fn main() {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     if ipc_answer.as_deref()!=Some("This run already has a native surface") {return Err(format!("host attach IPC extraction failed: {ipc_answer:?}"));}
+                    if mode == "live-controls" {
+                        live_controls_probe::verify(&handle,&run,&output).await?;
+                        game_preview::game_preview_detach(handle.clone(),run.clone()).await?;
+                        if game_preview::game_preview_controls(handle.clone(),run.clone()).await.is_ok() {return Err("detached Live controls still answer".into());}
+                        return Ok(());
+                    }
                     let before = game_preview::game_preview_observe(handle.clone(),run.clone()).await?;
                     if before["loaded"] != true || before["observation"]["state"]["count"] != 0 || before["observation"]["state"]["rtcBlocked"] != true || before["observation"]["state"]["ipcDenied"] != true || before["observation"]["state"]["coreDenied"] != true || SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) != 0 {return Err(format!("unexpected initial state: {before}"));}
                     let shot = game_preview::game_preview_capture(handle.clone(),run.clone()).await?;

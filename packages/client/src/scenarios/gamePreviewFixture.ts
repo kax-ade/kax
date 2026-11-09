@@ -9,6 +9,14 @@ export function installGamePreviewFixture(unsupported=false):void {
   let revision=1,counter=0;
   const calls:{method:string;params:unknown}[]=[],nativeCalls:{method:string;runId:string;visible?:boolean}[]=[];
   const capture=()=>({revision:String(revision).repeat(64),directory:"dist",entry:"index.html",files:3,bytes:18320});
+  const descriptor={version:1,schemaRevision:"fixture-1",lastSequence:0,
+    capabilities:{pause:true,rates:[1,2,4],starts:true,values:true,reset:true,clearRuntimeSaves:true},
+    saveScope:{id:"fixture-progress",revision:"scope-1",label:"Temporary sample progress"},
+    simulation:{paused:false,rate:1,tick:120,timeMs:2000,seed:123,startId:null as string|null,faulted:false,droppedMs:0},
+    starts:[{id:"near-finish",label:"Near the finish"}],
+    values:[{id:"speed",label:"Movement speed",kind:"number",value:60,min:0,max:240,step:5}],
+    moments:[{id:"first-lap",label:"Reach the finish",targetMs:8000,observedMs:null,source:"game-reported"}],
+  };
   const runtime:PluginHostRuntime={
     canWrite:(...scope)=>previous?.canWrite(...scope)??true,
     async call(identity,method,params){
@@ -33,6 +41,16 @@ export function installGamePreviewFixture(unsupported=false):void {
   registerGamePreviewBridge({native,isLocal:()=>!unsupported,
     observe:async()=>({source:"untrusted-game",loaded:true,observation:{schemaVersion:1,contract:"available",gameReady:false,state:{score:12,note:"<img src=x onerror=alert(1)>"}}}),
     capture:async()=>({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
+    controls:async(runId)=>{calls.push({method:"game.controls",params:{runId}});return {status:"available",descriptor:structuredClone(descriptor)}},
+    control:async(runId,command)=>{
+      calls.push({method:"game.control",params:{runId,command}});
+      if(command.schemaRevision!==descriptor.schemaRevision)throw new Error("The fixture schema changed");
+      if(command.kind==="pause")descriptor.simulation.paused=command.paused as boolean;
+      if(command.kind==="rate")descriptor.simulation.rate=command.rate as number;
+      if(command.kind==="start")descriptor.simulation.startId=command.startId as string;
+      if(command.kind==="setValues")for(const change of command.changes as {id:string;value:number}[])descriptor.values.find(item=>item.id===change.id)!.value=change.value;
+      return {status:"applied",descriptor:structuredClone(descriptor)};
+    },
   });
   window.__cadreGamePreviewFixture={calls,nativeCalls,changeSource(){revision++;for(const run of runs.values())run.stale=true}};
 }
