@@ -283,7 +283,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
     const savedEditor={id:"66666666-6666-4666-8666-666666666666",gameId:"fixture-game",thing:"hero",sourcePath:THREE_D_PREVIEWER_FIXTURE_GLB,sourceVersion:"fixture-model",savedVersion:"c".repeat(64),savedAt:1794192000,watchUntil:1794235200,revision:1,available:true};
     // Deliberate frontend double: real native Blender output and save custody are checked separately.
     for (const method of ["blender.program.discover","blender.program.select","blender.program.reset","blender.editor.open","blender.editor.history","blender.editor.saves","blender.editor.export","blender.editor.forget","blender.editor.storage","blender.editor.forgetStored","blender.putBack","blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel", "blender.history", "blender.restore", "blender.forget", "blender.storage", "blender.forgetStored"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
-      requiresWrite:true, effect:["blender.program.select","blender.program.reset","blender.editor.open","blender.editor.export","blender.editor.forget","blender.editor.forgetStored","blender.putBack","blender.probe","blender.run","blender.import","blender.restore","blender.forget","blender.forgetStored"].includes(method)?"confirm":"read",
+      requiresWrite:method!=="blender.editor.saves", effect:["blender.program.select","blender.program.reset","blender.editor.open","blender.editor.export","blender.editor.forget","blender.editor.forgetStored","blender.putBack","blender.probe","blender.run","blender.import","blender.restore","blender.forget","blender.forgetStored"].includes(method)?"confirm":"read",
       handler(raw) {
         if(method==="blender.program.discover")return {ok:true,value:programDiscovery()};
         if(method==="blender.program.select"||method==="blender.program.reset"){
@@ -293,7 +293,14 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
         }
         // The authoring fixture exposes one retained save event so legacy editor-card coverage can
         // coexist with the dedicated durable save-card scenario.
-        if(method==="blender.editor.saves"){const row=editorOpened?{editor:{...savedEditor,chatId:null},available:true,save:{id:"88888888-8888-4888-8888-888888888888",revision:1,version:"s".repeat(64),at:1794192000,status:"waiting"}}:null;return {ok:true,value:{generation:"authoring-save",offset:0,rows:row?[row]:[],next:null,total:row?1:0,older:0}};}
+        if(method==="blender.editor.saves"){
+          const request=raw as {offset?:number;generation?:string};
+          const offset=request.offset??0;
+          if(!Number.isSafeInteger(offset)||offset<0||request.generation&&request.generation!=="authoring-save")throw new Error("Save feed generation changed.");
+          const row=editorOpened?{editor:{...savedEditor,chatId:null},available:true,save:{id:"88888888-8888-4888-8888-888888888888",revision:1,version:"s".repeat(64),at:1794192000,status:"waiting"}}:null;
+          const rows=offset===0&&row?[row]:[];
+          return {ok:true,value:{generation:"authoring-save",offset,rows,next:null,total:row?1:0,older:0}};
+        }
         if(method==="blender.editor.history")return {ok:true,value:{editors:editorOpened?[savedEditor]:[]}};
         if(method==="blender.editor.storage")return {ok:true,value:{editors:editorOpened?[{id:savedEditor.id,status:"retained-unverified"}]:[],limit:16}};
         if(method==="blender.editor.open"){editorOpened=true;return {ok:true,value:savedEditor};}
