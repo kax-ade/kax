@@ -1,5 +1,5 @@
 import { MAX_COVER_BYTES, MAX_GAMES, type Library } from "@cadre/game-library-plugin/model";
-export type LibraryDocument = { library: Library; covers: Record<string, { mime: string; bytes: Uint8Array }> };
+export type LibraryDocument = { library: Library; covers: Record<string, { mime: string; bytes: Uint8Array; projectCoverId?: string | null }> };
 export interface LibraryRepository {
   read(scope: string): Promise<LibraryDocument>;
   update(scope: string, revision: number, mutate: (document: LibraryDocument) => void): Promise<LibraryDocument>;

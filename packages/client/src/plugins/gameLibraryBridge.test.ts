@@ -10,7 +10,7 @@ import type { PluginBridgeCallContext, PluginMachineBridgeIdentity } from "../wo
 import type { Library, Review, Starter } from "@cadre/game-library-plugin/model";
 import { visibleGames } from "@cadre/game-library-plugin/model";
 function copy(document: LibraryDocument): LibraryDocument {
-  return { library: structuredClone(document.library), covers: Object.fromEntries(Object.entries(document.covers).map(([id, cover]) => [id, { mime: cover.mime, bytes: new Uint8Array(cover.bytes) }])) };
+  return { library: structuredClone(document.library), covers: Object.fromEntries(Object.entries(document.covers).map(([id, cover]) => [id, { ...cover, bytes: new Uint8Array(cover.bytes) }])) };
 }
 class MemoryLibrary implements LibraryRepository {
   documents = new Map<string, LibraryDocument>();
@@ -241,4 +241,42 @@ describe("game library host actions", () => {
     expect(visibleGames(library, query).map(game => game.id)).toEqual(kind === "pinned" ? ["c", "a", "b"] : ["c", "a"]);
   });
 
+});
+
+describe('game design metadata in library cards',()=>{
+ it('keeps effective project metadata after preparing a reviewed game chat',async()=>{
+  const f=await fixture(),created=await f.preview();await f.confirm(created);
+  const path=join(created.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));
+  await writeFile(path,JSON.stringify({...manifest,title:'Current project name',cover:{id:'project-cover',path:'references/cover.png',mime:'image/png'}}));
+  const review=await f.preview({kind:'open',path:created.path});
+  const result=await f.confirm(review);
+  expect(f.support.openReviewedDraft).toHaveBeenCalledOnce();
+  expect(result.games[0]).toMatchObject({title:'Current project name',cover:true});
+  expect(f.repository.documents.get('local:machine:owner')!.library.games[0]).toMatchObject({title:'Rain garden'});
+ });
+ it('moves search results by effective project titles and retains stored local metadata',async()=>{
+  const f=await fixture();const first=await f.preview({title:'Old first'});await f.confirm(first);const second=await f.preview({title:'Old second'});await f.confirm(second);
+  for(const [review,title] of [[first,'Match first'],[second,'Match second']] as const){const path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await writeFile(path,JSON.stringify({...manifest,title}));}
+  const before=await f.library();const after=await f.run('edit',{revision:before.revision,id:second.existing!.id,action:'up',query:'Match'}) as Library;
+  expect(visibleGames(after,'Match').map(game=>game.id)).toEqual([second.existing!.id,first.existing!.id]);
+  expect(f.repository.documents.get('local:machine:owner')!.library.games.map(game=>game.title)).toEqual(['Old second','Old first']);
+ });
+ it('new cards follow project names, explicit names remain local and Use game name resets them',async()=>{
+  const f=await fixture(),review=await f.preview();await f.confirm(review);const path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await writeFile(path,JSON.stringify({...manifest,title:'Saved design title'}));let list=await f.library();expect(list.games[0]?.title).toBe('Saved design title');
+  await f.run('edit',{revision:list.revision,id:manifest.id,action:'rename',title:'Local label'});await writeFile(path,JSON.stringify({...manifest,title:'Later design title'}));expect((await f.library()).games[0]?.title).toBe('Local label');list=await f.library();await f.run('edit',{revision:list.revision,id:manifest.id,action:'use-game-name'});expect((await f.library()).games[0]?.title).toBe('Later design title');
+ });
+ it('project cover changes supersede older local covers, while a new local choice wins until the project changes again',async()=>{
+  const f=await fixture(),review=await f.preview();await f.confirm(review);f.fs.readFileBytes=path=>readFile(path);const path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await mkdir(join(review.path,'references'));const coverPath=join(review.path,'references/cover.png');await writeFile(coverPath,new Uint8Array([1,2,3]));await writeFile(path,JSON.stringify({...manifest,cover:{id:'project-one',path:'references/cover.png',mime:'image/png'}}));let list=await f.library();expect(list.games[0]?.cover).toBe(true);
+  const project=await f.run('cover.get',{id:manifest.id}) as {bytes:Uint8Array};expect(Array.from(project.bytes)).toEqual([1,2,3]);
+  await f.run('cover',{revision:list.revision,id:manifest.id},{...f.context,bytes:new Uint8Array([7,8,9])});
+  expect(Array.from((await f.run('cover.get',{id:manifest.id}) as {bytes:Uint8Array}).bytes)).toEqual([7,8,9]);await writeFile(coverPath,new Uint8Array([4,5,6]));await writeFile(path,JSON.stringify({...manifest,cover:{id:'project-two',path:'references/cover.png',mime:'image/png'}}));expect(Array.from((await f.run('cover.get',{id:manifest.id}) as {bytes:Uint8Array}).bytes)).toEqual([4,5,6]);
+  list=await f.library();await f.run('cover',{revision:list.revision,id:manifest.id,remove:true});expect((await f.library()).games[0]?.cover).toBe(true);expect(Array.from((await f.run('cover.get',{id:manifest.id}) as {bytes:Uint8Array}).bytes)).toEqual([4,5,6]);
+ });
+ it('a changed but unreadable project cover never revives a superseded local cover',async()=>{
+  const f=await fixture(),review=await f.preview();await f.confirm(review);const id=review.existing!.id,path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));let library=await f.library();await f.run('cover',{revision:library.revision,id},{...f.context,bytes:new Uint8Array([7,8,9])});
+  await writeFile(path,JSON.stringify({...manifest,cover:{id:'new-project-cover',path:'references/missing.png',mime:'image/png'}}));expect(await f.run('cover.get',{id})).toBeNull();library=await f.library();expect(library.games[0]?.cover).toBe(true);
+ });
+ it('legacy names and local covers survive missing, invalid or mismatched game manifests',async()=>{
+  const f=await fixture(),review=await f.preview();await f.confirm(review);const stored=f.repository.documents.get('local:machine:owner')!;delete stored.library.games[0]!.titleOverride;stored.library.games[0]!.title='Legacy name';stored.covers[review.existing!.id]={mime:'image/png',bytes:new Uint8Array([1])};stored.library.games[0]!.cover=true;const path=join(review.path,'.cadre-game.json');for(const content of ['invalid',JSON.stringify({...review.existing,id:'other',title:'Wrong game'})]){await writeFile(path,content);expect((await f.library()).games[0]).toMatchObject({title:'Legacy name',cover:true});expect(Array.from((await f.run('cover.get',{id:review.existing!.id}) as {bytes:Uint8Array}).bytes)).toEqual([1]);}
+ });
 });
