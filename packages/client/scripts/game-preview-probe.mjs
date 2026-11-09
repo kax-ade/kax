@@ -1,6 +1,6 @@
 // Run only after building a fresh cadre CLI and the game_preview_probe example.
 // The helper's own daemon is isolated from the interactive development pair.
-import {mkdtemp, mkdir, writeFile, readFile, realpath} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, readFile, realpath, copyFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -17,7 +17,7 @@ const binary=process.env.CADRE_TEST_BINARY;
 const probe=process.env.CADRE_GAME_PREVIEW_PROBE_BINARY;
 if(!binary||!probe)throw new Error('Provide freshly built CADRE_TEST_BINARY and CADRE_GAME_PREVIEW_PROBE_BINARY');
 const mode=process.argv[2]??'baseline';
-if(!['baseline','daemon-loss','window-close'].includes(mode))throw new Error('Unknown isolated native probe mode');
+if(!['baseline','daemon-loss','window-close','live-controls'].includes(mode))throw new Error('Unknown isolated native probe mode');
 // The pinned-root policy independently checks the kernel path's grant. Use
 // the canonical temp root rather than macOS's /var -> /private/var alias.
 const base=await mkdtemp(join(await realpath(tmpdir()),'cadre-native-game-'));
@@ -35,6 +35,11 @@ if(!invoke){ipcDenied=true;coreDenied=true}else{
 }
 window.cadreGame={version:1,ready:true,state:()=>({count,navigationAttempt,rtcBlocked:typeof RTCPeerConnection==='undefined'&&typeof webkitRTCPeerConnection==='undefined',ipcDenied,coreDenied}),input(action){if(action.kind==='key'){count++;draw()}if(action.kind==='reset'){navigationAttempt=true;location.href='data:text/html,escaped'}}};
 </script></body></html>`);
+if(mode==='live-controls'){
+ const assets=new URL('../../../plugins/game-preview/skills/live-controls/assets/',import.meta.url);
+ await copyFile(new URL('sample.html',assets),join(project,'dist','index.html'));
+ await copyFile(new URL('live-runtime.mjs',assets),join(project,'dist','live-runtime.mjs'));
+}
 const daemon=await startDaemon({stateDir:join(base,'state')});
 let socket,child;
 try{

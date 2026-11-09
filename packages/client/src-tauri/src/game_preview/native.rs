@@ -1,4 +1,8 @@
-use super::policy::{frozen_entry, input_script, may_navigate, InputAction, Viewport};
+use super::policy::{
+    controls_script, frozen_entry, input_script, may_navigate, next_control_sequence,
+    ControlCommand, InputAction, Viewport,
+};
+use super::requests::{await_attachment, serialized};
 use crate::native_daemon::{Identity, Local, NativeService};
 use serde_json::{json, Value};
 use std::{
@@ -22,6 +26,7 @@ struct Surface {
     loaded: AtomicBool,
     stopped: watch::Sender<bool>,
     requests: Arc<Semaphore>,
+    control_sequence: Mutex<u32>,
 }
 type Surfaces = HashMap<String, Arc<Surface>>;
 fn surfaces() -> &'static Mutex<Surfaces> {
@@ -234,6 +239,7 @@ pub async fn game_preview_attach(
         loaded: AtomicBool::new(false),
         stopped,
         requests: Arc::new(Semaphore::new(1)),
+        control_sequence: Mutex::new(0),
     });
     {
         let mut entries = surfaces().lock().unwrap();
@@ -247,13 +253,18 @@ pub async fn game_preview_attach(
     }
     let (tx, rx) = oneshot::channel();
     tauri::async_runtime::spawn(drive(app.clone(), surface.clone(), tx));
-    match tokio::time::timeout(Duration::from_secs(15), rx).await {
-        Ok(Ok(Ok(()))) if current(&surface) => Ok(()),
-        _ => {
-            end(&app, &surface);
-            Err("Native preview attachment failed".into())
-        }
-    }
+    let cleanup_app = app.clone();
+    let cleanup_surface = surface.clone();
+    await_attachment(
+        async {
+            match tokio::time::timeout(Duration::from_secs(15), rx).await {
+                Ok(Ok(Ok(()))) if current(&surface) => Ok(()),
+                _ => Err("Native preview attachment failed".into()),
+            }
+        },
+        move || end(&cleanup_app, &cleanup_surface),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -309,11 +320,23 @@ async fn evaluate(
     surface: Arc<Surface>,
     script: String,
 ) -> Result<Value, String> {
-    let _permit = surface
-        .requests
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| "A game request is already pending")?;
+    let app = app.clone();
+    serialized(surface.requests.clone(), async move {
+        evaluate_held(&app, surface, script).await
+    })
+    .await
+}
+
+// Caller holds the surface operation permit for the entire descriptor/command
+// transaction. Sequence allocation and snapshots cannot interleave with input.
+async fn evaluate_held(
+    app: &tauri::AppHandle,
+    surface: Arc<Surface>,
+    script: String,
+) -> Result<Value, String> {
+    if !current(&surface) {
+        return Err("Preview attachment was cancelled".into());
+    }
     let view = app
         .get_webview(&surface.label)
         .ok_or("The native game is not attached")?;
@@ -371,6 +394,53 @@ pub async fn game_preview_input(
 }
 
 #[tauri::command]
+pub async fn game_preview_controls(app: tauri::AppHandle, run_id: String) -> Result<Value, String> {
+    evaluate(
+        &app,
+        get(&run_id)?,
+        controls_script(&json!({"kind":"describe"})),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn game_preview_control(
+    app: tauri::AppHandle,
+    run_id: String,
+    command: ControlCommand,
+) -> Result<Value, String> {
+    let mut command = command.checked_json()?;
+    let surface = get(&run_id)?;
+    serialized(surface.requests.clone(), async move {
+        let descriptor = evaluate_held(
+            &app,
+            surface.clone(),
+            controls_script(&json!({"kind":"describe"})),
+        )
+        .await?;
+        if descriptor["status"] != "available" {
+            return Err("This game does not provide valid Live controls".into());
+        }
+        let last = descriptor["descriptor"]["lastSequence"]
+            .as_u64()
+            .ok_or("Invalid Live sequence")?;
+        let sequence = {
+            let mut own = surface.control_sequence.lock().unwrap();
+            next_control_sequence(&mut own, last)?
+        };
+        command["sequence"] = json!(sequence);
+        command["commandId"] = json!(uuid::Uuid::new_v4().to_string());
+        evaluate_held(
+            &app,
+            surface,
+            controls_script(&json!({"kind":"apply","command":command})),
+        )
+        .await
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn game_preview_capture(app: tauri::AppHandle, run_id: String) -> Result<Value, String> {
     use base64::Engine;
     use block2::RcBlock;
@@ -380,11 +450,7 @@ pub async fn game_preview_capture(app: tauri::AppHandle, run_id: String) -> Resu
     use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
 
     let surface = get(&run_id)?;
-    let _permit = surface
-        .requests
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| "A game request is already pending")?;
+    serialized(surface.requests.clone(), async move {
     let view = app
         .get_webview(&surface.label)
         .ok_or("The native game is not attached")?;
@@ -487,6 +553,7 @@ pub async fn game_preview_capture(app: tauri::AppHandle, run_id: String) -> Resu
     Ok(
         json!({"source":"untrusted-game","mime":"image/png","width":width,"height":height,"base64":base64::engine::general_purpose::STANDARD.encode(png)}),
     )
+    }).await
 }
 
 pub fn window_closed(label: &str) {
@@ -537,6 +604,7 @@ mod tests {
             loaded: AtomicBool::new(false),
             stopped,
             requests: Arc::new(Semaphore::new(1)),
+            control_sequence: Mutex::new(0),
         });
         surfaces()
             .lock()
