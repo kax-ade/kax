@@ -161,6 +161,7 @@ mod automation_ops;
 pub mod branch;
 pub mod contact_channel;
 pub mod durability;
+pub mod input_provenance;
 pub mod liveness;
 pub mod manager;
 pub mod plugin_prompts;

@@ -658,6 +658,7 @@ impl SessionManager {
                 state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
             }
 
+            state.invalidate_input(session_id);
             let next = next_binding(&from, &to);
             let live = state
                 .conversation_of
@@ -999,6 +1000,7 @@ impl SessionManager {
                 &PermissionWithdrawalCause::Rebound,
                 "the conversation was rebound, so the process holding this call was replaced",
             );
+            state.invalidate_input(session_id);
             let outgoing = state.sessions.remove(session_id)?;
             // Into the floor as well as `carried`: a rebind that fails or is aborted after this
             // leaves nothing else holding where the stream got to. See [`State::seq_floor`].

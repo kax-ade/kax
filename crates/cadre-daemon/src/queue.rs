@@ -142,6 +142,8 @@ mod tests {
             effort: None,
             reply_language: None,
             steering: false,
+            reviewed: None,
+            input_delivery: None,
             id: id.to_string(),
             user_id: user_id.to_string(),
             name: name.to_string(),

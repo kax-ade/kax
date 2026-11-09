@@ -1659,6 +1659,7 @@ impl SessionManager {
             // silent: `finish_session` retires a registration it can still find, and this one is
             // already gone. Owned locally rather than parked in `closing` (which `stop` does),
             // because an evicted mirror has no withdrawals to emit and no ending to announce.
+            state.invalidate_input(session_id);
             let session = state.sessions.remove(session_id)?;
             // Held here too, for the window before the deferred entry below exists: an awakening
             // that lands in it finds no session and no mirror to carry the numbering from.
@@ -1830,6 +1831,16 @@ impl SessionManager {
         ctx: &'a ReplyContext,
         awakened: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        self.input_with_review(command, ctx, awakened, None)
+    }
+
+    pub(crate) fn input_with_review<'a>(
+        &'a self,
+        command: SessionInput,
+        ctx: &'a ReplyContext,
+        awakened: bool,
+        reviewed: Option<crate::input_provenance::ReviewedInput>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
             /*
               **A plugin prompt becomes its text here, before anything else reads it** -- the
@@ -1927,6 +1938,7 @@ impl SessionManager {
             // Whether this send took the conversation back out of the archive, so the set can be
             // persisted once the state lock has dropped. See `State::unfile_on_write`.
             let mut unfiled = false;
+            let mut input_receipts = Vec::new();
             let next = self.inner.with_state(|state| {
                 // An id nobody has heard of is **unknown**, not dead — checked first so it keeps
                 // answering with the `clientMsgId` echo that lets a client hand the typed message
@@ -1938,6 +1950,12 @@ impl SessionManager {
                         Some(&msg_id),
                     );
                     return Next::Done;
+                }
+                if let Some(seal) = &reviewed {
+                    if state.state_of(&session_id) != SessionState::Alive || !state.sessions.get(&session_id).is_some_and(|s| seal.valid_for(&session_id, s.epoch)) {
+                        state.reply_error(ctx, &session_id, "the reviewed native registration changed; input was not sent", Some(&msg_id));
+                        return Next::Done;
+                    }
                 }
                 // State next, and before the session lookup: a conversation nothing of ours executes
                 // is unwritable whether or not its tailer has been materialised.
@@ -2098,6 +2116,9 @@ impl SessionManager {
                         });
                         match queued {
                             Some(Ok(queued_id)) => {
+                                if let Some(message) = state.sessions.get_mut(&session_id).and_then(|s| s.queued_message_mut(&queued_id)) {
+                                    message.reviewed = reviewed.clone();
+                                }
                                 // **D4 applies to a queued message too.** The badge tracks whether
                                 // its owner has spoken, and somebody who answers their colleague by
                                 // queueing a turn has spoken — leaving it lit until the flush would
@@ -2230,6 +2251,9 @@ impl SessionManager {
                     .get_mut(&session_id)
                     .map(Session::drain_queued)
                     .unwrap_or_default();
+                input_receipts.extend(queued.iter().map(|message| message.reviewed.as_ref().filter(|seal| state.sessions.get(&session_id).is_some_and(|s| seal.valid_for(&session_id, s.epoch))).map(|seal| seal.receipt)));
+                if !carried.is_empty() || omitted > 0 { input_receipts.push(None); }
+                input_receipts.push(reviewed.as_ref().map(|seal| seal.receipt));
                 if !queued.is_empty() {
                     state.emit_queue_state(&session_id);
                 }
@@ -2582,6 +2606,9 @@ impl SessionManager {
                     let effort_turn = self
                         .apply_effort(&session_id, &agent, turn_effort.clone())
                         .await;
+                    let input_delivery = self.inner.with_state(|state| {
+                        state.begin_input(&session_id, &agent, &input_receipts)
+                    });
                     let delivered = if self
                         .inner
                         .with_state(|state| state.provider_suspended(&session_id))
@@ -2593,6 +2620,9 @@ impl SessionManager {
                     } else {
                         agent.send(&to_send).await
                     };
+                    self.inner.with_state(|state| {
+                        state.finish_input(input_delivery.as_ref(), delivered.is_ok())
+                    });
                     drop(effort_turn);
                     match delivered {
                         // **The lifecycle's only input that is evidence without output**, and on a
@@ -3225,7 +3255,6 @@ impl SessionManager {
         // the agent between a first look and the removal, so the removal re-reads `steering` and,
         // if the message has become a steer, withdraws it and tries again rather than deleting an
         // entry the agent still holds (independent review).
-        let mut withdrawn = false;
         for _ in 0..3 {
             let next = self.inner.with_state(|state| {
                 let who = identity_of(ctx, Some(&command.user_id));
@@ -3235,23 +3264,26 @@ impl SessionManager {
                 }
                 let session = state.sessions.get_mut(&command.session_id)?;
                 let message = session.queued_message(&command.queued_id, Some(&who.user_id))?;
-                if message.steering && !withdrawn {
-                    return Some(Arc::clone(&session.agent));
+                if message.steering {
+                    return Some((Arc::clone(&session.agent), message.input_delivery.clone()));
                 }
                 if session.remove_queued(&command.queued_id, &who.user_id) {
                     state.emit_queue_state(&command.session_id);
                 }
                 None
             });
-            let Some(agent) = next else {
+            let Some((agent, expected)) = next else {
                 return;
             };
             if !agent.unsteer(&command.queued_id).await.unwrap_or(false) {
                 // Read already: it has been said, and its delivery takes it out of the queue.
                 return;
             }
-            withdrawn = true;
             self.inner.with_state(|state| {
+                if !state.withdraw_input(&command.session_id, &command.queued_id, expected.as_ref())
+                {
+                    return;
+                }
                 if let Some(s) = state.sessions.get_mut(&command.session_id) {
                     s.set_steering(&command.queued_id, false);
                 }
@@ -3272,20 +3304,23 @@ impl SessionManager {
                 return None;
             }
             let session = state.sessions.get(&command.session_id)?;
-            let ids: Vec<String> = session
+            let ids: Vec<_> = session
                 .queued()
                 .iter()
                 .filter(|m| m.steering && m.user_id == who.user_id)
-                .map(|m| m.id.clone())
+                .map(|m| (m.id.clone(), m.input_delivery.clone()))
                 .collect();
             Some((Arc::clone(&session.agent), ids, who.user_id))
         });
         let Some((agent, ids, user_id)) = steering else {
             return;
         };
-        for id in &ids {
+        for (id, expected) in &ids {
             if agent.unsteer(id).await.unwrap_or(false) {
                 self.inner.with_state(|state| {
+                    if !state.withdraw_input(&command.session_id, id, expected.as_ref()) {
+                        return;
+                    }
                     if let Some(s) = state.sessions.get_mut(&command.session_id) {
                         s.set_steering(id, false);
                     }
@@ -3344,13 +3379,16 @@ impl SessionManager {
             let session = state.sessions.get(&session_id)?;
             let message = session.queued_message(&command.queued_id, Some(&who.user_id))?;
             // Not steering: it is already waiting for the turn boundary.
-            message.steering.then(|| Arc::clone(&session.agent))
+            message
+                .steering
+                .then(|| (Arc::clone(&session.agent), message.input_delivery.clone()))
         });
-        let Some(agent) = agent else {
+        let Some((agent, expected)) = agent else {
             return;
         };
         if agent.unsteer(&command.queued_id).await.unwrap_or(false) {
-            self.unmark_steer(&session_id, &command.queued_id).await;
+            self.unmark_steer(&session_id, &command.queued_id, expected.as_ref(), true)
+                .await;
         } else {
             self.inner.with_state(|state| {
                 state.reply_error(
@@ -3403,33 +3441,67 @@ impl SessionManager {
                 return None;
             }
             let text = message.text.clone();
+            let receipt = message
+                .reviewed
+                .as_ref()
+                .filter(|seal| seal.valid_for(session_id, session.epoch))
+                .map(|seal| seal.receipt);
             session.set_steering(queued_id, true);
+            let attempt = state.begin_input(session_id, &agent, &[receipt]);
+            if let Some(message) = state
+                .sessions
+                .get_mut(session_id)
+                .and_then(|s| s.queued_message_mut(queued_id))
+            {
+                message.input_delivery = attempt.clone();
+            }
             state.emit_queue_state(session_id);
-            Some(text)
+            Some((text, attempt))
         });
-        let Some(text) = text else {
+        let Some((text, attempt)) = text else {
             return;
         };
         let outcome = agent.steer(queued_id, &text).await;
         drop(delivery);
         match outcome {
             Ok(cadre_protocol::lifecycle::SteerOutcome::Pending) => {}
-            Ok(cadre_protocol::lifecycle::SteerOutcome::Delivered) => self
-                .inner
-                .with_state(|state| state.deliver_steer(session_id, queued_id, false)),
+            Ok(cadre_protocol::lifecycle::SteerOutcome::Delivered) => {
+                self.inner.with_state(|state| {
+                    if state.input_attempt_current(session_id, queued_id, attempt.as_ref()) {
+                        state.deliver_steer(session_id, queued_id, false);
+                    }
+                })
+            }
             Ok(cadre_protocol::lifecycle::SteerOutcome::NoTurn) => {
-                self.unmark_steer(session_id, queued_id).await;
+                self.unmark_steer(session_id, queued_id, attempt.as_ref(), true)
+                    .await;
             }
             Err(err) => {
-                self.unmark_steer(session_id, queued_id).await;
+                self.inner.with_state(|state| {
+                    if state.input_attempt_current(session_id, queued_id, attempt.as_ref()) {
+                        state.finish_input(attempt.as_ref(), false);
+                    }
+                });
+                let reviewed = self.inner.with_state(|state| {
+                    state
+                        .sessions
+                        .get(session_id)
+                        .and_then(|s| s.queued_message(queued_id, None))
+                        .is_some_and(|m| m.reviewed.is_some())
+                });
+                if !reviewed {
+                    self.unmark_steer(session_id, queued_id, attempt.as_ref(), false)
+                        .await;
+                }
                 self.inner.with_state(|state| {
                     state.reply_error(
                         ctx,
                         session_id,
-                        &format!(
-                            "the message could not steer the running turn, so it waits for the \
-                             turn to end: {err}"
-                        ),
+                        &if reviewed {
+                            format!("the message delivery is uncertain, so this reviewed message will not be resent automatically: {err}")
+                        } else {
+                            format!("the message could not steer the running turn, so it waits for the turn to end: {err}")
+                        },
                         None,
                     );
                 });
@@ -3439,8 +3511,20 @@ impl SessionManager {
 
     /// Put a steer the agent does not hold back to waiting, and release it if the turn it was meant
     /// for has already ended cleanly — that turn's settle found nothing waiting, so nothing else will.
-    async fn unmark_steer(&self, session_id: &str, queued_id: &str) {
+    async fn unmark_steer(
+        &self,
+        session_id: &str,
+        queued_id: &str,
+        expected: Option<&crate::input_provenance::InputDelivery>,
+        proven_withdrawn: bool,
+    ) {
         let flush = self.inner.with_state(|state| {
+            if !state.input_attempt_current(session_id, queued_id, expected) {
+                return None;
+            }
+            if proven_withdrawn {
+                state.withdraw_input(session_id, queued_id, expected);
+            }
             let session = state.sessions.get_mut(session_id)?;
             if !session.set_steering(queued_id, false) {
                 return None;
@@ -3466,14 +3550,22 @@ impl SessionManager {
             state
                 .sessions
                 .get(session_id)
-                .map(Session::steering_ids)
+                .map(|session| {
+                    session
+                        .queued()
+                        .iter()
+                        .filter(|m| m.steering)
+                        .map(|m| (m.id.clone(), m.input_delivery.clone()))
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default()
         });
         let mut changed = false;
-        for id in ids {
+        for (id, expected) in ids {
             match agent.unsteer(&id).await {
                 Ok(true) => {
                     changed |= self.inner.with_state(|state| {
+                        if !state.withdraw_input(session_id, &id, expected.as_ref()) { return false; }
                         state
                             .sessions
                             .get_mut(session_id)
@@ -3755,12 +3847,33 @@ impl SessionManager {
                 Some(carry) => format!("{carry}{queued_text}"),
                 None => queued_text,
             };
-            Some((agent, to_send, started_the_turn, effort, remember))
+            let mut receipts: Vec<_> = queued
+                .iter()
+                .map(|message| {
+                    message
+                        .reviewed
+                        .as_ref()
+                        .filter(|seal| {
+                            state
+                                .sessions
+                                .get(session_id)
+                                .is_some_and(|s| seal.valid_for(session_id, s.epoch))
+                        })
+                        .map(|seal| seal.receipt)
+                })
+                .collect();
+            if !carried.is_empty() || omitted > 0 {
+                receipts.push(None);
+            }
+            Some((agent, to_send, started_the_turn, effort, remember, receipts))
         });
-        let Some((agent, to_send, started_the_turn, effort, remember)) = next else {
+        let Some((agent, to_send, started_the_turn, effort, remember, receipts)) = next else {
             return;
         };
         let effort_turn = self.apply_effort(session_id, &agent, effort).await;
+        let input_delivery = self
+            .inner
+            .with_state(|state| state.begin_input(session_id, &agent, &receipts));
         let delivered = if self
             .inner
             .with_state(|state| state.provider_suspended(session_id))
@@ -3772,6 +3885,8 @@ impl SessionManager {
         } else {
             agent.send(&to_send).await
         };
+        self.inner
+            .with_state(|state| state.finish_input(input_delivery.as_ref(), delivered.is_ok()));
         drop(effort_turn);
         match delivered {
             Ok(()) => self.inner.with_state(|state| {
@@ -4862,7 +4977,13 @@ impl StopClaim {
     /// The claim, or `None` when another take-over of this session already holds it.
     pub(crate) fn take(inner: &Arc<crate::manager::Inner>, session_id: &str) -> Option<Self> {
         inner
-            .with_state(|state| state.stopping.insert(session_id.to_string()))
+            .with_state(|state| {
+                let taken = state.stopping.insert(session_id.to_string());
+                if taken {
+                    state.invalidate_input(session_id);
+                }
+                taken
+            })
             .then(|| Self {
                 inner: Arc::clone(inner),
                 session_id: session_id.to_string(),
@@ -5318,6 +5439,7 @@ impl SessionManager {
                 return None;
             }
             state.live_mirrors.remove(session_id);
+            state.invalidate_input(session_id);
             let session = state.sessions.remove(session_id);
             if let Some(session) = session {
                 let handle = (Arc::clone(&session.agent), session.epoch);

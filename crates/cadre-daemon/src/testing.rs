@@ -148,6 +148,8 @@ struct FakeState {
     unsteer_refused: bool,
     /// Set to make `unsteer` fail, as a wedged host does.
     unsteer_error: Option<String>,
+    unsteer_gate: Option<Arc<tokio::sync::Notify>>,
+    steer_error: Option<String>,
     decisions: Vec<RecordedDecision>,
     stops: usize,
     /// Every model this session was asked to switch to in place, in order. A T0 rebind's whole
@@ -302,6 +304,15 @@ impl FakeSession {
     /// What the next `steer` answers.
     pub fn set_steer_outcome(&self, outcome: cadre_protocol::lifecycle::SteerOutcome) {
         self.state.lock().unwrap().steer_outcome = Some(outcome);
+    }
+
+    /// Delay one withdrawal response after recording its proven outcome.
+    pub fn delay_next_unsteer(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().unsteer_gate = Some(gate);
+    }
+
+    pub fn fail_steer(&self, message: &str) {
+        self.state.lock().unwrap().steer_error = Some(message.into());
     }
 
     /// Make `unsteer` fail.
@@ -567,18 +578,28 @@ impl AgentSession for FakeSession {
     ) -> Result<cadre_protocol::lifecycle::SteerOutcome, AgentError> {
         let mut state = self.state.lock().unwrap();
         state.steers.push((steer_id.to_string(), text.to_string()));
+        if let Some(error) = &state.steer_error {
+            return Err(AgentError::new(error));
+        }
         Ok(state
             .steer_outcome
             .unwrap_or(cadre_protocol::lifecycle::SteerOutcome::Pending))
     }
 
     async fn unsteer(&self, steer_id: &str) -> Result<bool, AgentError> {
-        let mut state = self.state.lock().unwrap();
-        state.unsteers.push(steer_id.to_string());
-        if let Some(message) = state.unsteer_error.clone() {
-            return Err(AgentError::new(message));
+        let (gate, result) = {
+            let mut state = self.state.lock().unwrap();
+            state.unsteers.push(steer_id.to_string());
+            let result = state.unsteer_error.clone().map_or_else(
+                || Ok(!state.unsteer_refused),
+                |message| Err(AgentError::new(message)),
+            );
+            (state.unsteer_gate.take(), result)
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
         }
-        Ok(!state.unsteer_refused)
+        result
     }
 
     async fn set_effort(&self, effort: &str) -> Result<(), AgentError> {

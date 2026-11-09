@@ -170,6 +170,25 @@ impl Router {
         machine: &str,
         selected: Option<Uuid>,
     ) -> Result<Option<Funding>> {
+        self.resolve_funding(root, session, Some(owner), machine, selected)
+    }
+    /// Native agent identity is the registered session, not a viewer connection.
+    pub(crate) fn funding_for_agent(
+        &self,
+        root: &Path,
+        session: &str,
+        machine: &str,
+    ) -> Result<Option<Funding>> {
+        self.resolve_funding(root, Some(session), None, machine, None)
+    }
+    fn resolve_funding(
+        &self,
+        root: &Path,
+        session: Option<&str>,
+        owner: Option<&str>,
+        machine: &str,
+        selected: Option<Uuid>,
+    ) -> Result<Option<Funding>> {
         // Look through all retained records, including closed/old-runtime tasks. A former
         // build participant must fail as that participant, never fall back to a chat purse.
         let services = self.services()?;
@@ -180,7 +199,7 @@ impl Router {
                     continue;
                 }
                 if record.root.canonical != root
-                    || record.owner != owner
+                    || owner.is_some_and(|owner| record.owner != owner)
                     || record.machine_id != machine
                 {
                     return Err("This build belongs to another owner, machine or project.".into());
@@ -189,7 +208,7 @@ impl Router {
                     router: self.clone(),
                     identity: Build {
                         run: id,
-                        owner: owner.into(),
+                        owner: record.owner.clone(),
                         machine: machine.into(),
                     },
                     project: record.root.canonical.clone(),
@@ -205,7 +224,7 @@ impl Router {
                 if session.is_none() || task.session_id.as_deref() != session {
                     continue;
                 }
-                if record.owner != owner
+                if owner.is_some_and(|owner| record.owner != owner)
                     || record.machine_id != machine
                     || task
                         .thread
@@ -221,7 +240,7 @@ impl Router {
                     router: self.clone(),
                     identity: Build {
                         run: record.id,
-                        owner: owner.into(),
+                        owner: record.owner.clone(),
                         machine: machine.into(),
                     },
                     project: record.root.canonical.clone(),
