@@ -54,3 +54,13 @@ browser focus editor selectors now match the reviewed separate fields.
 Full suites, rendered captures, production build, lint floors and safe dev-pair
 restart are pending. No registry publication, credentials, paid inference,
 actual provider chat, or gameplay were used.
+
+Current main db40b9eb has now been integrated. Eleven conflicts were resolved by
+retaining both Game Build and Game Design registrations, frames, scenario maps,
+documentation and dependency entries. The native bundled roster is28, including
+both packages. The independent inline integration pass found no concrete defect;
+it reviewed the merge diff, while the earlier pass reviewed Build cancellation.
+Frozen install and a fresh plugin package build passed. Regeneration measured
+658 definitions and715 Rust types, with no generated-source drift. Workspace
+typecheck, ESLint, Go lint and production build passed. Full suites and actual
+frame validation are still running; none is claimed complete here.

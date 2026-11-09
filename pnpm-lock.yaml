@@ -145,6 +145,9 @@ importers:
       '@cadre/game-build-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-build
+      '@cadre/game-design-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/game-design
       '@cadre/game-ideas-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-ideas

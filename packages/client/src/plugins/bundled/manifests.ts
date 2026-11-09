@@ -1,3 +1,4 @@
+import gameDesignManifest from "../../../../../plugins/game-design/manifest.json" with { type: "json" };
 /** `#bundled-plugins/manifests`: the manifests this build ships packages for. See `api.ts`. */
 import type { PluginManifestMsg } from "@cadre/protocol";
 import gameLibraryManifest from "../../../../../plugins/game-library/manifest.json" with { type: "json" };
@@ -30,7 +31,6 @@ import unrealFarmManifest from "../../../../../plugins/unreal-farm/manifest.json
 import type { BundledManifests } from "./api.js";
 
 export const BUNDLED_MANIFESTS: BundledManifests = [
-  gameIdeasManifest, gameLibraryManifest,
-  gameBuildManifest,
+  gameBuildManifest, gameDesignManifest, gameIdeasManifest, gameLibraryManifest,
   assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest, unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest,
 ].map((manifest) => manifest as PluginManifestMsg);

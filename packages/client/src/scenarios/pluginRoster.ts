@@ -1,3 +1,4 @@
+import gameDesignManifest from "../../../../plugins/game-design/manifest.json" with { type: "json" };
 /**
  * The bundled plugins as a daemon would report them, for the scenarios that have no daemon.
  *
@@ -55,6 +56,7 @@ export const BUNDLED_PLUGIN_ROSTER: readonly MachinePluginStateMsg[] = [
   coreManifest,
   desktopPetManifest,
   gameBuildManifest,
+  gameDesignManifest,
   gameIdeasManifest,
   gameLibraryManifest,
   gearZeroAssetsManifest,
