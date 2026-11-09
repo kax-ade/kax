@@ -2,6 +2,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 use crate::asset_studio::{StudioError, StudioResult};
@@ -180,6 +181,125 @@ pub fn list_scenes(root: &Path, project_id: &str) -> StudioResult<Value> {
     Ok(json!({"scenes":scenes}))
 }
 
+const VALUES_MAX_BYTES: u64 = 256 * 1024;
+const VALUES_MAX_GROUPS: usize = 128;
+const VALUES_MAX_PER_GROUP: usize = 512;
+
+fn bounded_label(value: Option<&Value>, max: usize) -> Option<String> {
+    let text = value?
+        .as_str()?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then(|| text.chars().take(max).collect())
+}
+
+fn value_data(value: &Value) -> bool {
+    value.is_string() || value.is_boolean() || value.as_f64().is_some_and(f64::is_finite)
+}
+
+/// Read a game's optional tuning values without executing its code. The file is intentionally
+/// treated as untrusted project data: the response is bounded and contains only primitive values.
+pub fn values(root: &Path, project_id: &str) -> StudioResult<Value> {
+    let project = project(root, project_id)?;
+    for relative in ["data/values.json", "public/data/values.json"] {
+        let path = project.join(relative);
+        if !path.exists() {
+            continue;
+        }
+        let path = contained(&project, relative)?;
+        let metadata = std::fs::metadata(&path).map_err(io_error)?;
+        if !metadata.is_file() {
+            continue;
+        }
+        if metadata.len() > VALUES_MAX_BYTES {
+            return Ok(json!({"file":relative,"groups":[],"problem":"too-large"}));
+        }
+        let bytes = std::fs::read(&path).map_err(io_error)?;
+        let version = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let root_value: Value = match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(_) => {
+                return Ok(
+                    json!({"file":relative,"version":version,"groups":[],"problem":"not-json"}),
+                )
+            }
+        };
+        let Some(groups_object) = root_value.as_object() else {
+            return Ok(
+                json!({"file":relative,"version":version,"groups":[],"problem":"not-object"}),
+            );
+        };
+        let mut groups = Vec::new();
+        for (group_id, group) in groups_object.iter().take(VALUES_MAX_GROUPS) {
+            let Some(group) = group.as_object() else {
+                continue;
+            };
+            let wrapped = group.get("values").and_then(Value::as_object);
+            let entries = wrapped.unwrap_or(group);
+            let mut values = Vec::new();
+            for (key, entry) in entries.iter().take(VALUES_MAX_PER_GROUP) {
+                // In a flat group, `name` labels the group and is not a value.
+                if wrapped.is_none() && key == "name" {
+                    continue;
+                }
+                let (value, meta) = if let Some(object) = entry.as_object() {
+                    (object.get("value"), Some(object))
+                } else {
+                    (Some(entry), None)
+                };
+                let Some(value) = value.filter(|value| value_data(value)) else {
+                    continue;
+                };
+                let mut row = json!({
+                    "path": format!("{group_id}.{key}"), "key": key, "value": value,
+                    "name": bounded_label(meta.and_then(|m| m.get("name")), 60),
+                    "unit": bounded_label(meta.and_then(|m| m.get("unit")), 12),
+                    "note": bounded_label(meta.and_then(|m| m.get("note")), 300),
+                    "when": if meta.and_then(|m| m.get("when")).and_then(Value::as_str) == Some("restart") { "restart" } else { "live" },
+                });
+                for field in ["min", "max", "step"] {
+                    if let Some(number) = meta
+                        .and_then(|m| m.get(field))
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                    {
+                        row[field] = json!(number);
+                    }
+                }
+                if value.is_string() {
+                    if let Some(choices) = meta
+                        .and_then(|m| m.get("choices"))
+                        .and_then(Value::as_array)
+                    {
+                        let choices: Vec<String> = choices
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.trim().chars().take(60).collect())
+                            .filter(|s: &String| !s.is_empty())
+                            .take(24)
+                            .collect();
+                        if !choices.is_empty() {
+                            row["choices"] = json!(choices);
+                        }
+                    }
+                }
+                values.push(row);
+            }
+            if !values.is_empty() {
+                groups.push(json!({"id":group_id,"name":bounded_label(group.get("name"), 60),"values":values}));
+            }
+        }
+        return Ok(
+            json!({"file":relative,"version":version,"groups":groups,"problem":Value::Null}),
+        );
+    }
+    Ok(json!({"file":Value::Null,"version":Value::Null,"groups":[],"problem":Value::Null}))
+}
+
 pub async fn engine(configured: Option<&str>) -> StudioResult<(PathBuf, String)> {
     let mut paths = Vec::new();
     if let Some(path) = configured.filter(|p| !p.trim().is_empty()) {
@@ -304,6 +424,49 @@ mod tests {
             true
         );
         assert!(!root.path().join("game/.ui-studio").exists());
+    }
+    #[test]
+    fn reads_bounded_value_groups_and_reports_missing_files() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("game");
+        std::fs::create_dir_all(project.join("data")).unwrap();
+        std::fs::write(project.join("project.godot"), "config/name=\"Test\"\n").unwrap();
+        std::fs::write(
+            project.join("data/values.json"),
+            r#"{"economy":{"name":"Economy","values":{"speed":{"value":2.5,"when":"restart","note":" tune carefully "},"ignored":{"value":null}}},"flat":{"name":"Flat","enabled":true}}"#,
+        )
+        .unwrap();
+        let result = values(root.path(), "game").unwrap();
+        assert_eq!(result["file"], "data/values.json");
+        assert_eq!(result["version"].as_str().unwrap().len(), 64);
+        assert_eq!(result["problem"], Value::Null);
+        assert_eq!(result["groups"].as_array().unwrap().len(), 2);
+        let speed = &result["groups"][0]["values"][0];
+        assert_eq!(speed["path"], "economy.speed");
+        assert_eq!(speed["when"], "restart");
+        assert_eq!(speed["note"], "tune carefully");
+        assert_eq!(result["groups"][1]["values"].as_array().unwrap().len(), 1);
+
+        std::fs::remove_file(project.join("data/values.json")).unwrap();
+        let missing = values(root.path(), "game").unwrap();
+        assert_eq!(missing["file"], Value::Null);
+        assert_eq!(missing["version"], Value::Null);
+        assert_eq!(missing["problem"], Value::Null);
+    }
+    #[test]
+    fn reports_malformed_and_oversized_value_files() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("game");
+        std::fs::create_dir_all(project.join("data")).unwrap();
+        std::fs::write(project.join("project.godot"), "config/name=\"Test\"\n").unwrap();
+        std::fs::write(project.join("data/values.json"), b"not json").unwrap();
+        assert_eq!(values(root.path(), "game").unwrap()["problem"], "not-json");
+        std::fs::write(
+            project.join("data/values.json"),
+            vec![b'x'; VALUES_MAX_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert_eq!(values(root.path(), "game").unwrap()["problem"], "too-large");
     }
     #[test]
     fn rejects_traversal_absolute_paths_and_symlink_escapes() {
