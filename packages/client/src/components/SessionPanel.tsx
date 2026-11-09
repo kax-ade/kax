@@ -53,7 +53,8 @@ import { AgentQuestionCard } from "./AgentQuestionCard.js";
 import { agentQuestionState } from "./agentQuestions.js";
 import { LeaseCountdown } from "./LeaseCountdown.js";
 import { SessionHeader } from "./SessionHeader.js";
-import { BranchContext, type BranchIntent } from "./branch/BranchContext.js";
+import { BranchContext, RewindContext, type BranchIntent } from "./branch/BranchContext.js";
+import { RewindDialog } from "./branch/RewindDialog.js";
 import { BranchDialog } from "./branch/BranchDialog.js";
 import { SuspensionNotice } from "./branch/SuspensionNotice.js";
 import { branchPointFor } from "./branch/branchPoint.js";
@@ -1060,7 +1061,7 @@ export function SessionPanel({
     isObserver,
     vendorName,
     relayOffline: relayOffline && !reachableLocally,
-  }) ?? (session?.suspension === undefined ? undefined : t("session.providerFork.suspended"));
+  }) ?? (session?.suspension === undefined ? undefined : t(session.suspension.reason === "rewound" ? "session.rewind.suspended" : "session.providerFork.suspended"));
   /**
    * **May this viewer write to this session at all** — a fact about their role and the session's
    * state, and deliberately *not* about whether a question happens to be open right now.
@@ -1515,7 +1516,9 @@ export function SessionPanel({
     `seq` has to be resolved against (`branchPointFor`), and because the header's "Branch from here"
     and every message's button have to open the same dialog.
   */
-  const branchDialog = session && branchIntent ? (
+  const branchDialog = session && branchIntent ? branchIntent.intent.rewind ? (
+    <RewindDialog key={branchIntent.opening} source={session} at={branchIntent.point} onClose={() => setBranchIntent(undefined)} />
+  ) : (
     <BranchDialog
       key={branchIntent.opening}
       source={session}
@@ -1529,8 +1532,9 @@ export function SessionPanel({
     />
   ) : null;
   const branchAction = session && providerCan(session.vendor, "branching") ? openBranch : undefined;
+  const rewindAction = session?.tracked === true && writable && !readOnlyChild && session.suspension === undefined && branchAction ? openBranch : undefined;
   const header = session ? (
-    <BranchContext.Provider value={branchAction}>
+    <RewindContext.Provider value={rewindAction}><BranchContext.Provider value={branchAction}>
       <SessionHeader
         session={session}
         onClose={onClose}
@@ -1538,7 +1542,7 @@ export function SessionPanel({
         summaryToggle={kind === "chat" ? <SummaryToggle ref={summaryToggle} state={summary} controls={summaryId} reading={readingHistory} /> : undefined}
       />
       {branchDialog}
-    </BranchContext.Provider>
+    </BranchContext.Provider></RewindContext.Provider>
   ) : null;
   const placedHeader = header !== null && headerSlot ? createPortal(header, headerSlot) : header;
 
@@ -1705,7 +1709,7 @@ export function SessionPanel({
   }
 
   return (
-    <BranchContext.Provider value={branchAction}>
+    <RewindContext.Provider value={rewindAction}><BranchContext.Provider value={branchAction}>
     {/*
       `data-session-panel` is the scope `PermissionPrompt` will take focus within, and no wider: a
       pending request in *this* pane must not pull focus out of the composer of another one.
@@ -2449,6 +2453,6 @@ export function SessionPanel({
       </TranscriptRuntimeProvider>
     </div>
     </SummaryPopoverRoot>
-    </BranchContext.Provider>
+    </BranchContext.Provider></RewindContext.Provider>
   );
 }

@@ -964,6 +964,7 @@ impl PromptEnhancer {
                 session_id: None,
                 owner_local: false,
                 native_account_authorized: false,
+                provider_account_source: None,
             })
             .await
             .map_err(|e| failed(e.to_string()))?;

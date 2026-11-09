@@ -177,6 +177,7 @@ mod pty_ops;
 mod queue;
 mod rebind;
 mod reply_language;
+mod rewind;
 mod session;
 mod state;
 

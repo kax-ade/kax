@@ -44,3 +44,15 @@ runtime evidence in README predates these integration changes and is separate.
 
 Final Windows suites and integration results are recorded in the PR description.
 No credentials, paid inference, provider chats or Godot gameplay were used.
+
+The reviewed implementation was signed as 6b3140a8. Pre-integration Windows native
+validation passed 5,203 cases with 59 ignored and the real Go relay; Tauri passed
+151 application cases and seven build-helper cases. All three lint floors passed.
+Packages retained 22 successful commands/five platform-plugin failures, and full
+Go/Postgres retained only the known Windows loadgen zero-median assertion.
+
+Main 8802823e (rewind recovery) then merged without conflicts or changes to the
+reviewed preview/Tauri implementation. It supplies the previously missing pooled
+transport reply-command refusals; full workspace typecheck now passes. Final
+integrated native/build/client checks follow in the PR description. The earlier
+failed typecheck and red broad aggregates remain recorded, not reclassified green.

@@ -1,6 +1,6 @@
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
 import { parseQuickSetup, type QuickSetupProgress } from "./quickSetup.js";
-import { loadForkDrafts, type ForkDraft, type ForkDraftMap } from "./forkDrafts.js";
+import { durableForkDrafts, loadForkDrafts, type ForkDraft, type ForkDraftMap } from "./forkDrafts.js";
 import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
 import { carryPromotedName, forgetLocalProjectName, loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -180,6 +180,8 @@ export interface TakeoverStop {
 
 export interface SendFailure {
   sessionId: string;
+  /** Correlates a single failed input; aggregate or command notices omit it. */
+  clientMsgId?: string;
   /** What did not take effect, in the user's terms ("Your message", "Your keystrokes"). */
   what: string;
   /** The exact text that was typed, when there was one. */
@@ -2617,11 +2619,14 @@ function saveSettings(s: PersistedSettings): void {
     queueConfigWrite(externalConfig, body);
     return;
   }
-  if (typeof localStorage === "undefined") return;
+  if (typeof localStorage === "undefined") { lastConfigWriteFailed = true; return; }
   try {
     localStorage.setItem(STORAGE_KEY, body);
+    lastConfigWriteFailed = false;
   } catch {
-    /* ignore quota / disabled storage */
+    // Preferences stay usable in memory, but recovery must not stop its source until its reference
+    // is saved. Expose quota/disabled storage through the existing persistence gate.
+    lastConfigWriteFailed = true;
   }
 }
 
@@ -2741,10 +2746,12 @@ export function resetConfigLocationForTests(): void {
 /**
  * Wait for the queued config writes, and answer whether the last one landed.
  *
- * The migration's gate. `saveSettings` is synchronous and only *queues* the write, so clearing the
- * `localStorage` copy on the next line meant a rejected `invoke`, or a process that exited first,
+ * The migration and recovery gate. `saveSettings` is synchronous and only *queues* the write, so
+ * clearing the `localStorage` copy on the next line meant a rejected `invoke`, or a process that exited first,
  * left **no** copy anywhere - the one failure a migration must not have. Raised by an independent
  * review.
+ * Recovery deliberately waits for the whole document queue: later snapshots also contain its
+ * reference, and any final write failure conservatively refuses a new apply.
  */
 export async function configWritesSettled(): Promise<boolean> {
   await pendingConfigWrite;
@@ -2897,7 +2904,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
       the loss would look like a crash rather than a rule.
     */
     drafts: persistableDrafts(s.drafts),
-    forkDrafts: s.forkDrafts,
+    forkDrafts: durableForkDrafts(s.forkDrafts),
   };
 }
 

@@ -47,6 +47,7 @@ export * from "./portable-history.js";
 export * from "./atif.js";
 export * from "./round-history.js";
 export * from "./branch.js";
+export * from "./rewind.js";
 export * from "./task-output.js";
 export * from "./paths.js";
 export * from "./relay.js";
