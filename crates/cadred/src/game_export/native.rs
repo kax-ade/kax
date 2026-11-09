@@ -222,7 +222,8 @@ impl Router {
             let capture_root = root.clone();
             let cancel = admission.cancel.clone();
             let archive=self.job(move || capture::Archive::create(&capture_root,&directory,&cancel).and_then(|archive| {
-                if slim { super::slim::apply(archive, &cancel) } else { Ok(archive) }
+                let archive = if slim { super::slim::apply(archive, &cancel)? } else { archive };
+                super::phone::apply(super::touch::apply(archive, &cancel)?, &cancel)
             }).map_err(|e| {
                 if e.kind()==std::io::ErrorKind::InvalidInput { error(&e.to_string()) } else { error("Output could not be read safely. Symlinks and special files are unsupported.") }
             })).await?;
