@@ -16,7 +16,7 @@
     "build:sidecar": "node scripts/pack-sidecar.mjs",
     "bundle:budget": "node scripts/bundle-budget.mjs",
     "bundle:report": "node scripts/bundle-budget.mjs --report",
-    "test": "vitest run",
+    "test": "vitest run && node --test src-tauri/src/game_preview/*.test.mjs",
     "typecheck": "node scripts/tsc.mjs --noEmit",
     "screenshots": "playwright test --config playwright.screenshots.config.ts",
     "test:e2e": "playwright test",
@@ -42,7 +42,9 @@
     "@cadre/gear-zero-sync-plugin": "workspace:*",
     "@cadre/git-panel-plugin": "workspace:*",
     "@cadre/godot-play-plugin": "workspace:*",
+    "@cadre/game-preview-plugin": "workspace:*",
     "@cadre/perforce-plugin": "workspace:*",
+    "@cadre/phone-check-plugin": "workspace:*",
     "@cadre/plugin-frame-runtime": "workspace:*",
     "@cadre/protocol": "workspace:*",
     "@cadre/transport": "workspace:*",
@@ -114,9 +116,12 @@
     "vscode": "npm:@codingame/monaco-vscode-extension-api@36.0.0",
     "zod": "^4.6.7",
     "zustand": "^4.5.0",
+    "@cadre/game-build-plugin": "workspace:*",
     "@cadre/game-ideas-plugin": "workspace:*",
     "@cadre/game-library-plugin": "workspace:*",
-    "@cadre/game-design-plugin": "workspace:*"
+    "@cadre/game-design-plugin": "workspace:*",
+    "@cadre/project-coordinator-plugin": "workspace:*",
+    "@cadre/tripo-plugin": "workspace:*"
   },
   "devDependencies": {
     "@cadre/adapter": "workspace:*",

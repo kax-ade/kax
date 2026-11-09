@@ -1,0 +1,65 @@
+[
+  {
+    "name": "quote-change",
+    "test": "changed_manifest_lock_presence_and_tool_identity_refuse_the_quote",
+    "exit": 101,
+    "actualAssertionFailed": true,
+    "log": "/tmp/g17-built-preview-mutant-quote-change.log"
+  },
+  {
+    "name": "native-admission",
+    "test": "build_inspection_runs_nothing_and_only_native_owner_can_consume_its_quote_once",
+    "exit": 101,
+    "actualAssertionFailed": true,
+    "log": "/tmp/g17-built-preview-mutant-native-admission.log"
+  },
+  {
+    "name": "writer-fence",
+    "test": "build_holds_writer_fence_through_capture_and_publishes_the_frozen_success_only",
+    "exit": 101,
+    "actualAssertionFailed": true,
+    "log": "/tmp/g17-built-preview-mutant-writer-fence.log"
+  },
+  {
+    "name": "cancellation-finalize",
+    "test": "cancellation_cannot_be_overwritten_by_ready_finalization",
+    "exit": 101,
+    "actualAssertionFailed": true,
+    "log": "/tmp/g17-built-preview-mutant-cancellation-finalize.log"
+  },
+  {
+    "name": "dropped-publication",
+    "test": "dropped_finish_has_terminal_cleanup_and_preserves_the_previous_player",
+    "exit": 101,
+    "actualAssertionFailed": true,
+    "log": "/tmp/g17-built-preview-mutant-dropped-publication.log"
+  },
+  {
+    "name": "publication-expiry",
+    "test": "concurrent_finish_cannot_finalize_another_publication_and_late_cancel_stops_its_run",
+    "exit": 101,
+    "actualAssertionFailed": true,
+    "log": "/tmp/g17-built-preview-mutant-publication-expiry.log"
+  },
+  {
+    "name": "player-changed",
+    "test": "finish_refuses_a_changed_player_without_stopping_its_replacement",
+    "exit": 101,
+    "actualAssertionFailed": true,
+    "log": "/tmp/g17-built-preview-mutant-player-changed.log"
+  },
+  {
+    "name": "failed-exit",
+    "test": "failed_or_unsafe_output_build_keeps_the_original_player",
+    "exit": 101,
+    "actualAssertionFailed": true,
+    "log": "/tmp/g17-built-preview-mutant-failed-exit.log"
+  },
+  {
+    "name": "diagnostic-budget",
+    "test": "drains_noisy_stdout_and_stderr_with_one_shared_byte_budget",
+    "exit": 101,
+    "actualAssertionFailed": true,
+    "log": "/tmp/g17-built-preview-mutant-diagnostic-budget.log"
+  }
+]

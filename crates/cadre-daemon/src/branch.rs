@@ -668,6 +668,7 @@ impl SessionManager {
                 "targetVendor": cmd.vendor, "at": now,
                 "source": { "summary": source, "nativeId": native_id, "roles": state.roles.get(&cmd.source_session_id) } });
             let suspension = serde_json::from_value(value.clone()).map_err(|e| format!("invalid suspension: {e}"))?;
+            state.invalidate_input(&cmd.source_session_id);
             state.session_meta.set_suspension(&cmd.source_session_id, Some(&value.to_string()), &now);
             if let Some(source) = state.summaries.get_mut(&cmd.source_session_id) { source.suspension = Some(suspension); }
             state.clear_pending_model(&cmd.source_session_id);

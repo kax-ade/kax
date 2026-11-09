@@ -513,7 +513,7 @@ export function TranscriptRuntimeProvider({
   responseIdentity?: ResponseIdentity | undefined;
   sessionId: string;
   /** Omitted for a read-only transcript (archives, and any view with no controller). */
-  onSend?: ((text: string) => void) | undefined;
+  onSend?: ((text: string, reviewable?: boolean) => void) | undefined;
   /**
    * Turns a pasted or dropped file into something the session can be told about.
    *
@@ -817,7 +817,8 @@ export function TranscriptRuntimeProvider({
       if (!onSend) return READ_ONLY_ON_NEW();
       const text = withAttachments(firstText(message), message);
       if (text.length > 0) {
-        onSend(text);
+        if (message.attachments?.length) onSend(text, false);
+        else onSend(text);
         setSent((n) => n + 1);
       }
     },

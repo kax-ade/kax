@@ -49,6 +49,16 @@ pub trait ReplyContext: Send + Sync {
         None
     }
 
+    /// Native agent registration, never supplied by plugin parameters.
+    fn agent_session(&self) -> Option<&str> {
+        None
+    }
+
+    /// False once a native agent registration has ended or been rebound.
+    fn invocation_active(&self) -> bool {
+        true
+    }
+
     /// Send a text event back to this caller.
     fn reply(&self, event: DaemonEvent);
 
