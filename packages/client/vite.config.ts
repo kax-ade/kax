@@ -261,6 +261,18 @@ const vscodeCssAsString: Plugin = {
   },
 };
 
+// Resolve the evidence stylesheet before Vite applies package exports to the query suffix. The
+// plugin package exports the real CSS file, while the host needs its text for a local style node.
+const gamePreviewEvidenceCssAsString: Plugin = {
+  name: "resolve-game-preview-evidence-css",
+  enforce: "pre",
+  resolveId(source, importer) {
+    if (source !== "@cadre/game-preview-plugin/evidence.css?inline" || !importer) return undefined;
+    const file = createRequire(importer).resolve("@cadre/game-preview-plugin/evidence.css").replace(/\\/g, "/");
+    return file + "?raw";
+  },
+};
+
 // @codingame/monaco-vscode-api declares both "./vscode/*.css" and "./vscode/*"
 // in its exports map, and Vite 5's exports resolver lets the first shadow the
 // second for any subpath merely *containing* "css": ".../browser/cssValue"
@@ -447,7 +459,7 @@ export default defineConfig(({ mode, command }) => {
     // build is not merely redundant but breaks the app outright.
     // The phone app carries no plugin frames: its entry runs no plugin host.
     plugins: [
-      vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(),
+      gamePreviewEvidenceCssAsString, vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(),
       ...(isCapacitor ? [capacitorCspMeta, mobileEntryAsIndex] : [pluginFrames, ...(isWeb ? [cspMeta] : [])]),
     ],
     clearScreen: false,
