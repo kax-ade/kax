@@ -3116,3 +3116,57 @@ context and unsaved preview values to the bound chat composer. Review the text
 and press Send yourself. This data view does not attach a rendered picture or
 record code-only moves. Saving values does not itself push them into a running
 engine; the game must read its values file through its existing integration.
+
+### Film named moves from a Web build
+
+Enable Game Design 0.9.0 and open **Game Assets → Move films** from a writable
+chat connected to a Mac daemon. Other daemon platforms explicitly refuse native
+capture in this first scope. A thing's `moves` can declare named starts for either a code-only character
+or an assembled rig. Choose the thing and named move, then **Film selected move**.
+The machine owner confirms running the existing local Web build in a disposable
+Chrome profile. The game must expose `window.__studio.demo(name)` and confirm
+the chosen start with `{ok: true}`; the public studio shim is supported too.
+Missing or refused named starts produce an error instead of a substitute film.
+
+Build/export the game yourself before capture. Cadre uses `gear-zero.build.json`'s
+`outputDir`, the game's root `index.html`, or `public/index.html`; enter an
+**Existing Web build folder** relative to the game to choose another folder,
+then reopen the thing. Cadre films that existing bundle, so rebuild it after
+changing source code. It does not run package build commands or prove that a
+bundle matches unbuilt source.
+
+Cadre freezes a private copy, starts the named move, waits 1.2 seconds, then
+captures 30 frames nominally 100 milliseconds apart. The frame clock uses measured
+capture times. A declared normalized move crop is respected and the longest
+image edge is at most 480 pixels. Play or pause, seek, step one frame, or use half
+or quarter speed. **Cancel filming** stops the disposable browser and worker. Reloading, opening
+another thing or closing the view cancels active capture. If the frame loses its
+connection before cancellation arrives, a five-second owner-status lease ends it.
+Only the machine owner can start or cancel; a viewer cannot run game scripts.
+
+If the move names a values group, its existing numeric values appear as dials.
+Tuning affects only the frozen copy's values file (its existing URL when inside
+the selected Web build, otherwise `data/values.json`); a game that embeds
+values in a bundle must first be built to read that data file for tuning to show.
+Refilm to see changed local values. The displayed film retains its own tuning.
+**Save move values** confirms a change to at most 24 existing numeric literals
+and preserves unrelated file bytes. Final/read-only things and changed
+game/things/values files refuse the save. It invalidates older films; rebuild
+or refilm as appropriate. **Reset local film values** discards unsaved tuning.
+No values are broadcast to Live.
+
+Pause, click the picture to mark a location, and write a **Film correction note**.
+Each move retains its note and selected frame. Playback, seeking, tuning and
+refilming clear marks that no longer describe the selected picture. Optionally
+include a six-frame contact sheet. **Add visual correction to chat** asks for
+local and host confirmation, verifies the current source and native cached
+pixels, then creates a PNG and JSON receipt in the workspace's ignored
+`.cadre/attachments/` folder. Their paths and checked move/frame/timing/mark/tuning
+context are added to the bound chat's unsent composer. Review and press Send
+yourself. Changed sources refuse staging while keeping your note for review.
+
+The cache holds eight current move films, replaces superseded refilms, and is
+lost on daemon restart. Startup removes abandoned capture runs; staged attachments
+remain on disk. Game scripts use the existing owner-access execution model.
+The fresh profile and loopback server isolate capture state; protected workspace
+execution is deferred. This feature does not launch Godot/3D projects directly.
