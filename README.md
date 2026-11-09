@@ -170,7 +170,7 @@ the local Mac desktop, with explicit revision reload, game state observations
 and game-only snapshots. Spot comments, retained Before/After evidence and reviewed
 unsent chat drafts also work from the local image and model viewers. See [Game Preview](docs/user-guide.md#game-preview).
 
-**Game Export:** on macOS, review an existing static Web output, optionally slim the captured copy, and save its ZIP locally. A declarative `data/touch.json` in the output adds touch controls to preview and the reviewed ZIP. See [the guide](docs/user-guide.md#game-export).
+**Game Export:** on macOS, review an existing static Web output, optionally slim the captured copy, and save its ZIP locally. The reviewed ZIP adds early phone tap/frame compatibility to supported HTML pages; review warnings identify pages left unchanged. A declarative `data/touch.json` in the output adds touch controls to preview and the reviewed ZIP. See [the guide](docs/user-guide.md#game-export).
 
 Godot Web upload builds may subset large supported fonts before import in the disposable build
 copy; the task log reports savings or conservative fallbacks, while project/source fonts stay

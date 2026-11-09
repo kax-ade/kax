@@ -204,16 +204,25 @@ fn parse(bytes: &[u8], words: Option<&[u8]>) -> io::Result<Layout> {
 /// Scan bounded UTF-8 HTML. Accept only an actual closing body outside comments,
 /// quoted attributes and raw-text elements. Refuse base URLs and ambiguous markup;
 /// never repair a game page or weaken its CSP. The generated script is external.
-fn insertion(html: &str, expected: &str) -> io::Result<(usize, bool)> {
+fn insertion(
+    html: &str,
+    expected: &str,
+    marker_name: &str,
+    early: bool,
+) -> io::Result<(usize, bool)> {
     let lower = html.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut at = 0;
     let mut body_end = None;
     let mut marker = None;
+    let mut head_at = None;
     while at < bytes.len() {
         let Some(found) = lower[at..].find('<') else {
             break;
         };
+        if early && head_at.is_none() && !lower[at..at + found].trim().is_empty() {
+            return Err(invalid("text before explicit head is unsupported"));
+        }
         at += found;
         if lower[at..].starts_with("<!--") {
             at += 4;
@@ -332,6 +341,27 @@ fn insertion(html: &str, expected: &str) -> io::Result<(usize, bool)> {
                 }
             }
         }
+        if early {
+            if tag == "meta" && lower[start..at].contains("http-equiv") {
+                return Err(invalid(
+                    "HTTP-equivalent meta tags are unsupported for phone insertion",
+                ));
+            }
+            if tag == "meta"
+                && lower[start..at].contains("charset")
+                && marker.is_none()
+                && at.saturating_add(expected.len()) > 1024
+            {
+                return Err(invalid("phone insertion would move an encoding declaration beyond the first 1024 bytes"));
+            }
+            if tag == "head" && !closing {
+                if head_at.replace(at).is_some() {
+                    return Err(invalid("multiple HTML heads are unsupported"));
+                }
+            } else if head_at.is_none() && (tag != "html" || closing) {
+                return Err(invalid("an explicit head must precede page content"));
+            }
+        }
         if matches!(tag, "select" | "frameset" | "frame") {
             return Err(invalid(
                 "HTML select/frameset parsing contexts are unsupported with touch controls",
@@ -345,7 +375,7 @@ fn insertion(html: &str, expected: &str) -> io::Result<(usize, bool)> {
         if tag == "base" && !closing {
             return Err(invalid("HTML base URLs are unsupported"));
         }
-        if lower[start..at].contains(MARKER) {
+        if lower[start..at].contains(marker_name) {
             if marker.is_some() || !html[start..].starts_with(expected) {
                 return Err(invalid("conflicting touch script marker"));
             }
@@ -399,10 +429,23 @@ fn insertion(html: &str, expected: &str) -> io::Result<(usize, bool)> {
         }
     }
     let end = body_end.ok_or_else(|| invalid("page must have an explicit closing body"))?;
+    if early {
+        let head = head_at.ok_or_else(|| invalid("page must have an explicit head"))?;
+        if marker.is_some_and(|at| at != head) {
+            return Err(invalid("phone runtime must be first in the head"));
+        }
+        return Ok((head, marker.is_some()));
+    }
     if marker.is_some_and(|at| at > end) {
         return Err(invalid("touch script must be inside the body"));
     }
     Ok((end, marker.is_some()))
+}
+
+/// Reuse the conservative scanner for an early export-only runtime.
+#[cfg(target_os = "macos")]
+pub(crate) fn phone_insertion(html: &str, expected: &str) -> io::Result<(usize, bool)> {
+    insertion(html, expected, "data-cadre-phone-runtime", true)
 }
 
 pub fn prepare(
@@ -424,7 +467,7 @@ pub fn prepare(
     let html = std::str::from_utf8(html).map_err(|_| invalid("HTML must be UTF-8"))?;
     let prefix = "../".repeat(entry.bytes().filter(|b| *b == b'/').count());
     let tag = format!("<script src=\"{prefix}{SCRIPT}\" {MARKER} defer></script>");
-    let (at, has_script) = insertion(html, &tag)?;
+    let (at, has_script) = insertion(html, &tag, MARKER, false)?;
     let mut output = html.to_owned();
     if !has_script {
         output.insert_str(at, &tag);

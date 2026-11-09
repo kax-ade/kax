@@ -548,4 +548,4 @@ HTML export; no extra engine, build tool or development server is installed.
 Browser, relay, Windows and Linux connections show an unavailable state. See
 [the player guide](user-guide.md#game-preview) for controls and limits.
 
-**Game Export** needs a local macOS daemon and an existing static Web output with `index.html`. Enable its plugin, then follow the [export workflow](user-guide.md#game-export); no account or additional build tool is needed to package an already built output.
+**Game Export** needs a local macOS daemon and an existing static Web output with `index.html`. Enable its plugin, then follow the [export workflow](user-guide.md#game-export); no account or additional build tool is needed to package an already built output. Published-phone compatibility is included in supported exported pages without an additional dependency; inspect review warnings and test the extracted game.
