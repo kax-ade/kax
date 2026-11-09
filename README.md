@@ -39,6 +39,8 @@ app. It releases the request while idle or waiting for your answer; see
 The standalone CLI engine can keep [separate Claude and Codex login accounts](./docs/user-guide.md#separate-provider-login-accounts) when its process sandbox is not enabled.
 The machine owner can select future-chat accounts and view measured quota in Machine settings > Providers. Existing chats keep their original account; switches are explicit.
 
+**Game Build** prepares a reviewed chat draft from editable flows, genre focuses, enabled skills and preserved lessons. [Its library](./docs/user-guide.md#game-build-flows-skills-and-recipes) freezes each prepared prompt and retrieves craft recipes only for reported failures.
+
 **Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 
 Rewind on an earlier user message stops and suspends a managed chat, then opens an editable,
