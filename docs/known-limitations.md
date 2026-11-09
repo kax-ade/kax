@@ -78,6 +78,13 @@ are not isolated against arbitrary concurrent edits by the OS owner.
 Editing exports the active scene's static meshes and applies saved mesh modifiers. Convert
 curves/text to meshes, apply geometry nodes and make instances real first. Evaluated geometry
 is checked before export; arbitrary Blender evaluation has no promised peak-memory bound.
+Save cards retain metadata for at most 256 observations per editor, with eight open review slots
+per editor and the existing shared result quotas. Historical `.blend` bytes are not archived;
+a selected save card exports the current retained document after digest checks. Waiting cards
+are superseded by later saves. Project-only/older editors require explicit exact-chat binding.
+Local evidence is separate from vendor transcripts and disappears when its private editor is
+explicitly forgotten. Watch expiration alone does not delete it. A closed inspected review
+records the observed result state without claiming that game binding succeeded.
 This is partial Gear Zero Blender parity. Imported files remain managed by Game Assets.
 
 ## Game Ideas

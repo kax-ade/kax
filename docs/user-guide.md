@@ -675,6 +675,39 @@ checks before a new revision appears. Observation resumes after daemon restart f
 opened or observed saved within twelve hours. Reopening renews this period; refresh alone does
 not. Disabling 3D Asset Studio pauses observation.
 
+Saves also retain local evidence in the chat that originally opened the editor. Each card records
+an immutable save ID, revision, digest and time. A newer save supersedes an older waiting card;
+**Not now** dismisses only that observation. The cards reload after restart and never send a
+message or automatically export, import or bind a model. Opening 3D Asset Studio from a chat
+preserves that chat; reopening the same editor elsewhere does not retarget its evidence.
+Project-only or older editors keep unbound evidence in the studio until you explicitly choose
+**Bind save cards to this exact chat** from an authorized game chat. A project-only window cannot
+choose a chat on your behalf.
+
+In a chat, **Review current retained document** separately confirms an export. Check and remember
+your Blender program in the studio first. The card distinguishes the observed save digest from
+the current document and the digest captured for review: Cadre does not archive historical
+`.blend` bytes for each event. Inspect the export/recovery report, then separately confirm
+**Put reviewed edits back**. Recovered exports require **Restore reviewed export** first.
+A newer save remains a separate waiting card. Interrupted or uncertain exports/imports require
+inspection in retained Blender history; no recovery action repeats automatically. **Close
+inspected review** releases that review slot and records its result state; it does not assert
+that game binding succeeded.
+Opening the export report only reviews the export. After importing or binding, inspect the
+new outcome and explicitly check the receipt acknowledgement before closing. The card
+records the matching retained Game Design history outcome (applied, prepared, rolled back
+or uncertain), which does not prove the thing still uses that model now. A pending binding
+acknowledgement keeps the review pinned; if the host was lost, restart the daemon and inspect
+retained recovery before closing. Missing result receipts can be explicitly inspected and
+closed; damaged metadata still requires owner recovery.
+
+Cadre retains up to 256 observations per editor and eight open reviews per editor, subject to
+the existing shared result limits. It evicts superseded, dismissed or explicitly closed
+observations first and displays how many older observations are no longer retained. Open export
+and recovery correlations remain pinned. Watch expiration leaves documents and metadata in
+place. **Forget private Blender editor** deletes its editing file and local save/chat cards;
+export/import recovery receipts remain separately available.
+
 Choose **Export saved Blender edits for review** and confirm. This exports a private snapshot
 of that exact saved revision; a later save does not replace the reviewed result. The same
 static-model limits apply to evaluated geometry, including saved mesh modifiers. Export uses

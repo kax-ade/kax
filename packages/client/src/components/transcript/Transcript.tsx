@@ -1952,12 +1952,15 @@ function TranscriptSeamAtStart({ seam }: { seam: TranscriptSeamState | undefined
  */
 export function TranscriptThread({
   activity,
+  evidence,
   seam,
   pending = false,
   running = false,
   settled = true,
 }: {
   activity?: ReactNode;
+  /** Host-owned local evidence, separate from vendor messages and agent input. */
+  evidence?: ReactNode;
   /**
    * The agent is working on the newest round right now.
    *
@@ -2151,6 +2154,7 @@ export function TranscriptThread({
         <TranscriptSeamAtStart seam={seam} />
         <WindowedMessages rounds={rounds} runningKey={runningKey} unsettledKey={unsettledKey} />
         {indexedHistory?.hasLater ? <button type="button" className="py-3 text-xs text-muted-foreground underline" onClick={() => indexedHistory.advance()}>{tr("session.round.laterRounds")}</button> : null}
+        {evidence}
         {pending ? <TranscriptPending /> : null}
         {activity}
       </ThreadPrimitive.Viewport>
