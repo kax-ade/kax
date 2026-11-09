@@ -581,6 +581,35 @@ Failed assistance keeps the sent question. **Retry idea reply** answers that que
 
 The action prepares a normal new-chat draft. Choose its provider/model and press **Send** to start implementation with the normal approvals. Opening an already prepared idea reopens that draft when no other unsent chat exists.
 
+### Game Build flows, skills and recipes
+
+Enable **Game Build** in the Plugin Store and open it on an online, writable machine. Create or
+import Markdown flows, copy the starter flow, and edit their quick/build category and genre focuses.
+Choose a project, flow, optional focus and work request, then **Freeze prepared snapshot**. Review
+it under **Snapshots** and choose **Open unsent build chat**. The normal composer lets you choose a
+provider and press **Send**. Preparing a snapshot starts no agent and does not replace an existing
+unsent chat. Later library edits do not change a saved snapshot.
+
+**Skills** separates user skills from packaged skills. Import a `SKILL.md` file or a folder of
+Markdown references, read/edit its instructions and references, and enable the user skills you
+want included in work prepared here. These are explicit prompt instructions for those runs, with
+optional engine filters. Packaged skills are read from the machine; their individual switches need
+an updated daemon and machine-owner permission, and affect the vendor's native skill loader in
+future chats. Plugin enablement/dependencies apply to native loading; existing chats retain their
+copies. You can inspect inert Markdown even when its owning plugin is disabled.
+
+**Recipes** holds techniques for a failed check or concrete reported defect. Two original starter
+techniques are included; add/import your own and use check ids or matching words to retrieve them.
+Unrelated project recipes and retired recipes are excluded. Retrieval changes no lessons or outcome
+statistics. **Lessons** preserves your explicitly authored/imported findings; automatic learning is
+disabled. Importing a backup appends items and snapshots instead of replacing existing content.
+
+The library is saved in this client's IndexedDB, separated by connection, machine and signed-in
+viewer, with up to 100 authored items, 24 snapshots and 4 MiB of saved data. Save edits before
+closing. **Export backup** downloads your library and frozen prompts; keep a backup before clearing
+site data. On a revision conflict, **Reload library** shows the saved version and keeps this tab's
+edits available under **Restore my unsaved edits for review**. Libraries do not sync across clients.
+
 ### Opening a plugin from the Plugin Store
 
 The Store shows local and registry plugins in one list, with each plugin appearing once.

@@ -61,6 +61,7 @@ import { createRegistryClient } from "../plugins/registryClient.js";
 import { pluginDataRegistration, type PluginDataDeps } from "../plugins/pluginDataBridge.js";
 import type { PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
 import { installGameLibraryFixture } from "./gameLibraryFixture.js";
+import { installGameBuildFixture } from "./gameBuildFixture.js";
 import { installGameIdeasFixture } from "./gameIdeasFixture.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
@@ -4134,6 +4135,7 @@ function workbenchScenario(
     gearZeroAssetsEnabled?: boolean;
     gameIdeasEnabled?: boolean;
     gameLibraryEnabled?: boolean;
+    gameBuildEnabled?: boolean;
     gameDesignEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
@@ -4231,6 +4233,7 @@ function workbenchScenario(
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
         || (options.gameDesignEnabled === true && plugin.manifest.id === "cadre.game-design")
         || (options.gameLibraryEnabled === true && plugin.manifest.id === "cadre.game-library")
+        || (options.gameBuildEnabled === true && plugin.manifest.id === "cadre.game-build")
         || (options.gameIdeasEnabled === true && plugin.manifest.id === "cadre.game-ideas")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
         || (options.gitPanelEnabled === true && plugin.manifest.id === "cadre.git-panel")
@@ -4262,6 +4265,7 @@ function workbenchScenario(
     if (options.gameDesignEnabled) installGameDesignFixture();
     if (options.gameLibraryEnabled) installGameLibraryFixture(store);
     if (options.gameIdeasEnabled) installGameIdeasFixture(store);
+    if (options.gameBuildEnabled) installGameBuildFixture(store);
     if (options.perforceEnabled === true) {
       installPerforceFixture();
       // Offered only when installed; `seedPluginRoster` has already written the set on this path.
@@ -5682,6 +5686,7 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 const PLUGIN_OPEN_TARGETS = {
   "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
   "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
+  "cadre.game-build": { action: "cadre.game-build:cadre.game-build.editor", title: "Game Build", openTitle: "Game Build" },
   "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
   "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
@@ -9120,6 +9125,12 @@ export const SCENARIOS: Scenario[] = [
     description: "Product library frame/actions with real IndexedDB and explicit machine disk doubles.",
     render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameLibraryEnabled: true,
       noSession: true, noProject: true, openPlugin: "cadre.game-library" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-build-${themeMode}`, title: `Game Build library ${themeMode}`,
+    description: "Real Game Build frame, actions and durable library with explicit host custody and packaged-skill doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameBuildEnabled: true,
+      noSession: true, noProject: true, openPlugin: "cadre.game-build" }); },
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-ideas-${themeMode}`, title: `Projectless Game Ideas ${themeMode}`,
