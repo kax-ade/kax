@@ -59,11 +59,37 @@ fn changed() -> super::Error {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Spec {
+    /// Provider operation selected by the owner review. Older receipts omitted this and are text.
+    #[serde(default = "default_tool")]
+    pub tool: String,
     pub prompt: String,
     pub faces: u64,
     pub keep_private: bool,
     pub public: bool,
     pub custody: Option<Value>,
+    /// Relative workspace pictures, frozen by fingerprint before provider dispatch.
+    #[serde(default)]
+    pub pictures: Vec<Picture>,
+    /// Provider project changed by rig/animate operations.
+    #[serde(default)]
+    pub source_project: Option<String>,
+    #[serde(default)]
+    pub rig: Option<String>,
+    #[serde(default)]
+    pub animations: Vec<String>,
+}
+
+fn default_tool() -> String {
+    "text-model".into()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Picture {
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub format: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -91,7 +117,7 @@ pub(super) struct Job {
 }
 impl Job {
     pub fn view(&self) -> Value {
-        json!({"id":self.id,"accountId":self.account,"status":self.status,"progress":self.progress,"operator":self.operator,"project":self.project,"prompt":self.spec.prompt,"faces":self.spec.faces,"public":self.spec.public,"sentAt":self.sent_at,"error":self.error,"uncertainCharge":self.uncertain_charge,"uncertainExportCharge":self.uncertain_export_charge,"original":self.original,"adopted":self.adopted,"result":{"bytes":self.result_bytes,"sha256":self.sha256,"filename":"result.glb"}})
+        json!({"id":self.id,"accountId":self.account,"status":self.status,"progress":self.progress,"operator":self.operator,"project":self.project,"tool":self.spec.tool,"prompt":self.spec.prompt,"faces":self.spec.faces,"public":self.spec.public,"pictures":self.spec.pictures.iter().map(|p| json!({"path":p.path,"sha256":p.sha256,"bytes":p.bytes,"format":p.format})).collect::<Vec<_>>(),"sourceProject":self.spec.source_project,"rig":self.spec.rig,"animations":self.spec.animations,"sentAt":self.sent_at,"error":self.error,"uncertainCharge":self.uncertain_charge,"uncertainExportCharge":self.uncertain_export_charge,"original":self.original,"adopted":self.adopted,"result":{"bytes":self.result_bytes,"sha256":self.sha256,"filename":"result.glb"}})
     }
     pub fn blocks(&self) -> bool {
         self.uncertain_charge
@@ -105,9 +131,56 @@ impl Job {
             || self.scope.session.is_empty()
             || self.scope.session.len() > 256
             || self.scope.identity.len() > 100
-            || self.spec.prompt.trim().is_empty()
+            || (self.spec.tool == "text-model" && self.spec.prompt.trim().is_empty())
             || self.spec.prompt.chars().count() > 1000
             || !(1000..=100000).contains(&self.spec.faces)
+            || ![
+                "text-model",
+                "image-model",
+                "multiview-model",
+                "rig",
+                "animate",
+            ]
+            .contains(&self.spec.tool.as_str())
+            || self.spec.pictures.len() > 4
+            || (self.spec.tool == "image-model" && self.spec.pictures.len() != 1)
+            || (self.spec.tool == "multiview-model" && self.spec.pictures.len() != 4)
+            || (!matches!(self.spec.tool.as_str(), "image-model" | "multiview-model")
+                && !self.spec.pictures.is_empty())
+            || self.spec.pictures.iter().any(|p| {
+                p.path.is_empty()
+                    || p.path.len() > 4096
+                    || Path::new(&p.path).is_absolute()
+                    || Path::new(&p.path).components().any(|component| {
+                        matches!(
+                            component,
+                            std::path::Component::ParentDir
+                                | std::path::Component::RootDir
+                                | std::path::Component::Prefix(_)
+                        )
+                    })
+                    || p.sha256.len() != 64
+                    || p.bytes == 0
+                    || p.bytes > 20 * 1024 * 1024
+                    || !["png", "jpg", "webp"].contains(&p.format.as_str())
+            })
+            || self
+                .spec
+                .source_project
+                .as_ref()
+                .is_some_and(|p| identifier(&json!(p)).is_none())
+            || self
+                .spec
+                .rig
+                .as_ref()
+                .is_some_and(|p| identifier(&json!(p)).is_none())
+            || (self.spec.tool == "animate" && self.spec.rig.is_none())
+            || self.spec.animations.len() > 5
+            || self
+                .spec
+                .animations
+                .iter()
+                .any(|p| p.is_empty() || p.len() > 128)
             || self
                 .spec
                 .custody
