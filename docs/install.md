@@ -557,3 +557,8 @@ it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login
 `~/.cadre` and what stays on the relay.
 
 Sprite Actions uses the browser's local image/video decoder; no FFmpeg install or new provider key is required. See [supported sources and limits](./user-guide.md#sprite-actions-in-2d-asset-studio). Generated grids use Asset Studio's existing configured image provider and cost confirmation.
+
+The bundled Game Design plugin includes **Game Assets → 2D rigs** for existing
+assembled-character data files. It needs no provider account or external runtime
+for data-move playback. See the
+[assembled-character guide](user-guide.md#assembled-2d-character-moves).

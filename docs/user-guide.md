@@ -2062,3 +2062,33 @@ home directory at all, so read it and remove anything you would rather not share
 crash reports of its own. From the command line, `cadre --version` and
 `cadre daemon logs --lines 50` cover most of the same ground.
 Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
+
+### Assembled 2D character moves
+
+In **Game Assets → 2D rigs**, open a thing whose `look.rig` names an assembled
+picture rig. The things file can use entries keyed by thing ID or Cadre’s array
+layout; named moves can use a display-name object or an array. Cadre reads
+`data/rigs/<id>.json` beside the game's things file;
+`public/data/` games use `public/assets/` pictures. Parts may name PNG, JPEG or
+static WebP images, atlas regions, pivots, overlays and tints. Parented pieces
+move together; picture stretch affects that picture only.
+
+Choose a move tile, play or pause, step frames, scrub, or watch at half or quarter
+speed. Data moves support turn, translation, stretch, visibility and part swaps.
+A move's declared numeric dials preview immediately in this tool. **Save move
+tuning** asks for confirmation and changes only those number literals in the
+actual values file. It preserves the rig, pictures and unrelated values bytes.
+The save refuses if the game, things, rig, pictures or values changed since
+opening, if the workspace is read-only, or if the thing is Final. Your dial draft
+stays available after a refusal; **Reload rig and values** explicitly discards it.
+Up to 24 dial changes can accumulate before saving. Returning a dial to its loaded
+value removes that pending change. Move switches retain unsent correction notes;
+playing or changing tuning clears marks tied to an earlier pose.
+**Reset tuning preview** returns to the last loaded values without writing.
+
+Pause and click the selected picture to mark a spot, write a correction note,
+then **Prepare move correction in chat**. This adds checked rig/move/frame/mark
+context and unsaved preview values to the bound chat composer. Review the text
+and press Send yourself. This data view does not attach a rendered picture or
+record code-only moves. Saving values does not itself push them into a running
+engine; the game must read its values file through its existing integration.

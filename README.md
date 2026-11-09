@@ -176,3 +176,8 @@ The full design, including the prior art it borrows from and the phased build hi
 Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is
 an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or
 OpenAI.
+
+Game Assets also plays assembled **2D rigs**: articulated picture parts, named
+data moves, frame controls and local tuning dials. Explicit confirmed saves check
+the complete source snapshot and preserve unrelated values-file bytes. See the
+[assembled-character guide](docs/user-guide.md#assembled-2d-character-moves).

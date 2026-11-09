@@ -769,3 +769,15 @@ owner swapping components between final checks and mutations. Links/hardlinks ar
 ### Sprite actions
 
 Sprite Actions samples local video and splits local/generated image grids; it does not generate action videos or synthesize missing frames. Codec support and finite duration depend on the browser. Floor/edge/background cleanup and endpoint trimming are visual controls, not physical or seamless-loop guarantees. Imported sheets and timing metadata update supported `data/things.json` declarations; runtime integration still needs verification. Late source conflicts retain newly imported files for recovery. See [the workflow and bounds](./user-guide.md#sprite-actions-in-2d-asset-studio).
+
+- Assembled 2D character playback currently covers rig-file data moves, not
+  hidden-window recordings of code-only moves. Correction drafts contain checked
+  text context, frame/time and a normalized mark; they do not attach rendered
+  frame images. Local dial previews do not broadcast to a running game. A saved
+  values file takes effect through the game's own integration/reload behavior.
+  The workflow refuses unsupported rigs instead of evaluating game code: 96 parts
+  and pieces, hierarchy depth 16, 48 moves, 8,000 total keys, a 48 KiB normalized
+  reply, 16 pictures/8 MiB/16 million decoded pixels, and 192 composed canvases/
+  32 million pixels. Combined dial factors are limited to ±16 and conservative
+  posed coordinates to ±100 million; the fit may leave extra margin around a rig.
+  At most 24 dial changes can remain unsaved. See [the guide](user-guide.md#assembled-2d-character-moves).
