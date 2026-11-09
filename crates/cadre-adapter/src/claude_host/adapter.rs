@@ -161,6 +161,12 @@ impl ClaudeHostAdapter {
         if !opts.cwd.is_empty() {
             command.current_dir(&opts.cwd);
         }
+        if opts.isolated_provider_account {
+            command.env_clear().envs(crate::provider_auth::without_auth(
+                Vendor::Claude,
+                std::env::vars().collect(),
+            ));
+        }
         command
             .arg(&self.host_script)
             .stdin(std::process::Stdio::piped())
@@ -615,6 +621,9 @@ fn merge_mcp(opts: &SpawnOptions) -> serde_json::Map<String, serde_json::Value> 
 
     let ambient = {
         let mut child_env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        if opts.isolated_provider_account {
+            child_env = crate::provider_auth::without_auth(Vendor::Claude, child_env);
+        }
         child_env.extend(opts.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         let home = ambient_mcp::ClaudeHome::from_env(&child_env);
         // Absolute, because the CLI's `projects` keys are: a relative `cwd` would match no entry
@@ -1084,6 +1093,56 @@ mod tests {
         assert!(policy.allow_read.contains(&host));
         assert!(!policy.allow_read.contains(&state));
         assert!(policy.deny_read.contains(&state));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn isolated_account_spawn_removes_inherited_auth_before_the_node_host() {
+        const CHILD: &str = "CADRE_ACCOUNT_ENV_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = cadre_process::command(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "claude_host::adapter::tests::isolated_account_spawn_removes_inherited_auth_before_the_node_host", "--nocapture"])
+                .env_clear().env(CHILD, "1").env("PATH", "/usr/bin:/bin")
+                .env("ANTHROPIC_API_KEY", "synthetic-ambient-key")
+                .env("ANTHROPIC_BASE_URL", "https://synthetic.invalid")
+                .env("CLAUDE_CODE_USE_BEDROCK", "1")
+                .output().expect("subprocess");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let dir = tempfile::tempdir().expect("scratch");
+        let script = dir.path().join("host.sh");
+        std::fs::write(&script, "env\n").expect("script");
+        let adapter = ClaudeHostAdapter::new(script, Arc::new(|| Ok("/bin/sh".into())));
+        let mut opts = SpawnOptions::new(dir.path().to_string_lossy());
+        opts.isolated_provider_account = true;
+        opts.env
+            .insert("CLAUDE_CONFIG_DIR".into(), "/synthetic/managed-home".into());
+        let output = adapter
+            .spawn_host(&opts)
+            .expect("host")
+            .wait_with_output()
+            .await
+            .expect("output");
+        let env = String::from_utf8(output.stdout).expect("UTF-8");
+        assert!(output.status.success());
+        assert!(env.contains("CLAUDE_CONFIG_DIR=/synthetic/managed-home"));
+        assert!(env.contains("PATH=/usr/bin:/bin"));
+        for key in [
+            "ANTHROPIC_API_KEY=",
+            "ANTHROPIC_BASE_URL=",
+            "CLAUDE_CODE_USE_BEDROCK=",
+        ] {
+            assert!(
+                !env.contains(key),
+                "inherited auth selector survived: {key}"
+            );
+        }
     }
 
     /// **`close` ends the inbound stream even while a descendant holds the host's stdout.**

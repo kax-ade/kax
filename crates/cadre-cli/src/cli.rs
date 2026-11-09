@@ -147,6 +147,8 @@ pub enum Command {
     /// verb reads in prose and the docs that name it.
     #[command(visible_alias = "account")]
     Accounts(AccountsArgs),
+    /// Isolated Claude/Codex logins for future new chats. Separate from relay accounts.
+    ProviderAccounts(ProviderAccountsArgs),
     /// Remove CADRE from this machine: stop the daemon, remove login auto-start, optionally delete
     /// the state directory and its keys.
     Uninstall(UninstallArgs),
@@ -173,6 +175,47 @@ pub enum SandboxVerb {
     Setup,
     /// Remove the shared Windows sandbox account and network fence through one UAC prompt.
     Uninstall,
+}
+
+#[derive(Debug, Args)]
+pub struct ProviderAccountsArgs {
+    #[arg(long)]
+    pub state_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    pub verb: ProviderAccountsVerb,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProviderAccountsVerb {
+    /// Create an empty private account home; login and selection are separate actions.
+    Create {
+        #[arg(value_parser = ["claude", "codex"])]
+        vendor: String,
+        name: String,
+    },
+    /// List account labels and selection; never prints credentials.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Select an account UUID, or `ambient`, for future new CLI-auth chats only.
+    Select {
+        #[arg(value_parser = ["claude", "codex"])]
+        vendor: String,
+        id: String,
+    },
+    /// Run the vendor's own interactive login in an unused account home.
+    Login {
+        #[arg(value_parser = ["claude", "codex"])]
+        vendor: String,
+        id: String,
+    },
+    /// Hide an account from future selection. Keeps credentials/history for existing sessions.
+    Retire {
+        #[arg(value_parser = ["claude", "codex"])]
+        vendor: String,
+        id: String,
+    },
 }
 
 /// `cadre plugin <verb>` — see [`crate::verbs::plugin_verb`] and
@@ -681,6 +724,7 @@ impl Command {
     pub fn state_dir(&self) -> Option<&PathBuf> {
         match self {
             Self::Up(args) => args.state_dir.as_ref(),
+            Self::ProviderAccounts(args) => args.state_dir.as_ref(),
             // These read the relay or a daemon socket, never a state dir: there is nothing local
             // for them to point at. `login` writes into one, but through `CADRE_CONFIG_DIR` alone
             // — `cli.ts:1088` sets the variable for `up` and `daemon` only.
@@ -790,6 +834,7 @@ pub async fn run(command: Command) -> u8 {
             MachineVerb::Add(add) => crate::verbs::machine_verb::run_machine_add(add).await,
         },
         Command::Accounts(args) => crate::verbs::accounts_verb::run_accounts(&args.verb),
+        Command::ProviderAccounts(args) => crate::verbs::provider_accounts_verb::run(&args),
         Command::Plugin(args) => match &args.verb {
             PluginVerb::Pack(pack) => crate::verbs::plugin_verb::run_pack(pack),
             PluginVerb::Publish(publish) => {

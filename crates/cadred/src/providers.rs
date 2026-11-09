@@ -525,10 +525,19 @@ impl ProvidersStore {
 
     #[must_use]
     pub fn session_env(&self, vendor: Vendor) -> std::collections::BTreeMap<String, String> {
+        self.session_configuration(vendor).1
+    }
+
+    /// Route and environment from one file reading; account selection must use this same route.
+    #[must_use]
+    pub fn session_configuration(
+        &self,
+        vendor: Vendor,
+    ) -> (ProviderAuthMode, std::collections::BTreeMap<String, String>) {
         let mut env = std::collections::BTreeMap::new();
         let stored = crate::paths::read_providers_config(&self.state_dir);
         let Some(entry) = stored.get(vendor_wire_name(vendor)) else {
-            return env;
+            return (ProviderAuthMode::Cli, env);
         };
         /*
           **The route from the entry already in hand**, not from a second read of the file.
@@ -544,13 +553,13 @@ impl ProvidersStore {
             // The vendor resolves its own credentials and CADRE contributes nothing. Also the arm an
             // unknown mode from a newer build lands in: refusing to inject is the safe reading of a
             // word this build does not understand.
-            ProviderAuthMode::Cli => return env,
-            ProviderAuthMode::SettingsFile => return self.settings_file_env(vendor),
+            ProviderAuthMode::Cli => return (mode, env),
+            ProviderAuthMode::SettingsFile => return (mode, self.settings_file_env(vendor)),
             ProviderAuthMode::Profile => {}
-            _ => return env,
+            _ => return (mode, env),
         }
         let Some(profile) = active_profile(entry) else {
-            return env;
+            return (mode, env);
         };
         if let Some(base_url) = profile
             .base_url
@@ -563,7 +572,7 @@ impl ProvidersStore {
         if let Some(token) = profile.token.as_deref().filter(|token| !token.is_empty()) {
             env.insert(self.token_env_name(vendor), token.to_string());
         }
-        env
+        (mode, env)
     }
 
     /// Does CADRE read a settings file for this vendor at all?

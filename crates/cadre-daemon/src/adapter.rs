@@ -190,6 +190,9 @@ pub struct SpawnOptions {
     /// The session was started over the local socket, so by this machine's owner. What decides
     /// whether the agent is offered plugin tools, which run with owner authority (spec 2026-10-16).
     pub owner_local: bool,
+    /// Trusted internal owner action may use a native login without receiving session tools.
+    /// Never populated from vendor arguments or unverified client input.
+    pub native_account_authorized: bool,
 }
 
 /// The event stream half of a started agent. Drained by exactly one pump task.
