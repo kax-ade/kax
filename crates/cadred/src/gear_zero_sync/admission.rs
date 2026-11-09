@@ -49,7 +49,12 @@ impl Router {
                     || project
                     || matches!(
                         method,
-                        "games.list" | "games.get" | "cover.upload" | "project.unbind"
+                        "games.list"
+                            | "games.get"
+                            | "cover.upload"
+                            | "project.unbind"
+                            | "merge.apply"
+                            | "merge.undo"
                     )
             }
             (PLUGIN_ID, "cadre.gear-zero-sync.arcade") => matches!(
@@ -98,6 +103,12 @@ impl Router {
         } else {
             action
         };
+        if effective == "merge" && self.0.plugin_id != PLUGIN_ID {
+            return Err(fail(
+                "MERGE_SCOPE",
+                "Cloud merge is available in the Sync editor.",
+            ));
+        }
         if self.0.plugin_id == HELP_PLUGIN_ID && effective == "push" {
             return Err(fail(
                 "HELP_PLAYABLE_REQUIRED",
