@@ -119,7 +119,7 @@ logs. Their contents are not guaranteed to remain after `/tmp` cleanup.
 
 Third-party notices are current; exact public Three 0.185.1 and fflate 0.8.3
 licenses are included in their plugin packages. Repository-relative doc-link
-checking passed for 345 Markdown files. The final plugin source is clean at
+checking passed for 350 Markdown files. The final plugin source is clean at
 `8b8ae478ba5ac0b20e2d2b3b5c13a51b21587b69`; source hashes for the frozen scanner
 and reviewed worker helper/converter still match their evidence records.
 
