@@ -16819,6 +16819,29 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
+  ...["wide", "narrow", "uncertain", "uncertain-light"].map((size) => ({
+    id: `rewind-draft-${size}`,
+    title: `Recovered rewind draft (${size})`,
+    description: "Frozen prior conversation, editable prompt, separately sent later inputs, and an explicit file-restore limitation.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: size === "uncertain-light" ? "light" : "dark" });
+      const sessionId = seedActiveTranscript(store);
+      const source = store.getState().sessions.get(sessionId)!;
+      const at = { space: "history" as const, seq: 42, side: "user" as const };
+      const seed = { text: "Earlier conversation\n\nYou: Review the migration plan.\nAssistant: The migration should preserve the existing asset IDs and validate each imported level before saving it.",
+        turns: 1, omittedTurns: 0, truncated: false, sourceVendor: source.vendor };
+      store.getState().setForkDraft("fork:rewind-scenario", { contextId: store.getState().active.contextId,
+        source, vendor: source.vendor, text: "Revise the migration plan to keep old asset IDs.", seed, events: [],
+        ...(size.startsWith("uncertain") ? { sessionId: "rewind-target", uncertain: true, clientMsgId: "uncertain-input" } : {}),
+        rewind: { requestId: "rewind-scenario", at, inputIndex: 0, recovery: { at, seed,
+          prompt: { text: "Revise the migration plan.", attachments: [], name: "Scenario User" },
+          followUps: [{ text: "Also include validation for imported levels.", attachments: [], name: "Scenario User" },
+            { text: "Keep the existing test fixtures.", attachments: [], name: "Scenario User" }],
+          files: "unavailable", retainedQueueCount: 0 } } });
+      const panel = <ForkDraftPanel id="fork:rewind-scenario" />;
+      return size === "narrow" ? renderPane(store, controller, panel) : renderComponent(store, controller, panel);
+    },
+  })),
   {
     id: "provider-fork-draft-narrow",
     title: "Provider fork in a narrow pane",

@@ -1152,6 +1152,36 @@ An idle chat, a scheduled loop waiting for its next turn, a mirrored external se
 terminal or a separate plugin job does not hold the machine awake. Plugins with durable build
 runs and preview resource limits need their own lifecycle integration.
 
+### Rewinding a conversation
+
+Hover an earlier user message in a managed Claude or Codex chat and choose **Rewind**. The preview
+shows the original prompt and the number of recoverable attachments and later inputs. Confirm
+**Stop and recover draft** to stop the original agent and suspend that chat. Its history remains
+available as an audit record. **Project files stay as they are; file restoration is unavailable.**
+If the app cannot save its recovery reference, it refuses to stop the original chat; free storage
+and retry.
+
+The recovery opens as an editable, unsent draft with the original provider, model, folder and
+permissions. No continuation starts and no recovered attachment is written until you choose
+**Send**. That action creates a native continuation from before the selected prompt, stages its
+recoverable media, and sends your edited prompt. Each accepted send reveals the next recovered
+input for review; later inputs are never sent automatically. The original attribution is shown
+as context, while a resubmitted message is sent by you. **Finish recovery** discards the saved
+recovery after you have reviewed every input.
+
+Recoveries are saved by the machine and survive reconnecting or restarting the app or engine.
+Retry a lost reply using the saved draft. If a send's outcome is uncertain, inspect the created
+chat. Choose **Mark input delivered** if it arrived, or **Prepare another send** to enable an
+explicit retry that may repeat the message. A recovery reference saved before a cancelled
+confirmation asks for confirmation again; reopening it does not stop the source automatically.
+Discarding a recovery does not resume the original: use **Resume chat** on
+its locked composer when you want to continue it. Resuming never repeats an earlier rewind.
+
+Rewind refuses missing media, an ambiguous or unsupported native cut, oversized recovery, or
+inputs still being steered. Another person's or plugin's waiting input must first be sent or
+withdrawn by its owner. Update an older engine if the preview never answers. See the
+[rewind limits](./known-limitations.md#vendors) for the current bounds.
+
 ### Subagents
 
 When the agent hands part of the work to a **subagent** (Claude's Agent tool, Codex's spawned

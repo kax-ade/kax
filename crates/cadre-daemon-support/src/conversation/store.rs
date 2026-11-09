@@ -263,7 +263,8 @@ CREATE TABLE IF NOT EXISTS session_meta (
   kept INTEGER NOT NULL DEFAULT 0,
   branched_from TEXT,
   pending_branch_seed TEXT,
-  suspension TEXT
+  suspension TEXT,
+  rewind_ledger TEXT
 );
 -- What a transcript said it was about, so a restart inherits it instead of re-deriving from zero.
 -- See [`crate::mirror_title`] for why this is not a column on `session_meta`: that table means a
@@ -376,6 +377,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE session_meta ADD COLUMN branched_from TEXT",
     "ALTER TABLE session_meta ADD COLUMN pending_branch_seed TEXT",
     "ALTER TABLE session_meta ADD COLUMN suspension TEXT",
+    "ALTER TABLE session_meta ADD COLUMN rewind_ledger TEXT",
     // `mirror_entry`'s subagent link and its rules version (`crate::mirror_entry::LOCATE_RULES`).
     // Declared in `SCHEMA` for a database created now, added here for every one written before -
     // and `rules` being NULL on those rows is what makes every cached refusal re-locate once, which
@@ -1100,7 +1102,7 @@ impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
                 // evict it next. The column is kept because it is worth having in the table, not
                 // because anything sorts by it.
                 let mut stmt = db.prepare(
-                    "SELECT session_id, name, done, updated_at, kept, branched_from, pending_branch_seed, suspension FROM session_meta \
+                    "SELECT session_id, name, done, updated_at, kept, branched_from, pending_branch_seed, suspension, rewind_ledger FROM session_meta \
                      ORDER BY rowid",
                 )?;
                 let rows = stmt.query_map([], |row| {
@@ -1113,6 +1115,7 @@ impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
                         branched_from: row.get(5)?,
                         pending_branch_seed: row.get(6)?,
                         suspension: row.get(7)?,
+                        rewind_ledger: row.get(8)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1147,8 +1150,8 @@ fn replace_session_meta(
     db.execute("DELETE FROM session_meta", [])?;
     for record in records {
         db.execute(
-            "INSERT INTO session_meta (session_id, name, done, updated_at, kept, branched_from, pending_branch_seed, suspension)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO session_meta (session_id, name, done, updated_at, kept, branched_from, pending_branch_seed, suspension, rewind_ledger)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 record.session_id,
                 record.name,
@@ -1157,7 +1160,8 @@ fn replace_session_meta(
                 i64::from(record.kept),
                 record.branched_from,
                 record.pending_branch_seed,
-                record.suspension
+                record.suspension,
+                record.rewind_ledger
             ],
         )?;
     }
