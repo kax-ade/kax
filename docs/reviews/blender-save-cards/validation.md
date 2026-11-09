@@ -70,10 +70,10 @@ Material failed attempts and remedies:
 - Production plugin build and Vite frontend build passed. The dedicated new save-card Chromium
   cases passed 3/3, and four production screenshots were copied before later runs and SHA-256
   recorded in `/tmp/cadre-blender-save-cards-production-captures/sha256.json`:
-  cards 390 `f15eb724e60d10eb3983bb4df7ae212c7e0e956c19fa1b00a83ae3a46e1456e0`, cards 1280
-  `d93d5a4551505d7f0365c02d7e308939b9ef6d6d6ddf0c8c0444fd9e86a4d223`, review 390
-  `27f7a72944b0b8c4b90667a808367d3bf72f43264782559489e8cf1c2086c6a`, review 1280
-  `8aeb7c0973b474b3e2bbdc9909e3c3d10f1f4d53cf8e129221facc935ceab026`. A broader focused
+  cards 390 `8aa2827e59854aa7680141034151f0ddfe69b3b9fc11817853043893397b0cab`, cards 1280
+  `489404712ae7446628a283223a3a2a1fe02cd8b7a84374102028d33c2c562cc4`, review 390
+  `a2f3fca7f29d0815b08dd92dbbdb64914c9efc5f6e1b59e3c5be79ef4e5bbb90`, review 1280
+  `f3dcb3094b1da1f70119e0901ae991d1d47dd4a16074eaeda1ee27089a8af302`. A broader focused
   Chromium attempt had 7/9 pass; two inherited authoring cases were affected by low-memory
   browser starvation (177 MiB low-water) and an older fixture lacking the new saves method.
   The fixture now returns one valid retained row after editor open; typecheck passed afterward.
