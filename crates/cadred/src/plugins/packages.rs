@@ -2375,6 +2375,7 @@ mod tests {
                 "cadre.game-design",
                 "cadre.game-ideas",
                 "cadre.game-library",
+                "cadre.game-preview",
                 "cadre.gear-zero-assets",
                 "cadre.gear-zero-help",
                 "cadre.gear-zero-sync",

@@ -720,6 +720,16 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(asset_studio.clone()),
     );
     plugins_shared.set_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play));
+    #[cfg(target_os = "macos")]
+    plugins_shared.set_service(
+        crate::web_preview::PLUGIN_ID,
+        Arc::new(crate::web_preview::Router::new(
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ),
+        )),
+    );
     // Gear Zero Help and the Gear Zero asset library share Gear Zero Sync's credentials and
     // directory locks, so they are views of its router rather than routers of their own.
     let gear_zero_help = gear_zero_sync.help_router();

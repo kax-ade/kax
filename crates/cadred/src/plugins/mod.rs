@@ -3015,7 +3015,7 @@ mod tests {
         let Some(store) = store_for("zero-theme-bundled") else {
             return;
         };
-        assert_eq!(store.list().plugins.len(), 27, "cadre.game-design, cadre.game-library, cadre.game-ideas, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
+        assert_eq!(store.list().plugins.len(), 28, "cadre.game-design, cadre.game-library, cadre.game-ideas, cadre.game-preview, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
         let zero = store
             .list()
             .plugins
@@ -3277,7 +3277,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 27);
+        assert_eq!(result.plugins.len(), listed.plugins.len());
     }
 
     #[test]
@@ -4327,6 +4327,7 @@ mod tests {
         for daemon_or_none in [
             "cadre.asset-studio",
             "cadre.godot-play",
+            "cadre.game-preview",
             "cadre.3d-previewer",
             "cadre.gear-zero-sync",
             "cadre.desktop-pet",
