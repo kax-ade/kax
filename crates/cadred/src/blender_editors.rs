@@ -399,27 +399,19 @@ impl Editors {
                     "Historical Blender snapshots must be regular owner files.",
                 ));
             }
-            let size = usize::try_from(meta.len())
+            let _ = usize::try_from(meta.len())
                 .map_err(|_| error("Historical Blender snapshot is too large."))?;
-            entries.push((id.to_owned(), entry.path(), size));
+            entries.push((id.to_owned(), entry.path()));
         }
         // An event can be evicted only after its card has become terminal. This keeps a historical
         // card useful through an explicit review while still cleaning orphaned files after a crash.
-        let mut retained_count = 0usize;
-        let mut retained_bytes = 0usize;
-        for (id, path, size) in entries {
+        for (id, path) in entries {
             if !retained.contains(id.as_str()) {
                 std::fs::remove_file(path).map_err(io)?;
-            } else {
-                retained_count = retained_count.saturating_add(1);
-                retained_bytes = retained_bytes.saturating_add(size);
             }
         }
-        if retained_count > MAX_SNAPSHOTS || retained_bytes > SNAPSHOT_BYTES_LIMIT {
-            return Err(error(
-                "Historical Blender snapshots exceed their private storage limit; close or forget old save cards.",
-            ));
-        }
+        // Capacity is enforced by poll after orphan cleanup, where terminal events can be
+        // evicted while their files remain until the replacement record is durable.
         Ok(())
     }
     fn view(r: &Record) -> Value {
@@ -966,6 +958,10 @@ impl Editors {
                 settling.insert(id, digest);
                 continue;
             }
+            // Remove only orphaned snapshot files before changing the in-memory record. Files
+            // belonging to an event we may evict below must survive until the replacement record
+            // has been written, so a failed admission cannot damage the persisted card history.
+            self.prune_snapshots(&r)?;
             r.saved_version = digest.clone();
             r.revision = r.revision.saturating_add(1);
             r.saved_at = Some(now());
@@ -975,36 +971,86 @@ impl Editors {
                     event.status = SaveStatus::Superseded;
                 }
             }
-            let mut evicted_snapshot = None;
+            let mut evicted_snapshots = Vec::new();
             if r.saves.len() >= MAX_SAVE_EVENTS {
-                let old=r.saves.iter().position(|s|matches!(s.status,SaveStatus::Superseded|SaveStatus::Dismissed|SaveStatus::Completed)).ok_or_else(||error("Blender save evidence is full. Resolve retained reviews before observing more saves."))?;
-                evicted_snapshot = Some(r.saves[old].id.clone());
+                let old = r
+                    .saves
+                    .iter()
+                    .position(|s| {
+                        matches!(
+                            s.status,
+                            SaveStatus::Superseded | SaveStatus::Dismissed | SaveStatus::Completed
+                        )
+                    })
+                    .ok_or_else(|| {
+                        error("Blender save evidence is full. Resolve retained reviews before observing more saves.")
+                    })?;
+                evicted_snapshots.push(r.saves[old].id.clone());
                 r.saves.remove(old);
                 r.older_saves = r.older_saves.saturating_add(1);
             }
             // Keep the evicted event's file until the replacement record is durable. Otherwise a
             // failed snapshot write could leave the persisted old card pointing at nothing.
-            if evicted_snapshot.is_none() {
-                self.prune_snapshots(&r)?;
-            }
             let (snapshot_count, snapshot_bytes) = self.snapshot_usage(&r.id)?;
-            let evicted_size = evicted_snapshot.as_deref().and_then(|id| {
-                self.existing_snapshot_path(&r.id, id)
-                    .ok()
-                    .flatten()
-                    .and_then(|path| std::fs::metadata(path).ok())
-                    .and_then(|meta| usize::try_from(meta.len()).ok())
-            });
-            if snapshot_count.saturating_sub(if evicted_size.is_some() { 1 } else { 0 })
-                >= MAX_SNAPSHOTS
+            let mut evicted_count = evicted_snapshots
+                .iter()
+                .filter(|id| {
+                    self.existing_snapshot_path(&r.id, id)
+                        .ok()
+                        .flatten()
+                        .and_then(|path| std::fs::symlink_metadata(path).ok())
+                        .is_some_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+                })
+                .count();
+            let mut evicted_bytes = evicted_snapshots
+                .iter()
+                .filter_map(|id| {
+                    self.existing_snapshot_path(&r.id, id)
+                        .ok()
+                        .flatten()
+                        .and_then(|path| std::fs::symlink_metadata(path).ok())
+                        .filter(|meta| meta.is_file() && !meta.file_type().is_symlink())
+                        .and_then(|meta| usize::try_from(meta.len()).ok())
+                })
+                .sum::<usize>();
+            while snapshot_count.saturating_sub(evicted_count) >= MAX_SNAPSHOTS
                 || snapshot_bytes
-                    .saturating_sub(evicted_size.unwrap_or_default())
+                    .saturating_sub(evicted_bytes)
                     .saturating_add(bytes.len())
                     > SNAPSHOT_BYTES_LIMIT
             {
-                return Err(error(
-                    "Historical Blender snapshots are full; close or forget old save cards before observing another save.",
-                ));
+                let mut candidate = None;
+                for (index, event) in r.saves.iter().enumerate() {
+                    if !matches!(
+                        event.status,
+                        SaveStatus::Superseded | SaveStatus::Dismissed | SaveStatus::Completed
+                    ) || evicted_snapshots.iter().any(|id| id == &event.id)
+                    {
+                        continue;
+                    }
+                    let Some(path) = self.existing_snapshot_path(&r.id, &event.id)? else {
+                        continue;
+                    };
+                    let Ok(meta) = std::fs::symlink_metadata(path) else {
+                        continue;
+                    };
+                    if meta.is_file() && !meta.file_type().is_symlink() {
+                        let size = usize::try_from(meta.len())
+                            .map_err(|_| error("Historical Blender snapshot is too large."))?;
+                        candidate = Some((index, event.id.clone(), size));
+                        break;
+                    }
+                }
+                let Some((index, id, size)) = candidate else {
+                    return Err(error(
+                        "Historical Blender snapshots are full; close or forget old save cards before observing another save.",
+                    ));
+                };
+                r.saves.remove(index);
+                r.older_saves = r.older_saves.saturating_add(1);
+                evicted_snapshots.push(id);
+                evicted_count = evicted_count.saturating_add(1);
+                evicted_bytes = evicted_bytes.saturating_add(size);
             }
             r.saves.push(SaveEvent {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -1028,7 +1074,7 @@ impl Editors {
             save.snapshot_size = Some(bytes.len());
             save.snapshot_sha256 = Some(digest);
             self.save(&r)?;
-            if let Some(old_id) = evicted_snapshot {
+            for old_id in evicted_snapshots {
                 self.remove_snapshot(&r.id, &old_id)?;
             }
             self.prune_snapshots(&r)?;
@@ -1193,6 +1239,28 @@ mod tests {
             .export_snapshot_bound("root-one", &params, Some("chat-one"))
             .unwrap();
         assert_eq!(historical, bytes(1));
+    }
+    #[test]
+    fn terminal_snapshots_are_evicted_before_the_thirty_second_snapshot_limit_stalls_saves() {
+        let state = tempfile::tempdir().unwrap();
+        let e = Editors::new(state.path().into());
+        e.set_enabled(true);
+        let row = e
+            .create_bound("root-one", &input(), &bytes(0), Some("chat-one"))
+            .unwrap();
+        let first = settled(&e, &row, 1);
+        let editor_id = row["id"].as_str().unwrap();
+        let first_id = first["rows"][0]["save"]["id"].as_str().unwrap().to_owned();
+        for n in 2..=33 {
+            settled(&e, &row, n);
+        }
+        let record = e.record(editor_id).unwrap();
+        assert_eq!(record.saves.len(), MAX_SNAPSHOTS);
+        assert_eq!(record.older_saves, 1);
+        assert!(!e.snapshot_path(editor_id, &first_id).unwrap().exists());
+        let latest = record.saves.last().unwrap();
+        assert_eq!(latest.version, hash(&bytes(33)));
+        assert!(e.snapshot_bytes(&record, latest).is_ok());
     }
     #[test]
     fn damaged_snapshot_is_visible_and_refused_without_touching_the_live_document() {
