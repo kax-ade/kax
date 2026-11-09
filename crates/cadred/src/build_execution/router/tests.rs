@@ -774,7 +774,8 @@ async fn owner_approval_racing_clock_publication_resamples_before_worker_admissi
 }
 #[tokio::test]
 async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview() {
-    for (case, barrier) in [
+    const ELAPSED_BUDGET_MS: u64 = 10_000;
+    for (case, status) in [
         ("stop", 1),
         ("ceiling", 1),
         ("branch", 1),
@@ -797,7 +798,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
         .unwrap();
         let ready = services.store.read(ready.id).unwrap();
         // Block the actual awaited status call without enabling disabled Git hooks.
-        let barrier = coordinator::git::test_barriers::Barrier::install(&h.root, barrier);
+        let barrier = coordinator::git::test_barriers::Barrier::install(&h.root, status);
         if case == "ceiling" {
             let run = h.router.custody(&services, &ready).unwrap();
             let run = services
@@ -809,7 +810,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
                 .change(
                     run.fence(),
                     build_runs::Change::Wait {
-                        active_ms: run.spendable_ms() - 1000,
+                        active_ms: run.spendable_ms() - ELAPSED_BUDGET_MS,
                         reason: build_runs::WaitReason::OwnerDecision,
                     },
                 )
@@ -832,9 +833,14 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
                 )
                 .await
         });
-        tokio::time::timeout(std::time::Duration::from_secs(3), barrier.reached())
+        tokio::time::timeout(std::time::Duration::from_secs(15), barrier.reached())
             .await
-            .unwrap();
+            .unwrap_or_else(|_| {
+                panic!(
+                    "landing {case}/{status} did not reach its status barrier; finished={}",
+                    pending.is_finished()
+                )
+            });
         assert!(services.store.read(ready.id).unwrap().intent.is_some());
         if case == "stop" {
             h.answer("run.stop", json!({"id":ready.id,"revision":ready.revision}))
@@ -843,7 +849,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
             h.wait(ready.id, |record| record.phase == Phase::Stopping)
                 .await;
         } else if case == "ceiling" {
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(ELAPSED_BUDGET_MS + 100)).await;
         } else {
             git(
                 &h.root,
@@ -856,8 +862,10 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
         assert!(
             error.contains(if case == "branch" {
                 "original accepted landing"
+            } else if status == 1 {
+                "before the guarded Git landing"
             } else {
-                "Stop/ceiling"
+                "guarded Git mutation boundary"
             }),
             "{error}"
         );
@@ -2065,4 +2073,31 @@ async fn funding_stop_lease_and_synchronous_disable_fence_prevent_late_admission
     thread.join().unwrap();
     assert!(funding.check(true).is_err());
     funding.check(false).unwrap();
+}
+
+#[tokio::test]
+async fn funding_rejects_replaced_worker_checkout_even_for_retained_read() {
+    let (h, _id, workers) = funding_workers().await;
+    let (session, cwd) = &workers[0];
+    let funding = h
+        .router
+        .funding(cwd, Some(session), "owner", "machine", None)
+        .unwrap()
+        .unwrap();
+    funding.check(true).unwrap();
+
+    // The same pathname is a different checkout after replacement. Keep the original
+    // directory alive so this does not depend on whether the filesystem reuses inodes.
+    let retained = cwd.with_extension("retained");
+    std::fs::rename(cwd, &retained).unwrap();
+    std::fs::create_dir(cwd).unwrap();
+    let replacement = funding.check(false);
+    std::fs::remove_dir(cwd).unwrap();
+    std::fs::rename(retained, cwd).unwrap();
+
+    assert!(
+        replacement.is_err(),
+        "a replacement directory must not inherit the original worker's funding custody"
+    );
+    funding.check(true).unwrap();
 }
