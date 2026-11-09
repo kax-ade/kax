@@ -292,6 +292,15 @@ impl Fixture {
                         } else {
                             json!({"code":0,"data":{"operator_id":format!("model-{n}"),"project_id":format!("project-{n}")}})
                         }
+                    } else if [
+                        "/studio/operation/remesh",
+                        "/studio/operation/texture_model",
+                    ]
+                    .contains(&path.as_str())
+                    {
+                        let n = cloud.sends.fetch_add(1, Ordering::SeqCst) + 1;
+                        cloud.history.lock().unwrap().push(json!({"id":format!("project-{n}"),"operator":{"operator_id":format!("model-{n}"),"created_at":now()}}));
+                        json!({"code":0,"data":{"operator_id":format!("model-{n}"),"project_id":format!("project-{n}")}})
                     } else if path.starts_with("/studio/progress/") {
                         if mode == "pause-progress" {
                             cloud.entered.notify_one();
@@ -431,6 +440,15 @@ impl Fixture {
             .unwrap();
         id
     }
+    async fn approve_request(&self, mut request: Value) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        request["id"] = json!(id);
+        let q = self.invoke(REVIEW, request).await.unwrap();
+        self.invoke(AUTHORIZE, json!({"token":q["token"]}))
+            .await
+            .unwrap();
+        id
+    }
 }
 fn make_router(
     root: &Arc<Mutex<String>>,
@@ -560,6 +578,83 @@ async fn real_http_email_profile_owner_approval_tool_dispatch_export_fallback_an
         .to_ascii_lowercase()
         .contains("authorization"));
 }
+
+#[tokio::test]
+async fn model_edits_use_gear_zero_remesh_and_texture_contracts() {
+    let f = Fixture::new().await;
+    f.login().await;
+    let base = f.approve("a wooden bird").await;
+    f.invoke("generation.submit", json!({"id":base}))
+        .await
+        .unwrap();
+    f.invoke("jobs.refresh", json!({"id":base})).await.unwrap();
+
+    let simplify = f
+        .approve_request(json!({
+            "tool":"simplify",
+            "modelProject":"project-1",
+            "faces":1500,
+            "keepPrivate":true
+        }))
+        .await;
+    f.invoke("generation.submit", json!({"id":simplify}))
+        .await
+        .unwrap();
+    f.invoke("jobs.refresh", json!({"id":simplify}))
+        .await
+        .unwrap();
+    let simplify_seen = f
+        .cloud
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| s.path == "/studio/operation/remesh")
+        .cloned()
+        .expect("remesh request");
+    assert_eq!(
+        simplify_seen.body,
+        json!({
+            "project_id":"project-1",
+            "model_version":client::MODEL,
+            "quad":false,
+            "bake":true,
+            "face_limit":1500,
+            "part_name_list":[]
+        })
+    );
+
+    let retexture = f
+        .approve_request(json!({
+            "tool":"retexture",
+            "modelProject":"project-1",
+            "faces":5000,
+            "keepPrivate":true
+        }))
+        .await;
+    f.invoke("generation.submit", json!({"id":retexture}))
+        .await
+        .unwrap();
+    let texture_seen = f
+        .cloud
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| s.path == "/studio/operation/texture_model")
+        .cloned()
+        .expect("texture request");
+    assert_eq!(
+        texture_seen.body,
+        json!({
+            "project_id":"project-1",
+            "model_version":client::MODEL,
+            "texture_quality":"standard",
+            "texture_alignment":"standard"
+        })
+    );
+}
+
 #[tokio::test]
 async fn lost_submit_and_restart_never_replay_or_auto_adopt_external_history() {
     let mut f = Fixture::new().await;

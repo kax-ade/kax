@@ -140,6 +140,8 @@ impl Job {
                 "multiview-model",
                 "rig",
                 "animate",
+                "simplify",
+                "retexture",
             ]
             .contains(&self.spec.tool.as_str())
             || self.spec.pictures.len() > 4
@@ -166,6 +168,8 @@ impl Job {
                 .as_ref()
                 .is_some_and(|p| identifier(&json!(p)).is_none())
             || (self.spec.tool == "animate" && self.spec.rig.is_none())
+            || (matches!(self.spec.tool.as_str(), "simplify" | "retexture")
+                && self.spec.source_project.is_none())
             || self.spec.animations.len() > 5
             || self
                 .spec

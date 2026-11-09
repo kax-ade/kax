@@ -61,6 +61,8 @@ fn operation_tool(p: &Value) -> Result<&str> {
         "multiview-model",
         "rig",
         "animate",
+        "simplify",
+        "retexture",
     ]
     .contains(&tool)
     {
@@ -472,7 +474,7 @@ impl Router {
                 .map(|v| relative_picture(&scope.root, v))
                 .collect::<Result<Vec<_>>>()?;
             let source_project = p["modelProject"].as_str().map(str::to_owned);
-            if ["rig", "animate"].contains(&tool)
+            if ["rig", "animate", "simplify", "retexture"].contains(&tool)
                 && source_project
                     .as_deref()
                     .is_none_or(|v| identifier(&json!(v)).is_none())

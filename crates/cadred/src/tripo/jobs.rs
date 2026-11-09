@@ -15,6 +15,7 @@ pub(super) struct Jobs {
 }
 impl Jobs {
     async fn operation(
+        &self,
         auth: &super::auth::Auth,
         account: &Account,
         job: &Job,
@@ -124,6 +125,40 @@ impl Jobs {
                     json!({"project_id":project,"model_version":"v2.5-20260210","rig_type":spec.rig,"animations":spec.animations}),
                 ))
             }
+            "simplify" | "retexture" => {
+                let project = spec.source_project.as_deref().ok_or_else(invalid)?;
+                if !self
+                    .journal
+                    .list(&job.scope, &account.id)?
+                    .iter()
+                    .any(|item| item.project.as_deref() == Some(project))
+                {
+                    return Err(fail("TRIPO_SOURCE", "The selected project was not produced by this Tripo plugin on this workspace."));
+                }
+                if !auth
+                    .client
+                    .newest(&account.jwt)
+                    .await?
+                    .iter()
+                    .any(|item| item["project"].as_str() == Some(project))
+                {
+                    return Err(fail(
+                        "TRIPO_SOURCE",
+                        "The selected project is not retained on the connected Tripo account.",
+                    ));
+                }
+                if spec.tool == "simplify" {
+                    Ok((
+                        "/operation/remesh",
+                        json!({"project_id":project,"model_version":MODEL,"quad":false,"bake":true,"face_limit":spec.faces,"part_name_list":[]}),
+                    ))
+                } else {
+                    Ok((
+                        "/operation/texture_model",
+                        json!({"project_id":project,"model_version":MODEL,"texture_quality":"standard","texture_alignment":"standard"}),
+                    ))
+                }
+            }
             _ => Err(fail("INVALID_PARAMS", "Unknown Tripo operation.")),
         }
     }
@@ -162,7 +197,7 @@ impl Jobs {
         // Prepare and upload source assets before the durable paid-send intent. Provider uploads
         // and the free rig check are retryable/non-billing; only the operation POST below enters
         // the ambiguous-charge state.
-        let (operation_path, operation_body) = Self::operation(auth, account, &job, &check).await?;
+        let (operation_path, operation_body) = self.operation(auth, account, &job, &check).await?;
         job.status = "sending".into();
         job.sent_at = super::now();
         job.uncertain_charge = true;
