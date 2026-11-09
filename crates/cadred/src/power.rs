@@ -75,11 +75,22 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
-    pub(crate) fn start(manager: SessionManager, log: Option<DaemonLogHook>) -> Option<Self> {
+    pub(crate) fn start(
+        manager: SessionManager,
+        plugins: std::sync::Arc<crate::plugins::PluginsShared>,
+        log: Option<DaemonLogHook>,
+    ) -> Option<Self> {
         if std::env::var("CADRE_KEEP_AWAKE").as_deref() == Ok("0") {
             return None;
         }
-        Self::spawn(move || manager.has_active_work(), SystemBackend, log)
+        Self::spawn(
+            move || {
+                let plugin_work = plugins.has_active_work();
+                manager.has_active_work() || plugin_work
+            },
+            SystemBackend,
+            log,
+        )
     }
 
     fn spawn<B: Backend + Send + 'static>(

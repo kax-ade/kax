@@ -1,3 +1,4 @@
+import { PluginSleepPreventionScenario } from "./pluginSleepPrevention.js";
 import {installToolboxFixture} from "./toolboxFixture.js";
 import { installGameAssetsFixture } from "./gameAssetsFixture.js";
 import { installGameDesignFixture } from "./gameDesignFixture.js";
@@ -20525,6 +20526,13 @@ export const SCENARIOS: Scenario[] = [
     },
   },
 ];
+
+SCENARIOS.push({
+  id: "plugin-sleep-prevention",
+  title: "Unreal Build - sleep prevention unavailable",
+  description: "An active build warns that the machine may sleep; cancellation settles the existing run.",
+  render: () => <PluginSleepPreventionScenario />,
+});
 
 export const SCENARIO_IDS = SCENARIOS.map((scenario) => scenario.id);
 

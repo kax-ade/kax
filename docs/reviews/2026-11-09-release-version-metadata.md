@@ -101,20 +101,20 @@ Reservations: G17 Game Preview 0.1.6; G27 3d-previewer 0.1.8.
 |#53|`b62ce5b4e865d8a705431aa5c129240a9f57a046`|asset-studio|0.5.4|`6f6e7b3f75367ad7304c2e7d2999bc03190a2484241fce338ab2c33e4e9e24d2`|
 |#53|`b62ce5b4e865d8a705431aa5c129240a9f57a046`|game-design|0.2.2|`1f8a0ddb6218bb721fae5735f2c1b3eda2fd49741a4be0a1a9127e8d4be38bcb`|
 |#53|`b62ce5b4e865d8a705431aa5c129240a9f57a046`|game-library|0.1.1|`ede76a1ef0677348a2f0d658b568e707c1571e942a4521c5084f4ff054ad1b93`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|3d-previewer|0.1.7|`7b7123b9024077822737c2152a554d072a208553a21ac270157be69301e2ddd1`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|asset-studio|0.5.7|`08fe52bdb0f4a084dfa1caa2b6f295941393b7ebdd71af77d06204760b40db82`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|core|0.3.2|`332c39faf6622ddc51362a961509e30e0966823df594059fb4523fd068663a35`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|desktop-pet|0.1.3|`6cc8e85f5f2899b1ab42938a0bcab4963d6755e8341ae4eb49a812fb5188fd4d`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|gear-zero-assets|0.1.5|`75c552297b469a31079f0ac277453f656e575e5804ff7dedf114d3663762e96e`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|gear-zero-help|0.3.5|`15a7565e338fd49862f5b9b84733dae66670e9cf0eceb69af87afc3f7c1ba37c`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|gear-zero-sync|0.4.5|`62a6a2b59417845f7bc98a9cfc9ed8233adfe429b399dd222fe863dd720067e6`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|git-panel|0.4.1|`8853d539c14bae8d6dd5b7736bf8741b881027ac1619f827431abf0601e2c597`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|godot-play|0.3.2|`629081b806f1a1ae627d16eae677f4406e3c8d7a0316fba19f7127bad569f831`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|perforce|0.3.1|`356f66b765429b6b3b08aae1ec42637cf4b6a8f0a2227108a1f008a86a885c57`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|unreal-crash-triage|0.1.2|`fa294c55b100c4dbb2454dd040bd33110b08fd024457f89ef3ec8ab537c20a78`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|unreal-datatable|0.1.2|`cf21204ce4e1a80e535baa82cd892cb1a2b1fa8b51f562f939c3b865374fb11d`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|unreal-live|0.1.2|`2c8751dce3df2944d69428569e4feee1b7c1243729fefa779618af9e0625e815`|
-|#56|`5e13ff75d09c92b360d54627d3f690c620e3e1e0`|unreal-project|0.1.2|`a00414c2108619b52cd7185097bee40b764bc7e1847793a5d627a9af9c67f60a`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|3d-previewer|0.1.7|`7b7123b9024077822737c2152a554d072a208553a21ac270157be69301e2ddd1`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|asset-studio|0.5.7|`08fe52bdb0f4a084dfa1caa2b6f295941393b7ebdd71af77d06204760b40db82`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|core|0.3.2|`332c39faf6622ddc51362a961509e30e0966823df594059fb4523fd068663a35`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|desktop-pet|0.1.3|`6cc8e85f5f2899b1ab42938a0bcab4963d6755e8341ae4eb49a812fb5188fd4d`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|gear-zero-assets|0.1.5|`75c552297b469a31079f0ac277453f656e575e5804ff7dedf114d3663762e96e`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|gear-zero-help|0.3.5|`15a7565e338fd49862f5b9b84733dae66670e9cf0eceb69af87afc3f7c1ba37c`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|gear-zero-sync|0.4.5|`62a6a2b59417845f7bc98a9cfc9ed8233adfe429b399dd222fe863dd720067e6`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|git-panel|0.4.1|`8853d539c14bae8d6dd5b7736bf8741b881027ac1619f827431abf0601e2c597`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|godot-play|0.3.2|`629081b806f1a1ae627d16eae677f4406e3c8d7a0316fba19f7127bad569f831`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|perforce|0.3.1|`356f66b765429b6b3b08aae1ec42637cf4b6a8f0a2227108a1f008a86a885c57`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|unreal-crash-triage|0.1.2|`fa294c55b100c4dbb2454dd040bd33110b08fd024457f89ef3ec8ab537c20a78`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|unreal-datatable|0.1.2|`cf21204ce4e1a80e535baa82cd892cb1a2b1fa8b51f562f939c3b865374fb11d`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|unreal-live|0.1.2|`2c8751dce3df2944d69428569e4feee1b7c1243729fefa779618af9e0625e815`|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|unreal-project|0.1.2|`a00414c2108619b52cd7185097bee40b764bc7e1847793a5d627a9af9c67f60a`|
 |#57|`2c7f77e3b5be874a12c7a56df6259a44886c4f64`|3d-previewer|0.1.4|`8507a8f9cf305feac84211895098930d148f86fd5c62bb8d9c2889c0a6133529`|
 |#57|`2c7f77e3b5be874a12c7a56df6259a44886c4f64`|game-preview|0.1.2|`7767cd08984e692ee64818d5225eb47f627c8feef2ae9d83a53802c7f490370a`|
 |#58|`b0a14970a1460d5c2ca3a90d9ad7c298c8b1c0df`|gear-zero-help|0.3.6|`4f03dc0f29b949137d84f5cde0192f130d411b32d4768842988fe7a2ad9dc812`|
@@ -132,3 +132,24 @@ Reservations: G17 Game Preview 0.1.6; G27 3d-previewer 0.1.8.
 |#65|`121c16ab0b0e0e878cc90c80fd4b878b691300e5`|gear-zero-assets|0.1.6|`15ac0308129165961fd331bc71f20e9cf6fa20e5cbe56d2b496b6a58dc1d7251`|
 |#66|`bd4f61b222a98ecd4fe030828b6bce153e868a11`|game-preview|0.1.1|`655a37bf7ba33de3a150bf6d01f94010e5541c1d29d3fcd4636e08674dc9dd5a`|
 |#67|`32a555fa36de27e8d83ad077a22edcb2d460d257`|game-preview|0.1.5|`67cf5f7a80cbd4a82b096818001bfba85898e5e38b6337e12aa7d990d9064dc9`|
+
+## Later upstream-main drift: plugin #56 / core #1630
+
+After the batch was reviewed, plugin main advanced from the immutable source
+baseline `3fd21436667087c9ad93ff0e6517c6f8ce848508` to observed target
+`bdaf919f463f7a23e6326972b86aa65dc22d2bd8` (merged plugin PR #20).
+Only unreal-insights handlers, tests and manifest changed upstream. Its 0.1.2
+source artifact differs from #56, so #56 now reserves unreal-insights 0.1.3.
+This supplement supersedes the earlier matrix's implicit #56 insights 0.1.2
+slot. The source baseline, original parents and runtime proof remain fixed;
+no upstream source is rebased or imported into #56. The durable target-main
+ref is checked separately at the exact observed hash before every write.
+No other associated PR inherits #56's insights fingerprint. G17 preview
+0.1.6 and G27 3d-previewer 0.1.8 remain unused by the observed main tree.
+The associated 34 PR source trees still occupy 86 unique slots; including
+observed main occupies 87 slots, with no distinct-fingerprint collision.
+Registry availability was not queried and no registry publication occurred.
+
+|Plugin PR|Corrected plugin head|Package|Version|SHA-256 of normalized source inputs|
+|---|---|---|---|---|
+|#56|`6751ad61a086cdbb73448d5496bb1c98bceba3e2`|unreal-insights|0.1.3|`40618beb2062a4548f21474b852bbc57f6636736edba9b6e792e1b561993b2c9`|
