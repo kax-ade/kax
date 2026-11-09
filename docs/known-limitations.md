@@ -55,6 +55,17 @@ An unresolved folder notice can be explicitly dismissed with **Dismiss notice an
 This forgets its recovery notice only; it never deletes, repairs or changes the folder. Copy
 the shown path before dismissing it if you want to inspect the retained files later.
 
+## Game Build
+
+[Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
+IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
+switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
+chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
+prepared instructions, not an execution engine or a promise that checks have run. Recipes need an
+explicit reported failure. Automatic learning and outcome statistics are disabled.
+Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
+project registration already sent while authorized may still finish; it is not rolled back.
+
 ## Game Design
 
 [Game Design](./user-guide.md#game-design-in-project-files) edits game files, rather than syncing separate browser metadata. Local drafts last while the frame remains open; save before closing. A valid game manifest and a relative `NOTES.md` are required. Legacy Ideas references can be read up to 4 MiB. New images are static PNG/JPEG/WebP, up to 512 KiB and 16 million pixels; 24 linked references, 96 retained upload files and 32 MiB retained images are allowed. Files are never deleted automatically; manage retained files outside the editor when full. Language/leaderboard settings are design plans, not translations, published score services or a runtime settings contract.
@@ -530,6 +541,8 @@ reading in full rather than skimming:
 - **One unreadable plugin no longer hides the rest.** A package CADRE cannot read is dropped **on
   its own** and named under **Not loaded** in the plugin Store, with the reason; the other plugins
   on that machine are unaffected. A package built for a newer CADRE is the usual cause.
+  Large lists of malformed contributions are repaired the same way, including when the schema
+  parser cannot collect all of their errors; readable contributions and neighbouring packages remain.
 - **The Summary card's git section is the Git plugin, so turning the plugin off removes it.** There
   is no built-in git section any more ([#1226](https://github.com/AlayaGear/gear-cadre/pull/1226)).
   Git (`cadre.git-panel`) is on by default, and is turned on once when an app or engine is

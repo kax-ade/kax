@@ -8,6 +8,8 @@ import { selectLocalMachineId, selectViewerUserId } from "../../store/context.js
 import { pluginTargetWritable } from "../hostInstall.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
 import { registerGameLibraryBridge } from "../gameLibraryBridge.js";
+import { registerGameBuildBridge } from "../gameBuildBridge.js";
+import { readPluginAssetText } from "../../workbench/pluginAssets.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
 import { onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
@@ -27,8 +29,9 @@ import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProje
 import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library, build }) => {
   const unregisterLibrary = library ? registerGameLibraryBridge(library, fileSystemFor) : () => {};
+  const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
@@ -45,6 +48,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     },
   });
   const unregister = () => {
+    unregisterBuild();
     unregisterIdeas();
     unregisterLibrary();
     unregisterGamePreview();
@@ -113,9 +117,7 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
     async openDraft(identity, path, prompt, signal) {
       const owner = selectViewerUserId(store.getState());
       const current = () => !signal.aborted && owner === selectViewerUserId(store.getState())
-        && identity.contextId === store.getState().active.contextId && pluginTargetWritable(store.getState(), identity)
-        && isPluginInstalled(store.getState().installedPlugins, identity.pluginId)
-        && pluginContributionStatus(identity.machineId, identity.pluginId, identity.contributionId) === "enabled";
+        && runtime.ideas!.current(identity);
       if (!current()) throw new Error("The game connection changed.");
       if (store.getState().drafts[identity.machineId]?.path || store.getState().drafts[identity.machineId]?.text?.trim()) throw new Error("An unsent chat already exists.");
       await controller.addDaemonProject(identity.machineId, path);
@@ -191,6 +193,32 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
      if (!current() || !runtime.ideas!.draftAvailable(identity.machineId)) throw new Error("An unsent chat appeared or the connection changed.");
      store.getState().setDraft(identity.machineId, { path, text: prompt });
      await openDraftPane(identity.machineId);
+   },
+ };
+ const ideas = runtime.ideas!;
+ runtime.build = {
+   scope: ideas.scope, current: ideas.current, watch: ideas.watch, draftAvailable: ideas.draftAvailable, openDraft: ideas.openDraft,
+   async chooseProject(identity, signal) {
+     return await choosePluginTarget({ link: "project", pluginTitle: "Choose a game project for this prepared work", options: [],
+       contextId: identity.contextId ?? "local", directory: { machineId: identity.machineId } }, signal) ?? undefined;
+   },
+   async packaged(identity) {
+     const snapshot = await controller.readMachinePlugins(identity.machineId);
+     return snapshot.plugins.flatMap(plugin => (plugin.agentSkills ?? []).map(skill => ({
+       pluginId: plugin.manifest.id, pluginName: plugin.manifest.name, version: plugin.manifest.version,
+       name: skill.name, enabled: skill.enabled, available: plugin.enabled && !plugin.blocked?.length,
+     })));
+   },
+   async readPackaged(identity, pluginId, name) {
+     const snapshot = await controller.readMachinePlugins(identity.machineId), plugin = snapshot.plugins.find(item => item.manifest.id === pluginId);
+     if (!plugin?.agentSkills?.some(skill => skill.name === name)) throw new Error("This daemon does not expose that packaged skill. Update the daemon or reload its plugin roster.");
+     return readPluginAssetText(identity.machineId, pluginId, plugin.manifest.version, `skills/${name}/SKILL.md`);
+   },
+   async togglePackaged(identity, pluginId, name, enabled) {
+     const owner = selectViewerUserId(store.getState());
+     await controller.setMachineSkillEnabled(identity.machineId, pluginId, name, enabled, {
+       stillWanted: () => owner === selectViewerUserId(store.getState()) && ideas.current(identity),
+     });
    },
  };
  return runtime;
