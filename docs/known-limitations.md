@@ -692,6 +692,11 @@ writing several files. No persistent game profile is shared between runs.
 Game-reported state and readiness are untrusted observations. Contract input uses
 named validated actions, and does not synthesize trusted OS input. Snapshots contain
 only the native game view and are bounded to 2,048 pixels on each axis and 4 MiB.
+The optional input tape records only trusted keyboard and pointer events, capped
+at 256 events and 10 seconds. Replay dispatches synthetic events in order; it
+does not preserve wall-clock timing and is not a deterministic replay, score,
+or trusted-state mechanism. Tapes are local to one attached run and are dropped
+when that run stops or the tab is hidden.
 Requests time out and tear down a stalled surface, but CPU, memory, audio and
 JavaScript instruction quotas are not implemented. WebKit permissions, navigation,
 temporary storage, CSP and the initialization guard are browser boundaries;

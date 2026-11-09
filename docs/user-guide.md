@@ -1513,6 +1513,13 @@ axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
 The optional contract also accepts validated key, normalized pointer and reset
 actions through its fixed input method; it receives no arbitrary script API.
 
+**Record input** starts an explicit tape of trusted keyboard and pointer events
+for the attached run. **Stop recording** returns at most 256 events over 10
+seconds; **Replay input** dispatches that tape in order as synthetic events.
+The tape is bounded and discarded on Stop, Reload, hiding the tab or closing
+the preview. Its timestamps are retained for context, while replay makes no
+timing, determinism, score or game-state claim.
+
 After the native game attaches, **Read controls** inspects the optional
 `window.cadreGame.controls` v1 descriptor. Supported games expose simulation
 pause/resume, 1×/2×/4× speed, named seeded starts and typed value edits. These
