@@ -418,6 +418,17 @@ impl Coordinator {
         revision: u64,
         settled: bool,
     ) -> Result<Thread> {
+        self.checkpoint_admitted(root, id, revision, settled, None)
+            .await
+    }
+    pub(crate) async fn checkpoint_admitted(
+        &self,
+        root: &Path,
+        id: Uuid,
+        revision: u64,
+        settled: bool,
+        admission: Option<LandingAdmission>,
+    ) -> Result<Thread> {
         if !settled {
             return Err(
                 "The native worker has not stopped; checkpoint and landing are blocked.".into(),
@@ -434,12 +445,21 @@ impl Coordinator {
         let worktree = t.worktree.clone();
         let before = t.turns.last().ok_or("Missing turn.")?.before.clone();
         let turn_number = t.turns.len();
+        if let Some(admission) = &admission {
+            admission()?;
+        }
         t.phase = Phase::Checkpointing;
         t.change()?;
         locked.save()?;
         let after = git::head(&worktree).await?;
         let changed = git::changed(&worktree, &before, &after).await?;
+        if let Some(admission) = &admission {
+            admission()?;
+        }
         git::preserve(root, id, &format!("turn/{turn_number}/after"), &after).await?;
+        if let Some(admission) = &admission {
+            admission()?;
+        }
         let t = locked.project.as_mut().unwrap().thread_mut(id)?;
         let turn = t.turns.last_mut().unwrap();
         turn.after = Some(after);
@@ -588,6 +608,21 @@ impl Coordinator {
         revision: u64,
         operation: Uuid,
     ) -> Result<Thread> {
+        self.repair_admitted(root, id, revision, operation, None, None)
+            .await
+    }
+    pub(crate) async fn repair_admitted(
+        &self,
+        root: &Path,
+        id: Uuid,
+        revision: u64,
+        operation: Uuid,
+        expected: Option<(&str, &str)>,
+        admission: Option<LandingAdmission>,
+    ) -> Result<Thread> {
+        if let Some(admission) = &admission {
+            admission()?;
+        }
         let (original, source) = {
             let mut locked = self.project(root).await?;
             let t = locked.project.as_mut().unwrap().thread_mut(id)?;
@@ -613,6 +648,17 @@ impl Coordinator {
         if git::head(&original.worktree).await? != source {
             return Err("The source changed before repair.".into());
         }
+        if let Some((expected_source, expected_destination)) = expected {
+            if source != expected_source || self.original_base(root).await? != expected_destination
+            {
+                return Err(
+                    "The recorded repair parents changed; preparation was not replayed.".into(),
+                );
+            }
+        }
+        if let Some(admission) = &admission {
+            admission()?;
+        }
         let request = Create { operation_id: operation, title: format!("Repair: {}", truncate_title(&original.title)),
             vendor: original.vendor, model: original.model,
             prompt: format!("Resolve the merge of {source} while preserving both parents. Review, test and commit in this repair worktree, then stop and checkpoint. Do not change the project checkout.") };
@@ -637,7 +683,11 @@ impl Coordinator {
         check_thread(t).await?;
         let destination = self.original_base(root).await?;
         git::clean(&t.worktree).await?;
-        if destination != t.base {
+        if destination != t.base
+            || expected.is_some_and(|(expected_source, expected_destination)| {
+                expected_source != source || expected_destination != destination
+            })
+        {
             return Err(
                 "The destination advanced before repair; the unused worktree was retained.".into(),
             );
@@ -651,6 +701,9 @@ impl Coordinator {
         t.change()?;
         let worktree = t.worktree.clone();
         locked.save()?;
+        if let Some(admission) = &admission {
+            admission()?;
+        }
         let merge = git::run(&worktree, &["merge", "--no-ff", "--no-commit", &source]).await;
         let pending = git::run(&worktree, &["rev-parse", "--verify", "MERGE_HEAD"]).await;
         let t = locked.project.as_mut().unwrap().thread_mut(created.id)?;
