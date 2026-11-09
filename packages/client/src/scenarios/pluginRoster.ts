@@ -17,6 +17,7 @@
  */
 
 import { builtinProviderManifests, type MachinePluginStateMsg, type PluginInstalledMsg, type PluginManifestMsg } from "@cadre/protocol";
+import coordinatorManifest from "../../../../plugins/project-coordinator/manifest.json" with { type: "json" };
 import assetStudioManifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
 import gameBuildManifest from "../../../../plugins/game-build/manifest.json" with { type: "json" };
 import gameIdeasManifest from "../../../../plugins/game-ideas/manifest.json" with { type: "json" };
@@ -63,6 +64,7 @@ export const BUNDLED_PLUGIN_ROSTER: readonly MachinePluginStateMsg[] = [
   gitlabManifest,
   godotPlayManifest,
   perforceManifest,
+  coordinatorManifest,
   uiStudioManifest,
   zeroThemeManifest,
 ].map(entry);
