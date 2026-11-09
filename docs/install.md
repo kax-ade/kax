@@ -546,6 +546,6 @@ When something breaks, start at [troubleshooting.md](./troubleshooting.md). When
 it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login auto-start entry,
 `~/.cadre` and what stays on the relay.
 
-For [retained Blender editing](./user-guide.md#retained-editing-in-blender), update the client, daemon, Game Design and 3D Asset Studio together. The selected executable must belong to a Blender.app bundle; editing remains local-owner macOS. Private `.blend` files stay in daemon state outside game exports.
+For [retained Blender editing](./user-guide.md#retained-editing-in-blender), update the client, daemon, Game Design and 3D Asset Studio together. The selected executable must belong to a Blender.app bundle; editing remains local-owner macOS. Private `.blend` files stay in daemon state outside game exports. Original-chat save evidence requires the matching client, daemon and 3D Asset Studio 0.8.0. Open the studio from a chat to bind a new editor to that chat; existing/project-only editors require explicit binding.
 
 **Blender program** in 3D Asset Studio finds the remembered, system or user Applications path without executing it. Explicitly check and remember a path to reuse it across windows/restarts. Install Blender yourself; this discovery feature does not download it.
