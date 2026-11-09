@@ -37,6 +37,7 @@ impl Fixture {
                         root: self.directory.path().to_str().unwrap().into(),
                         build: None,
                         message: Some(id),
+                        automatic: None,
                     },
                     owner: "owner".into(),
                     machine: "machine".into(),

@@ -47,6 +47,8 @@ struct GenerationScope {
     invoking_session: Option<String>,
     input: Option<crate::gear_zero_input::Funding>,
     standing: Option<crate::gear_zero_input::Standing>,
+    automatic: Option<allowance::Automatic>,
+    history_offset: usize,
     #[cfg(unix)]
     funding: Option<crate::build_execution::funding::Funding>,
 }
@@ -85,6 +87,7 @@ pub(super) struct GenerationCall<'a> {
     pub server: &'a str,
     pub credential: &'a str,
     pub input: crate::gear_zero_input::Selection,
+    pub automatic: Vec<allowance::Automatic>,
 }
 impl GenerationCall<'_> {
     fn check(&self, router: &Router, scope: &GenerationScope) -> Result<()> {
@@ -284,6 +287,7 @@ impl Router {
             root: cwd.clone(),
             build: None,
             message: None,
+            automatic: None,
         };
         let has_build = {
             #[cfg(unix)]
@@ -295,7 +299,7 @@ impl Router {
                 false
             }
         };
-        let retained = params
+        let mut retained = params
             .get("messageId")
             .map(|value| {
                 if has_build
@@ -343,11 +347,136 @@ impl Router {
                 Ok(receipt.scope)
             })
             .transpose()?;
+        if let Some(id) = params.get("originalRequestId") {
+            let id = id
+                .as_str()
+                .filter(|id| allowance::request_id(id))
+                .ok_or_else(|| fail("INVALID_PARAMS", "Invalid original request identity."))?;
+            if !matches!(
+                invocation.call.method.as_str(),
+                "generation.job" | "generation.allowance"
+            ) || params.get("automaticId").is_some()
+                || params.get("messageId").is_some()
+                || params.get("originalFinite").is_some()
+            {
+                return Err(fail(
+                    "INVALID_PARAMS",
+                    "An original request identity only reads its retained funding.",
+                ));
+            }
+            let lookup = {
+                #[cfg(unix)]
+                if let Some(funding) = &funding {
+                    allowance::Scope {
+                        session: format!("build:{}", funding.identity.run),
+                        root: funding
+                            .project
+                            .to_str()
+                            .ok_or_else(|| {
+                                fail(
+                                    "WORKSPACE_CHANGED",
+                                    "The build project path is unsupported.",
+                                )
+                            })?
+                            .into(),
+                        build: Some(funding.identity.clone()),
+                        ..purse.clone()
+                    }
+                } else {
+                    purse.clone()
+                }
+                #[cfg(not(unix))]
+                purse.clone()
+            };
+            retained = Some(self.0.generations.journal.original_scope(&lookup, id)?);
+        }
+        let original_finite = params.get("originalFinite").is_some();
+        if original_finite
+            && (params["originalFinite"] != true
+                || !matches!(
+                    invocation.call.method.as_str(),
+                    "generation.job" | "generation.allowance"
+                )
+                || params.get("automaticId").is_some()
+                || params.get("messageId").is_some())
+        {
+            return Err(fail(
+                "INVALID_PARAMS",
+                "An original finite identity only reads an original request.",
+            ));
+        }
+        if params.get("automaticId").is_some() && params.get("messageId").is_some() {
+            return Err(fail(
+                "INVALID_PARAMS",
+                "Choose one original funding identity.",
+            ));
+        }
+        let original_automatic = params
+            .get("automaticId")
+            .map(|value| {
+                if !matches!(
+                    invocation.call.method.as_str(),
+                    "generation.job" | "generation.allowance"
+                ) {
+                    return Err(fail(
+                        "INVALID_PARAMS",
+                        "An automatic identity only reads an original request.",
+                    ));
+                }
+                let id = value
+                    .as_str()
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                    .ok_or_else(|| fail("INVALID_PARAMS", "Invalid automatic funding identity."))?;
+                let policies = self.0.generations.journal.automatic()?;
+                if !policies
+                    .iter()
+                    .any(|p| p.id == id && p.server == purse.server && p.account == purse.account)
+                {
+                    return Err(fail(
+                        "REQUEST_CHANGED",
+                        "The original automatic funding belongs to another account.",
+                    ));
+                }
+                Ok(id)
+            })
+            .transpose()?;
+        let automatic = if !original_finite
+            && retained.is_none()
+            && original_automatic.is_none()
+            && matches!(
+                invocation.call.method.as_str(),
+                "generation.submit"
+                    | "generation.allowance"
+                    | "generation.job"
+                    | "generation.capabilities"
+                    | "generation.operations"
+            ) {
+            invocation
+                .automatic
+                .iter()
+                .find(|p| {
+                    p.enabled
+                        && p.server == purse.server
+                        && p.account == purse.account
+                        && p.authorization == digest(invocation.credential.as_bytes())
+                })
+                .cloned()
+        } else {
+            None
+        };
+        if let Some(policy) = &automatic {
+            purse.automatic = Some(policy.id);
+        }
+        if let Some(id) = original_automatic {
+            purse.automatic = Some(id);
+        }
         let mut standing = None;
         let input = if let Some(retained) = retained {
             purse = retained;
             None
-        } else if !has_build
+        } else if !original_finite
+            && purse.automatic.is_none()
+            && !has_build
             && !matches!(invocation.call.method.as_str(), GRANT_QUOTE | GRANT_CONFIRM)
         {
             match &invocation.input {
@@ -395,16 +524,38 @@ impl Router {
                 "Open a chat or select a native build for this allowance.",
             ));
         }
+        let history_offset = params
+            .get("historyOffset")
+            .map(|offset| {
+                offset
+                    .as_u64()
+                    .filter(|offset| {
+                        *offset <= 512
+                            && *offset % 8 == 0
+                            && invocation.call.method == "generation.allowance"
+                    })
+                    .ok_or_else(|| fail("INVALID_PARAMS", "Choose a valid history page."))
+            })
+            .transpose()?
+            .unwrap_or(0) as usize;
         let scope = GenerationScope {
             purse,
             cwd,
             invoking_session: session.map(str::to_owned),
             input,
             standing,
+            automatic,
+            history_offset,
             #[cfg(unix)]
             funding,
         };
         invocation.check(self, &scope)?;
+        if let Some(policy) = &scope.automatic {
+            self.0
+                .generations
+                .journal
+                .ensure_automatic(&scope, policy)?;
+        }
         Ok(scope)
     }
     async fn generation_builds(&self, invocation: &GenerationCall<'_>) -> Result<Value> {
@@ -495,10 +646,32 @@ impl Router {
         Ok((wallet, price))
     }
     fn allowance_answer(&self, scope: &GenerationScope, credential: &str) -> Result<Value> {
-        let view = self.0.generations.journal.view(scope)?;
-        let current = view.authorization.as_deref() == Some(digest(credential.as_bytes()).as_str());
+        let mut view = self.0.generations.journal.view(scope)?;
+        view.requests = view
+            .requests
+            .split_off(view.requests.len().saturating_sub(8));
+        let (history, total) = self
+            .0
+            .generations
+            .journal
+            .history(scope, scope.history_offset)?;
+        let next =
+            (scope.history_offset + history.len() < total).then_some(scope.history_offset + 8);
+        let authorization = digest(credential.as_bytes());
+        let current = view.authorization.as_deref() == Some(authorization.as_str())
+            && scope.purse.automatic.is_none_or(|id| {
+                self.0
+                    .generations
+                    .journal
+                    .automatic()
+                    .is_ok_and(|policies| {
+                        policies
+                            .iter()
+                            .any(|p| p.id == id && p.enabled && p.authorization == authorization)
+                    })
+            });
         Ok(
-            json!({"sessionId":scope.session,"build":scope.descriptor(),"messageId":scope.message,"accountId":scope.account,"server":scope.server,"authorizationCurrent":current,"allowance":view}),
+            json!({"sessionId":scope.session,"build":scope.descriptor(),"messageId":scope.message,"automaticId":scope.purse.automatic,"accountId":scope.account,"server":scope.server,"authorizationCurrent":current,"allowance":view,"history":history,"historyOffset":scope.history_offset,"historyTotal":total,"historyNext":next}),
         )
     }
     pub(super) async fn generation_answer(
@@ -529,9 +702,9 @@ impl Router {
             } else {
                 self.0.generations.journal.revoke(&scope)?;
             }
-            return Ok(
-                json!({"revoked":true,"allowance":self.0.generations.journal.view(&scope)?}),
-            );
+            let mut allowance = self.0.generations.journal.view(&scope)?;
+            allowance.requests.clear();
+            return Ok(json!({"revoked":true,"allowance":allowance}));
         }
         let _auth = self.0.auth_lock.lock().await;
         let account = self
@@ -778,6 +951,21 @@ impl Router {
                         "The reviewed Gear Zero account changed. Review again.",
                     ));
                 }
+                if let Some(expected) = params.get("expectedFunding") {
+                    let current = if let Some(id) = scope.purse.automatic {
+                        json!({"automaticId":id})
+                    } else if let Some(id) = scope.purse.message {
+                        json!({"messageId":id})
+                    } else {
+                        json!({"originalFinite":true})
+                    };
+                    if expected != &current {
+                        return Err(fail(
+                            "ALLOWANCE_CHANGED",
+                            "The reviewed generation funding changed. Review again.",
+                        ));
+                    }
+                }
                 crate::toolbox_custody::check(Path::new(&scope.cwd), params)?;
                 let (id, mut body, expected_cost) = operations::input(params)?;
                 let operation = body["operation"].as_str().unwrap().to_owned();
@@ -840,7 +1028,7 @@ impl Router {
                         .as_ref()
                         .map(|input| input.guard())
                         .transpose()?;
-                    self.0.generations.journal.reserve(
+                    self.0.generations.journal.reserve_automatic(
                         &scope,
                         allowance::Request {
                             purse: scope.key(),
@@ -856,6 +1044,7 @@ impl Router {
                             asset_id: None,
                         },
                         wallet["coins"].as_u64().unwrap(),
+                        scope.automatic.as_ref(),
                     )?
                 };
                 #[cfg(unix)]
@@ -963,16 +1152,21 @@ impl Router {
                         .as_ref()
                         .map(|input| input.guard())
                         .transpose()?;
-                    self.0.generations.journal.dispatch(&scope, id, || {
-                        if let Some(guard) = &standing_guard {
-                            guard.check()?;
-                        }
-                        if let Some(guard) = &input_guard {
-                            guard.check()?;
-                        }
-                        invocation.check_without_manager(self, &scope)?;
-                        crate::toolbox_custody::check(Path::new(&scope.cwd), params)
-                    })
+                    self.0.generations.journal.dispatch_automatic(
+                        &scope,
+                        id,
+                        scope.automatic.as_ref(),
+                        || {
+                            if let Some(guard) = &standing_guard {
+                                guard.check()?;
+                            }
+                            if let Some(guard) = &input_guard {
+                                guard.check()?;
+                            }
+                            invocation.check_without_manager(self, &scope)?;
+                            crate::toolbox_custody::check(Path::new(&scope.cwd), params)
+                        },
+                    )
                 })();
                 #[cfg(unix)]
                 drop(dispatch_guard);

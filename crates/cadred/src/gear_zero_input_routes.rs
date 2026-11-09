@@ -120,6 +120,22 @@ impl Router {
         );
         if call.method == STATUS {
             let mut state = inputs.state(session);
+            let server = self.0.client.server_for(params)?;
+            let authorization = self
+                .0
+                .client
+                .secret(&server, "token")
+                .map(|token| digest(token.as_bytes()));
+            state["automaticEnabled"] =
+                json!(self
+                    .0
+                    .generations
+                    .journal
+                    .automatic()?
+                    .iter()
+                    .any(|p| p.server == server
+                        && p.enabled
+                        && authorization.as_deref() == Some(p.authorization.as_str())));
             if let Some(id) = state["acceptedReceipt"]
                 .as_str()
                 .and_then(|s| uuid::Uuid::parse_str(s).ok())
@@ -130,7 +146,9 @@ impl Router {
                     && receipt.machine == call.context.machine_id
                 {
                     state["receipt"] = json!({"id":receipt.id,"text":receipt.text,"status":receipt.status,"limit":receipt.limit,"accountId":receipt.scope.account,"server":receipt.scope.server});
-                    state["allowance"] = serde_json::to_value(inputs.journal.view(&receipt.scope)?)
+                    let mut allowance = inputs.journal.view(&receipt.scope)?;
+                    allowance.requests.clear();
+                    state["allowance"] = serde_json::to_value(allowance)
                         .map_err(|_| fail("SERVER_RESPONSE", "Invalid allowance."))?;
                 }
             }
@@ -221,6 +239,7 @@ impl Router {
                     root: root.into(),
                     build: None,
                     message: Some(id),
+                    automatic: None,
                 };
                 let command = SessionInput {
                     r#type: SessionInput::TYPE.into(),
@@ -341,9 +360,9 @@ impl Router {
                         )
                         .map(|_| ())
                 })?;
-                Ok(
-                    json!({"granted":true,"receiptId":funding.id(),"allowance":inputs.journal.view(&review.scope)?}),
-                )
+                let mut allowance = inputs.journal.view(&review.scope)?;
+                allowance.requests.clear();
+                Ok(json!({"granted":true,"receiptId":funding.id(),"allowance":allowance}))
             }
             Kind::Send(command) => {
                 let id = review.scope.message.unwrap();

@@ -61,6 +61,17 @@ it("states that finite allowance grants permit future generation while keeping a
   expect(screen.queryByRole("button",{name:"Allow for this chat"})).toBeNull();
 });
 
+it("shows the complete unlimited Settings review with an explicit financial decision", () => {
+  mount();
+  const text = `NO TOTAL COIN LIMIT\n${"Account detail ".repeat(200)}\nReal account balance still applies.`;
+  act(() => { void confirmPluginAction(question({ method: "settings.automaticSpending", params: { text } }), { pluginName: "Gear Zero Assets", effectLabel: "plugin.confirm.effectAutomaticSpending" }); });
+  expect(screen.getByRole("heading", { name: "Enable unlimited Gear Zero spending?" })).toBeTruthy();
+  expect(screen.getByText(/NO TOTAL COIN LIMIT/).textContent).toBe(text);
+  expect(screen.getByRole("button", { name: "Enable unlimited automatic spending" })).toBeTruthy();
+  expect(screen.getByRole("note").textContent).toContain("without another coin-budget review");
+  expect(screen.queryByRole("button", { name: "Allow for this chat" })).toBeNull();
+});
+
 describe("the open-a-web-address confirmation", () => {
   it("shows the exact destination, host first, and opens only on the host's own button", async () => {
     mount();

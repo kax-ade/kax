@@ -108,6 +108,7 @@ export class ToolboxExecutionActions {
         const who = target(identity, route), expected = await fingerprint(request);
             const execute = async (provider: Identity, view: ObjectValue = {}) => {
                 let review: ObjectValue;
+                let funding: ToolboxExecution['funding'];
                 if (route === 'native') {
                     review = await this.call<ObjectValue>(provider, 'nativeImages.readiness');
                     if (review.ready !== true || typeof review.accountRevision !== 'string')
@@ -124,11 +125,12 @@ export class ToolboxExecutionActions {
                     review = await this.call<ObjectValue>(provider, 'generation.capabilities', { ...view, operation: request.operation });
                     const state = await this.call<ObjectValue>(provider, 'generation.allowance', view);
                     const allowance = object(state.allowance);
-                    if (state.authorizationCurrent !== true || allowance.active !== true || Number(allowance.remaining) < Number(review.cost))
-                        throw new Error('Review a sufficient finite allowance for this original chat and account first.');
+                    if (state.authorizationCurrent !== true || allowance.active !== true || (allowance.unlimited !== true && Number(allowance.remaining) < Number(review.cost)))
+                        throw new Error('Review a sufficient finite allowance or enable automatic spending in Settings for this original account first.');
+                    funding = uuid(state.automaticId) ? { automaticId: state.automaticId } : uuid(state.messageId) ? { messageId: state.messageId } : { originalFinite: true };
                 }
                 this.check(identity, signal, original, route);
-                const text = route === 'native' ? 'Generate one static image with native Codex and your ChatGPT included limits. Images consume those limits 3–5× faster on average; cancellation cannot refund usage. No API fallback. Reviewed subscription: ' + String(review.accountLabel ?? review.accountRevision) : route === 'api' ? `Generate with the configured image API. Current provider and estimate: ${JSON.stringify(review)}. Estimates exclude some inputs; the provider bills your account. This starts one job.` : `Generate ${request.operation} for ${JSON.stringify(review)}. This spends the exact server coin price from the reviewed chat allowance. Refunds require server confirmation.`;
+                const text = route === 'native' ? 'Generate one static image with native Codex and your ChatGPT included limits. Images consume those limits 3–5× faster on average; cancellation cannot refund usage. No API fallback. Reviewed subscription: ' + String(review.accountLabel ?? review.accountRevision) : route === 'api' ? `Generate with the configured image API. Current provider and estimate: ${JSON.stringify(review)}. Estimates exclude some inputs; the provider bills your account. This starts one job.` : `Generate ${request.operation} for ${JSON.stringify(review)}. This spends the exact server coin price from ${funding?.automaticId ? "Settings automatic spending with no total coin limit" : funding?.messageId ? "the finite accepted-message allowance" : "the finite chat allowance"}. Refunds require server confirmation.`;
                 if (!await this.confirm(identity, signal, `${text}\nGame: ${s.expectedGameId}\nPrompt: ${request.prompt}\nLocal input: ${request.input || 'none'}\nServer inputs/options: ${JSON.stringify({ parameters: request.parameters, inputAssetId: request.inputAssetId, sourceAssetId: request.sourceAssetId, sourceJobId: request.sourceJobId, references: request.references })}\nResults stay separate until explicit copy/import.`))
                     return { cancelled: true };
                 this.check(identity, signal, original, route);
@@ -146,7 +148,7 @@ export class ToolboxExecutionActions {
                         throw new Error('The Gear Zero price or account changed. Review it again.');
                 }
                 this.check(identity, signal, original, route);
-                const receipt: ToolboxExecution = { id: crypto.randomUUID(), key, requestId: request.id, fingerprint: expected, route, operation: request.operation, createdAt: Date.now(), phase: 'dispatching', status: 'dispatching', ...(route === 'gear-zero' ? { server: String(review.server), accountId: String(review.accountId) } : {}) };
+                const receipt: ToolboxExecution = { id: crypto.randomUUID(), key, requestId: request.id, fingerprint: expected, route, operation: request.operation, createdAt: Date.now(), phase: 'dispatching', status: 'dispatching', ...(route === 'gear-zero' ? { server: String(review.server), accountId: String(review.accountId), funding } : {}) };
                 await this.repository.begin(receipt);
                 this.check(identity, signal, original, route);
                 try {
@@ -181,7 +183,7 @@ export class ToolboxExecutionActions {
                             throw new Error('The image provider returned an invalid operation identity.');
                         return this.repository.update(key, receipt.id, { phase: 'tracked', status: String(result.status), jobId: result.id });
                     }
-                    result = await providerCall<ObjectValue>('generation.submit', { ...view, requestId: receipt.id.replaceAll('-', ''), operation: request.operation, prompt: request.prompt, parameters: request.parameters ?? {}, ...(request.input ? { inputPath: path(s, request.input), expectedInputSha256: request.inputVersion } : {}), ...(request.inputAssetId ? { inputAssetId: request.inputAssetId } : {}), ...(request.sourceAssetId ? { sourceAssetId: request.sourceAssetId } : {}), ...(request.sourceJobId ? { sourceJobId: request.sourceJobId } : {}), ...(request.references ? { references: Array.isArray(request.references) ? request.references.map(ref => { const item = object(ref); return item.inputPath ? { ...item, inputPath: path(s, String(item.inputPath)) } : item; }) : request.references } : {}), expectedCoinCost: review.cost, expectedAccountId: review.accountId, environment: review.server });
+                    result = await providerCall<ObjectValue>('generation.submit', { ...view, requestId: receipt.id.replaceAll('-', ''), operation: request.operation, prompt: request.prompt, parameters: request.parameters ?? {}, ...(request.input ? { inputPath: path(s, request.input), expectedInputSha256: request.inputVersion } : {}), ...(request.inputAssetId ? { inputAssetId: request.inputAssetId } : {}), ...(request.sourceAssetId ? { sourceAssetId: request.sourceAssetId } : {}), ...(request.sourceJobId ? { sourceJobId: request.sourceJobId } : {}), ...(request.references ? { references: Array.isArray(request.references) ? request.references.map(ref => { const item = object(ref); return item.inputPath ? { ...item, inputPath: path(s, String(item.inputPath)) } : item; }) : request.references } : {}), expectedCoinCost: review.cost, expectedAccountId: review.accountId, expectedFunding: funding, environment: review.server });
                     const retained = object(result.request);
                     if (typeof retained.jobId !== 'string')
                         throw new Error('Submission remains uncertain. Its native reservation is retained.');
@@ -210,10 +212,10 @@ export class ToolboxExecutionActions {
         const update = async (provider: Identity, view: ObjectValue = {}) => {
             let patch: Partial<ToolboxExecution>;
             if (receipt.route === 'gear-zero') {
-                const state = await this.call<ObjectValue>(provider, 'generation.allowance', { ...view, environment: receipt.server });
+                const state = await this.call<ObjectValue>(provider, 'generation.allowance', { ...view, ...(receipt.funding ?? {originalRequestId:receipt.id.replaceAll('-', '')}), environment: receipt.server });
                 if (state.server !== receipt.server || state.accountId !== receipt.accountId)
                     throw new Error('Reconnect the original Gear Zero account before reading this execution.');
-                const answer = await this.call<ObjectValue>(provider, 'generation.job', { ...view, environment: receipt.server, requestId: receipt.id.replaceAll('-', '') }), request = object(answer.request);
+                const answer = await this.call<ObjectValue>(provider, 'generation.job', { ...view, ...(receipt.funding ?? {originalRequestId:receipt.id.replaceAll('-', '')}), environment: receipt.server, requestId: receipt.id.replaceAll('-', '') }), request = object(answer.request);
                 patch = { phase: request.jobId ? 'tracked' : 'uncertain', status: String(request.status), ...(typeof request.jobId === 'string' ? { jobId: request.jobId } : {}), ...(answer.job ? { assets: object(answer.job).assets as string[] } : {}) };
             }
             else if (!receipt.jobId) {
@@ -290,7 +292,7 @@ export class ToolboxExecutionActions {
             const download = async (who: Identity, view: ObjectValue = {}) => {
                 let rawToken: unknown, expected: string;
                 if (receipt.route === 'gear-zero') {
-                    const account = await this.call<ObjectValue>(who, 'generation.allowance', { ...view, environment: receipt.server });
+                    const account = await this.call<ObjectValue>(who, 'generation.allowance', { ...view, ...(receipt.funding ?? {originalRequestId:receipt.id.replaceAll('-', '')}), environment: receipt.server });
                     if (account.server !== receipt.server || account.accountId !== receipt.accountId)
                         throw new Error('Reconnect the original Gear Zero account before copying.');
                     const meta = await this.call<ObjectValue>(who, 'assets.detail', { ...view, environment: receipt.server, assetId: source });

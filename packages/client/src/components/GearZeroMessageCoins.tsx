@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { pluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { PluginIdentity } from "../plugins/pluginClient.js";
 import { MESSAGE_REVOKE, MESSAGE_STATUS, messageResult, reviewMessageCoins } from "../plugins/gearZeroMessageCoins.js";
-type Status = { mode: string; paused: boolean; pendingDeliveries: number; receipt?: { id: string; text: string; status: string; server: string; accountId: string }; proposal?: { receiptId: string; words: string; limit: number }; allowance?: { limit: number; spent: number; held: number; remaining: number } };
+type Status = { automaticEnabled?: boolean; mode: string; paused: boolean; pendingDeliveries: number; receipt?: { id: string; text: string; status: string; server: string; accountId: string }; proposal?: { receiptId: string; words: string; limit: number }; allowance?: { limit: number; spent: number; held: number; remaining: number } };
 const DEFAULT_KEY = "cadre.messageCoins.default";
 const readDefault = (): string => { try { const n = Number(localStorage.getItem(DEFAULT_KEY)); return Number.isInteger(n) && n >= 0 && n <= 200 ? String(n) : "0"; } catch { return "0"; } };
 // Draft custody outlives an individual pane and stays bound to its original destination.
@@ -100,6 +100,7 @@ export function useGearZeroMessageCoins(options: { identity: PluginIdentity | un
     <div className="flex max-w-md flex-col gap-2 rounded border p-2">
       <label><input type="checkbox" checked={selected} disabled={disabled || busy} onChange={event => setSelected(event.target.checked)} /> Review message coins on Send</label>
       <label>Proposed coins per message (0–200)<input aria-label="Proposed coins per message" className="ml-2 w-16 rounded border bg-background px-1" type="number" min={0} max={200} value={limit} disabled={disabled || busy} onChange={event => { setLimit(event.target.value); if (/^\d+$/.test(event.target.value) && Number(event.target.value) <= 200) { try { localStorage.setItem(DEFAULT_KEY, event.target.value); } catch { /* This saved proposal is optional. */ } } }} /></label>
+      {status?.automaticEnabled ? <p>Automatic spending is enabled in Settings → Account. This finite message purse does not impose a total cap while that setting is enabled.</p> : null}
       <p>This saves a proposal. Each nonzero Send needs a spending review. Zero coins records the exact accepted words for a later spoken grant. Attachments, mentions and terminal input use ordinary Send.</p>
       <p role="status">{busy ? "Waiting for native review or submission…" : status?.mode === "message" ? `${status.paused ? "Funding paused" : "Accepted message"}; ${status.pendingDeliveries} unresolved deliveries. Ordinary Send grants no message coins. Review a standing chat allowance in Asset Library to leave message mode.` : "Standing chat mode. Message mode starts with the next reviewed Send."}</p>
       {status?.receipt ? <><blockquote className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{status.receipt.text}</blockquote><p>Account: {status.receipt.accountId} · {status.receipt.server}</p>

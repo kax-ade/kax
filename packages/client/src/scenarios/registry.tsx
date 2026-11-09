@@ -64,6 +64,8 @@ import { installGameBuildExecutionFixture } from "./gameBuildExecutionFixture.js
 import { installGameBuildFixture } from "./gameBuildFixture.js";
 import { installGameIdeasFixture } from "./gameIdeasFixture.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
+import { installGearZeroAutomaticFixture } from "./gearZeroAutomaticFixture.js";
+import { PluginConfirmDialog } from "../components/PluginConfirmDialog.js";
 import { installGearZeroMessageCoinsFixture } from "./gearZeroMessageCoinsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -12555,6 +12557,15 @@ export const SCENARIOS: Scenario[] = [
    * `recovery-config` is: the seams that decide which of the three row states appears are props, and
    * the modal (correctly) passes none.
    */
+  ...(["light", "dark"] as const).map(themeMode => ({
+    id: `settings-gear-zero-automatic-${themeMode}`, title: `Gear Zero automatic spending ${themeMode}`, description: "Production Account settings and mandatory financial dialog with an explicit native policy double.",
+    render() {
+      const {store,controller}=createScenarioContext({themeMode,localOnly:true});
+      store.getState().setMachines([MACHINES[0]],"local");
+      installGearZeroAutomaticFixture();
+      return renderComponent(store,controller,<PlatformProvider value={{...scenarioPlatform(),kind:"tauri",hasLocalDaemon:true}}><SettingsModal open initialSection="account" onClose={()=>{}}/><PluginConfirmDialog/></PlatformProvider>);
+    },
+  })),
   {
     id: "settings-account-local",
     title: "Settings - Local profile",
