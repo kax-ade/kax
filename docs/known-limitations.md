@@ -501,6 +501,8 @@ reading in full rather than skimming:
 - **One unreadable plugin no longer hides the rest.** A package CADRE cannot read is dropped **on
   its own** and named under **Not loaded** in the plugin Store, with the reason; the other plugins
   on that machine are unaffected. A package built for a newer CADRE is the usual cause.
+  Large lists of malformed contributions are repaired the same way, including when the schema
+  parser cannot collect all of their errors; readable contributions and neighbouring packages remain.
 - **The Summary card's git section is the Git plugin, so turning the plugin off removes it.** There
   is no built-in git section any more ([#1226](https://github.com/AlayaGear/gear-cadre/pull/1226)).
   Git (`cadre.git-panel`) is on by default, and is turned on once when an app or engine is
