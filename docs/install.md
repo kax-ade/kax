@@ -40,6 +40,17 @@ is **experimental** in this alpha: see [known limitations](./known-limitations.m
 
 **Game Ideas** is bundled and can be enabled in the Plugin Store. Its text assistance requires an updated daemon advertising idea support and an enabled Claude model in that machine’s **Prompt enhancement** settings. Browsing/editing a brief needs no separate account. A Godot handover creates starter files without launching Godot; install Godot to run the game. See [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project).
 
+To use conversation rewind, update both the desktop app and the engine on the chat's machine.
+An older engine cannot provide recovery; update it if the preview never answers. Rewind
+captures bounded file checkpoints for new managed turns on macOS/Linux; older turns and Windows
+keep project files unchanged. See [the rewind guide](./user-guide.md#rewinding-a-conversation).
+
+Running a command from an assistant reply on Windows needs an updated desktop and engine,
+and an explicitly unsandboxed daemon. It uses installed Git Bash (machine before user install)
+or system Windows PowerShell; no separate shell download is required for the fallback.
+The current Windows sandbox cannot preserve PTY handles, so its default protected launch refuses
+these commands. See [reply commands](./user-guide.md#reading-what-the-agent-did).
+
 You **do** need Node.js 22 or newer for Claude sessions: CADRE drives Claude through Anthropic's
 Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. The installer
 ships the SDK itself (as `claude-host/host.mjs`, beside the app), so there is nothing else to
@@ -52,8 +63,13 @@ discovery, CADRE's downloaded runtime, or a custom executable path.
 For a Codex CLI with managed-daemon support, **Settings → This machine → Agents → Codex**
 offers **Restart Codex app-server daemon**. It uses the Codex executable selected for that machine.
 
+The notification inbox in the workspace rail works without OS notification permission. Desktop
+alerts require OS permission, and app badges depend on platform support; see
+[notifications](./user-guide.md#being-told-when-a-session-needs-you).
+
 On a fresh desktop launch, a full-app tutorial walks through Appearance, Daemon, Node runtime, Agents,
-and Import sessions. Choose language, mode and theme first; other appearance preferences remain in Settings. Daemon and runtime status include version information. Choose an
+and Import sessions. Choose English, Simplified Chinese or Japanese (日本語), or follow your device
+with System. Choose mode and theme on that first page too; other appearance preferences remain in Settings. Daemon and runtime status include version information. Choose an
 agent on the left and configure its connection on the right. Import sessions has an **Auto
 register** switch, on for a new install and off for one upgraded from an earlier version: on, every detected local session folder becomes a project when
 setup closes, and so does any detected later; off, import only the folders you select, or none. Existing resources are recognized.
@@ -136,6 +152,12 @@ alpha. If the digests differ, delete the file and download it again. If they sti
 ## 3. Install
 
 ### Windows
+
+On Windows, use SDK or ACP mode; sandboxed PTY mode is unsupported. The agent sandbox needs a
+separate, one-time UAC approval: press **Enable sandbox** in Quick Setup's **Daemon** step.
+The same page offers **Uninstall sandbox**, or use
+`cadre sandbox uninstall` before removing the app. Sandbox removal is separate from app removal
+because its Windows account and network filters are shared with Gear Zero and other runtime users.
 
 1. Run `Gear.Cadre_<version>_x64-setup.exe`. It installs for your user only, into
    `%LOCALAPPDATA%\Gear Cadre`, and needs no administrator rights.
@@ -314,6 +336,7 @@ to stderr. The surface:
 | `cadre bindings` | List this machine's relay enrolments. |
 | `cadre machine add` | Enrol this machine into a workspace you already belong to. |
 | `cadre accounts list\|upsert` | The accounts signed in on this machine. |
+| `cadre provider-accounts [--state-dir p] create\|list\|login\|select\|retire` | Isolated Claude/Codex logins; login runs locally. Owner controls and quota are also in Providers. Separate from relay accounts. See [provider accounts](./user-guide.md#separate-provider-login-accounts). |
 | `cadre workspaces [create <name>]` | List or create workspaces. |
 | `cadre invite [list\|revoke <keyId>]` | Mint, list or revoke workspace auth keys (see [§13](#13-adding-people-and-machines)). |
 | `cadre ps [--url <relay-url>] [--account <id>]` | Every machine you can reach and the sessions on it. |
@@ -394,6 +417,11 @@ Agents → Claude**.
 **Nothing supervises an engine started this way.** If it dies, it stays dead. `cadre daemon
 enable` registers it to start at login. Read the `restarts` line it prints, because what it
 promises differs by platform, and `cadre daemon status` prints it again.
+
+The engine requests idle-sleep prevention while managed agent turns are running. Linux needs
+`libsystemd.so.0` and logind permission; failure is recorded in `cadre daemon logs` and does not
+stop a chat. Set `CADRE_KEEP_AWAKE=0` in the engine's environment before starting it to opt out.
+See [sleep prevention](./user-guide.md#keeping-the-working-machine-awake) for scope and OS limits.
 
 ## 11. The desktop app from source
 
@@ -496,9 +524,18 @@ can set `private` instead; `deploy/README.md`, "A public deployment", has all th
 
 People then choose **Use a custom relay** in the app's sign-in dialog and enter your domain.
 
+**Clerk is optional for a self-hosted relay.** With no Clerk settings, local email/password
+sign-in stays enabled. Set `CADRE_CLERK_ISSUER`, `CADRE_CLERK_CLIENT_ID` and
+`CADRE_CLERK_CLIENT_SECRET` to enable both methods (`CADRE_API_AUTH_MODE=mixed`), or set
+`CADRE_API_AUTH_MODE=clerk` to allow only Clerk. Register a separate confidential web OAuth
+application for CADRE with the exact redirect URI `<WEB_BASE_URL>/auth/clerk/callback`.
+The official relay uses the Clerk-only deployment policy. See
+[Clerk login](../deploy/README.md#clerk-login) for configuration and existing-account migration.
+
 ## 13. Adding people and machines
 
-People register themselves, at `/register` or in the app, and follow the verification link they
+On the official relay, people sign in with an AlayaLab account through Clerk. On a self-hosted
+relay with local login enabled, people register themselves at `/register` or in the app, and follow the verification link they
 are mailed (on a deployment with verification on; with it off, the account is usable at once and
 nothing below about links applies). The link is valid for 24 hours; a sign-up that is not confirmed
 by then is removed, and its address can be registered again. If someone else registered your

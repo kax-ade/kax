@@ -439,6 +439,7 @@ pub fn spawn_args() -> cadre_protocol::generated::SpawnArgs {
         // The harness spawns with the gate on, which is the shipped default and the state every
         // suite but `permission_mode` means by "a session".
         permission_mode: None,
+        profile_id: None,
         rows: None,
         extra: std::collections::BTreeMap::new(),
     }

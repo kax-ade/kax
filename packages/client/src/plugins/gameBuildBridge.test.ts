@@ -7,11 +7,13 @@ import type { PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { sampleReport } from "../scenarios/gameBuildReportFixture.js";
 const identity: PluginMachineBridgeIdentity = { pluginId: "cadre.game-build", contributionId: "cadre.game-build.editor", machineId: "m1", contextId: "local", instanceId: "tab" };
 function fixture() {
-  const saved = new Map<string, Library>(); let writable = true, owner = "owner", sequence = 0, beforeUpdate: (() => void) | undefined;
+  const saved = new Map<string, Library>(); let writable = true, owner = "owner", sequence = 0, beforeUpdate: (() => void) | undefined, cleanup: (() => void) | undefined, updateGate: Promise<void> | undefined;
   const listeners = new Set<() => void>();
   const repository: BuildRepository = {
     read: async scope => structuredClone(saved.get(scope) ?? emptyLibrary()),
-    update: async (scope, expected, mutate) => {
+    update: async (scope, expected, mutate, signal) => {
+      await updateGate;
+      signal?.throwIfAborted();
       beforeUpdate?.(); const library = structuredClone(saved.get(scope) ?? emptyLibrary());
       if (library.revision !== expected) throw new Error("The library changed in another tab.");
       mutate(library); library.revision++; saved.set(scope, structuredClone(library)); return library;
@@ -25,12 +27,21 @@ function fixture() {
     observe: vi.fn(async () => ({ sessions: [{ sessionId: "actual", name: "Real chat" }], judge: "unavailable" })),
   };
   const actions = new GameBuildActions(support, repository, () => `id-${++sequence}`);
-  const context = { registerCleanup: () => () => {} };
+  const context = { registerCleanup: (callback: () => void) => { cleanup = callback; return () => { cleanup = undefined; }; } };
   const run = (method: Parameters<GameBuildActions["run"]>[0], raw: unknown = {}) => actions.run(method, raw, identity, context);
   const revoke = () => { writable = false; listeners.forEach(listener => listener()); };
-  return { saved, support, run, revoke, setOwner: () => { owner = "other"; listeners.forEach(listener => listener()); }, beforeUpdate: (fn: () => void) => { beforeUpdate = fn; } };
+  return { saved, support, run, revoke, cancel: () => cleanup?.(), holdUpdate: () => { let resume!: () => void; updateGate = new Promise<void>(resolve => { resume = resolve; }); return resume; }, setOwner: () => { owner = "other"; listeners.forEach(listener => listener()); }, beforeUpdate: (fn: () => void) => { beforeUpdate = fn; } };
 }
 describe("build library host actions", () => {
+  it("cancels a queued library update when the frame is cleaned up", async () => {
+    const f = fixture(), resume = f.holdUpdate();
+    const pending = f.run("save", { revision: 0, entry: { kind: "lesson", title: "Cancel this save", body: "Content" } });
+    f.revoke();
+    resume();
+    await expect(pending).rejects.toThrow(/cancel|changed/i);
+    expect(f.saved.size).toBe(0);
+  });
+
   it("anchors actual project observations to the saved snapshot and drops a revoked asynchronous result", async () => {
     const f = fixture(); await f.run("prepare", { revision: 0, flowId: BUILTIN.id, project: "/games/a", task: "Check actual work" });
     await f.run("observe", { id: "id-1", project: "/forged", sessionId: "actual" });

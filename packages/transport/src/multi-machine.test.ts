@@ -174,6 +174,15 @@ function makeInfoTransport(infos: Record<string, TransportInfo>, relayOnly = fal
 }
 
 describe("MultiMachineTransport", () => {
+  it("routes durable rewind retries to the explicit machine without a live session route", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a"); await transport.addMachine("b");
+    clients.get("a")!.sent.length = 0; clients.get("b")!.sent.length = 0;
+    const command = { type: "session.rewind" as const, machineId: "b", sessionId: "suspended-after-restart",
+      requestId: "operation", action: "apply" as const, at: { space: "history" as const, seq: 42, side: "user" as const } };
+    transport.send(command);
+    expect(clients.get("a")!.sent).toEqual([]); expect(clients.get("b")!.sent).toEqual([command]);
+  });
   it("adds machines idempotently, sends hello/list, and removes machines", async () => {
     const { transport, clients } = makeTransport();
 
@@ -301,6 +310,11 @@ describe("MultiMachineTransport", () => {
       { type: "machine.node.write", machineId: "b", path: "/usr/bin/node", requestId: "r-6" },
       { type: "machine.node.install", machineId: "b", requestId: "r-7" },
       { type: "machine.codexDaemon.restart", machineId: "b", requestId: "r-7b" },
+      { type: "machine.providerAccounts.read", machineId: "b", requestId: "accounts-read" },
+      { type: "machine.providerAccounts.create", machineId: "b", vendor: "codex", name: "Work", requestId: "accounts-create" },
+      { type: "machine.providerAccounts.select", machineId: "b", vendor: "codex", accountId: "00000000-0000-4000-8000-000000000001", requestId: "accounts-select" },
+      { type: "machine.providerAccounts.retire", machineId: "b", vendor: "codex", accountId: "00000000-0000-4000-8000-000000000001", requestId: "accounts-retire" },
+      { type: "machine.providerAccounts.quota", machineId: "b", vendor: "codex", accountId: "00000000-0000-4000-8000-000000000001", requestId: "accounts-quota" },
       // A CLI update closes processes on one machine and replaces its binary: never a broadcast.
       { type: "machine.providerCli.plan", machineId: "b", vendor: "codex", requestId: "r-7c" },
       { type: "machine.providerCli.update", machineId: "b", vendor: "codex", command: ["codex", "update"], processes: [], sessionIds: [], requestId: "r-7d" },
@@ -763,6 +777,24 @@ describe("MultiMachineTransport", () => {
 
     expect(first).toEqual([]);
     expect(second).toHaveLength(1);
+  });
+
+  it("refuses local reply terminals even for a known remote session", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+    clients.get("m-a")!.emit({ type: "session.list.result", sessions: [summary("s-a", "m-a")] });
+    for (const client of clients.values()) client.sent.length = 0;
+    const commands: ClientCommandMsg[] = [
+      { type: "reply.command.run", runId: "run", sessionId: "s-a", sourceId: "message:1", command: "pwd" },
+      { type: "reply.command.attach", runId: "run" },
+      { type: "reply.command.detach", runId: "run" },
+      { type: "reply.command.stop", runId: "run" },
+      { type: "reply.command.input", runId: "run", dataB64: "eA==" },
+      { type: "reply.command.resize", runId: "run", cols: 80, rows: 24 },
+    ];
+    for (const command of commands) expect(transport.send(command)).toBe(false);
+    for (const client of clients.values()) expect(client.sent).toEqual([]);
   });
 
   // Local-daemon control has no meaning across a pool, and broadcasting daemon.shutdown would ask

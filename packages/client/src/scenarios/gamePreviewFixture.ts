@@ -1,10 +1,12 @@
+import { spotFixtureCapture } from "./spotEvidenceFixture.js";
+import type { StaticEvidenceHostDeps } from "../plugins/imageEvidenceHost.js";
 import type {BuildStatus,Run} from "@cadre/game-preview-plugin/contract";
 import {registerGamePreviewBridge} from "../plugins/gamePreviewBridge.js";
 import type {GodotNativeApi} from "../plugins/godotPlayNative.js";
 import {pluginHostRuntime,setPluginHostRuntime,type PluginHostRuntime} from "../plugins/hostRuntime.js";
 
 /** Real packaged frame/bridge; daemon and native rendering are explicit test doubles. */
-export function installGamePreviewFixture(unsupported=false):void {
+export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvidenceHostDeps):void {
   const previous=pluginHostRuntime(),runs=new Map<string,Run>();
   let revision=1,counter=0,buildReady=false;
   const calls:{method:string;params:unknown}[]=[],nativeCalls:{method:string;runId:string;visible?:boolean}[]=[];
@@ -65,7 +67,7 @@ export function installGamePreviewFixture(unsupported=false):void {
       return {status:"saved",path:"data/values.json",version:"b".repeat(64),durable:true,stale:true};
     },
     observe:async()=>({source:"untrusted-game",loaded:true,observation:{schemaVersion:1,contract:"available",gameReady:false,state:{score:12,note:"<img src=x onerror=alert(1)>"}}}),
-    capture:async()=>({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
+    capture:async()=>evidence ? spotFixtureCapture() : ({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
     controls:async(runId)=>{calls.push({method:"game.controls",params:{runId}});return {status:"available",descriptor:structuredClone(descriptor)}},
     control:async(runId,command)=>{
       calls.push({method:"game.control",params:{runId,command}});

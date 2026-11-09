@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 const observer = readFileSync(new URL('./contract.js', import.meta.url), 'utf8');
 const input = readFileSync(new URL('./input.js', import.meta.url), 'utf8');
-const document = {readyState:'complete', querySelectorAll:()=>[{width:320,height:240}], body:{textContent:'Play',getBoundingClientRect:()=>({width:320,height:240})}};
+const document = {readyState:'complete', querySelectorAll:()=>[{width:320,height:240}], body:{textContent:'Play',getBoundingClientRect:()=>({width:320,height:240})},createTreeWalker:()=>{const nodes=[{nodeType:1,nodeName:'CANVAS',width:320,height:240},{nodeType:3,nodeValue:'Play'}];return {nextNode:()=>nodes.shift()??null}}};
 const observe = game => JSON.parse(runInNewContext(observer, {window:{cadreGame:game},document}));
 test('ordinary canvas games load without a fabricated contract or ready verdict', () => {
   assert.deepEqual(observe(undefined),{schemaVersion:1,navigation:'complete',hasCanvas:true,hasContent:true,contract:'unavailable',gameReady:null,state:null});
@@ -30,4 +30,20 @@ test('input uses only the optional contract and does not return game exceptions'
   assert.deepEqual(JSON.parse(runInNewContext(script,{window:{cadreGame:{version:1,input:a=>delivered.push(a)}}})),{supported:true,delivered:1,trusted:false});
   assert.equal(delivered[0].key,'ArrowLeft');
   assert.deepEqual(JSON.parse(runInNewContext(script,{window:{cadreGame:{version:1,input:()=>{throw Error('secret')}}}})),{error:'GAME_INPUT_FAILED'});
+});
+test('observation bounds DOM traversal without materializing all canvases or body text',()=>{
+  let visited=0;
+  const boundedDocument={...document,
+    querySelectorAll:()=>{throw Error('unbounded canvas scan')},
+    body:{get textContent(){throw Error('unbounded body text')},getBoundingClientRect:()=>({width:320,height:240})},
+    createTreeWalker:()=>({nextNode:()=>{visited++;return {nodeType:3,nodeValue:' '.repeat(8192)}}}),
+  };
+  const result=JSON.parse(runInNewContext(observer,{window:{},document:boundedDocument}));
+  assert.equal(result.contract,'unavailable');
+  assert.equal(result.hasContent,false);
+  assert.ok(visited<=1024);
+});
+test('array state cannot bypass recursive validation with a custom map method',()=>{
+  const state=[0];Object.defineProperty(state,'map',{value:()=> 'x'.repeat(4097)});
+  assert.deepEqual(observe({version:1,ready:true,state:()=>state}).state,[0]);
 });

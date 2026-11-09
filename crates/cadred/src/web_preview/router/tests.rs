@@ -324,6 +324,35 @@ async fn source_preview_is_single_use_binds_full_snapshot_and_refuses_writer_cus
 }
 
 #[tokio::test]
+async fn captures_refuse_protected_children_both_selected_and_recursively_included() {
+    let fixture = Fixture::new();
+    std::fs::create_dir(fixture.root.join("private")).unwrap();
+    std::fs::write(fixture.root.join("private/index.html"), "secret").unwrap();
+    std::fs::write(fixture.root.join("index.html"), "public").unwrap();
+    for method in ["inspect", "run.start"] {
+        for directory in ["private", "."] {
+            assert!(fixture
+                .call(
+                    &fixture.owner,
+                    method,
+                    json!({"directory":directory,"entry":"index.html"})
+                )
+                .await
+                .is_err());
+            assert!(fixture.router.0.runs.lock().unwrap().is_empty());
+        }
+    }
+    assert!(fixture
+        .call(
+            &fixture.owner,
+            "inspect",
+            json!({"directory":"dist","entry":"index.html"})
+        )
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
 async fn public_inspection_start_poll_and_stop_never_disclose_the_bearer_origin() {
     let fixture = Fixture::new();
     let inspected = fixture

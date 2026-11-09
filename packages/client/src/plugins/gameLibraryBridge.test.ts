@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GameLibraryActions } from "./gameLibraryBridge.js";
@@ -8,6 +8,7 @@ import type { GameLibrarySupport } from "./bundled/api.js";
 import type { FileSystem } from "../fs/types.js";
 import type { PluginBridgeCallContext, PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import type { Library, Review, Starter } from "@cadre/game-library-plugin/model";
+import { visibleGames } from "@cadre/game-library-plugin/model";
 function copy(document: LibraryDocument): LibraryDocument {
   return { library: structuredClone(document.library), covers: Object.fromEntries(Object.entries(document.covers).map(([id, cover]) => [id, { ...cover, bytes: new Uint8Array(cover.bytes) }])) };
 }
@@ -206,14 +207,60 @@ describe("game library host actions", () => {
     await expect(f.run("cover", { revision: library.revision, id }, { ...f.context, bytes: new Uint8Array(512 * 1024 + 1) })).rejects.toThrow(/512 KiB/);
     expect(await readdir(review.path)).not.toContain("cover.png");
   });
-  it("refuses a starter manifest with missing required files", async () => {
-    const f = await fixture(), review = await f.preview(); await f.confirm(review); await rm(join(review.path, "main.gd"));
-    await expect(f.preview({ kind: "open", path: review.path })).rejects.toThrow(/starter is incomplete/); expect(f.support.openReviewedDraft).not.toHaveBeenCalled();
+  it.each<Starter>(["godot-2d", "web-2d"])("opens a developed %s game after original template filenames change", async starter => {
+    const f = await fixture(), created = await f.preview({ starter }); await f.confirm(created);
+    if (starter === "godot-2d") {
+      await rename(join(created.path, "main.tscn"), join(created.path, "level.tscn"));
+      const project = await readFile(join(created.path, "project.godot"), "utf8");
+      await writeFile(join(created.path, "project.godot"), project.replace("main.tscn", "level.tscn"));
+    } else {
+      await rm(join(created.path, "README.md"));
+    }
+    const review = await f.preview({ kind: "open", path: created.path });
+    expect(review.writes).toEqual([]);
+    await f.confirm(review);
+    expect(f.support.openReviewedDraft).toHaveBeenCalled();
+  });
+  it("uses a valid manifest title before validating a long directory basename", async () => {
+    const f = await fixture(), path = join(f.parent, "a".repeat(201)); await mkdir(path);
+    await writeFile(join(path, ".cadre-game.json"), JSON.stringify({ version: 1, id: "long-folder", title: "Game", engine: "web", notes: "NOTES.md", references: [], origin: { kind: "adopted" } }));
+    await writeFile(join(path, "NOTES.md"), "Game notes");
+    const review = await f.preview({ kind: "adopt", path, title: undefined });
+    expect(review.title).toBe("Game");
+    expect((await f.confirm(review)).games[0]).toMatchObject({ title: "Game", path });
+  });
+  it.each(["pinned", "unlisted", "filtered"])("moves past intervening %s entries in the displayed order", async kind => {
+    const f = await fixture(), query = kind === "filtered" ? "Match" : "";
+    const games = [
+      { id: "a", title: "Match A", path: "/a", engine: "web" as const, pinned: kind === "pinned", unlisted: false },
+      { id: "b", title: "Other", path: "/b", engine: "web" as const, pinned: false, unlisted: kind === "unlisted" },
+      { id: "c", title: "Match C", path: "/c", engine: "web" as const, pinned: kind === "pinned", unlisted: false },
+    ];
+    f.repository.documents.set("local:machine:owner", { library: { revision: 0, games }, covers: {} });
+    const library = await f.run("edit", { revision: 0, id: "c", action: "up", query }) as Library;
+    expect(visibleGames(library, query).map(game => game.id)).toEqual(kind === "pinned" ? ["c", "a", "b"] : ["c", "a"]);
   });
 
 });
 
 describe('game design metadata in library cards',()=>{
+ it('keeps effective project metadata after preparing a reviewed game chat',async()=>{
+  const f=await fixture(),created=await f.preview();await f.confirm(created);
+  const path=join(created.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));
+  await writeFile(path,JSON.stringify({...manifest,title:'Current project name',cover:{id:'project-cover',path:'references/cover.png',mime:'image/png'}}));
+  const review=await f.preview({kind:'open',path:created.path});
+  const result=await f.confirm(review);
+  expect(f.support.openReviewedDraft).toHaveBeenCalledOnce();
+  expect(result.games[0]).toMatchObject({title:'Current project name',cover:true});
+  expect(f.repository.documents.get('local:machine:owner')!.library.games[0]).toMatchObject({title:'Rain garden'});
+ });
+ it('moves search results by effective project titles and retains stored local metadata',async()=>{
+  const f=await fixture();const first=await f.preview({title:'Old first'});await f.confirm(first);const second=await f.preview({title:'Old second'});await f.confirm(second);
+  for(const [review,title] of [[first,'Match first'],[second,'Match second']] as const){const path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await writeFile(path,JSON.stringify({...manifest,title}));}
+  const before=await f.library();const after=await f.run('edit',{revision:before.revision,id:second.existing!.id,action:'up',query:'Match'}) as Library;
+  expect(visibleGames(after,'Match').map(game=>game.id)).toEqual([second.existing!.id,first.existing!.id]);
+  expect(f.repository.documents.get('local:machine:owner')!.library.games.map(game=>game.title)).toEqual(['Old second','Old first']);
+ });
  it('new cards follow project names, explicit names remain local and Use game name resets them',async()=>{
   const f=await fixture(),review=await f.preview();await f.confirm(review);const path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await writeFile(path,JSON.stringify({...manifest,title:'Saved design title'}));let list=await f.library();expect(list.games[0]?.title).toBe('Saved design title');
   await f.run('edit',{revision:list.revision,id:manifest.id,action:'rename',title:'Local label'});await writeFile(path,JSON.stringify({...manifest,title:'Later design title'}));expect((await f.library()).games[0]?.title).toBe('Local label');list=await f.library();await f.run('edit',{revision:list.revision,id:manifest.id,action:'use-game-name'});expect((await f.library()).games[0]?.title).toBe('Later design title');

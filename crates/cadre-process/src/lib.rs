@@ -47,6 +47,12 @@
 
 use std::ffi::OsStr;
 
+pub mod sandbox;
+
+#[cfg(windows)]
+#[allow(unsafe_code)] // Native job ownership stays in this process-boundary crate.
+pub mod reply_command;
+
 /// `std::process::Command::new(program)`, plus the hook described in the [crate docs](crate).
 #[must_use]
 // The one sanctioned call: this function is what `crates/clippy.toml` points everyone else at.

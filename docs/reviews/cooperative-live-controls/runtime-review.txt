@@ -1,23 +1,23 @@
-1. **High — Commands are validated and then reread, allowing invalid state and unconfirmed save deletion.**  
-   **Anchor:** `game-preview/live-runtime.mjs`, `apply()` command validation and deferred `apply` closures.  
+1. **High — Commands are validated and then reread, allowing invalid state and unconfirmed save deletion.**
+   **Anchor:** `game-preview/live-runtime.mjs`, `apply()` command validation and deferred `apply` closures.
    Command fields are not snapshotted. A `reset` command with an accessor returning `false` for `clearRuntimeSaves` during validation and `true` during execution passes without a confirmed `saveScope`, then executes `saves.clear()`. Similarly, a `paused` getter can return a boolean during validation and a string during assignment. Capture validated primitive fields once and execute only those captured values. Add accessor-based regression tests. The deletion here is limited to this runtime’s save map.
 
-2. **High — Rejecting asynchronous callbacks does not stop their pending mutations.**  
-   **Anchor:** `live-runtime.mjs`, `sync()`, `invoke()`, and `reset()`.  
+2. **High — Rejecting asynchronous callbacks does not stop their pending mutations.**
+   **Anchor:** `live-runtime.mjs`, `sync()`, `invoke()`, and `reset()`.
    An `async onStep` can await, then mutate game state. The runtime rejects its returned promise and faults, but the continuation still runs—even after a successful reset. A later rejection can also become an unhandled rejection because the returned promise receives no rejection handler. Existing fault tests cover synchronous throws only. The implementation needs to handle rejected promises and explicitly limit its guarantees: arbitrary asynchronous callback work cannot be canceled by this cooperative runtime.
 
-3. **Medium — Sparse enum options admit `undefined` as a valid live value.**  
-   **Anchor:** `live-runtime.mjs`, `valueSchema()` enum validation and `checkedValue()`.  
+3. **Medium — Sparse enum options admit `undefined` as a valid live value.**
+   **Anchor:** `live-runtime.mjs`, `valueSchema()` enum validation and `checkedValue()`.
    `{id: "mode", label: "Mode", kind: "enum", options: Array(1), value: undefined}` passes: `some()` skips the hole, `Set` sees one entry, and `includes(undefined)` succeeds. Subsequent changes to `undefined` also pass. This violates the string-only enum contract and produces descriptors that lose information when JSON-serialized. Require dense arrays and validate every indexed option. Add a sparse-enum test.
 
-4. **Medium — Command replay protection expires silently after 64 attempts.**  
-   **Anchor:** `live-runtime.mjs`, `apply()` eviction from `commands`; `live-runtime.test.mjs`, “accepted command identifiers are not silently replayed”.  
+4. **Medium — Command replay protection expires silently after 64 attempts.**
+   **Anchor:** `live-runtime.mjs`, `apply()` eviction from `commands`; `live-runtime.test.mjs`, “accepted command identifiers are not silently replayed”.
    Apply a reset command, apply 64 distinct commands, then resend the original reset: it executes again. This can reset progress or repeat runtime-save deletion. The test verifies only immediate duplication, while the error wording implies a broader guarantee. Either document and expose a bounded deduplication window or use a protocol that rejects stale commands without remembering every identifier.
 
-5. **Medium — Save serialization permits reentrant control execution.**  
-   **Anchor:** `live-runtime.mjs`, `save()`, `savedJSON()` property reads, and `exclusive()`.  
+5. **Medium — Save serialization permits reentrant control execution.**
+   **Anchor:** `live-runtime.mjs`, `save()`, `savedJSON()` property reads, and `exclusive()`.
    `save()` runs outside the exclusivity guard, and serialization invokes getters. For example, a save payload getter can call an otherwise valid destructive reset; that reset returns after clearing saves, then the outer `save()` resumes and inserts its entry. Thus a completed reset can be immediately overwritten by an operation already in progress. Existing reentrancy tests cover only step callbacks. Guard save operations against nested control execution, or reject accessor-bearing save data before reading it.
 
-6. **Medium — Seeded resets do not establish replay equivalence across different runtime histories.**  
-   **Anchor:** `live-runtime.mjs`, `reset()`, `context()`, and `setValues`; `live-runtime.test.mjs`, seeded named-start test.  
+6. **Medium — Seeded resets do not establish replay equivalence across different runtime histories.**
+   **Anchor:** `live-runtime.mjs`, `reset()`, `context()`, and `setValues`; `live-runtime.test.mjs`, seeded named-start test.
    Reset preserves edited values, pause state, rate, and—unless explicitly cleared—saves. Starting with seed `123`, changing a value, then starting again with seed `123` supplies different reset context despite matching seed and start ID. A reset callback can also consult preserved saves. The existing test demonstrates repeatability only for a sample callback using the PRNG. Deterministic claims should identify the required initial values, saves, callback behavior, and input sequence; add a test showing how edited values affect replay.

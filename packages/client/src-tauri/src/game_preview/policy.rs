@@ -121,6 +121,7 @@ impl ControlCommand {
         serde_json::to_value(self).map_err(|_| "Invalid Live control".into())
     }
 }
+#[cfg(target_os = "macos")]
 pub fn controls_script(request: &serde_json::Value) -> String {
     include_str!("controls.js").replace("__CADRE_CONTROL_REQUEST__", &request.to_string())
 }
@@ -168,7 +169,7 @@ pub fn input_script(actions: &[InputAction]) -> Result<String, String> {
     for action in actions {
         match action {
             InputAction::Key { key, .. }
-                if !matches!(
+                if !(matches!(
                     key.as_str(),
                     "ArrowUp"
                         | "ArrowDown"
@@ -177,7 +178,7 @@ pub fn input_script(actions: &[InputAction]) -> Result<String, String> {
                         | "Enter"
                         | "Escape"
                         | "Space"
-                ) && !(key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric()) =>
+                ) || key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric()) =>
             {
                 return Err("Unsupported game key".into())
             }

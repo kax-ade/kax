@@ -6,7 +6,7 @@ import { claudeSession, seedSession } from '../scenarios/seed.js';
 import { resetPluginRegistry, setMachinePlugins } from '../workbench/pluginRegistry.js';
 import type { PluginBridgeMethodRegistration, PluginMachineBridgeIdentity } from '../workbench/pluginBridge.js';
 import type { Controller } from '../store/controller.js';
-const { methods, call, open } = vi.hoisted(() => ({ methods: new Map<string, PluginBridgeMethodRegistration>(), call: vi.fn(), open: vi.fn(async () => 'opened') }));
+const { methods, call, open } = vi.hoisted(() => ({ methods: new Map<string, PluginBridgeMethodRegistration>(), call: vi.fn(), open: vi.fn(async (_deps: unknown, _target: unknown, _anchors: unknown, _options: { stillWanted(state: unknown): boolean }) => 'opened') }));
 vi.mock('../workbench/pluginBridge.js', async importOriginal => ({ ...await importOriginal<typeof import('../workbench/pluginBridge.js')>(),
  registerMachinePluginBridgeMethod: (plugin: string, contribution: string, method: string, registration: PluginBridgeMethodRegistration) => {
   const key = `${plugin}:${contribution}:${method}`; methods.set(key, registration); return () => methods.delete(key);

@@ -57,15 +57,32 @@ const GRACE: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 pub(crate) struct AgentProcess {
     config: AcpAgentConfig,
+    cwd: Option<std::path::PathBuf>,
 }
 
 impl AgentProcess {
     pub(crate) fn new(config: AcpAgentConfig) -> Self {
-        Self { config }
+        Self { config, cwd: None }
+    }
+
+    pub(crate) fn with_cwd(mut self, cwd: &str) -> Self {
+        self.cwd = (!cwd.is_empty()).then(|| std::path::PathBuf::from(cwd));
+        self
+    }
+
+    fn sandbox_policy(&self) -> cadre_process::sandbox::Policy {
+        let mut policy = cadre_process::sandbox::Policy::for_cwd(self.cwd.as_deref());
+        policy.forward_env = self.config.environment().keys().cloned().collect();
+        policy
     }
 
     fn spawn(&self) -> Result<Spawned, Error> {
-        let mut command = cadre_process::tokio_command(self.config.command());
+        let policy = self.sandbox_policy();
+        let mut command = cadre_process::sandbox::tokio_command(self.config.command(), policy)
+            .map_err(Error::into_internal_error)?;
+        if let Some(cwd) = &self.cwd {
+            command.current_dir(cwd);
+        }
         command
             .args(self.config.arguments())
             .envs(self.config.environment())
@@ -328,3 +345,19 @@ async fn write_line(
 // Unix-only: every case drives a `/bin/sh` script as the agent.
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(test)]
+mod sandbox_tests {
+    use super::*;
+
+    #[test]
+    fn acp_grants_its_project_and_forwards_configured_environment_names() {
+        let project = std::env::temp_dir().join("cadre-acp-sandbox-project");
+        let agent = AgentProcess::new(AcpAgentConfig::new("agent").env("ACP_SETTING", "value"))
+            .with_cwd(project.to_str().unwrap());
+        let policy = agent.sandbox_policy();
+        assert_eq!(policy.cwd, Some(project.clone()));
+        assert!(policy.allow_write.contains(&project));
+        assert_eq!(policy.forward_env, vec!["ACP_SETTING"]);
+    }
+}

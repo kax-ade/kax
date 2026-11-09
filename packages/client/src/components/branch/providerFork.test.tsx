@@ -8,6 +8,7 @@ import { AppProvider } from "../../react/context.js";
 import { ProviderForkPicker } from "./ProviderForkPicker.js";
 import { ForkDraftPanel } from "./ForkDraftPanel.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
+import { resetEndpointModelsCache, rememberEndpointModels } from "../useEndpointModels.js";
 
 vi.mock("../../workbench/openDraft.js", () => ({ openDraftPane: vi.fn(async () => {}), closeDraftPane: vi.fn(async () => {}) }));
 
@@ -33,7 +34,7 @@ function harness() {
 }
 
 describe("provider fork", () => {
-  beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); });
+  beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); resetEndpointModelsCache(); });
   it.each(["occupied", "dead"] as const)("refuses provider changes on an untracked %s mirror", (state) => {
     const { store, controller } = harness();
     store.getState().applyEvent({ type: "session.lifecycle", sessionId: source.sessionId, change: "created",
@@ -96,6 +97,40 @@ describe("provider fork", () => {
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(controller.exportBranch).not.toHaveBeenCalled();
+  });
+
+  it("restarts in place when switching between profiles of the same provider", async () => {
+    const { store, controller } = harness();
+    const profiles = [
+      { id: "claude-work", name: "Work", baseUrl: "https://work.example/v1", hasToken: true, models: [] },
+      { id: "claude-personal", name: "Personal", baseUrl: "https://personal.example/v1", hasToken: true, models: [] },
+    ];
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: source.sessionId, change: "created",
+      summary: { ...source, profileId: "claude-work" } });
+    rememberEndpointModels(source.machineId, {
+      providers: [{ vendor: "claude", mode: "profile", activeProfileId: "claude-work", profiles }],
+      models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [],
+    });
+    render(<AppProvider value={{ store, controller }}><ProviderForkPicker sessionId={source.sessionId} /></AppProvider>);
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("composer-provider"));
+    await user.click(await screen.findByRole("option", { name: "Personal" }));
+    expect(controller.switchProvider).toHaveBeenCalledWith(source.sessionId, "claude-personal");
+    expect(controller.branchSession).not.toHaveBeenCalled();
+    expect(openDraftPane).not.toHaveBeenCalled();
+  });
+
+  it("does not offer a placeholder profile without an endpoint or token", async () => {
+    const { store, controller } = harness();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: source.sessionId, change: "created",
+      summary: { ...source, profileId: undefined } });
+    rememberEndpointModels(source.machineId, {
+      providers: [{ vendor: "claude", mode: "cli", profiles: [{ id: "placeholder", name: "Placeholder", hasToken: false, models: [] }] }],
+      models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [],
+    });
+    render(<AppProvider value={{ store, controller }}><ProviderForkPicker sessionId={source.sessionId} /></AppProvider>);
+    await userEvent.setup().click(screen.getByTestId("composer-provider"));
+    expect(screen.queryByRole("option", { name: "Placeholder" })).toBeNull();
   });
 
   it("does not reopen an existing fork after the workspace changes", async () => {

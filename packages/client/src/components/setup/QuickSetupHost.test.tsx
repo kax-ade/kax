@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
@@ -8,15 +8,19 @@ import { QuickSetupHost } from "./QuickSetupHost.js";
 import type { QuickSetupTarget } from "../../store/quickSetup.js";
 import { StrictMode } from "react";
 import * as scopedController from "./scopedController.js";
+import { PlatformProvider } from "../../platform/context.js";
+import { webPlatform } from "../../platform/platform.web.js";
+import type { LocalDaemon, SandboxStatus } from "../../platform/localDaemon.js";
 
 beforeEach(() => localStorage.clear());
+afterEach(() => { vi.restoreAllMocks(); });
 const INVALID_NODE: NodeRuntimeResolutionMsg = {
   node: { path: "/usr/bin/node", version: "22.12.0", source: "system" },
   system: { path: "/usr/bin/node", version: "22.12.0", source: "system" },
   configured: { path: "/missing/node", version: null, error: "Node executable was not found at this path." },
   systemError: null, managed: null, managedVersion: "22.12.0", minimumMajor: 22,
 };
-function setup(target: QuickSetupTarget = "full", options: { fresh?: boolean; connected?: boolean; project?: boolean; broken?: boolean; pendingProviders?: boolean; noAgents?: boolean; strict?: boolean; configure?: (store: ReturnType<typeof createSessionStore>, controller: Controller) => void } = {}) {
+function setup(target: QuickSetupTarget = "full", options: { fresh?: boolean; connected?: boolean; project?: boolean; broken?: boolean; pendingProviders?: boolean; noAgents?: boolean; strict?: boolean; daemon?: LocalDaemon; configure?: (store: ReturnType<typeof createSessionStore>, controller: Controller) => void } = {}) {
   const store = createSessionStore();
   if (target === "full" && !options.fresh) store.getState().setQuickSetup({ version: 1, state: "pending", lastPage: "import" });
   store.getState().setMachines([{ machineId: "local", name: "This machine", online: true, lastSeenAt: "2026-10-08", capabilities: options.noAgents ? [] : ["codex"] }], "local");
@@ -31,10 +35,89 @@ function setup(target: QuickSetupTarget = "full", options: { fresh?: boolean; co
   if (options.pendingProviders) controller.readMachineProviders = vi.fn(() => new Promise(() => {}));
   options.configure?.(store, controller);
   const exit = vi.fn(async () => {});
-  const flow = <AppProvider value={{ store, controller }}><QuickSetupHost target={target} onExit={exit} /></AppProvider>;
+  const content = <AppProvider value={{ store, controller }}><QuickSetupHost target={target} onExit={exit} /></AppProvider>;
+  const flow = options.daemon ? <PlatformProvider value={{ ...webPlatform, hasLocalDaemon: true, localDaemon: options.daemon }}>{content}</PlatformProvider> : content;
   render(options.strict ? <StrictMode>{flow}</StrictMode> : flow);
   return { store, controller, exit };
 }
+
+function sandboxDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+  const stopped = { state: "stopped" as const, url: "ws://127.0.0.1:7878", canStart: true };
+  const mirror = { enabled: false, explicit: true, changed: false, file: "C:/state/config.json" };
+  return {
+    paths: async () => ({ nativeCli: "C:/Program Files/Cadre/cadre.exe", stateDir: "C:/state", isDev: false }),
+    status: async () => stopped, start: async () => stopped, stop: async () => stopped,
+    logs: async () => [], reveal: async () => {}, loopbackToken: async () => null,
+    mirror: async () => mirror, setMirror: async () => mirror,
+    machineAdd: async () => { throw new Error("unexpected machineAdd"); },
+    sandbox: vi.fn(async () => ({ enabled: true, ready: true, runtime: "C:/Program Files/Cadre/runtime/cli.js" })),
+    setupSandbox: vi.fn(async () => {}), uninstallSandbox: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
+
+it("confirms sandbox removal and lets Cancel leave the installation alone", async () => {
+  const daemon = sandboxDaemon();
+  setup("full", { connected: false, daemon });
+  fireEvent.click(await screen.findByRole("button", { name: "Uninstall sandbox" }));
+  expect(screen.getByText(/This also affects Gear Zero/)).toBeDefined();
+  expect(daemon.uninstallSandbox).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByText(/This also affects Gear Zero/)).toBeNull();
+  expect(daemon.uninstallSandbox).not.toHaveBeenCalled();
+});
+
+it("waits for removal then refreshes readiness and offers sandbox setup again", async () => {
+  let finish!: () => void;
+  const daemon = sandboxDaemon({ uninstallSandbox: vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })) });
+  const { exit } = setup("full", { connected: false, daemon });
+  fireEvent.click(await screen.findByRole("button", { name: "Uninstall sandbox" }));
+  fireEvent.click(screen.getByRole("button", { name: "Uninstall sandbox" }));
+  expect((screen.getByRole("button", { name: "Removing sandbox..." }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Set up later" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  expect(exit).not.toHaveBeenCalled();
+  expect(daemon.uninstallSandbox).toHaveBeenCalledOnce();
+  vi.mocked(daemon.sandbox!).mockResolvedValue({ enabled: true, ready: false, runtime: "C:/runtime/cli.js", reason: "Setup required" });
+  await act(async () => finish());
+  expect(await screen.findByRole("button", { name: "Enable sandbox" })).toBeDefined();
+  expect(daemon.sandbox).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toBe("Setup required");
+});
+
+it.each(["UAC cancelled", "Sandbox removal failed"])("keeps sandbox removal retryable after %s", async (reason) => {
+  const daemon = sandboxDaemon({ uninstallSandbox: vi.fn().mockRejectedValue(new Error(reason)) });
+  setup("full", { connected: false, daemon });
+  fireEvent.click(await screen.findByRole("button", { name: "Uninstall sandbox" }));
+  fireEvent.click(screen.getByRole("button", { name: "Uninstall sandbox" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(reason);
+  expect((screen.getByRole("button", { name: "Uninstall sandbox" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryByRole("button", { name: "Enable sandbox" })).toBeNull();
+  expect(daemon.sandbox).toHaveBeenCalledOnce();
+});
+
+it("offers uninstall for a partially provisioned sandbox", async () => {
+  const status: SandboxStatus = { enabled: true, ready: false, runtime: "C:/runtime/cli.js", reason: "Sandbox account missing" };
+  setup("full", { connected: false, daemon: sandboxDaemon({ sandbox: vi.fn(async () => status) }) });
+  expect(await screen.findByRole("button", { name: "Uninstall sandbox" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Enable sandbox" })).toBeDefined();
+});
+
+it("does not retain ready after removal when the status refresh fails", async () => {
+  const daemon = sandboxDaemon();
+  setup("full", { connected: false, daemon });
+  fireEvent.click(await screen.findByRole("button", { name: "Uninstall sandbox" }));
+  vi.mocked(daemon.sandbox!).mockRejectedValueOnce(new Error("Status unavailable"));
+  fireEvent.click(screen.getByRole("button", { name: "Uninstall sandbox" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Status unavailable");
+  expect(screen.getByRole("button", { name: "Enable sandbox" })).toBeDefined();
+  expect(screen.queryByText(/^The sandbox is ready/)).toBeNull();
+  vi.mocked(daemon.sandbox!).mockResolvedValue({ enabled: true, ready: false, runtime: "C:/runtime/cli.js" });
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
 
 it("resumes at Engine while disconnected and persists Set up later", async () => {
   const { store, controller, exit } = setup("full", { connected: false });

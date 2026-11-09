@@ -36,10 +36,12 @@ export interface BundledBridgeDeps {
   store: { getState(): PluginWriteState };
   fileSystemFor: PluginHostDeps["fileSystemFor"];
   pluginWorkspace: PluginWorkspaceOf;
+  makeDir?: PluginHostDeps["makeDir"];
+  writeFile?: PluginHostDeps["writeFile"];
   ideas?: GameIdeasSupport;
   library?: GameLibrarySupport;
-  catalogue?: GameCatalogueSupport;
   build?: GameBuildSupport;
+  catalogue?: GameCatalogueSupport;
 }
 
 /** Host decisions for a projectless idea; the plugin never supplies a credential or destination. */
@@ -83,7 +85,7 @@ export interface GameCatalogueSupport {
  scope(identity: PluginMachineBridgeIdentity): string;
  current(identity: PluginMachineBridgeIdentity): boolean;
  prepare(identity: PluginMachineBridgeIdentity, text: string): boolean;
- open(identity: PluginMachineBridgeIdentity, target: import("../gameCatalogueBridge.js").CatalogueTarget): Promise<boolean>;
+ open(identity: PluginMachineBridgeIdentity, target: import("../gameCatalogueBridge.js").CatalogueTarget, game: string, signal: AbortSignal, expectedGameId?: string): Promise<boolean>;
 }
 
 /** The host callbacks only bundled plugins call, built from the boot path's store and controller. */

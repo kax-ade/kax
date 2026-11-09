@@ -1,9 +1,15 @@
+import { registerGamePreviewEvidenceBridge } from "./gamePreviewEvidenceBridge.js";
+import type { EvidenceScope } from "../evidence/schema.js";
+import type { EvidenceDraft } from "../evidence/controller.js";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime, pluginHostRuntime } from "./hostRuntime.js";
 import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNative, resetGamePreviewFrames } from "./gamePreviewNative.js";
 import { registerGamePreviewBuildBridge, type GamePreviewBuildOptions } from "./gamePreviewBuildBridge.js";
+import type { Run } from "@cadre/game-preview-plugin/contract";
 
 type Options = GamePreviewBuildOptions & {
+  evidenceScope?(identity: PluginMachineBridgeIdentity): EvidenceScope | undefined;
+  prepareEvidence?(identity: PluginMachineBridgeIdentity, draft: EvidenceDraft, current: () => boolean): Promise<unknown>;
   observe?(runId: string): Promise<unknown>; capture?(runId: string): Promise<unknown>;
   controls?(runId: string): Promise<unknown>; control?(runId: string, command: Record<string, unknown>): Promise<unknown>;
   sourcePrepare?(runId: string): Promise<unknown>; sourceSave?(runId: string, token: string): Promise<unknown>;
@@ -68,10 +74,19 @@ export function registerGamePreviewBridge(options: Options): () => void {
   const native = options.native ?? gamePreviewNative;
   const supported = (identity: PluginMachineBridgeIdentity) => native.supported() && options.isLocal(identity);
   const disposers: (() => void)[] = [registerGamePreviewBuildBridge(options)];
+  if (options.evidenceScope) disposers.push(registerGamePreviewEvidenceBridge({
+    scopeFor: identity => supported(identity) ? options.evidenceScope!(identity) : undefined,
+    native,
+    capture: options.capture ?? (async runId => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_capture", { runId }); }),
+    ...(options.prepareEvidence ? { prepare: options.prepareEvidence } : {}),
+  }));
   disposers.push(registerMachinePluginBridgeMethod(GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, "host.capabilities", {
     handler: (params, identity, context) => {
       paramsFor("host.capabilities", params);
-      return { receiptHandoff: true, native: supported(identity), canWrite: context.canWrite,
+      let evidence = false;
+      try { evidence = supported(identity) && context.canWrite && !!options.evidenceScope && options.evidenceScope(identity) !== undefined; } catch { /* Storage availability is reported as a capability. */ }
+      return { receiptHandoff: true, native: supported(identity), canWrite: context.canWrite, evidence,
+        evidenceReason: evidence ? undefined : "Local evidence custody or storage is unavailable in this profile.",
         reason: !supported(identity) ? "Game Preview requires a direct connection to this Mac's desktop." : !context.canWrite ? "Only the local machine owner can play a build." : undefined };
     },
   }));
@@ -100,7 +115,10 @@ export function registerGamePreviewBridge(options: Options): () => void {
         if (method.startsWith("game.")) {
           const runId = frame.runId;
           if (!runId || frame.failure || !frame.nativeAttached) throw new Error("The native game is unavailable");
-          let answer: unknown;
+          const calls = frame.nativeCalls;
+          const answer = await calls.user(async () => {
+            if (!current() || frame.runId !== runId || !frame.nativeAttached) throw new Error("The preview context changed");
+            let answer: unknown;
           if (method === "game.observe") {
             const observe = options.observe ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_observe", { runId: id }); });
             answer = await observe(runId);
@@ -123,6 +141,8 @@ export function registerGamePreviewBridge(options: Options): () => void {
             const input = options.input ?? (async (id: string, actions: unknown[]) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_input", { runId: id, actions }); });
             answer = await input(runId, payload.actions as unknown[]);
           }
+            return answer;
+          });
           if (!current() || frame.runId !== runId || !frame.nativeActive) throw new Error("The preview context changed");
           if (method === "game.capture") {
             const image = answer as {mime?: unknown; base64?: unknown; width?: unknown; height?: unknown};
@@ -144,18 +164,34 @@ export function registerGamePreviewBridge(options: Options): () => void {
         }
         try {
           if (method === "run.start" && (!current() || !reservation?.valid())) throw new Error("The preview context changed");
-          const answer = await runtime.call(identity, method, payload) as { ok?: boolean; value?: {run?: {id?: string; state?: string}} };
+          const answer = await runtime.call(identity, method, payload) as { ok?: boolean; value?: {run?: Run} };
           const run = answer?.ok === true ? answer.value?.run : undefined;
           if (!current() || method === "run.start" && (!reservation?.valid() || frame.nativeActive || frame.nativeAttached)) {
             if (method === "run.start" && run && text(run.id)) await runtime.call(identity, "run.stop", {runId: run.id}).catch(() => undefined);
             throw new Error("The preview context changed");
           }
           if (run && text(run.id)) {
-            if (method === "run.start") { ownedRunId = run.id; frame.bind(run.id, native, current, runId => runtime.call(identity, "run.stop", {runId})); }
+            if (method === "run.start") {
+              const capture = run.capture;
+              if (!capture || typeof capture.revision !== "string" || !/^[a-f0-9]{64}$/.test(capture.revision)
+                || !text(capture.directory) || !text(capture.entry)
+                || capture.entry.startsWith("/") || capture.entry.includes("\\")
+                || capture.entry.includes(":") || capture.entry.split("/").some(part => !part || part === "." || part === "..")) {
+                await runtime.call(identity, "run.stop", {runId: run.id}).catch(() => undefined);
+                throw new Error("The preview did not return a valid captured revision");
+              }
+              ownedRunId = run.id;
+              frame.bindCaptured(run, native, current, runId => runtime.call(identity, "run.stop", {runId}));
+            }
             else if (run.id !== frame.runId || payload.runId !== frame.runId) throw new Error("Preview returned another run's status");
+            if (method === "run.poll" && frame.captureBinding && (run.capture?.revision !== frame.captureBinding.revision
+              || run.capture?.entry !== frame.captureBinding.entry || run.capture?.directory !== frame.captureBinding.directory)) {
+              frame.stopAndDetach();
+              throw new Error("The preview captured revision changed");
+            }
             if (run.state !== "running") frame.finish();
-            if (frame.failure) return {ok: false, error: {code: "NATIVE_UNAVAILABLE", message: frame.failure}};
-            return {...answer, value: {...answer.value, native: frame.nativeAttached ? "attached" : frame.nativeActive ? "attaching" : "detached"}};
+            return {...answer, value: {...answer.value, native: frame.nativeAttached ? "attached" : frame.nativeActive ? "attaching" : "detached",
+              ...(frame.failure ? {nativeError: frame.failure} : {})}};
           }
           return answer;
         } finally { reservation?.release(); }

@@ -1,10 +1,37 @@
 # Known limitations
 
+## Clerk sign-in and recovery
+
+The official relay accepts AlayaLab/Clerk browser sign-in only. Self-hosted relays keep local
+password login unless their operator enables Clerk. Older desktop builds that only offer a
+password form need updating for a Clerk-only relay; CLI browser device approval still works.
+
+Clerk sign-in does not recover CADRE encryption keys. Keep the first-device recovery code or
+an exported recovery key, or approve the new device from one that holds the key. Existing local
+accounts require an operator to link their verified Clerk identity; email matching never links
+accounts automatically. Passwordless account deletion uses the relay's browser account page.
+
 CADRE is an **alpha**. This page lists what it does not do yet, what it does differently from
 what you might expect, and the few places where the app shows something that does not work.
 It describes the current release. Where a limitation is tracked, the issue is linked.
 
 If you only read one section, read [Sessions live on one machine](#sessions-live-on-one-machine).
+
+## Interface languages
+
+Cadre's catalog is available in English, Simplified Chinese and Japanese. Some account screens,
+the embedded editor, plugin-provided interfaces and daemon/provider messages still use their
+own language. Changing the interface language does not translate existing conversations.
+The separate **Agent reply language** setting controls reminders added to new messages.
+
+## Video references use file paths
+
+Attached video files are limited to 32 MiB each. The composer previews supported local codecs,
+but forwards the original file through a path in the prompt. CADRE does not send native video
+input to Claude, Codex or other agents, extract frames, or guarantee that an agent can analyze
+the file. The prompt retains the original filename and byte size as source provenance. The
+preview is local to the composer; a sent video is represented in the transcript by its reference
+text and staged path. See [Video references](./user-guide.md#video-references).
 
 ## Composer plan review
 
@@ -27,6 +54,17 @@ Inspection scans selected/immediate-child game roots and bounds nested-repositor
 An unresolved folder notice can be explicitly dismissed with **Dismiss notice and keep files**.
 This forgets its recovery notice only; it never deletes, repairs or changes the folder. Copy
 the shown path before dismissing it if you want to inspect the retained files later.
+
+## Game Build
+
+[Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
+IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
+switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
+chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
+prepared instructions, not an execution engine or a promise that checks have run. Recipes need an
+explicit reported failure. Automatic learning and outcome statistics are disabled.
+Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
+project registration already sent while authorized may still finish; it is not rolled back.
 
 ## Game Design
 
@@ -72,6 +110,8 @@ Changing account, machine or plugin state stops subsequent draft writes. A skill
 project registration already sent while authorized may still finish; it is not rolled back.
 
 ## Game Ideas
+
+Chat assistance reserves space for its largest accepted reply before using provider credits, so it can refuse before the saved conversation reaches 256 KiB. Retry a failed reply with **Retry idea reply** to reuse its saved question. Incomplete project paths are retained across handover retries; if the path history fills operation storage, further project creation is refused before any folder is created.
 
 [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project) stores up to 24 ideas, 40 conversation messages per idea and four reference images (4 MiB each, at most 4096 pixels per side / 16 megapixels) in this client's IndexedDB. Clearing site data loses ideas that have not been handed over; there is no cross-device sync. Save brief edits before closing the frame. Unsent message drafts survive switching ideas only while the frame stays open.
 
@@ -154,6 +194,13 @@ Related:
   had to force is also logged, before the kill. An engine whose event loop stops running for 10
   seconds or more logs *the daemon has stopped responding*, and logs again when it recovers.
 
+Idle-sleep prevention is a best-effort request on the machine executing managed agent turns;
+it does not override explicit sleep, laptop-lid or critical-battery policy. It releases while
+waiting for a human and does not cover external mirrors, terminal commands, scheduled idle
+intervals or separate plugin jobs. Linux needs `libsystemd.so.0` and logind permission; failures
+appear in the engine log. Preview console floods and CPU/memory pressure are not managed by
+this feature. See [sleep prevention](./user-guide.md#keeping-the-working-machine-awake).
+
 ## Vendors
 
 Provider switching creates a new chat with history supplied as context; it does not transplant
@@ -170,7 +217,76 @@ restart is uncertain; inspect the created chat before retrying to avoid repeatin
 Provider switching also requires a daemon that advertises deferred-input support; older machines
 show an update-required message before creating a fork.
 
+Rewind requires an updated daemon and a managed Claude or Codex chat on the same machine. It
+keeps the original chat as a suspended audit record and creates a continuation only on explicit
+Send. Optional file restoration is available on macOS/Linux for turns captured by the updated
+daemon; Windows and earlier turns keep files unchanged. Only explicitly selected, conflict-free
+paths are restored. Files changed between answers or after the last answer are disabled; changes
+made concurrently during an answer cannot be attributed separately, so pause other writers.
+A second managed agent running in the same, parent or child folder prevents restoration.
+Checkpoints exclude hidden paths (including `.env` and `.git`), instruction files, ignored paths,
+nested repositories, dependencies/build output, key files, links and special files. Each capture
+holds at most 4,096 files, 4 MiB per file and 64 MiB total; each session keeps at most 128 cuts.
+A preview offers at most 4,096 paths; additional paths are counted as omitted and kept unchanged.
+Scans stop after a two-second work budget; incomplete captures make affected rewinds keep files.
+A slow or unresponsive filesystem can delay sending beyond this budget while an active filesystem
+call finishes; scans are awaited so they cannot publish file provenance after sending begins.
+Checkpoint blobs are capped at 512 MiB and metadata at 64 MiB, with 8 MiB per metadata document.
+Oversized writes retain the previous readable document; affected incomplete captures keep files.
+Retained staging/backups reserve
+at most 512 MiB across 1,024 restore operations; capacity exhaustion refuses new restoration
+without deleting recovery. Backups remain beside affected files as hidden `.cadre-rewind-*`
+files, even after recovery is discarded. An interrupted restore can be partial; retry the saved
+operation or explicitly resume the source to cancel further writes. External processes running
+as the same OS user are not isolated: detected races stop restoration and retain displaced bytes
+for manual recovery. Ordinary permission bits are preserved. Files with extended attributes or
+ACLs, and directories with inherited ACLs, are excluded or refuse restoration; an unreadable ACL
+also refuses. Owner and group are preserved; inability to set them refuses restoration.
+Files carrying special permission bits are excluded. A missing parent directory disables its
+files rather than recreating unknown ownership, permissions or inherited access settings.
+Checkpoint storage must belong to the daemon user. Its configured state-directory ancestry is
+trusted administrative configuration, not an untrusted project path; same-user tampering with
+that private storage is outside this protection boundary.
+Directory identity is rechecked around writes, but a
+same-user process can still relocate a directory between the final check and the filesystem call.
+Missing media, ambiguous message locations, an unsupported native fork point, an earlier
+image-only input without a native cut identity, or recovery exceeding 2 MiB refuses the operation.
+Any steered input or another person's or plugin's waiting input must be settled or withdrawn
+before rewind. The daemon retains at most four recovery payloads and 128 operation records per
+source, within 16 MiB of total rewind history. Discard completed recoveries to release their bytes.
+The original chat stays suspended until explicitly resumed, including after a failed stop.
+An uncertain continuation launch is never repeated automatically; inspect the machine before
+retrying. Recovered sends whose acceptance was lost remain uncertain after a client restart.
+Sending stays blocked until you inspect the created chat and explicitly mark the input delivered
+or prepare another send. The daemon does not deduplicate a repeated input by its client message ID.
+Referenced local images use the shared filesystem authorizer's path-based policy. As documented
+in `crates/cadre-fs/src/authorizer.rs`, it cannot bind authorization to an opened filesystem object:
+a concurrent writer replacing an ancestor with a link can redirect a read after authorization.
+Read-only callers cannot perform that swap through the filesystem API, but a cooperating writer
+can. Rewind inherits this limitation; actual byte ceilings do not close the pathname race.
+
 **Claude Code and Codex** are the supported agents in this alpha.
+
+**Native provider accounts require the machine owner.**
+[`cadre provider-accounts`](./user-guide.md#separate-provider-login-accounts) and the desktop
+Providers page create isolated Claude/Codex login homes and select one for future new CLI-auth
+chats. Login runs locally through the vendor CLI; authenticated relay machine owners can manage
+and launch accounts remotely. Collaborators cannot read the private account list or restart a
+protected account. Provider **Test** and owner-started prompt enhancement use the selected login.
+Per-account quota refresh needs a matching running session with native quota support; it never
+starts a paid turn. Missing measurements remain unknown and old readings are marked stale.
+Retirement keeps credentials and existing sessions;
+it does not sign an account out. A login interrupted with CADRE must be retired and replaced,
+so a surviving vendor login cannot change credentials under a session. Codex transcript restoration remains unavailable if the vendor
+has swept the original rollout file.
+Managed profiles require a CADRE-owned state directory. An unclaimed directory can continue
+running ambient sessions, but refuses account management and does not store account pins.
+Managed native launches and probes are currently unavailable when the process sandbox is enabled,
+including the desktop default. CADRE refuses before sealing or pinning the account because the
+runtime cannot yet grant its private home refresh access while preserving the state boundary.
+Use an ambient or endpoint account for sandboxed sessions. This prerequisite supports managed
+accounts in the standalone CLI engine without the process sandbox. Ambient home overrides cannot
+point into any reserved `provider-accounts` tree, including another state directory's store.
 
 **Claude needs the Claude host that ships with the app.** Installers 0.2.20 to 0.2.22 were built
 without it (#1366), so on those versions Claude is unavailable and only Codex can start a chat.
@@ -415,8 +531,9 @@ reading in full rather than skimming:
   its history read to the start in the background — the Summary toggle shows a small pulsing dot
   while that runs — so its Goals list does not depend on how far you scrolled. That history lives in
   memory, so it is capped: **24 MiB of events per chat**, and **96 MiB across all chats in every
-  workspace**. Past the total, a chat you have closed gives its older history back, least recently
-  viewed first (opening it again reads it again); a chat that is still open never does, so with
+  workspace**. Closing the last pane for a chat releases its replay, older history and loaded Review
+  events immediately. Reopening reads the history again; the desktop keeps a small saved preview
+  for the first paint. A chat that is still open keeps its history, so with
   several very long chats open at once the one being read stops short instead. A page read in
   the background while you are scrolled up lands above what you are reading without moving it. A chat larger than the per-chat budget — on one developer's machine, about 1% of
   transcripts — is read in the background only that far: its Goals list says an older plan may
@@ -459,6 +576,8 @@ reading in full rather than skimming:
 - **One unreadable plugin no longer hides the rest.** A package CADRE cannot read is dropped **on
   its own** and named under **Not loaded** in the plugin Store, with the reason; the other plugins
   on that machine are unaffected. A package built for a newer CADRE is the usual cause.
+  Large lists of malformed contributions are repaired the same way, including when the schema
+  parser cannot collect all of their errors; readable contributions and neighbouring packages remain.
 - **The Summary card's git section is the Git plugin, so turning the plugin off removes it.** There
   is no built-in git section any more ([#1226](https://github.com/AlayaGear/gear-cadre/pull/1226)).
   Git (`cadre.git-panel`) is on by default, and is turned on once when an app or engine is
@@ -668,10 +787,32 @@ without `app-server daemon restart` report an error when this action is requeste
 A project folder is a place CADRE's file tools may write anywhere inside, so the engine refuses to
 add a drive or file-system root, your home folder, a folder above it, or a system folder as a
 project. Pick the project's own folder instead. A chat started in one of those folders still runs,
-but CADRE's file tools will not write there, and the chat shows a notice saying so. The agent
-itself is not affected: it runs as you and writes wherever you can.
+but CADRE's file tools will not write there, and the chat shows a notice saying so. Desktop agent
+launches also run under the process sandbox, so their child processes receive the sandbox's
+workspace and temporary-directory grants rather than unrestricted access to your account. The
+daemon, browser clients, relay peers and plugins still use the separate `fs.*` authorizer, which is
+why that API protection remains in place. A process started directly from a terminal is outside
+this default unless its caller sets `CADRE_SANDBOX=on` and supplies the sandbox runtime.
 
-## The window has no title bar
+On Windows, **Uninstall sandbox** in Quick Setup (or `cadre sandbox uninstall`) removes the
+shared account and network filters, so it also affects Gear Zero and other apps using the runtime.
+Stop agents first. Runtime CA files remain, and agents require **Enable sandbox** again afterward.
+
+The pinned Windows sandbox uses pipe-based stdio, so sandboxed PTY adapters refuse to launch;
+use SDK or ACP mode. Windows cancellation terminates the supervised process tree. Abrupt death
+cannot run the JavaScript cleanup callback; the runtime's next initialization performs its
+documented ACL crash recovery. This change does not add a provider login/profile-copy flow.
+SDK and ACP input uses a local named pipe because the native runner consumes its own stdin.
+The pipe limits access to its owner and sandbox account and requires a random capability before
+forwarding environment or protocol bytes. The inner executor generates that capability and returns
+it through the runtime's private output channel; it is absent from command lines and files.
+
+The sandbox runtime and its Node dependency directories must be outside writable workspace and
+temporary-directory grants. A launch refuses an overlapping installation, including a development
+checkout used as the agent's own workspace. Select a separately installed runtime with
+`CADRE_SANDBOX_RUNTIME` for that case.
+
+## Windows and Linux window controls
 
 The desktop app draws its own window buttons on Windows and Linux. Two things the system's own title
 bar did are missing:
@@ -710,6 +851,16 @@ not opened in this window** therefore does not produce a notification. An @-ment
 the relay sends mention counts for every session. In the local workspace every session on this
 machine can notify, open or not.
 
+The persistent bell inbox follows the same event-delivery boundaries. Existing entries survive
+workspace switches and restarts, but it cannot discover new requests in an unconnected workspace.
+Plan/task state is based on the latest transcript received, not a separate job monitor. A request
+answered while disconnected is reconciled when that session's events arrive again. Read state is
+per device; it is not synchronized between windows or devices. The inbox retains at most 200 rows.
+
+OS app badges use the host's supported badge API: macOS Dock and supporting Linux desktops;
+Tauri does not provide a numeric Windows taskbar badge. Browser badges depend on browser/install
+support. The in-app bell count works on every desktop target, even without OS notification permission.
+
 A few platform limits apply too:
 
 - **macOS:** only the packaged app can post notifications. A development build run from `target/`
@@ -717,6 +868,23 @@ A few platform limits apply too:
 - **Windows:** a development build's notifications are labelled "Windows PowerShell", because only
   the installer registers CADRE's own application id.
 - **Linux:** notifications need a running notification daemon (most desktops have one).
+
+## Context compaction and provider limits
+
+Manual compaction requires a live supported adapter: Codex app-server, or a Claude SDK session
+whose CLI advertises `compact`. It is unavailable on mirrors, terminal bindings, and unsupported
+ACP adapters. Dispatch acknowledgement does not establish that compaction succeeded; the vendor's
+transcript is the completion evidence. Custom compaction instructions are not supported.
+If a provider accepts compaction but never reports its terminal event, restart that session
+before sending more work; CADRE keeps the operation reserved rather than inferring completion.
+Claude result correlation relies on the SDK echoing client UUIDs on triggered turn results.
+Older producers that omit those UUIDs have not been verified for late compaction results
+arriving after a newer prompt begins.
+
+Provider limits are read explicitly from the running session. Older Claude builds, API keys,
+proxies, and providers without structured plan telemetry may report no limits. Missing readings
+stay unknown, and expired readings stay stale until refreshed; displayed quota never changes the
+account or automatically retries work. Quota controls add no provider login or credential-copy flow.
 
 ## Game Preview
 
@@ -760,6 +928,22 @@ temporary storage, CSP and the initialization guard are browser boundaries;
 Game Preview is not an OS network sandbox. An engine/browser exploit is outside
 those guarantees. Keep secrets out of any public build folder.
 
+Spot evidence currently uses local profile custody, not relay-verified identity or
+machine public-key pins. Relay accounts and shared-machine viewers cannot capture
+or prepare these drafts. Clearing the local profile identity does not migrate old
+records. IndexedDB storage is not encrypted; quotas are logical application
+budgets, not guarantees of browser disk availability. Nothing is automatically
+reinserted or sent after a crash. Staged attachment files may remain after a
+cancelled review and can change independently of the retained operation.
+
+Model-view pixels and settings come from the sandboxed viewer; the host hashes
+resource reads but cannot prove the rendered pixels depict those resources. Spot
+marks are image coordinates, not mesh/world positions. Comparisons neither align
+different cameras nor judge an improvement. History contains bounded sampled
+thumbnails, not a video recording or a paused game state. Browser scenarios use
+explicit daemon/native doubles; they do not establish real macOS native capture
+or WebKit persistence behavior.
+
 Live controls require explicit game integration. Pause and 1×/2×/4× apply to the
 bundled cooperative fixed-step simulation, not arbitrary timers, audio, network,
 third-party scripts or a generic engine. Its catch-up budget reports dropped
@@ -797,6 +981,52 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
 
+### Feedback reports
+
+Settings → About can prepare a local JSON feedback report containing reviewed, redacted text
+and an optional screenshot. The app has no support-desk upload or replies integration; attach
+the exported file to an issue yourself. Image contents are not redacted. Drafts last only while
+the dialog is open. The existing public app updater remains the release channel: Gear Zero's
+admin-only internal feed has no equivalent Cadre feed or authorization endpoint to reuse.
+
+## Commands run from replies
+
+Reply commands support macOS, Linux and unsandboxed Windows hosts, local owners, live SDK sessions, and one-line
+`sh`, `bash`, `zsh` or `shell` fences in completed assistant replies. Relay connections,
+agent PTYs, mirrors and archives do not provide this execution path. A fence's language labels the
+example; execution uses the host's default shell on macOS/Linux. Windows selects full-path Git Bash
+(machine installation before user installation), falling back to system Windows PowerShell without
+a profile. Choose commands compatible with that shell. Windows sandboxed PTYs still refuse: this
+does not supply a sandbox-compatible stdio command runtime. The production sandbox defaults remain
+in effect; Windows execution requires an explicit unsandboxed daemon. Twelve real Windows ConPTY
+cases passed during review, covering output drain, input/resize, failures, Stop, daemon death,
+descendants, process identity, service deduplication and login-profile cwd preservation.
+
+The daemon retains at most four running commands and 128 run records per lifetime, including
+startup failures. After 128, restart the daemon to clear the history. Each output screen retains
+at most 256 KiB; the result sent to the agent contains at most the last 16,384 characters. These
+are tails, so older output may be missing. Commands and output are not a sandbox: they have the
+same OS access as the daemon's user. On macOS/Linux Stop signals the command's process group; a
+process that deliberately detaches into another group/session can survive and needs separate cleanup.
+Windows commands belong to a native job before their shell starts. Stop, normal completion and
+daemon death end that job, including background descendants; incompatible enclosing jobs refuse.
+
+Run IDs deduplicate retries while that daemon lives. They are not durable across a daemon restart;
+restarting ends its commands. UI run references survive a connection drop and switching between
+chats, but are lost on a full app reload or a context switch. The daemon still completes and
+submits an already running command's result when its originating UI disconnects. Results use the
+normal session role, lease and queue rules; a refused result is reported as a session error, with
+no automatic retry. A queued result has the same in-memory lifetime as the ordinary input queue.
+
+## Coordinated build prerequisites
+
+Coordinated build execution is not registered. Its journal prerequisite currently
+requires Unix directory synchronization; Windows public construction refuses with
+an unsupported-platform error before creating storage. Windows state-machine and
+cross-process lock tests use a test-only constructor and do not establish durable
+custody across a machine crash. Native execution, deadlines, process reconciliation
+and Windows durable publication remain prerequisites for enabling this workflow.
+
 ## Game Assets catalogue
 
 [Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence) supports bounded arrays
@@ -808,7 +1038,7 @@ absence is not integration proof. Sources and files are read individually, not t
 Scans cap depth 12, 2,048 entries per walk, 512 assets (4 MiB each/64 MiB total), and 512 supported
 source files (128 KiB each/4 MiB total). Exceeding limits reports warnings and Unknown negative usage.
 Reference shelves hold 32 paths; remaining references stay in their requirement rows and are
-fingerprinted separately, up to 128 unique reference reads / 64 MiB per snapshot. Changed or
+fingerprinted with requirement bindings in one cache, up to 128 unique reads / 64 MiB per snapshot. Changed or
 unreadable selected references refuse draft preparation. Snapshots last
 two minutes and four are retained per service process. Large metadata may exceed the 60 KiB page
 bound and requires shorter source content. Explicit baselines are local project files; there is no
@@ -818,7 +1048,11 @@ build/chat attribution. Prepared quoted context caps 24,000 characters; pending 
 Imports allow two retained staged files of 4 MiB each, using full 24 KiB chunks (except the last)
 and 32 KiB receipts with per-chunk fingerprints. Trash holds 32 files/64 MiB and has no automatic
 expiration; copy restoration does not preserve source timestamps/permissions. Incomplete unknown
-staging/trash data requires outside inspection. The inherited Game Design lock/CAS/no-follow checks
+staging/trash data requires outside inspection. Completed retained imports expose **Finish import**
+for publication/cleanup retry. Known regular interrupted parts can be discarded; unknown files
+retain their receipt. Restore can reconcile an interrupted trash move that left the original
+unchanged. Empty imported files cannot be trashed. Closing a frame stops subsequent requests,
+but a mutation already dispatched can finish. The inherited Game Design lock/CAS/no-follow checks
 coordinate normal project edits; portable Node path APIs do not sandbox a hostile concurrent OS
 owner swapping components between final checks and mutations. Links/hardlinks are refused for writes.
 

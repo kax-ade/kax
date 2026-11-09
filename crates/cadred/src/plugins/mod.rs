@@ -6,8 +6,8 @@
 //! contributes and what it needs, beside the files the manifest names. The daemon reads them from
 //! two roots -- the packages the app ships and the ones installed under the state dir -- and what
 //! *this* module owns is the other half: whether each one is switched on for one machine, persisted
-//! in `~/.cadre/plugins.json` (`crate::paths::set_plugin_enabled`) and **disabled by default**, the
-//! same way a fresh `config.json` advertises no custom models.
+//! in `~/.cadre/plugins.json` (`crate::paths::set_plugin_enabled`). Core, Git/GitHub and the built-in
+//! providers start enabled; optional plugins start disabled.
 //!
 //! # Why a command at all, mirroring `crate::models`
 //!
@@ -462,7 +462,7 @@ fn migrate_state_dir(state_dir: &Path) {
     }
 }
 
-/// [`migrate_state_dir`], plus turning the built-in providers on once where these roots carry them
+/// [`migrate_state_dir`], plus enabling Core, Git and the built-in providers once for real roots
 /// (`PackageRoots::builtin`). Conditional because a store over roots without them -- a test's --
 /// would otherwise record three enabled ids for packages it never loads.
 fn migrate_roots(roots: &PackageRoots) {
@@ -476,6 +476,11 @@ fn migrate_roots(roots: &PackageRoots) {
         if let Err(error) = crate::paths::migrate_git_default(&roots.state_dir) {
             eprintln!(
                 "[cadre] the Git plugin default migration failed; original settings retained: {error}"
+            );
+        }
+        if let Err(error) = crate::paths::migrate_core_default(&roots.state_dir) {
+            eprintln!(
+                "[cadre] the Core plugin default migration failed; original settings retained: {error}"
             );
         }
     }
@@ -1459,8 +1464,10 @@ impl PluginsShared {
         };
         // Outside the lock: `set_enabled` reaches a supervisor, and holding a registry lock across
         // another subsystem's is how two locks become one deadlock.
+        let enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
+        let blocked = extensions::blocked_reasons(&self.roster(), &enabled);
         for (plugin_id, service) in services {
-            service.set_enabled(self.plugin_enabled(&plugin_id));
+            service.set_enabled(enabled.contains(&plugin_id) && !blocked.contains_key(&plugin_id));
         }
         // Providers are not services, but they settle on the same occasions: an enable, a disable,
         // an install. One call site rather than a second list of them to keep in step.
@@ -2737,7 +2744,7 @@ mod tests {
         roots.builtin = Some(crate::paths::builtin_plugins_dir(&state));
         let store = PluginsStore::with_roots(roots);
         let plugins = store.list().plugins;
-        for id in ["cadre.git-panel", "cadre.github"] {
+        for id in ["cadre.core", "cadre.git-panel", "cadre.github"] {
             assert!(
                 plugins
                     .iter()
@@ -4523,6 +4530,44 @@ mod tests {
             .expect("answered");
         assert_eq!(studio.enabled(), [false, false, true, false]);
         assert_eq!(ui_studio.enabled(), [false, false, false]);
+    }
+
+    #[test]
+    fn disabling_a_dependency_revokes_its_dependents_services() {
+        let Some((_, roots)) = fixture("dependency-service-disable") else {
+            return;
+        };
+        let shared = shared_for(roots);
+        let forge = Arc::new(Recorder::default());
+        shared.set_service("cadre.github", Arc::new(Arc::clone(&forge)));
+        let now = || "2026-11-05T00:00:00Z".to_string();
+        shared
+            .answer_roster(true, &now, &set_enabled("cadre.git-panel", true, "git-on"))
+            .unwrap();
+        shared
+            .answer_roster(true, &now, &set_enabled("cadre.github", true, "github-on"))
+            .unwrap();
+        assert_eq!(forge.enabled().last(), Some(&true));
+        shared
+            .answer_roster(
+                true,
+                &now,
+                &set_enabled("cadre.git-panel", false, "git-off"),
+            )
+            .unwrap();
+        assert_eq!(
+            forge.enabled().last(),
+            Some(&false),
+            "GitHub kept its capabilities after Git was disabled"
+        );
+        shared
+            .answer_roster(
+                true,
+                &now,
+                &set_enabled("cadre.git-panel", true, "git-back"),
+            )
+            .unwrap();
+        assert_eq!(forge.enabled().last(), Some(&true));
     }
 
     /// The Node runtime's role rule over a relay: **any role reads, `Owner` writes and installs.**

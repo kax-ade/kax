@@ -1,5 +1,8 @@
 # G12 game library validation
 
+Current root integration: [November 9 review and corrections](./integration-2026-11-09.md).
+The author checks below describe the original handoff and are not fresh integration results.
+
 Original implementation; reference product documentation only at
 `gear-zero-desktop@39ae325a11776b6606d2e3cee5d38a9e4f79f5a2`. Core is stacked on G11
 `145908d8e45473866f1f4d379c9b796f4faf6e7a`; plugin starts at

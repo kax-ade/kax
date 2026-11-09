@@ -42,6 +42,20 @@ Set your local display name in **Settings > Account > Local workspace > Display 
 Saving updates the name shown in local session presence immediately and keeps it for the next
 launch. Relay accounts keep their own display names.
 
+### Provider connections
+
+Open **Machine settings > Providers** to list the machine's provider connections. Select a
+connection to configure it. Each base provider (Claude, Codex or Gemini) can have several
+connections; adding one without a name assigns a default name. Quick setup creates one default
+connection for each base provider without duplicating existing connections.
+
+Choose **OAuth / setup token login** to use the vendor CLI's existing login, or **Base URL +
+API key** to use credentials saved in CADRE's configuration on that machine. Stored keys are
+never sent back to clients. The connection settings also keep the endpoint's model list.
+
+In a chat, selecting another connection of the same base provider restarts the agent and resumes
+the same conversation. Switching to a different base provider still opens a fork.
+
 ### On your phone
 
 The browser build has a phone layout at `/mobile.html` on the address your relay serves the client
@@ -68,7 +82,12 @@ missed.
 Fresh desktop installations open a tutorial across the app with one task per page:
 **Appearance > Daemon > Node runtime > Agents > Import sessions**. Choose language, mode and theme
 first. The System language option shows the detected language name in parentheses, such as
-**System (English)**. Mode choices are ordered System, Light, Dark. Other appearance
+**System (English)**. The interface supports English, Simplified Chinese and Japanese (日本語).
+Choose one explicitly to keep it across restarts, or choose System to follow your device
+language, including Japanese language tags such as `ja-JP`. The interface setting is separate
+from **Agent reply language**. Set that preference separately to request Japanese replies;
+**Same as the app** makes it follow the interface language. Plugin-provided content, agent replies and vendor/tool
+messages keep their own language. Mode choices are ordered System, Light, Dark. Other appearance
 preferences remain in Settings. It recognizes what is already
 configured. Continue advances; Back lets you revisit a task. Closing or pressing Escape
 keeps applied changes and defers the remaining setup.
@@ -121,6 +140,42 @@ finishes before the workspace is restored. Browser clients direct you to the des
 Finishing the full tutorial records completion. Reopening rechecks the actual machine;
 it does not reinstall resources or create duplicate projects. A configured agent whose test
 fails keeps its warning, and remains unavailable for New chat until the test succeeds.
+
+### Agent process sandbox
+
+Desktop launches run agent-originated child processes inside CADRE's OS process sandbox by default.
+The sandbox gives the agent's working folder and a temporary directory write access, blocks common
+credential locations such as `.ssh`, `.aws` and `.git-credentials`, and limits network access to
+the provider and package hosts CADRE needs. The restriction follows the whole child process tree,
+so a shell command that starts another program keeps the same boundary.
+
+On Windows, the first run needs one elevated setup step to provision the sandbox account and its
+network filter. The **Enable sandbox** button on the Windows **Daemon** page of Quick Setup opens
+the UAC prompt and checks the result when it completes. The button is shown again whenever setup
+is missing. A failed or missing setup is reported instead of silently launching an unsandboxed
+agent. `CADRE_SANDBOX=off` is reserved for local diagnostics and test doubles.
+
+Windows sandboxed agents use the SDK or ACP stdio adapters. PTY mode refuses to start because
+the runtime does not preserve terminal handles. Configured environment settings are forwarded
+without replacing the isolated account's profile or the sandbox's proxy settings. Provider API
+keys use runtime credential sentinels scoped to their provider endpoint, including a configured
+Anthropic or OpenAI base URL. Other configured keys/tokens require explicit destination hosts
+in `CADRE_SANDBOX_CREDENTIAL_HOSTS`, a JSON object such as
+`{"CUSTOM_API_KEY":["provider.example.com"]}`. Those hosts must also be permitted by
+`CADRE_SANDBOX_ALLOWED_DOMAINS` (comma-separated). This does not copy a provider login profile.
+
+To remove the Windows sandbox, use **Uninstall sandbox** on the same Quick Setup page or run
+`cadre sandbox uninstall`. Stop running agents first. Removal opens a UAC prompt and removes the
+shared sandbox account, its profile, group, registry setup, and network filters. This also affects
+Gear Zero and other apps using the same runtime. Runtime CA files in `%ProgramData%\sandbox-runtime`
+and `%LOCALAPPDATA%\sandbox-runtime` remain. Cadre keeps requiring the sandbox after removal;
+use **Enable sandbox** before starting agents again. macOS and Linux have no provisioned sandbox
+account to uninstall.
+
+The process sandbox and CADRE's `fs.*` authorization serve different callers. `fs.*` remains
+enabled because the desktop webview, browser clients, relay peers and plugins access files through
+the daemon, outside the agent child process. The daemon still checks every request against project
+roots, roles and protected roots; the OS sandbox adds a boundary around the agent itself.
 
 Daemon shows state, version, process and storage details; its small connection
 settings button opens the WebSocket address. Node runtime shows status, version and executable.
@@ -281,10 +336,10 @@ Double-click the edge to put it back at its default width. Once you have clicked
 tabbed to it, the arrow keys move it, by a larger step with Shift held, and Home and End take it
 to either limit.
 
-To hide the list, use the panel button in the list's top row, left of the Gear Cadre logo, or
-press **Cmd+B** on macOS / **Ctrl+B** elsewhere. While the list is hidden, the same button sits at the
-start of the editor's top row (left of the chat title in buddy mode, left of the first tab
-otherwise), and pressing it brings the list back. The chord works while you are typing in the
+To hide the sidebar, press **Cmd+B** on macOS / **Ctrl+B** elsewhere, or use the sidebar button.
+On macOS it stays in the window bar beside the close, minimize and zoom buttons. On Windows and
+Linux it is in the list's top row while the list is visible, and at the start of the editor's top
+row while the list is hidden. Press it again to bring the sidebar back. The chord works while you are typing in the
 composer. Inside a terminal it is left to the shell, since Ctrl+B is a common shell and tmux key
 there. You can rebind it under **Settings › Keybindings**. The app remembers the width and whether
 the list is hidden.
@@ -294,10 +349,9 @@ immediately; you can still move into the details to select text, or keep them op
 
 ### The top of the list
 
-The list's first row holds the button that hides it and the Gear Cadre logo (on macOS, after the
-window's own close, minimize and zoom buttons). The machine selector is the second row, with a
-search button on its right that opens **Search all chats** (also **Cmd+Shift+F** on macOS /
-**Ctrl+Shift+F** elsewhere).
+The list's first row holds the Gear Cadre logo and, on Windows and Linux, the button that hides the
+sidebar. The machine selector is the second row, with a search button on its right that opens **Search all chats** (also
+**Cmd+Shift+F** on macOS / **Ctrl+Shift+F** elsewhere).
 
 Search, the **Plugin Store** and **Archived** open as dialogs over whatever you were looking at.
 Press **Esc** or the **×** to close one, and you are back where you were.
@@ -316,17 +370,20 @@ be rebound under **Settings › Keybindings**, and the app remembers the choice.
 
 ### The window's top edge
 
-The desktop app has no title bar. Its own top rows do that job instead:
+On macOS, the title bar shows the current chat's title, with the native close, minimize and zoom
+buttons and the sidebar toggle on the left. Drag the bar to move the window, or double-click it to perform the
+action selected in **System Settings › Desktop & Dock › Double-click a window's title bar**. The
+buttons stay at the window's edge whether the workspace rail and chat list are shown or hidden.
+
+On Windows and Linux, the desktop app's own top rows serve as the title bar:
 
 - **The window buttons** sit where your system puts them. On Windows they are at the top right,
-  after the editor's own buttons. On macOS the traffic lights are at the top left of the chat list,
-  or at the start of the editor's top row when the list is hidden. On Linux they follow your
+  after the editor's own buttons. On Linux they follow your
   desktop's button layout (`gtk-decoration-layout`), on the left, the right or both, and only the
   buttons it asks for: GNOME's default is just Close.
 - **To move the window**, drag the empty stretch of any top row: after the tabs, after the chat's
-  title in buddy mode, or beside the traffic lights. There is always at least a little of it, even
-  with many tabs open or a very long title. Double-click it to maximize or restore the window (on
-  macOS, to do what **System Settings › Desktop & Dock › Double-click a window's title bar** says).
+  title in buddy mode, or beside the window buttons. There is always at least a little of it, even
+  with many tabs open or a very long title. Double-click it to maximize or restore the window.
 - The chat's title is only as wide as its name, so a short title leaves plenty to drag. A long one
   is cut off with an ellipsis while you are not editing it.
 
@@ -510,7 +567,7 @@ To adopt an existing game, choose or enter its folder and select **Inspect folde
 
 **Add to library** exclusively creates an absent `.cadre-game.json` and, if absent, `NOTES.md` inside the selected game folder. It preserves every existing file, Git/Perforce state and nested repository. Existing Game Ideas manifests retain identity and provenance. A changed preview requires a new review. Interrupted writes keep their partial folder and save its path for inspection; no automatic cleanup or repair occurs. Inspect and explicitly adopt/restore that folder before another creation/adoption writes to a different path, or choose **Dismiss notice and keep files** to forget only its notice. Copy the displayed path first if you want to inspect retained files later.
 
-Search matches titles and paths. **Pin**, **Move earlier/later**, **Rename title** and covers organize cards. Rename creates a local display-name override. New cards follow the project manifest title; **Use game name** clears an override. Older library names remain overrides until reset. Project covers also appear here. A local cover wins until the project cover ID changes; **Reset cover** returns to the project cover. **Unlist game** hides its card while retaining files, metadata and chat history; **Show unlisted** restores it. Inspecting its same manifest-bearing folder also restores the retained entry. Duplicate copied IDs or a missing/changed manifest at a listed path are refused instead of silently assigning old history to new content.
+Search matches titles and paths. **Pin**, **Move earlier/later**, **Rename title** and covers organize cards. Move controls reorder matching visible games within their pin group. Rename creates a local display-name override. New cards follow the project manifest title; **Use game name** clears an override. Older library names remain overrides until reset. Project covers also appear here. A local cover wins until the project cover ID changes; **Reset cover** returns to the project cover. **Unlist game** hides its card while retaining files, metadata and chat history; **Show unlisted** restores it. Inspecting its same manifest-bearing folder also restores the retained entry. Duplicate copied IDs or a missing/changed manifest at a listed path are refused instead of silently assigning old history to new content. A developed game can replace its original starter files while retaining the same manifest identity.
 
 **Open chat** requires another explicit folder trust review, then prepares a normal draft. Existing unsent chats are preserved; choose the provider/model and press **Send** when ready. Local organization, display overrides, uploaded local covers and the default directory are saved in this browser for the connection, machine and viewer, not synced to another device. Clearing browser data retains the actual game folders and manifests, which can be adopted again.
 
@@ -530,8 +587,8 @@ The read-only `cadre_game_design__read_design` agent tool reads the actual notes
 
 Enable **Game Design** and open **Game Assets** from a project/chat's plugin picker, the Game
 Design page, or either asset studio. Enter a relative **Game subfolder** when needed; leave it
-empty for the workspace game. Links open the other tool in the same workspace; set its subfolder
-there when the game is nested. The existing 2D/3D studios remain the editing tools.
+empty for the workspace game. Links carry the selected game folder into the destination tool,
+including a nested game; leave its subfolder empty there. The existing 2D/3D studios remain the editing tools.
 
 **Requirements** groups supported `data/things.json` and `data/needs.json` rows. Fold groups,
 search, filter kind/availability, add a stable ID, and explicitly save names, descriptions, make
@@ -571,6 +628,8 @@ Enable **Game Ideas** in the Plugin Store on an online machine you can write to,
 The assistant uses the machine's enabled Claude model under **Prompt enhancement**. It receives text and selected reference captions only, so it cannot see the images. Review a proposed brief and choose **Apply suggested brief** to adopt it. A changed design refuses old proposals. PNG, JPEG and WebP references can be marked in use or put aside; only those in use travel to the game.
 
 Fill all brief fields and run **Check design** for seven design points and the top risk. The check shows its provider/model. Editing the engine, brief or selected references makes it stale. **Make it a game** requires a current check and asks you for a parent folder. It creates a fresh game folder containing a minimal starter, `NOTES.md`, `.cadre-game.json`, a frozen conversation/check archive and the original selected images. Existing folders and unsent chats are kept. If writing fails, its partial folder is retained and the idea shows its path. If the creation reply is lost, the idea reports that the folder may exist; inspect that path before retrying.
+
+Failed assistance keeps the sent question. **Retry idea reply** answers that question without adding it again, including the final conversation turn. Starting assistance reserves storage for the reply; another window cannot consume that space with brief edits while it runs. If there is insufficient room, assistance refuses before using provider credits. Retrying an interrupted handover preserves all earlier incomplete folder paths in the idea.
 
 The action prepares a normal new-chat draft. Choose its provider/model and press **Send** to start implementation with the normal approvals. Opening an already prepared idea reopens that draft when no other unsent chat exists.
 
@@ -722,6 +781,22 @@ atomically on import. Deleting a snapshot deletes its report.
 
 ### Opening a plugin from the Plugin Store
 
+The Store shows local and registry plugins in one list, with each plugin appearing once.
+**Official** and **Installed** are tags and independent filters: combine either or both with one
+contribution-type filter, such as **Editor** or **Agent**. With those filters off and **All**
+selected, the list includes every plugin returned by your registry. A newer compatible registry
+release offers **Update** on the existing row, including for bundled packages. Built-in providers
+update with CADRE; sideloaded packages stay under your control.
+
+Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
+uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a
+plugin keeps it installed so you can enable it again, including plugins that open an editor tab.
+Its open frames and widgets stop, services revoke their live capabilities and stop their children,
+and its tools, prompts, extensions and status contributions are withdrawn. New agent starts omit
+its skills; an agent may retain instructions it already read, but cannot call the disabled tools.
+Services blocked by a disabled dependency stop too. Disabling a theme restores an available theme; enabling it again
+restores your saved choice.
+
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
 for the chat in front of you. This is deliberate: the tab stays open when you switch between the
 project's chats. If the project has several folders on the machine, CADRE asks which one to use.
@@ -814,8 +889,12 @@ see them. Each is built into CADRE and turned on for every machine, and each can
 **Disable** like any other plugin. While an agent is off on a machine, its chats cannot be started
 or resumed there: the new-chat pickers show it as unavailable with the reason "Claude is turned off
 in this machine's Plugins", and a start asked for some other way is refused with the same sentence.
-Chats already running keep running, history stays readable, and sessions started in a terminal are
-still listed. Turn the plugin back on with **Enable**; nothing needs restarting. These three cannot be
+CADRE stops its running agents and makes their conversations read-only while keeping their CADRE
+transcripts readable. It pauses that provider's transcript discovery and live mirror tailers, and
+does not offer the provider in model or new-chat selection. Programs started outside CADRE keep
+running independently. The agent's machine-settings page shows one disabled-plugin line and an
+**Enable** button. Turn the plugin back on to resume chats and mirroring; nothing needs restarting.
+These three cannot be
 installed over from a file or the registry, because they update with CADRE itself.
 
 ### Updating Claude or Codex
@@ -875,8 +954,9 @@ kept out of the chat at the default detail level; set **Settings > Appearance > 
 detail** to **Debug** to see each one.
 
 A Codex chat in **Full access** runs Codex's own equivalent: approval policy `never` with the
-`danger-full-access` sandbox, so Codex asks nobody and runs without a sandbox, including network
-access and `git commit`. Codex can change this only when a new reply starts, so in a running chat:
+`danger-full-access` sandbox, so Codex asks nobody and removes its own restrictions, including on
+network access and `git commit`. Desktop launches still apply CADRE's outer process sandbox.
+Codex can change its own mode only when a new reply starts, so in a running chat:
 
 - **Switching to Full access during a reply** takes Codex's own mode from the next reply. Until
   then CADRE approves what the current reply asks for, as above.
@@ -897,6 +977,70 @@ The provider has to be installed on the machine you are starting the session **o
 the picker says **Not usable on this machine**. **Configure providers…** takes you to where CADRE
 finds each CLI, and the setup tutorial tells you whether it is installed, configured,
 and answering a test message.
+
+### Separate provider login accounts
+
+The local CLI keeps several Claude or Codex logins in separate private homes. These are coding
+provider accounts, separate from the relay accounts managed by `cadre accounts`. Create one,
+complete the vendor's own login, then select it explicitly:
+
+```sh
+cadre provider-accounts create claude Work
+cadre provider-accounts login claude <the-printed-account-id>
+cadre provider-accounts select claude <the-printed-account-id>
+cadre provider-accounts list
+```
+
+Use `codex` instead of `claude` for a Codex login. Login opens the vendor's interactive flow on
+this machine; CADRE does not copy an existing login or receive its tokens. Your usual CLI home
+and configuration are left alone. The commands use `CADRE_CONFIG_DIR`, or an explicit
+`provider-accounts --state-dir <path>`, to choose the same CADRE state directory as the engine.
+
+Managed-account chats and provider tests currently require the standalone CLI engine without the
+process sandbox. Desktop launches enable that sandbox by default and refuse managed accounts
+before pinning or sealing them; scoped private-home refresh access is not supported yet. Select
+`ambient` or an endpoint profile for sandboxed sessions. An ambient override cannot point inside
+any reserved `provider-accounts` directory, including one in a different state directory.
+
+Selection affects **future new chats in CLI-login auth mode**. Endpoint/API-token profiles
+and settings-file auth modes keep their existing meaning. A running chat, a resumed chat and a
+native fork keep their original account even when you change the default or restart the engine.
+Legacy chats with no account pin keep the ambient CLI home. Select `ambient` to use your usual
+CLI home for future new chats. The trusted local owner and verified machine owner over a relay
+may launch or restart managed accounts. Collaborators keep their existing input rights on live
+shared chats, but cannot start or restart a protected account. The owner-only provider **Test**
+action and owner-started prompt enhancement use the selected login without local plugin tools.
+
+After a managed account has been used, CADRE refuses another manual login into that home; create
+a new account for another identity. If CADRE is interrupted during login, that account stays
+reserved because the vendor login may still be running: retire it and create another account.
+Other accounts and running chats remain available while the vendor login is open.
+The vendor continues refreshing its own tokens. You can run
+`cadre provider-accounts retire claude <id>` to remove an account from future selection.
+**Retirement retains its credentials and history so existing chats can resume. It is not logout
+or credential erasure.** As with ordinary CLI logins, the OS account owner can modify its own
+files outside CADRE, and anyone you allow to control an agent can direct its tools.
+
+Managed accounts cannot be combined with binding-specific credential, endpoint, home or CLI
+argument overrides. Claude uses its own config directory; Codex uses its own `CODEX_HOME` and
+file credential storage. If policy prevents that storage or a pinned home is missing, CADRE
+reports the failure rather than switching accounts. Keep `provider-accounts/` with your CADRE
+state backups; on macOS Claude may additionally keep its directory-scoped login in Keychain.
+
+In **Machine settings › Providers › Claude/Codex › Coding-provider accounts**, the machine owner
+can create, select or retire accounts. Login itself stays in the local vendor-owned CLI flow on
+the named machine; use the displayed command and match the daemon's state directory. Interrupted
+login and first-use seal status appear beside each account. These private controls and readings
+are not shared with collaborators or observers.
+
+Each account can show its last native quota measurement, usage windows and reported reset times.
+Readings older than five minutes are marked stale. **Refresh quota** asks a running CADRE session
+pinned to that account; it never starts a paid turn or reads credentials. If no matching session
+is running or its provider cannot report quota, the controls show the reason and preserve the
+last reading. A reset time is the provider's report, not confirmation of replenished quota.
+Choose an alternate account with **Use for future chats** explicitly. Exhaustion never switches
+accounts or retries work automatically. The current session's
+[context and provider limits](#reply-language-and-long-conversations) remain available too.
 
 ### Enhancing a prompt before you send it
 
@@ -945,6 +1089,7 @@ enhancement** settings, with a recent Claude CLI supporting `--safe-mode`. The w
 use another provider, including Codex. The card names the assistance provider and model, which
 can differ from the working chat. An older daemon, unsupported provider, missing configuration,
 provider error or incomplete result shows an unavailable/error message and starts no work.
+If assistance is unavailable, review stays armed; turn the lightbulb off to send normally.
 It uses the machine's provider sign-in and credits. The custom prompt-rewriting instruction is
 not used for plans.
 
@@ -959,6 +1104,36 @@ one-message review does not change the working session's permission mode or gran
 if you selected Plan only, the approved message still runs in that native mode.
 
 ### Reading what the agent did
+
+Code blocks in chat replies and Markdown documents have a **Copy** button. It copies the
+block's plain code, including indentation and blank lines. **Copied** appears only after the
+clipboard accepts it; if copying fails, select the code and copy it yourself.
+
+![A code block with its Copy button](images/markdown-code-copy/light.png)
+
+On macOS, Linux and unsandboxed Windows hosts, a completed assistant reply's single-line `sh`, `bash`, `zsh` or `shell`
+block also offers **Run** in a live local SDK session. It runs only when you click, in that
+session's folder. macOS and Linux use the host's default shell. Windows chooses Git for Windows'
+Bash (machine installation, then user installation), or system Windows PowerShell without a profile
+when Git Bash is absent. The fence label does not translate the command; use syntax that shell accepts.
+The displayed exit code is the shell's status. PowerShell normally reports `1` for a failed native
+command; use an explicit `exit $LASTEXITCODE` when its original native code is needed.
+Windows requires the daemon's sandbox to be explicitly off: the current sandbox runtime does not
+preserve PTY handles, so a sandboxed Windows command refuses. **Stop** ends the process group
+on macOS/Linux or the command's Windows job, **Run again**
+starts a new run, and **Command output** unfolds the retained output. **Open terminal** opens
+that same command, with keyboard input while it is running; closing the view leaves it running.
+The Copy button still copies the original command.
+
+![Reply commands on a Windows host, with completed output and Stop for a running command](images/windows-reply-commands/light-1280.png)
+
+A command that exits normally (including a nonzero exit code) submits its result once to the
+agent, waiting in the ordinary input queue if the agent is busy. The transcript labels and folds
+that result. Stopped commands do not submit a result. A session that ended or changed bindings
+before completion refuses the result. After a connection drop, **Check status** reattaches the
+existing run; an unacknowledged start cannot be run again until its status is known. See the
+[reply-command limits](known-limitations.md#commands-run-from-replies).
+
 
 Each command, file read, edit or search the agent makes shows up in the chat as one short line, for
 example "Ran cargo test" or "Read src/App.tsx". A spinning icon means the command is still running,
@@ -1083,6 +1258,20 @@ With notifications on, a plugin job that finishes, fails or gets stuck also send
 notification (see [Being told when a session needs you](#being-told-when-a-session-needs-you)). A
 background command does not notify on its own: when it ends, the agent takes a turn over it, and
 that turn's end notifies as usual.
+
+### Video references
+
+Paste a video file, drop it onto the message field, or choose it with the paperclip in a new or
+existing chat. Each file is limited to 32 MiB. The card shows a local player, the original filename
+and byte size. Playback depends on the browser's codecs; an unavailable preview does not prevent
+sending. Remove the card to discard it before sending. Attachments do not survive closing the tab.
+
+Send saves the original bytes under `.cadre/attachments` in the chat's working folder on its
+machine, then includes that path, the original filename and size in the prompt. The original file
+on your computer is unchanged. CADRE sends a file reference, with no native video input or
+extracted frames, to every agent, including Claude and Codex. Ask the agent to use its available
+tools to inspect the clip or extract frames. A playable preview does not mean the agent can watch
+the video. Video URLs pasted as text remain links; download a clip to attach its bytes.
 
 ### Images in the chat
 
@@ -1216,6 +1405,77 @@ Branching needs read access to the source chat and permission to start chats on 
 machine. If a machine is shared with you read-only, you can branch its chats onto a machine where
 you can start chats, but not onto that machine itself.
 
+### Keeping the working machine awake
+
+While a CADRE-managed agent turn is running, the engine requests that its own machine avoid
+automatic idle sleep. The request belongs to the engine, so it also covers remote work when
+the desktop app or browser disconnects. It does not keep the screen on. Several working chats
+share one request; it is released within about a second after the last chat finishes, fails,
+stops, or waits for a permission or question answer. A new turn requests it again. Engine
+shutdown or process death releases the OS request too.
+
+macOS uses a native idle-sleep assertion; Windows uses a system power request. Linux needs
+`libsystemd.so.0`, logind and permission to block idle/sleep without an authentication
+prompt. The daemon owns logind's inhibitor file descriptor directly; it starts no helper process. If unavailable, work continues and the engine log reports **keep-awake unavailable**;
+it retries at most once a minute during the same active turn. Read `cadre daemon logs` to
+check failures. This is a best-effort OS request: explicit sleep, closing a laptop lid, critical
+battery actions, administrator policy and shutdown can still suspend or end the work.
+
+To opt out, set `CADRE_KEEP_AWAKE=0` in the engine process environment and restart the engine.
+An idle chat, a scheduled loop waiting for its next turn, a mirrored external session, an open
+terminal or a separate plugin job does not hold the machine awake. Plugins with durable build
+runs and preview resource limits need their own lifecycle integration.
+
+### Rewinding a conversation
+
+Hover an earlier user message in a managed Claude or Codex chat and choose **Rewind**. The preview
+shows the original prompt and the number of recoverable attachments and later inputs. Confirm
+**Stop and recover draft** to stop the original agent and suspend that chat. Its history remains
+available as an audit record. **Project files stay as they are unless you select files in the preview.**
+On macOS/Linux, new managed turns capture bounded before/after checkpoints. The preview offers
+eligible paths individually, unchecked by default. Paths changed outside recorded answers are
+disabled; excluded paths are kept. Selecting an added file removes it, while selecting a modified
+or deleted file restores its earlier bytes when its original parent directory still exists.
+Missing parent directories and unsupported access settings disable the affected paths.
+Unselected paths and unrelated files are kept. Stop other agents and editors before restoring:
+changes made by an editor during an answer cannot be distinguished from that answer's changes.
+Managed launches wait and new chat inputs are refused while file restoration is active,
+including chats in other folders.
+Missing checkpoints and Windows leave file restoration unavailable without blocking conversation
+recovery.
+Each file scan has a two-second work budget. A scan that exceeds it leaves an incomplete
+checkpoint, so affected rewind previews keep files and explain that a completed checkpoint is missing.
+If the app cannot save its recovery reference, it refuses to stop the original chat; free storage
+and retry.
+
+The recovery opens as an editable, unsent draft with the original provider, model, folder and
+permissions. No continuation starts and no recovered attachment is written until you choose
+**Send**. That action creates a native continuation from before the selected prompt, stages its
+recoverable media, and sends your edited prompt. Each accepted send reveals the next recovered
+input for review; later inputs are never sent automatically. The original attribution is shown
+as context, while a resubmitted message is sent by you. **Finish recovery** discards the saved
+recovery after you have reviewed every input.
+
+Recoveries are saved by the machine and survive reconnecting or restarting the app or engine.
+Retry a lost reply using the saved draft. If a send's outcome is uncertain, inspect the created
+chat. Choose **Mark input delivered** if it arrived, or **Prepare another send** to enable an
+explicit retry that may repeat the message. A recovery reference saved before a cancelled
+confirmation asks for confirmation again; reopening it does not stop the source automatically.
+Discarding a recovery does not resume the original: use **Resume chat** on
+its locked composer when you want to continue it. Resuming never repeats an earlier rewind.
+A failed file restore may already have completed some selected paths. Retrying its saved
+operation resumes the same selection, preserving completed paths even if you subsequently
+edit them. Displaced originals remain beside their files as hidden `.cadre-rewind-*` backups;
+interrupted staging files use the same prefix. They are never automatically removed, including
+when a conversation recovery is discarded. Keep these backups until you have verified the
+result; removing them can make an unfinished restore impossible to retry. Resuming a chat
+never continues a partial file restore.
+
+Rewind refuses missing media, an ambiguous or unsupported native cut, oversized recovery, or
+inputs still being steered. Another person's or plugin's waiting input must first be sent or
+withdrawn by its owner. Update an older engine if the preview never answers. See the
+[rewind limits](./known-limitations.md#vendors) for the current bounds.
+
 ### Subagents
 
 When the agent hands part of the work to a **subagent** (Claude's Agent tool, Codex's spawned
@@ -1313,8 +1573,13 @@ can make you a collaborator.
 
 ### The Summary card
 
-Each chat has a **Summary** card at the top right, under the chat's header. It opens with the
-chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
+Each chat has a **Summary** card at the top right, under the chat's header. The bundled **Core**
+plugin supplies the session overview. The core plugin set comprises Core, Git, GitHub, Claude,
+Codex and Gemini: all six are always bundled with the desktop app, installed app-wide and enabled
+by default. They can be disabled; their bundled packages cannot be uninstalled. Existing app installations
+receive any missing core plugins once on upgrade. A later Disable choice is preserved across
+restarts. The optional studio plugins start off.
+The card opens with the chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
 took). Then, when the chat's folder is a git repository and the **Git** plugin is on (it comes
 with CADRE and is on by default; turn it off in the Store and the card has no git), the card has a
@@ -1504,6 +1769,20 @@ The same reading is shown on the model line under the message box, as a ring and
 or move focus to it with Tab, for the exact counts. It turns amber at 60% and red at 90%. It
 disappears after you switch model or the conversation is compacted, until the next turn reports
 again.
+
+The gauge button beside that reading opens **Context and provider limits**. **Compact now**
+summarizes the running agent's context while keeping CADRE's transcript. It is available only
+at rest and when the running adapter supports it: Codex uses its thread compaction RPC; Claude
+must advertise its native compact command. Typing `/compact` in the composer uses the same
+control. A request acknowledgement is not a completed compaction; the agent reports the outcome
+in the transcript. Unsupported agents and read-only sessions cannot be compacted here.
+
+**Refresh limits** asks this session's provider for its subscription windows, including 5-hour
+and weekly limits when reported. These are provider measurements, separate from context tokens
+and estimated API costs. Missing usage or reset times are labelled unknown. A reading older than
+one minute, past a reported reset, or retained after a failed refresh is labelled stale; CADRE
+never assumes a reset restored the quota. Some API/proxy sign-ins report no plan limits. No
+account is changed or switched by refreshing.
 
 ### Archiving a session
 
@@ -1750,6 +2029,45 @@ axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
 The optional contract also accepts validated key, normalized pointer and reset
 actions through its fixed input method; it receives no arbitrary script API.
 
+**Comment on a spot** asks before capturing and stopping the game. Once both
+stop and native detach are confirmed, click a point or drag a rectangle on the
+retained still and add your own comment. A failed capture leaves the game alive;
+an unconfirmed stop offers Retry stop, Save still or Discard still. **Save a game
+frame** retains an unmarked still without stopping the game.
+
+**Keep recent frames** is opt-in: it retains actual thumbnails at most twice per
+second, for 12 seconds and 24 frames. It cannot recover earlier frames from before
+recording. **Saved evidence** holds stills, comments and explicit Before/After
+comparisons. Choose each retained side yourself; different views and revisions
+stay labelled. Saving completes only when the local transaction commits.
+
+The file-image viewer also supports comments on retained PNG/JPEG/WebP pixels.
+The model viewer's **Spot comments and saved evidence** panel captures its rendered
+view, with host-read resource hashes; the association between those resources,
+view settings and pixels is explicitly unverified.
+
+**Prepare comment** asks you to choose an existing writable chat in the exact
+same local workspace. Host dialogs show the complete text and pixels before
+staging files under `.cadre/attachments`, then show the final paths before placing
+an unsent draft in an empty composer. Ordinary **Send** is the only step that
+starts an agent turn. Preparation never starts a chat or sends automatically.
+
+**Pending drafts** retains operations and the latest composer text and ordinary
+attachments. Inspection never reinserts or sends; you can copy retained text and
+download retained original attachments. If an upload fails or you manually clear
+an evidence draft, clear its destination composer and explicitly discard the
+retained operation before preparing or sending a different draft. Review staged
+paths again before manually sending copied historical text. A profile or identity
+change fences the old draft; close and reopen its chat before starting a new one.
+
+Evidence custody is labelled **Local profile custody · not relay verified**. It
+is scoped to the local browser profile, authenticated local viewer, machine and
+exact workspace; losing or changing the profile identity makes its old records
+unavailable. Saved evidence has a 64 MiB logical budget, and pending operations
+have a separate 32 MiB / 16-operation limit. Delete or discard older entries when
+full. Browser storage can still refuse writes, in which case Saved/Send stays
+unavailable rather than reporting success.
+
 After the native game attaches, **Read controls** inspects the optional
 `window.cadreGame.controls` v1 descriptor. Supported games expose simulation
 pause/resume, 1×/2×/4× speed, named seeded starts and typed value edits. These
@@ -1905,7 +2223,19 @@ Two things to know:
 
 ### Being told when a session needs you
 
-CADRE can put a notification on your desktop when a session needs you:
+The **bell** at the foot of the workspace rail opens a persistent notification inbox. It lists
+unanswered questions and permissions (including native plan approvals), the latest unfinished plan,
+ongoing background tasks, and recent session activity. Opening it marks activity read; **Mark all
+read** also marks requests read, but requests keep their **Waiting for you** badge until answered,
+denied or withdrawn in the session. **Clear read activity** removes read history without dismissing
+outstanding work. Select a row to open its session; unavailable sessions cannot be activated.
+
+The bell and supported OS app icons count unread entries plus requests still waiting for you.
+The inbox keeps up to 200 entries per device, including read state across restarts, independently
+of the OS notification mode. It records only sessions/events this window receives, and does not
+connect to extra workspaces. Remote entries are hidden while remote features are disabled or their account is signed out.
+
+CADRE can also put a notification on your desktop when a session needs you:
 
 - an agent **finished** its turn, or **stopped** before finishing;
 - an agent is waiting for you to **approve a permission**;
@@ -1953,8 +2283,15 @@ The file is your account, so store it like a password; a new device accepts it u
 key instead** when it asks for your recovery code. See
 [state-directory.md](./state-directory.md#keep-your-own-copy-of-the-recovery-key).
 
-A new account is not shown a recovery code: your account password unlocks it on your other
-machines. If you want a code as well, Settings → Account → **Regenerate recovery code** makes one.
+A new Clerk account is shown a recovery code on its first device. Save it: signing in through
+Clerk proves your identity but cannot unlock your CADRE encryption keys on another device. Use
+the recovery code, an exported recovery key, or approval from a device that holds the key.
+Losing all three means losing access to the encrypted data; resetting a Clerk password cannot
+restore it. Existing accounts linked by an operator keep their original recovery material.
+
+For an account created with a local relay password, that password normally unlocks the key on
+another machine, so a new account is not shown a code. Settings → Account → **Regenerate
+recovery code** makes one.
 
 **Sessions are not backed up anywhere.** They live on the machine that runs them. If that machine,
 or that directory, is lost, the conversation's history is gone. This is deliberate in the alpha:
@@ -1985,7 +2322,7 @@ account:
 
 The note is read-only. There is no setting that switches an account into or out of Secure mode.
 Accounts that never chose it see no note; for them the password is normally enough on a new
-machine, and the sign-in asks for the recovery code only if the account's password copy of the key
+machine when using local password login, and sign-in asks for the recovery code if the account's password copy of the key
 is missing or out of date.
 
 ## 6. What the relay can see
@@ -2080,7 +2417,13 @@ needed, and a relay allows a few downloads an hour per account.
 
 To remove yourself from a relay entirely, delete your account: in the desktop app under
 **Settings › Account › Delete account...**, or in a browser at `https://<relay>/account`. Either
-asks for your account password, and neither can be undone. Deleting removes, on that relay:
+requires confirmation, and neither can be undone. Local accounts can confirm with their relay
+password. Clerk users choose **Open account in browser** from the desktop's deletion controls,
+or visit `/account` directly, sign in, and choose **Confirm with AlayaLab account** before
+deleting. Confirm with the same account; choosing another account leaves the original account
+signed in and refuses deletion.
+The browser confirmation expires after five minutes. Deleting the CADRE account does not delete
+your AlayaLab/Clerk account. Deleting removes, on that relay:
 
 - your devices and every sign-in: every copy of the app signed in as you stops working on that
   relay, and the membership has to be removed from it (the device you deleted from does that
@@ -2170,6 +2513,18 @@ offered even if a later check fails.
 few controls that are visible but do nothing. [Troubleshooting](./troubleshooting.md) covers
 symptoms and fixes: a stale build, an agent CLI CADRE cannot find, a relay that will not answer,
 and a session stuck on `starting`.
+
+To prepare feedback, open **Settings → About → Prepare feedback**. Enter a subject and
+what happened, optionally include the current diagnostics, and choose a screenshot from your
+computer. **Review report** shows the redacted text; changing any field or attachment requires
+another review. Screenshots are decoded and saved as PNG without the original filename or
+metadata, but their visible contents are not redacted. Check the image before sharing it.
+PNG, JPEG and WebP inputs are limited to 5 MiB and 16 million pixels.
+
+**Save report (.json)** exports the reviewed text and selected image locally. **Open issue
+tracker** opens GitHub without sending the report; attach the saved file yourself. Nothing is
+uploaded automatically. Closing the dialog discards its draft. Diagnostics arriving after review
+are included only if you press **Review report** again.
 
 When you report a problem, include the diagnostics bundle: **Settings → About → Copy
 diagnostics**, or the same button on an error screen. It shows you everything it will copy, and

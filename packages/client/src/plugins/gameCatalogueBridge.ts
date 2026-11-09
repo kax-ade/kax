@@ -63,10 +63,16 @@ export function registerGameCatalogueBridge(support: GameCatalogueSupport): () =
   },
  }));
  for (const target of Object.values(CATALOGUE_TARGETS)) disposers.push(registerMachinePluginBridgeMethod(target.pluginId, target.contributionId, 'host.catalogue.open', {
-  async handler(raw, identity) {
+  async handler(raw, identity, context) {
    const input = record(raw);
    if (typeof input.target !== 'string' || !Object.hasOwn(CATALOGUE_TARGETS, input.target)) throw new Error('Choose a catalogue or asset studio.');
-   return { opened: await support.open(identity, input.target as CatalogueTarget) };
+   const game = input.game ?? '';
+   if (typeof game !== 'string' || game.length > 512 || /[\\:\0]/.test(game) || game.startsWith('/') || game && game.split('/').some(part => !part || part === '.' || part === '..')
+    || input.expectedGameId !== undefined && (typeof input.expectedGameId !== 'string' || input.expectedGameId.length > 160)
+    || game && typeof input.expectedGameId !== 'string') throw new Error('Choose a safe game subfolder and current game identity.');
+   const lifetime = new AbortController(), off = context.registerCleanup(() => lifetime.abort());
+   try { return { opened: await support.open(identity, input.target as CatalogueTarget, game, lifetime.signal, input.expectedGameId as string | undefined) }; }
+   finally { off(); }
   },
  }));
  disposers.push(registerToolboxExecutionBridge(support));

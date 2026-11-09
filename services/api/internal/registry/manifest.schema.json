@@ -1226,6 +1226,14 @@
       "properties": {
         "emailVerificationRequired": {
           "type": "boolean"
+        },
+        "localLoginEnabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "clerkEnabled": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
@@ -1395,7 +1403,8 @@
       "x-open-enum": [
         "goal_continuation",
         "loop_fire",
-        "plugin"
+        "plugin",
+        "reply_command"
       ]
     },
     "AutomationSource": {
@@ -1859,6 +1868,9 @@
           "$ref": "#/$defs/SessionBranchExport"
         },
         {
+          "$ref": "#/$defs/SessionRewind"
+        },
+        {
           "$ref": "#/$defs/SessionSetModel"
         },
         {
@@ -1881,6 +1893,24 @@
         },
         {
           "$ref": "#/$defs/SessionMcpRefresh"
+        },
+        {
+          "$ref": "#/$defs/SessionContext"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsReadCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsCreateCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsSelectCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsRetireCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsQuotaCmd"
         },
         {
           "$ref": "#/$defs/SessionInput"
@@ -1959,6 +1989,24 @@
         },
         {
           "$ref": "#/$defs/PtyResize"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandInput"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandResize"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandRun"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandAttach"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandStop"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandDetach"
         },
         {
           "$ref": "#/$defs/ShellOpen"
@@ -2587,6 +2635,12 @@
           "$ref": "#/$defs/SessionInputAccepted"
         },
         {
+          "$ref": "#/$defs/SessionContextResult"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderAccountsResult"
+        },
+        {
           "$ref": "#/$defs/SessionListResult"
         },
         {
@@ -2618,6 +2672,12 @@
         },
         {
           "$ref": "#/$defs/PtyActivity"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandState"
+        },
+        {
+          "$ref": "#/$defs/ReplyCommandError"
         },
         {
           "$ref": "#/$defs/ShellOpened"
@@ -2699,6 +2759,9 @@
         },
         {
           "$ref": "#/$defs/SessionBranchExportResult"
+        },
+        {
+          "$ref": "#/$defs/SessionRewindResult"
         },
         {
           "$ref": "#/$defs/SessionTaskOutputResult"
@@ -6343,6 +6406,189 @@
       "required": [
         "vendor",
         "mode"
+      ],
+      "additionalProperties": true
+    },
+    "MachineProviderAccountsCreateCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.create"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "MachineProviderAccountsQuotaCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.quota"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "accountId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor",
+        "accountId"
+      ],
+      "additionalProperties": true
+    },
+    "MachineProviderAccountsReadCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.read"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId"
+      ],
+      "additionalProperties": true
+    },
+    "MachineProviderAccountsResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "revision": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "accounts": {
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderAccount"
+          }
+        },
+        "selected": {
+          "maxItems": 2,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderAccountSelection"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "revision",
+        "accounts",
+        "selected"
+      ],
+      "additionalProperties": true
+    },
+    "MachineProviderAccountsRetireCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.retire"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "accountId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor",
+        "accountId"
+      ],
+      "additionalProperties": true
+    },
+    "MachineProviderAccountsSelectCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providerAccounts.select"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "accountId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "vendor"
       ],
       "additionalProperties": true
     },
@@ -10334,6 +10580,60 @@
       ],
       "additionalProperties": true
     },
+    "ProviderAccount": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "retired": {
+          "type": "boolean"
+        },
+        "sealed": {
+          "type": "boolean"
+        },
+        "loginPending": {
+          "type": "boolean"
+        },
+        "lastQuota": {
+          "$ref": "#/$defs/ProviderQuota"
+        }
+      },
+      "required": [
+        "id",
+        "vendor",
+        "name",
+        "retired",
+        "sealed",
+        "loginPending"
+      ],
+      "additionalProperties": true
+    },
+    "ProviderAccountSelection": {
+      "type": "object",
+      "properties": {
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "accountId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "vendor"
+      ],
+      "additionalProperties": true
+    },
     "ProviderAuthMode": {
       "type": "string",
       "minLength": 1,
@@ -10708,6 +11008,56 @@
       ],
       "additionalProperties": true
     },
+    "ProviderQuota": {
+      "type": "object",
+      "properties": {
+        "measuredAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderQuotaWindow"
+          }
+        }
+      },
+      "required": [
+        "measuredAt",
+        "available",
+        "windows"
+      ],
+      "additionalProperties": true
+    },
+    "ProviderQuotaWindow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "minutes": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "usedPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "resetsAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": true
+    },
     "ProviderReference": {
       "type": "object",
       "properties": {
@@ -11079,6 +11429,9 @@
         },
         "pluginOrigin": {
           "$ref": "#/$defs/PluginTurnOrigin"
+        },
+        "replyCommandRunId": {
+          "type": "string"
         },
         "steering": {
           "type": "boolean"
@@ -11835,6 +12188,237 @@
       ],
       "additionalProperties": true
     },
+    "ReplyCommandAttach": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.attach"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "type",
+        "runId"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandDetach": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.detach"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "type",
+        "runId"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandError": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.error"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "message"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandInfo": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "$ref": "#/$defs/TerminalId"
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "exited",
+            "stopped"
+          ]
+        },
+        "exitCode": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "runId",
+        "sessionId",
+        "sourceId",
+        "terminalId",
+        "command",
+        "cwd",
+        "status"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandInput": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.input"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "dataB64": {
+          "type": "string",
+          "maxLength": 65536
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "dataB64"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandResize": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.resize"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "cols",
+        "rows"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandRun": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.run"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "type",
+        "runId",
+        "sessionId",
+        "sourceId",
+        "command"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandState": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.state"
+        },
+        "run": {
+          "$ref": "#/$defs/ReplyCommandInfo"
+        }
+      },
+      "required": [
+        "type",
+        "run"
+      ],
+      "additionalProperties": true
+    },
+    "ReplyCommandStop": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reply.command.stop"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "type",
+        "runId"
+      ],
+      "additionalProperties": true
+    },
     "RequestCancel": {
       "type": "object",
       "properties": {
@@ -11893,6 +12477,190 @@
     "RequestId": {
       "type": "string",
       "minLength": 1
+    },
+    "RewindAttachment": {
+      "type": "object",
+      "properties": {
+        "mediaType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "base64": {
+          "type": "string",
+          "maxLength": 2097152
+        }
+      },
+      "required": [
+        "mediaType",
+        "base64"
+      ],
+      "additionalProperties": true
+    },
+    "RewindFilePreview": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "available",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "checkpoint": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "files": {
+          "maxItems": 4096,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "change": {
+                "type": "string",
+                "enum": [
+                  "restore",
+                  "remove"
+                ]
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 1000
+              }
+            },
+            "required": [
+              "path",
+              "change",
+              "bytes"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "omitted": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "state",
+        "files",
+        "omitted"
+      ],
+      "additionalProperties": true
+    },
+    "RewindInput": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 200000
+        },
+        "attachments": {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RewindAttachment"
+          }
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "userId": {
+          "type": "string"
+        },
+        "queuedId": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "effort": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "replyLanguage": {
+          "type": "string",
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "text",
+        "attachments"
+      ],
+      "additionalProperties": true
+    },
+    "RewindRecovery": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/BranchPoint"
+        },
+        "seed": {
+          "$ref": "#/$defs/BranchSeed"
+        },
+        "prompt": {
+          "$ref": "#/$defs/RewindInput"
+        },
+        "followUps": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RewindInput"
+          }
+        },
+        "files": {
+          "type": "string",
+          "const": "unavailable"
+        },
+        "filePreview": {
+          "$ref": "#/$defs/RewindFilePreview"
+        },
+        "restoredFiles": {
+          "maxItems": 4096,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "retainedQueueCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "at",
+        "seed",
+        "prompt",
+        "followUps",
+        "files",
+        "retainedQueueCount"
+      ],
+      "additionalProperties": true
     },
     "Role": {
       "type": "string",
@@ -12098,6 +12866,9 @@
         "providerSwitch": {
           "type": "boolean"
         },
+        "rewindRequestId": {
+          "$ref": "#/$defs/RequestId"
+        },
         "seed": {
           "$ref": "#/$defs/BranchSeed"
         }
@@ -12254,6 +13025,79 @@
         "type",
         "sessionId",
         "commands"
+      ],
+      "additionalProperties": true
+    },
+    "SessionContext": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.context"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "compact",
+            "quota"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId",
+        "userId",
+        "action"
+      ],
+      "additionalProperties": true
+    },
+    "SessionContextResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.context.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "canCompact": {
+          "type": "boolean"
+        },
+        "canReadQuota": {
+          "type": "boolean"
+        },
+        "quota": {
+          "$ref": "#/$defs/ProviderQuota"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId",
+        "ok",
+        "canCompact",
+        "canReadQuota"
       ],
       "additionalProperties": true
     },
@@ -13090,6 +13934,113 @@
       ],
       "additionalProperties": true
     },
+    "SessionRewind": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.rewind"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "preview",
+            "apply",
+            "discard"
+          ]
+        },
+        "at": {
+          "$ref": "#/$defs/BranchPoint"
+        },
+        "expectedVersion": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "fileSelection": {
+          "maxItems": 4096,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "sessionId",
+        "requestId",
+        "action",
+        "at"
+      ],
+      "additionalProperties": true
+    },
+    "SessionRewindResult": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "preview",
+            "apply",
+            "discard"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "session.rewind.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "preview",
+            "applied",
+            "discarded",
+            "error"
+          ]
+        },
+        "version": {
+          "type": "string"
+        },
+        "recovery": {
+          "$ref": "#/$defs/RewindRecovery"
+        },
+        "sourceSuspended": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "type",
+        "machineId",
+        "sessionId",
+        "requestId",
+        "outcome"
+      ],
+      "additionalProperties": true
+    },
     "SessionRotateKeyEvent": {
       "type": "object",
       "properties": {
@@ -13771,7 +14722,10 @@
           "properties": {
             "reason": {
               "type": "string",
-              "const": "provider-switched"
+              "enum": [
+                "provider-switched",
+                "rewound"
+              ]
             },
             "requestId": {
               "$ref": "#/$defs/RequestId"
@@ -15223,6 +16177,9 @@
         },
         "origin": {
           "$ref": "#/$defs/AutomationOrigin"
+        },
+        "replyCommandRunId": {
+          "type": "string"
         },
         "pluginOrigin": {
           "$ref": "#/$defs/PluginTurnOrigin"

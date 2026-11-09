@@ -201,7 +201,7 @@ export function registerGamePreviewBuildBridge(options: GamePreviewBuildOptions)
           || capture.files !== expected.files || capture.bytes !== expected.bytes) throw new Error("The built preview returned a different capture");
         context.registerCleanup(frame.revoke);
         const run = rawRun as unknown as Run;
-        frame.bind(run.id, native, owner.scopeCurrent, id => owner.runtime.call(owner.identity, "run.stop", {runId: id}));
+        frame.bindCaptured(run, native, owner.scopeCurrent, id => owner.runtime.call(owner.identity, "run.stop", {runId: id}));
         // Keep the consumed build token addressable if the frame never receives this reply.
         const off = context.registerCleanup(() => {
           if (published.get(frame)?.owner === owner) published.delete(frame);

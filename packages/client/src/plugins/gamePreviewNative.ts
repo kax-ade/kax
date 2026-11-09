@@ -1,6 +1,8 @@
 import type { PluginBridgeIdentity } from "../workbench/pluginBridge.js";
 import { samePluginScope } from "../workbench/pluginContext.js";
+import { EvidenceNativeCalls } from "../evidence/nativeCalls.js";
 import { GodotPlayFrame, type GodotNativeApi } from "./godotPlayNative.js";
+import type { Run } from "@cadre/game-preview-plugin/contract";
 
 export const GAME_PREVIEW_ID = "cadre.game-preview";
 export const GAME_PREVIEW_EDITOR = "cadre.game-preview.editor";
@@ -17,6 +19,9 @@ export const gamePreviewNative: GodotNativeApi = {
 
 /** Reuses the existing host clipping/occlusion controller, never a plugin URL. */
 export class GamePreviewFrame extends GodotPlayFrame {
+  readonly frameGeneration = crypto.randomUUID();
+  nativeCalls = new EvidenceNativeCalls();
+  captureBinding?: Readonly<{ runId: string; revision: string; directory: string; entry: string; startedAt: number }>;
   private readonly document: Document;
   private observed = true;
   private visibilityGeneration = 0;
@@ -26,6 +31,19 @@ export class GamePreviewFrame extends GodotPlayFrame {
     this.document = iframe.ownerDocument;
     this.document.addEventListener("visibilitychange", this.visibility);
     this.document.defaultView!.addEventListener("pagehide", this.pageHidden);
+  }
+  override bind(runId: string, native: GodotNativeApi, eligible: () => boolean, stop: (runId: string) => Promise<unknown>): void {
+    super.bind(runId, native, eligible, stop);
+    this.nativeCalls = new EvidenceNativeCalls();
+    this.captureBinding = undefined;
+  }
+  bindCaptured(run: Run, native: GodotNativeApi, eligible: () => boolean, stop: (runId: string) => Promise<unknown>): void {
+    this.bind(run.id, native, eligible, stop);
+    this.captureBinding = Object.freeze({runId: run.id, revision: run.capture.revision, directory: run.capture.directory, entry: run.capture.entry, startedAt: performance.now()});
+  }
+  override finish(): void {
+    this.nativeCalls.invalidate();
+    super.finish();
   }
   override setVisible(visible: boolean): void {
     this.observed = visible;
