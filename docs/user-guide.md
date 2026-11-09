@@ -1825,4 +1825,30 @@ the server checks access to each ID. This does not enable generation in this pan
 Details show the current download cost and ownership. Previewing does not purchase an asset.
 Import is enabled only when Gear Zero explicitly reports a zero cost and allows reuse. Positive,
 missing or invalid prices disable import. Original bytes are checked for size and SHA-256, and
-existing project files are never overwritten. Purchases are not available in this panel.
+existing project files are never overwritten.
+
+If the account supports coin billing, the wallet shows Gear Zero's balance and latest 20 valid
+movements. Expand it to inspect the last read, then select **Refresh wallet** for a new read;
+returning focus to the panel also refreshes. A failed read is labeled and never becomes a zero balance.
+For a paid asset, choose **Review purchase**. The host shows a freshly read exact price, account,
+environment and balance, and always asks before spending. Buying adds account ownership only;
+choose **Import into project** afterwards. A failed download or local import does not refund a
+purchase or remove ownership.
+
+A lost purchase reply or restart will not cause an automatic repeat. Use **Refresh ownership**;
+when Gear Zero reports a zero price, import may proceed. If it still reports a paid price, check
+Gear Zero: this version refuses another submission for that account/origin/asset. It retains up
+to 256 local purchase intents permanently, including successful purchases, across accounts and
+environments. There is no cleanup UI; new purchases are refused if storage is full or unreadable.
+General plugin approval settings never skip purchase confirmation. Coin-balance purchases and build
+allowances are unavailable. Finite chat generation allowances are described below.
+
+## Gear Zero chat generation allowance
+
+Open Asset Library from the target chat on the local macOS desktop and connect your existing Gear Zero account. The server must advertise asset generation and coin billing. Expand **Chat generation allowance**, set a finite total from 0 to 200 coins, and choose **Review allowance** or **Review +50 coins**. The host confirmation names the native chat, account, environment, existing spending, pending holds and resulting remainder. This grants a local spending limit; it does not buy coins or submit a job. The default is zero.
+
+Generate one text-only image from a prompt at the server price shown, or use the Gear Zero generation tools in that chat. Agent write-tool approvals still apply. Read an existing request to check its job; a new Generate click starts different work. Generated asset IDs can be opened in the library and imported separately.
+
+Limits count prior spending and pending holds across restarts, lower limits and regrants. **Revoke allowance** stops new admission; already admitted requests may still charge. A changed login requires a new reviewed grant without resetting spending. A lost/malformed submit reply retains its hold and is never automatically submitted again. Only a matching, previously accepted job with a server-confirmed refund restores that amount, once. Check Gear Zero directly if no job ID was returned.
+
+A purse belongs to one server, account, native chat and canonical workspace. Requests from a stopped/rebound agent registration cannot be newly admitted. The native journal retains up to 64 purses and 512 permanent request records (8 MiB); exhaustion stops new admission while keeping existing reconciliation and revocation available. There is no history eviction or reset button. Keep the daemon state when moving machines; deleting it loses the local limit and request history.
