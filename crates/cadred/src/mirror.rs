@@ -39,8 +39,11 @@ pub type Tail = cadre_daemon::StartedAgent;
 /// `~/.claude/projects`.
 #[must_use]
 pub fn claude_projects_root() -> std::path::PathBuf {
-    cadre_daemon_support::home::home_dir()
-        .join(".claude")
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map_or_else(
+            || cadre_daemon_support::home::home_dir().join(".claude"),
+            std::path::PathBuf::from,
+        )
         .join("projects")
 }
 
@@ -96,8 +99,11 @@ pub fn remove_empty_project_dirs(projects_root: &Path, scratch_name: &str) {
 /// `~/.codex/sessions`.
 #[must_use]
 pub fn codex_sessions_root() -> std::path::PathBuf {
-    cadre_daemon_support::home::home_dir()
-        .join(".codex")
+    std::env::var_os("CODEX_HOME")
+        .map_or_else(
+            || cadre_daemon_support::home::home_dir().join(".codex"),
+            std::path::PathBuf::from,
+        )
         .join("sessions")
 }
 

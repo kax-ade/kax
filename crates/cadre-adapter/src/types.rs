@@ -95,6 +95,10 @@ pub struct SpawnOptions {
     /// replacing it. Handing a child a bare `{ANTHROPIC_BASE_URL}` strips `PATH` and its
     /// credentials.
     pub env: std::collections::BTreeMap<String, String>,
+    /// A daemon-owned native account home is in `env`. Remove inherited provider auth/endpoint
+    /// selectors before launching, and force Codex's credential store to that home's file.
+    /// This is internal launch policy, never a passthrough argument from a binding.
+    pub isolated_provider_account: bool,
     pub mcp_servers: std::collections::BTreeMap<String, McpServerConfig>,
     /// The **vendor's** permission mode for this session, and only ever one CADRE's own gate
     /// cannot produce — `plan`.

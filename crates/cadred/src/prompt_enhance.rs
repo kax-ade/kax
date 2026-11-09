@@ -963,6 +963,7 @@ impl PromptEnhancer {
                 // No session, so no plugin tools: an enhancement is one internal turn.
                 session_id: None,
                 owner_local: false,
+                native_account_authorized: false,
             })
             .await
             .map_err(|e| failed(e.to_string()))?;
