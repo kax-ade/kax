@@ -1,6 +1,6 @@
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
-const METHODS = ["run.list", "run.read", "run.start", "run.approve", "run.stop", "run.resume", "run.wrap", "run.land", "run.resolve", "run.recover", "run.abandon"];
+const METHODS = ["run.list", "run.read", "run.start", "run.approve", "run.stop", "run.resume", "run.wrap", "run.land", "run.repair", "run.acceptRepair", "run.observeLanding", "run.resolve", "run.recover", "run.abandon"];
 /** The owner's accepted settings and every subsequent control pass through the host. */
 export function registerGameBuildExecutionBridge(): () => void {
   const disposers = METHODS.map(method => registerMachinePluginBridgeMethod("cadre.game-build", "cadre.game-build.execution-editor", method, {

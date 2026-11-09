@@ -29,20 +29,15 @@ const METHODS: &[&str] = &[
     "run.resume",
     "run.wrap",
     "run.land",
+    "run.repair",
+    "run.acceptRepair",
+    "run.observeLanding",
     "run.resolve",
     "run.recover",
     "run.abandon",
-    "proof.read",
-    "proof.frame",
-    "proof.play",
-    "judge.quote",
-    "judge.start",
-    "judge.cancel",
 ];
 #[cfg(test)]
 type ClockBoundary = (Phase, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-#[cfg(all(test, target_os = "macos"))]
-type JudgeBoundary = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 #[derive(Clone)]
 pub struct Router(pub(super) Arc<Inner>);
 pub(super) struct Inner {
@@ -55,14 +50,9 @@ pub(super) struct Inner {
     pub services: Mutex<Option<Arc<Services>>>,
     pub serial: tokio::sync::Mutex<()>,
     pub admissions: tokio::sync::RwLock<()>,
-    pub funding_dispatch: Mutex<()>,
     pub actors: Mutex<HashMap<Uuid, Arc<AtomicBool>>>,
-    #[cfg(target_os = "macos")]
-    pub proofs: Option<super::proofs::Proofs>,
     #[cfg(test)]
     pub clock_boundary: Mutex<Option<ClockBoundary>>,
-    #[cfg(all(test, target_os = "macos"))]
-    pub judge_boundary: Mutex<Option<JudgeBoundary>>,
 }
 pub(super) struct Services {
     pub store: Store,
@@ -86,14 +76,9 @@ impl Router {
             services: Mutex::new(None),
             serial: tokio::sync::Mutex::new(()),
             admissions: tokio::sync::RwLock::new(()),
-            funding_dispatch: Mutex::new(()),
             actors: Mutex::new(HashMap::new()),
-            #[cfg(target_os = "macos")]
-            proofs: None,
             #[cfg(test)]
             clock_boundary: Mutex::new(None),
-            #[cfg(all(test, target_os = "macos"))]
-            judge_boundary: Mutex::new(None),
         }))
     }
     pub(super) fn services(&self) -> Result<Arc<Services>> {
@@ -116,20 +101,6 @@ impl Router {
         });
         // Exclusive scheduler authority proves the old scheduler is gone, never its children.
         for mut record in value.store.list()? {
-            let interrupted_judge = record.judgments.iter_mut().map(|judge| {
-                if judge.runtime != self.0.runtime && judge.state == super::judge::State::Running {
-                    judge.state = super::judge::State::Uncertain;
-                    judge.error = Some("Daemon interrupted during the provider turn; no input was replayed and process exit is unproven.".into());
-                    true
-                } else { false }
-            }).filter(|changed| *changed).count() > 0;
-            if interrupted_judge {
-                let revision = record.revision;
-                record.event(
-                    "Interrupted vision appraisal retained as uncertain; no input was replayed.",
-                )?;
-                value.store.save(&record, Some(revision))?;
-            }
             if record.runtime != self.0.runtime && record.phase != Phase::Closed {
                 let revision = record.revision;
                 value
@@ -196,6 +167,20 @@ impl Router {
         ctx: &dyn ReplyContext,
         generation: u64,
     ) -> Result<()> {
+        self.guard_identity(record, ctx, generation).await?;
+        self.services()?
+            .coordinator
+            .nested()
+            .owner(&record.root.canonical, &record.owner)
+    }
+    // Stop/wrap reduce work and must remain available while nested landing holds its
+    // exclusive authority lock. Identity, project and local-owner checks still apply.
+    async fn guard_identity(
+        &self,
+        record: &Record,
+        ctx: &dyn ReplyContext,
+        generation: u64,
+    ) -> Result<()> {
         if !self.0.enabled.load(Ordering::SeqCst)
             || self.0.generation.load(Ordering::SeqCst) != generation
         {
@@ -236,10 +221,8 @@ impl Router {
         {
             return Err(failure("Unknown build execution operation."));
         }
-        if !matches!(
-            call.method.as_str(),
-            "run.list" | "run.read" | "run.report" | "proof.read" | "proof.frame" | "proof.play"
-        ) && call.contribution_id != "cadre.game-build.execution-editor"
+        if !matches!(call.method.as_str(), "run.list" | "run.read" | "run.report")
+            && call.contribution_id != "cadre.game-build.execution-editor"
         {
             return Err(failure("Open Run Game Build and accept this decision in the owner's interface. Model-facing service tools cannot accept settings, plans or execution controls."));
         }
@@ -256,15 +239,7 @@ impl Router {
             .resolve_context(
                 &call.context,
                 &requester_of(ctx.as_ref()),
-                if matches!(
-                    call.method.as_str(),
-                    "run.list"
-                        | "run.read"
-                        | "run.report"
-                        | "proof.read"
-                        | "proof.frame"
-                        | "proof.play"
-                ) {
+                if matches!(call.method.as_str(), "run.list" | "run.read" | "run.report") {
                     FsAccess::Read
                 } else {
                     FsAccess::Write
@@ -324,32 +299,21 @@ impl Router {
                 .map_err(|e| failure(&e));
         }
         let record = services.store.read(id).map_err(|e| failure(&e))?;
-        if record.root.canonical != root
-            || record.owner != owner
-            || record.machine_id != call.context.machine_id
-        {
+        if record.root.canonical != root || record.owner != owner {
             return Err(failure("This run belongs to another project or owner."));
         }
         if call.method == "run.read" {
             return serde_json::to_value(record).map_err(|e| failure(&err(e)));
         }
-        if call.method.starts_with("proof.") || call.method.starts_with("judge.") {
-            #[cfg(target_os = "macos")]
-            return self
-                .proof_action(&services, record, call, &params, ctx, generation)
-                .await
-                .map_err(|e| failure(&e));
-            #[cfg(not(target_os = "macos"))]
-            return Err(failure(
-                "Native capture and vision judging require the local Mac daemon.",
-            ));
-        }
         let revision = params["revision"]
             .as_u64()
             .ok_or_else(|| failure("Refresh the run before acting."))?;
-        self.guard(&record, ctx.as_ref(), generation)
-            .await
-            .map_err(|e| failure(&e))?;
+        if matches!(call.method.as_str(), "run.stop" | "run.wrap") {
+            self.guard_identity(&record, ctx.as_ref(), generation).await
+        } else {
+            self.guard(&record, ctx.as_ref(), generation).await
+        }
+        .map_err(|e| failure(&e))?;
         // Cancellation becomes visible before waiting for another durable action to settle.
         if call.method == "run.stop" {
             if let Some(cancel) = self.0.actors.lock().unwrap().get(&id) {
@@ -376,15 +340,10 @@ impl crate::plugins::ServicePlugin for Router {
         self.0.generation.load(Ordering::SeqCst)
     }
     fn set_enabled(&self, enabled: bool) {
-        let _dispatch = self.0.funding_dispatch.lock().unwrap();
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
         }
         if !enabled {
-            #[cfg(target_os = "macos")]
-            if let Some(proofs) = &self.0.proofs {
-                proofs.stop();
-            }
             for cancel in self.0.actors.lock().unwrap().values() {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -392,10 +351,9 @@ impl crate::plugins::ServicePlugin for Router {
     }
     fn on_disconnect(&self, _connection: &str) {} // Explicit unattended acceptance survives UI detach.
     fn writes(&self, method: &str) -> Option<bool> {
-        METHODS.contains(&method).then_some(!matches!(
-            method,
-            "run.list" | "run.read" | "run.report" | "proof.read" | "proof.frame" | "proof.play"
-        ))
+        METHODS
+            .contains(&method)
+            .then_some(!matches!(method, "run.list" | "run.read" | "run.report"))
     }
     fn handle_authorized(
         &self,
@@ -431,4 +389,4 @@ pub(super) fn uuid(value: &Value, key: &str) -> Result<Uuid> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

@@ -14,8 +14,8 @@ function setup(answer: unknown) {
 it("requires host confirmation for acceptance and every build control before forwarding", async () => {
   const call = setup({ ok: true, value: {} }); let allowed = false; const confirm = vi.fn(async () => allowed);
   const session = new PluginBridgeSession(identity, () => true, undefined, confirm);
-  for (const method of ["run.start", "run.approve", "run.stop", "run.resume", "run.wrap", "run.land", "run.resolve", "run.recover", "run.abandon"]) expect((await session.handle(request(method)))?.type).toBe("cadre-plugin-bridge.error");
-  expect(confirm).toHaveBeenCalledTimes(9); expect(call).not.toHaveBeenCalled(); allowed = true;
+  for (const method of ["run.start", "run.approve", "run.stop", "run.resume", "run.wrap", "run.land", "run.repair", "run.acceptRepair", "run.observeLanding", "run.resolve", "run.recover", "run.abandon"]) expect((await session.handle(request(method)))?.type).toBe("cadre-plugin-bridge.error");
+  expect(confirm).toHaveBeenCalledTimes(12); expect(call).not.toHaveBeenCalled(); allowed = true;
   expect((await session.handle(request("run.start")))?.type).toBe("cadre-plugin-bridge.result"); expect(call).toHaveBeenCalledWith(identity, "run.start", { id: "build", revision: 1 }); session.dispose();
 });
 it("reads bounded binary evidence without permitting a write or asking confirmation", async () => {

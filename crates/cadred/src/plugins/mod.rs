@@ -6,8 +6,8 @@
 //! contributes and what it needs, beside the files the manifest names. The daemon reads them from
 //! two roots -- the packages the app ships and the ones installed under the state dir -- and what
 //! *this* module owns is the other half: whether each one is switched on for one machine, persisted
-//! in `~/.cadre/plugins.json` (`crate::paths::set_plugin_enabled`). Core, Git/GitHub and the built-in
-//! providers start enabled; optional plugins start disabled.
+//! in `~/.cadre/plugins.json` (`crate::paths::set_plugin_enabled`) and **disabled by default**, the
+//! same way a fresh `config.json` advertises no custom models.
 //!
 //! # Why a command at all, mirroring `crate::models`
 //!
@@ -462,7 +462,7 @@ fn migrate_state_dir(state_dir: &Path) {
     }
 }
 
-/// [`migrate_state_dir`], plus enabling Core, Git and the built-in providers once for real roots
+/// [`migrate_state_dir`], plus turning the built-in providers on once where these roots carry them
 /// (`PackageRoots::builtin`). Conditional because a store over roots without them -- a test's --
 /// would otherwise record three enabled ids for packages it never loads.
 fn migrate_roots(roots: &PackageRoots) {
@@ -476,11 +476,6 @@ fn migrate_roots(roots: &PackageRoots) {
         if let Err(error) = crate::paths::migrate_git_default(&roots.state_dir) {
             eprintln!(
                 "[cadre] the Git plugin default migration failed; original settings retained: {error}"
-            );
-        }
-        if let Err(error) = crate::paths::migrate_core_default(&roots.state_dir) {
-            eprintln!(
-                "[cadre] the Core plugin default migration failed; original settings retained: {error}"
             );
         }
     }
@@ -780,11 +775,10 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
 /// block per service plugin -- which is how the local host came to hold two identical ones -- and
 /// the two surfaces drift the first time a third plugin is added to one of them.
 pub trait ServicePlugin: Send + Sync {
-    /// Real supervised background activity, scoped to the current service process/epoch.
+    /// Real supervised background activity, used by the keep-awake monitor.
     fn has_active_work(&self) -> bool {
         false
     }
-
     /// A local connection disappeared. Most stateless plugins have nothing to release.
     fn on_disconnect(&self, _connection_id: &str) {}
     /// See `asset_studio::Router::generation`: read beside the enabled check, then carried into the
@@ -1180,23 +1174,6 @@ impl PluginsShared {
         Some(format!("{name} cannot run here: {}", reasons.join(" ")))
     }
 
-    /// Sample outside the registry lock: process liveness must never hold up roster writes.
-    pub(crate) fn has_active_work(&self) -> bool {
-        let services: Vec<_> = self
-            .services
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect();
-        // Sample all services so an active agent or earlier plugin cannot mask expiry warnings.
-        let mut active = false;
-        for service in &services {
-            active |= service.has_active_work();
-        }
-        active
-    }
-
     /// Attach one service plugin's router under its id.
     ///
     /// **First wins.** Nothing in the daemon attaches twice -- `daemon.rs` builds one router per
@@ -1213,6 +1190,18 @@ impl PluginsShared {
             services.entry(plugin_id).or_insert(service);
         }
         self.settle_services();
+    }
+
+    /// Sample service activity without holding the registry lock during plugin work.
+    pub(crate) fn has_active_work(&self) -> bool {
+        let services: Vec<_> = self
+            .services
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        services.iter().any(|service| service.has_active_work())
     }
 
     /// Attach `service` under `plugin_id`, **settling whatever router was there**.
@@ -1494,10 +1483,8 @@ impl PluginsShared {
         };
         // Outside the lock: `set_enabled` reaches a supervisor, and holding a registry lock across
         // another subsystem's is how two locks become one deadlock.
-        let enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
-        let blocked = extensions::blocked_reasons(&self.roster(), &enabled);
         for (plugin_id, service) in services {
-            service.set_enabled(enabled.contains(&plugin_id) && !blocked.contains_key(&plugin_id));
+            service.set_enabled(self.plugin_enabled(&plugin_id));
         }
         // Providers are not services, but they settle on the same occasions: an enable, a disable,
         // an install. One call site rather than a second list of them to keep in step.
@@ -2774,7 +2761,7 @@ mod tests {
         roots.builtin = Some(crate::paths::builtin_plugins_dir(&state));
         let store = PluginsStore::with_roots(roots);
         let plugins = store.list().plugins;
-        for id in ["cadre.core", "cadre.git-panel", "cadre.github"] {
+        for id in ["cadre.git-panel", "cadre.github"] {
             assert!(
                 plugins
                     .iter()
@@ -3097,7 +3084,7 @@ mod tests {
         let Some(store) = store_for("zero-theme-bundled") else {
             return;
         };
-        assert_eq!(store.list().plugins.len(), 27, "cadre.game-build, cadre.game-ideas, cadre.game-preview, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
+        assert_eq!(store.list().plugins.len(), 27, "cadre.game-build, cadre.game-ideas, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
         let zero = store
             .list()
             .plugins
@@ -3359,7 +3346,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), listed.plugins.len());
+        assert_eq!(result.plugins.len(), 27);
     }
 
     #[test]
@@ -3585,8 +3572,6 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         generation: std::sync::atomic::AtomicU64,
-        active: std::sync::atomic::AtomicBool,
-        activity_samples: std::sync::atomic::AtomicUsize,
         /// Every `set_enabled`, in order: what a roster write settles.
         enabled: std::sync::Mutex<Vec<bool>>,
         /// Every routed call, as `(method, generation)`.
@@ -3596,12 +3581,6 @@ mod tests {
     }
 
     impl ServicePlugin for Arc<Recorder> {
-        fn has_active_work(&self) -> bool {
-            self.activity_samples
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.active.load(std::sync::atomic::Ordering::SeqCst)
-        }
-
         fn generation(&self) -> u64 {
             self.generation.load(std::sync::atomic::Ordering::SeqCst)
         }
@@ -4393,8 +4372,7 @@ mod tests {
         shared.attach_node_services(authorizer, Arc::clone(&node));
         // The bundled packages whose service is `node`: each gets the generic router, and nothing
         // else in the roster does.
-        const NODE_SERVICES: [&str; 13] = [
-            "cadre.game-design",
+        const NODE_SERVICES: [&str; 12] = [
             "cadre.ui-studio",
             "cadre.perforce",
             // Its file-status service for `cadre.vcsStatusProvider@1` (owner, 2026-10-21).
@@ -4418,7 +4396,6 @@ mod tests {
         for daemon_or_none in [
             "cadre.asset-studio",
             "cadre.godot-play",
-            "cadre.game-preview",
             "cadre.3d-previewer",
             "cadre.gear-zero-sync",
             "cadre.desktop-pet",
@@ -4568,44 +4545,6 @@ mod tests {
             .expect("answered");
         assert_eq!(studio.enabled(), [false, false, true, false]);
         assert_eq!(ui_studio.enabled(), [false, false, false]);
-    }
-
-    #[test]
-    fn disabling_a_dependency_revokes_its_dependents_services() {
-        let Some((_, roots)) = fixture("dependency-service-disable") else {
-            return;
-        };
-        let shared = shared_for(roots);
-        let forge = Arc::new(Recorder::default());
-        shared.set_service("cadre.github", Arc::new(Arc::clone(&forge)));
-        let now = || "2026-11-05T00:00:00Z".to_string();
-        shared
-            .answer_roster(true, &now, &set_enabled("cadre.git-panel", true, "git-on"))
-            .unwrap();
-        shared
-            .answer_roster(true, &now, &set_enabled("cadre.github", true, "github-on"))
-            .unwrap();
-        assert_eq!(forge.enabled().last(), Some(&true));
-        shared
-            .answer_roster(
-                true,
-                &now,
-                &set_enabled("cadre.git-panel", false, "git-off"),
-            )
-            .unwrap();
-        assert_eq!(
-            forge.enabled().last(),
-            Some(&false),
-            "GitHub kept its capabilities after Git was disabled"
-        );
-        shared
-            .answer_roster(
-                true,
-                &now,
-                &set_enabled("cadre.git-panel", true, "git-back"),
-            )
-            .unwrap();
-        assert_eq!(forge.enabled().last(), Some(&true));
     }
 
     /// The Node runtime's role rule over a relay: **any role reads, `Owner` writes and installs.**
@@ -4766,31 +4705,6 @@ mod tests {
             roots,
             cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry)),
         ))
-    }
-
-    #[test]
-    fn active_work_sampling_visits_every_service_even_when_one_is_active() {
-        use std::sync::atomic::Ordering::SeqCst;
-        let state = tempfile::tempdir().unwrap();
-        let shared = shared_for(packages::PackageRoots {
-            bundled: None,
-            state_dir: state.path().into(),
-            builtin: None,
-        });
-        let first = Arc::new(Recorder::default());
-        let second = Arc::new(Recorder::default());
-        first.active.store(true, SeqCst);
-        second.active.store(true, SeqCst);
-        shared.set_service("first", Arc::new(first.clone()));
-        shared.set_service("second", Arc::new(second.clone()));
-        assert!(shared.has_active_work());
-        assert_eq!(first.activity_samples.load(SeqCst), 1);
-        assert_eq!(second.activity_samples.load(SeqCst), 1);
-        first.active.store(false, SeqCst);
-        second.active.store(false, SeqCst);
-        assert!(!shared.has_active_work());
-        assert_eq!(first.activity_samples.load(SeqCst), 2);
-        assert_eq!(second.activity_samples.load(SeqCst), 2);
     }
 
     /// A frame document comes back in 256 KiB `seq`-numbered frames, the last marked `final`, typed

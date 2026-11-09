@@ -1,0 +1,225 @@
+{
+  "tests": [
+    {
+      "suite": "@cadre/adapter",
+      "exit": 0,
+      "seconds": 3.31,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-adapter.log"
+    },
+    {
+      "suite": "@cadre/claude-host",
+      "exit": 0,
+      "seconds": 8.33,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-claude-host.log"
+    },
+    {
+      "suite": "@cadre/crypto",
+      "exit": 0,
+      "seconds": 7.14,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-crypto.log"
+    },
+    {
+      "suite": "@cadre/protocol",
+      "exit": 1,
+      "seconds": 14.52,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-protocol.log"
+    },
+    {
+      "suite": "protocol-go",
+      "exit": 0,
+      "seconds": 1.31,
+      "log": "/tmp/cadre-build-landing-repair-suite-protocol-go.log"
+    },
+    {
+      "suite": "@cadre/transport",
+      "exit": 0,
+      "seconds": 36.08,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-transport.log"
+    },
+    {
+      "suite": "@cadre/web",
+      "exit": 0,
+      "seconds": 30.88,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-web.log"
+    },
+    {
+      "suite": "@cadre/asset-studio-plugin",
+      "exit": 0,
+      "seconds": 3.43,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-asset-studio-plugin.log"
+    },
+    {
+      "suite": "@cadre/core-plugin",
+      "exit": 0,
+      "seconds": 3.5,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-core-plugin.log"
+    },
+    {
+      "suite": "@cadre/plugin-frame-runtime",
+      "exit": 0,
+      "seconds": 2.41,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-plugin-frame-runtime.log"
+    },
+    {
+      "suite": "@cadre/game-build-plugin",
+      "exit": 0,
+      "seconds": 2.46,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-game-build-plugin.log"
+    },
+    {
+      "suite": "@cadre/game-ideas-plugin",
+      "exit": 0,
+      "seconds": 2.29,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-game-ideas-plugin.log"
+    },
+    {
+      "suite": "@cadre/gear-zero-help-plugin",
+      "exit": 0,
+      "seconds": 3.72,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-gear-zero-help-plugin.log"
+    },
+    {
+      "suite": "@cadre/gear-zero-sync-plugin",
+      "exit": 0,
+      "seconds": 83.68,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-gear-zero-sync-plugin.log"
+    },
+    {
+      "suite": "@cadre/git-panel-plugin",
+      "exit": 0,
+      "seconds": 4.11,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-git-panel-plugin.log"
+    },
+    {
+      "suite": "@cadre/godot-play-plugin",
+      "exit": 0,
+      "seconds": 3.51,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-godot-play-plugin.log"
+    },
+    {
+      "suite": "@cadre/perforce-plugin",
+      "exit": 0,
+      "seconds": 9.5,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-perforce-plugin.log"
+    },
+    {
+      "suite": "@cadre/project-coordinator-plugin",
+      "exit": 0,
+      "seconds": 4.15,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-project-coordinator-plugin.log"
+    },
+    {
+      "suite": "@cadre/ui-studio-plugin",
+      "exit": 0,
+      "seconds": 2.83,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-ui-studio-plugin.log"
+    },
+    {
+      "suite": "@cadre/unreal-assets-plugin",
+      "exit": 0,
+      "seconds": 4.76,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-unreal-assets-plugin.log"
+    },
+    {
+      "suite": "@cadre/unreal-build-plugin",
+      "exit": 0,
+      "seconds": 7.79,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-unreal-build-plugin.log"
+    },
+    {
+      "suite": "@cadre/unreal-content-audit-plugin",
+      "exit": 0,
+      "seconds": 3.87,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-unreal-content-audit-plugin.log"
+    },
+    {
+      "suite": "@cadre/unreal-crash-triage-plugin",
+      "exit": 0,
+      "seconds": 2.68,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-unreal-crash-triage-plugin.log"
+    },
+    {
+      "suite": "@cadre/unreal-datatable-plugin",
+      "exit": 0,
+      "seconds": 3.67,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-unreal-datatable-plugin.log"
+    },
+    {
+      "suite": "@cadre/unreal-insights-plugin",
+      "exit": 0,
+      "seconds": 4.4,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-unreal-insights-plugin.log"
+    },
+    {
+      "suite": "@cadre/unreal-live-plugin",
+      "exit": 0,
+      "seconds": 7.18,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-unreal-live-plugin.log"
+    },
+    {
+      "suite": "@cadre/unreal-project-plugin",
+      "exit": 0,
+      "seconds": 20.47,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-unreal-project-plugin.log"
+    },
+    {
+      "suite": "@cadre/unreal-test-plugin",
+      "exit": 0,
+      "seconds": 4.52,
+      "log": "/tmp/cadre-build-landing-repair-suite-cadre-unreal-test-plugin.log"
+    },
+    {
+      "suite": "ui-studio",
+      "exit": 1,
+      "seconds": 2.36,
+      "log": "/tmp/cadre-build-landing-repair-suite-ui-studio.log"
+    }
+  ],
+  "types": [
+    {
+      "check": "@cadre/adapter",
+      "exit": 0,
+      "seconds": 4.62,
+      "log": "/tmp/cadre-build-landing-repair-type-cadre-adapter.log"
+    },
+    {
+      "check": "@cadre/crypto",
+      "exit": 0,
+      "seconds": 4.85,
+      "log": "/tmp/cadre-build-landing-repair-type-cadre-crypto.log"
+    },
+    {
+      "check": "@cadre/protocol",
+      "exit": 0,
+      "seconds": 10.54,
+      "log": "/tmp/cadre-build-landing-repair-type-cadre-protocol.log"
+    },
+    {
+      "check": "@cadre/transport",
+      "exit": 0,
+      "seconds": 6.88,
+      "log": "/tmp/cadre-build-landing-repair-type-cadre-transport.log"
+    },
+    {
+      "check": "@cadre/web",
+      "exit": 0,
+      "seconds": 4.21,
+      "log": "/tmp/cadre-build-landing-repair-type-cadre-web.log"
+    },
+    {
+      "check": "ui-studio",
+      "exit": 0,
+      "seconds": 4.27,
+      "log": "/tmp/cadre-build-landing-repair-type-ui-studio.log"
+    }
+  ],
+  "uiStudioCanonicalRerun": {
+    "exit": 0,
+    "pass": 137,
+    "skip": 1
+  },
+  "actualPostgresGo": {
+    "exit": 0,
+    "log": "/tmp/cadre-build-landing-repair-go-actual.log"
+  }
+}
