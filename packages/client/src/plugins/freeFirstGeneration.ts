@@ -3,7 +3,7 @@
  * a paid provider is selected only after an owner gesture. The frame can suggest
  * availability, but this module keeps the vocabulary and bounds host-owned.
  */
-export type FreeFirstKind = "image" | "model" | "action" | "sound";
+export type FreeFirstKind = "image" | "model" | "action" | "sound" | "video" | "music";
 export type FreeFirstProvider = "chatgpt" | "blender" | "action-library" | "freesound" | "gear-zero";
 
 export type FreeFirstCandidate = {
@@ -32,6 +32,8 @@ const ORDER: Record<FreeFirstKind, readonly FreeFirstProvider[]> = {
   model: ["blender", "action-library", "gear-zero"],
   action: ["action-library", "blender", "gear-zero"],
   sound: ["freesound", "gear-zero"],
+  video: ["gear-zero"],
+  music: ["gear-zero"],
 };
 const MAX_CANDIDATES = 8;
 const MAX_MODEL = 128;
@@ -40,9 +42,11 @@ const PROVIDERS: readonly FreeFirstProvider[] = ["chatgpt", "blender", "action-l
 
 export function operationKind(operation: string): FreeFirstKind | null {
   if (operation === "image-generate" || operation === "image-edit" || operation === "gemini.generate" || operation === "gemini.edit") return "image";
-  if (operation === "tripo.text" || operation === "tripo.image" || operation === "tripo.multiview" || operation === "tripo.character" || operation === "tripo.texture" || operation === "tripo.lowpoly" || operation === "tripo.stylize" || operation === "tripo.convert" || operation === "tripo.prerig" || operation === "tripo.rig") return "model";
-  if (operation === "sprite-grid" || operation === "sprite-video" || operation === "tripo.animate") return "action";
-  if (operation === "elevenlabs.sfx" || operation === "elevenlabs.music" || operation === "elevenlabs.tts" || operation === "elevenlabs.isolate" || operation === "elevenlabs.voice-change") return "sound";
+  if (operation === "tripo.text" || operation === "tripo.image" || operation === "tripo.multiview" || operation === "tripo.character" || operation === "tripo.texture" || operation === "tripo.lowpoly" || operation === "tripo.stylize" || operation === "tripo.convert" || operation === "tripo.prerig" || operation === "tripo.rig" || operation === "tripo.animate") return "model";
+  if (operation === "sprite-grid" || operation === "sprite-video") return "action";
+  if (operation === "seedance.text" || operation === "seedance.image") return "video";
+  if (operation === "elevenlabs.music") return "music";
+  if (operation === "elevenlabs.sfx" || operation === "elevenlabs.tts" || operation === "elevenlabs.isolate" || operation === "elevenlabs.voice-change") return "sound";
   return null;
 }
 

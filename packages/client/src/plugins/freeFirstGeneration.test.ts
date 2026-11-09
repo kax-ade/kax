@@ -18,8 +18,22 @@ describe("free-first generation", () => {
   });
   it("maps generation operations to bounded provider kinds", () => {
     expect(operationKind("elevenlabs.sfx")).toBe("sound");
+    expect(operationKind("elevenlabs.music")).toBe("music");
     expect(operationKind("tripo.character")).toBe("model");
+    expect(operationKind("tripo.animate")).toBe("model");
+    expect(operationKind("seedance.text")).toBe("video");
+    expect(operationKind("seedance.image")).toBe("video");
     expect(operationKind("unknown.operation")).toBeNull();
+  });
+  it("keeps video and music paid-only instead of borrowing a free provider", () => {
+    expect(chooseFreeFirst("video", [
+      { provider: "freesound", available: true, free: true },
+      { provider: "gear-zero", available: true, free: false, model: "seedance" },
+    ])).toMatchObject({ code: "OWNER_CONSENT_REQUIRED", kind: "video" });
+    expect(chooseFreeFirst("music", [
+      { provider: "freesound", available: true, free: true },
+      { provider: "gear-zero", available: true, free: false, model: "elevenlabs" },
+    ])).toMatchObject({ code: "OWNER_CONSENT_REQUIRED", kind: "music" });
   });
   it("rejects malformed provider entries without throwing", () => {
     expect(chooseFreeFirst("image", [null as never, { provider: "gear-zero", available: true, free: false }])).toMatchObject({ code: "FREE_PROVIDER_UNAVAILABLE" });

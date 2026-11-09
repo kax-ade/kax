@@ -89,7 +89,7 @@ export class ToolboxExecutionActions {
     async freeFirst(raw: unknown, identity: Identity, signal: AbortSignal) {
         const p = object(raw), original = this.support.scope(identity);
         this.check(identity, signal, original);
-        const kind = typeof p.kind === 'string' && ['image', 'model', 'action', 'sound'].includes(p.kind) ? p.kind as FreeFirstKind : operationKind(typeof p.operation === 'string' ? p.operation : '');
+        const kind = typeof p.kind === 'string' && ['image', 'model', 'action', 'sound', 'video', 'music'].includes(p.kind) ? p.kind as FreeFirstKind : operationKind(typeof p.operation === 'string' ? p.operation : '');
         if (!kind) throw new Error('Choose a supported free-first generation kind.');
         const candidates = p.candidates;
         if (!Array.isArray(candidates) || candidates.length > 8) throw new Error('Supply a bounded provider availability list.');
