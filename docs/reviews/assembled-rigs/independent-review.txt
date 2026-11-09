@@ -607,73 +607,73 @@ warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos
 warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
   user (/Users/liu/.codex/config.toml): `disable_response_storage` is ignored.
 codex
-1. **High — Correction preparation captures a later frame than the one clicked.**  
-   **File/section:** `rig-view.ts`, correction button handler and `act()`.  
-   **Reproduce:** Play a move, enter a correction note, then press “Prepare move correction in chat.” `act()` first calls `render()`, which schedules animation; the handler sets `playing=false` only afterward. More decisively, clicking a canvas mark pauses playback without synchronizing `elapsed` to the displayed `frame`; subsequently resuming can jump back to the underlying fractional clock.  
+1. **High — Correction preparation captures a later frame than the one clicked.**
+   **File/section:** `rig-view.ts`, correction button handler and `act()`.
+   **Reproduce:** Play a move, enter a correction note, then press “Prepare move correction in chat.” `act()` first calls `render()`, which schedules animation; the handler sets `playing=false` only afterward. More decisively, clicking a canvas mark pauses playback without synchronizing `elapsed` to the displayed `frame`; subsequently resuming can jump back to the underlying fractional clock.
    **Impact:** Mark/frame reproducibility is fragile. Capture the correction’s move, frame, mark, note and preview values as one immutable context, and synchronize the playback clock when marking.
 
-2. **High — Switching moves silently destroys an unsent correction draft.**  
-   **File/section:** `rig-view.ts`, move tile `onclick`.  
-   **Reproduce:** Enter a correction note and mark a frame, then select another move. The handler unconditionally sets `note=''` and `mark=null`, with no confirmation or per-move draft storage. Switching back does not restore them. Tiles also remain enabled during awaited actions.  
+2. **High — Switching moves silently destroys an unsent correction draft.**
+   **File/section:** `rig-view.ts`, move tile `onclick`.
+   **Reproduce:** Enter a correction note and mark a frame, then select another move. The handler unconditionally sets `note=''` and `mark=null`, with no confirmation or per-move draft storage. Switching back does not restore them. Tiles also remain enabled during awaited actions.
    **Impact:** User-authored correction work disappears through ordinary navigation, including while another operation is pending. Preserve drafts per move or confirm their disposal; enforce the busy state on tiles.
 
-3. **Medium — Frame sampling can omit an entire visible pose from the fitted bounds.**  
-   **File/section:** `rig-canvas.ts`, `rigBounds()`.  
-   **Reproduce:** Create a two-second move whose translation briefly reaches a distant position at `0.03s` and returns at `0.04s`. Bounds sample only every `2/30s`, while selected playback renders at `1/30s`; the visible excursion falls between bounds samples. Short held part swaps have the same problem.  
+3. **Medium — Frame sampling can omit an entire visible pose from the fitted bounds.**
+   **File/section:** `rig-canvas.ts`, `rigBounds()`.
+   **Reproduce:** Create a two-second move whose translation briefly reaches a distant position at `0.03s` and returns at `0.04s`. Bounds sample only every `2/30s`, while selected playback renders at `1/30s`; the visible excursion falls between bounds samples. Short held part swaps have the same problem.
    **Impact:** Valid animation is clipped or leaves the preview canvas, compromising visual inspection and correction marks. Include track key times and relevant discrete intervals in bounds calculation, with appropriate treatment of rotational extrema.
 
-4. **Medium — Individually bounded dials can overflow their combined evaluation.**  
-   **File/section:** `rig-data.mjs`, `factor()`/`rigMoment()`; `rig-store.mjs`, slot validation.  
-   **Reproduce:** Declare 24 same-track dials at permitted values of `1000`. Their product is `10^72`. Apply them to a nonconstant turn or stretch track; resulting transforms exceed rendering limits. Mixed extreme values can also produce nonfinite downstream arithmetic.  
+4. **Medium — Individually bounded dials can overflow their combined evaluation.**
+   **File/section:** `rig-data.mjs`, `factor()`/`rigMoment()`; `rig-store.mjs`, slot validation.
+   **Reproduce:** Declare 24 same-track dials at permitted values of `1000`. Their product is `10^72`. Apply them to a nonconstant turn or stretch track; resulting transforms exceed rendering limits. Mixed extreme values can also produce nonfinite downstream arithmetic.
    **Impact:** A snapshot accepted by the service can make the view fail during rendering or synchronously during `render()` → `canvas()` → `rigBounds()`. Bound aggregate dial effects and validate evaluated transforms before committing a preview change. The current coordinate guard detects some failures but does not make these accepted settings usable.
 
-5. **Medium — Cancellation does not stop picture loading promptly after image decoding.**  
-   **File/section:** `rig-view.ts`, `open()` resource loop and `dispose()`.  
-   **Reproduce:** Dispose the view while `image.decode()` is pending. After decoding resolves, the code stores the image and proceeds into the next resource, issuing another `rig.image` call before checking `stopped` after its reply.  
+5. **Medium — Cancellation does not stop picture loading promptly after image decoding.**
+   **File/section:** `rig-view.ts`, `open()` resource loop and `dispose()`.
+   **Reproduce:** Dispose the view while `image.decode()` is pending. After decoding resolves, the code stores the image and proceeds into the next resource, issuing another `rig.image` call before checking `stopped` after its reply.
    **Impact:** A closed view continues resource work and retains decoded images until the asynchronous operation unwinds. Check generation/cancellation immediately after decoding and before every resource/chunk request; release temporary image references on cancellation.
 
-6. **Medium — Preview changes are committed before rendering validation succeeds.**  
-   **File/section:** `rig-view.ts`, dial `change()` handler.  
-   **Reproduce:** Use a hierarchy and dial combination that exceeds the rendering coordinate budget. Changing the dial first writes `this.changes[path]`, then recomputes bounds. The catch pauses playback but retains the invalid draft; some canvas bounds may already have been updated before another fails. “Save move tuning” can subsequently persist that accepted numeric value.  
+6. **Medium — Preview changes are committed before rendering validation succeeds.**
+   **File/section:** `rig-view.ts`, dial `change()` handler.
+   **Reproduce:** Use a hierarchy and dial combination that exceeds the rendering coordinate budget. Changing the dial first writes `this.changes[path]`, then recomputes bounds. The catch pauses playback but retains the invalid draft; some canvas bounds may already have been updated before another fails. “Save move tuning” can subsequently persist that accepted numeric value.
    **Impact:** A failed local preview can become saved game tuning, and the preview can contain inconsistent bounds. Compute candidate values and all candidate bounds first, then commit them together.
 
-7. **Low — Non-frame-aligned move lengths expose correction times beyond the move endpoint.**  
-   **File/section:** `rig-view.ts`, `frameCount()`/`seek()`; `rig-store.mjs`, `requestRig()`.  
-   **Reproduce:** Set a one-shot length to `0.05s`. The UI permits frame `2`, reports `0.07s`, and the service records `seconds: 2/30`, although rendering clamps that pose to `0.05s`. For looping moves, the same terminal frame wraps into the next cycle.  
+7. **Low — Non-frame-aligned move lengths expose correction times beyond the move endpoint.**
+   **File/section:** `rig-view.ts`, `frameCount()`/`seek()`; `rig-store.mjs`, `requestRig()`.
+   **Reproduce:** Set a one-shot length to `0.05s`. The UI permits frame `2`, reports `0.07s`, and the service records `seconds: 2/30`, although rendering clamps that pose to `0.05s`. For looping moves, the same terminal frame wraps into the next cycle.
    **Impact:** Composer context describes a different time from the rendered endpoint. Define terminal-frame semantics explicitly and transmit the actual evaluated time alongside the frame.
 tokens used
 21,117
-1. **High — Correction preparation captures a later frame than the one clicked.**  
-   **File/section:** `rig-view.ts`, correction button handler and `act()`.  
-   **Reproduce:** Play a move, enter a correction note, then press “Prepare move correction in chat.” `act()` first calls `render()`, which schedules animation; the handler sets `playing=false` only afterward. More decisively, clicking a canvas mark pauses playback without synchronizing `elapsed` to the displayed `frame`; subsequently resuming can jump back to the underlying fractional clock.  
+1. **High — Correction preparation captures a later frame than the one clicked.**
+   **File/section:** `rig-view.ts`, correction button handler and `act()`.
+   **Reproduce:** Play a move, enter a correction note, then press “Prepare move correction in chat.” `act()` first calls `render()`, which schedules animation; the handler sets `playing=false` only afterward. More decisively, clicking a canvas mark pauses playback without synchronizing `elapsed` to the displayed `frame`; subsequently resuming can jump back to the underlying fractional clock.
    **Impact:** Mark/frame reproducibility is fragile. Capture the correction’s move, frame, mark, note and preview values as one immutable context, and synchronize the playback clock when marking.
 
-2. **High — Switching moves silently destroys an unsent correction draft.**  
-   **File/section:** `rig-view.ts`, move tile `onclick`.  
-   **Reproduce:** Enter a correction note and mark a frame, then select another move. The handler unconditionally sets `note=''` and `mark=null`, with no confirmation or per-move draft storage. Switching back does not restore them. Tiles also remain enabled during awaited actions.  
+2. **High — Switching moves silently destroys an unsent correction draft.**
+   **File/section:** `rig-view.ts`, move tile `onclick`.
+   **Reproduce:** Enter a correction note and mark a frame, then select another move. The handler unconditionally sets `note=''` and `mark=null`, with no confirmation or per-move draft storage. Switching back does not restore them. Tiles also remain enabled during awaited actions.
    **Impact:** User-authored correction work disappears through ordinary navigation, including while another operation is pending. Preserve drafts per move or confirm their disposal; enforce the busy state on tiles.
 
-3. **Medium — Frame sampling can omit an entire visible pose from the fitted bounds.**  
-   **File/section:** `rig-canvas.ts`, `rigBounds()`.  
-   **Reproduce:** Create a two-second move whose translation briefly reaches a distant position at `0.03s` and returns at `0.04s`. Bounds sample only every `2/30s`, while selected playback renders at `1/30s`; the visible excursion falls between bounds samples. Short held part swaps have the same problem.  
+3. **Medium — Frame sampling can omit an entire visible pose from the fitted bounds.**
+   **File/section:** `rig-canvas.ts`, `rigBounds()`.
+   **Reproduce:** Create a two-second move whose translation briefly reaches a distant position at `0.03s` and returns at `0.04s`. Bounds sample only every `2/30s`, while selected playback renders at `1/30s`; the visible excursion falls between bounds samples. Short held part swaps have the same problem.
    **Impact:** Valid animation is clipped or leaves the preview canvas, compromising visual inspection and correction marks. Include track key times and relevant discrete intervals in bounds calculation, with appropriate treatment of rotational extrema.
 
-4. **Medium — Individually bounded dials can overflow their combined evaluation.**  
-   **File/section:** `rig-data.mjs`, `factor()`/`rigMoment()`; `rig-store.mjs`, slot validation.  
-   **Reproduce:** Declare 24 same-track dials at permitted values of `1000`. Their product is `10^72`. Apply them to a nonconstant turn or stretch track; resulting transforms exceed rendering limits. Mixed extreme values can also produce nonfinite downstream arithmetic.  
+4. **Medium — Individually bounded dials can overflow their combined evaluation.**
+   **File/section:** `rig-data.mjs`, `factor()`/`rigMoment()`; `rig-store.mjs`, slot validation.
+   **Reproduce:** Declare 24 same-track dials at permitted values of `1000`. Their product is `10^72`. Apply them to a nonconstant turn or stretch track; resulting transforms exceed rendering limits. Mixed extreme values can also produce nonfinite downstream arithmetic.
    **Impact:** A snapshot accepted by the service can make the view fail during rendering or synchronously during `render()` → `canvas()` → `rigBounds()`. Bound aggregate dial effects and validate evaluated transforms before committing a preview change. The current coordinate guard detects some failures but does not make these accepted settings usable.
 
-5. **Medium — Cancellation does not stop picture loading promptly after image decoding.**  
-   **File/section:** `rig-view.ts`, `open()` resource loop and `dispose()`.  
-   **Reproduce:** Dispose the view while `image.decode()` is pending. After decoding resolves, the code stores the image and proceeds into the next resource, issuing another `rig.image` call before checking `stopped` after its reply.  
+5. **Medium — Cancellation does not stop picture loading promptly after image decoding.**
+   **File/section:** `rig-view.ts`, `open()` resource loop and `dispose()`.
+   **Reproduce:** Dispose the view while `image.decode()` is pending. After decoding resolves, the code stores the image and proceeds into the next resource, issuing another `rig.image` call before checking `stopped` after its reply.
    **Impact:** A closed view continues resource work and retains decoded images until the asynchronous operation unwinds. Check generation/cancellation immediately after decoding and before every resource/chunk request; release temporary image references on cancellation.
 
-6. **Medium — Preview changes are committed before rendering validation succeeds.**  
-   **File/section:** `rig-view.ts`, dial `change()` handler.  
-   **Reproduce:** Use a hierarchy and dial combination that exceeds the rendering coordinate budget. Changing the dial first writes `this.changes[path]`, then recomputes bounds. The catch pauses playback but retains the invalid draft; some canvas bounds may already have been updated before another fails. “Save move tuning” can subsequently persist that accepted numeric value.  
+6. **Medium — Preview changes are committed before rendering validation succeeds.**
+   **File/section:** `rig-view.ts`, dial `change()` handler.
+   **Reproduce:** Use a hierarchy and dial combination that exceeds the rendering coordinate budget. Changing the dial first writes `this.changes[path]`, then recomputes bounds. The catch pauses playback but retains the invalid draft; some canvas bounds may already have been updated before another fails. “Save move tuning” can subsequently persist that accepted numeric value.
    **Impact:** A failed local preview can become saved game tuning, and the preview can contain inconsistent bounds. Compute candidate values and all candidate bounds first, then commit them together.
 
-7. **Low — Non-frame-aligned move lengths expose correction times beyond the move endpoint.**  
-   **File/section:** `rig-view.ts`, `frameCount()`/`seek()`; `rig-store.mjs`, `requestRig()`.  
-   **Reproduce:** Set a one-shot length to `0.05s`. The UI permits frame `2`, reports `0.07s`, and the service records `seconds: 2/30`, although rendering clamps that pose to `0.05s`. For looping moves, the same terminal frame wraps into the next cycle.  
+7. **Low — Non-frame-aligned move lengths expose correction times beyond the move endpoint.**
+   **File/section:** `rig-view.ts`, `frameCount()`/`seek()`; `rig-store.mjs`, `requestRig()`.
+   **Reproduce:** Set a one-shot length to `0.05s`. The UI permits frame `2`, reports `0.07s`, and the service records `seconds: 2/30`, although rendering clamps that pose to `0.05s`. For looping moves, the same terminal frame wraps into the next cycle.
    **Impact:** Composer context describes a different time from the rendered endpoint. Define terminal-frame semantics explicitly and transmit the actual evaluated time alongside the frame.
