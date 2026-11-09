@@ -1,0 +1,52 @@
+# Spot Evidence Integration Review
+
+Parent #1609 author c9419031 is being integrated with plugin #41 and current
+main. The original dated review under spot-evidence/ records historical author
+evidence; the results here are from this integration review.
+
+Self-review preceded fresh inline Codex custody, delivery and plugin reviews
+using the repository fallback because Claude was unavailable. Reviewers read
+pasted artifacts and ran no tools or tests. Findings were verified against
+actual callers and source before correction.
+
+Confirmed host corrections:
+
+- A fixed-size transactional database sequence prevents revision reuse after
+  deletion/recreation, without accumulating per-document tombstones. Deletion
+  blocks edits/saves for that record and fences recovery both during deletion
+  and after a deleted snapshot's review.
+- Releasing a selected uncertain still no longer erases unresolved Stop state.
+  Retry remembers the sealed still for display, but a clear during that retry
+  cannot resurrect it. Stop uncertainty is distinct from pixel selection.
+- The ordinary Send guard returns a synchronous binding check, run after the
+  final await beside dispatch. A changed/disposed composer retains its candidate
+  fence instead of authorizing delivery through the old binding.
+- Retained ordinary attachments permit JSON metadata and bounded file payloads;
+  nested Blob/ArrayBuffer and other non-JSON metadata are refused. Initial
+  pending intents cannot inject a preexisting composer snapshot.
+- Outbox discard atomically checks scope and removes its operation plus matching
+  composer marker in one transaction, so concurrent discards cannot delete a
+  replacement operation through the former list/close/delete window.
+
+Plugin corrections include stale private UI/pixel publication, game polling
+blocked by evidence refresh, uncertainty binding, discard/replacement cleanup,
+operation-owned busy state, recording-read generations, close-save kind/intent,
+history presentation and failed-release scrubbing. The clear-mark patch finding
+was rejected: evidenceMethods and controller.edit use replacement semantics,
+including undefined. A test covers clearing an existing saved mark. All other
+review findings were confirmed and corrected. Host focused runs failed three,
+two, three, two and one cases before their successive corrections; plugin
+follow-ups likewise had red runs. These overlap and are not additive. The
+report review's request for explicit regression evidence was accepted.
+
+Focused host core: 78 passed in 11 files, using real fake-indexeddb transactions
+and a controlled unit decoder; daemon/plugin global setup was explicitly omitted.
+Plugin: 76 passed with no skips. Narrow plugin TypeScript and host evidence/
+Transcript ESLint passed. The independent final atomic-discard and release
+correction reviews found no further concrete defect in supplied code.
+
+Current checkpoint: final main/plugin pin integration, full typecheck, packaged
+browser/codecs/model pixels, GUI captures, broad suites and delivery remain due.
+An initial full client typecheck failed because the temporary author plugin
+checkout lacks current Library/Design/Build/Ideas packages; it is not a pass.
+No actual macOS native pixels or gameplay are claimed.

@@ -36,6 +36,8 @@ export interface BundledBridgeDeps {
   store: { getState(): PluginWriteState };
   fileSystemFor: PluginHostDeps["fileSystemFor"];
   pluginWorkspace: PluginWorkspaceOf;
+  makeDir?: PluginHostDeps["makeDir"];
+  writeFile?: PluginHostDeps["writeFile"];
   ideas?: GameIdeasSupport;
   library?: GameLibrarySupport;
   build?: GameBuildSupport;

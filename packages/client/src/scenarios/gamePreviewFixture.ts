@@ -1,10 +1,12 @@
+import { spotFixtureCapture } from "./spotEvidenceFixture.js";
+import type { StaticEvidenceHostDeps } from "../plugins/imageEvidenceHost.js";
 import type {Run} from "@cadre/game-preview-plugin/contract";
 import {registerGamePreviewBridge} from "../plugins/gamePreviewBridge.js";
 import type {GodotNativeApi} from "../plugins/godotPlayNative.js";
 import {pluginHostRuntime,setPluginHostRuntime,type PluginHostRuntime} from "../plugins/hostRuntime.js";
 
 /** Real packaged frame/bridge; daemon and native rendering are explicit test doubles. */
-export function installGamePreviewFixture(unsupported=false):void {
+export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvidenceHostDeps):void {
   const previous=pluginHostRuntime(),runs=new Map<string,Run>();
   let revision=1,counter=0;
   const calls:{method:string;params:unknown}[]=[],nativeCalls:{method:string;runId:string;visible?:boolean}[]=[];
@@ -30,9 +32,9 @@ export function installGamePreviewFixture(unsupported=false):void {
     async viewport(runId,rect){nativeCalls.push({method:"viewport",runId,visible:rect.visible})},
     async detach(runId){nativeCalls.push({method:"detach",runId})},async onError(){return ()=>{}},
   };
-  registerGamePreviewBridge({native,isLocal:()=>!unsupported,
+  registerGamePreviewBridge({native,...(evidence?{evidenceScope:evidence.scopeFor,prepareEvidence:evidence.prepare}:{}),isLocal:()=>!unsupported,
     observe:async()=>({source:"untrusted-game",loaded:true,observation:{schemaVersion:1,contract:"available",gameReady:false,state:{score:12,note:"<img src=x onerror=alert(1)>"}}}),
-    capture:async()=>({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
+    capture:async()=>evidence ? spotFixtureCapture() : ({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
   });
   window.__cadreGamePreviewFixture={calls,nativeCalls,changeSource(){revision++;for(const run of runs.values())run.stale=true}};
 }
