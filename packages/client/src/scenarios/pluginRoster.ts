@@ -29,6 +29,7 @@ import desktopPetManifest from "../../../../plugins/desktop-pet/manifest.json" w
 import gearZeroAssetsManifest from "../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
 import gearZeroHelpManifest from "../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
 import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
+import gamePreviewManifest from "../../../../plugins/game-preview/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
 import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.json" with { type: "json" };
 import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
@@ -59,6 +60,7 @@ export const BUNDLED_PLUGIN_ROSTER: readonly MachinePluginStateMsg[] = [
   gameDesignManifest,
   gameIdeasManifest,
   gameLibraryManifest,
+  gamePreviewManifest,
   gearZeroAssetsManifest,
   gearZeroHelpManifest,
   gearZeroSyncManifest,

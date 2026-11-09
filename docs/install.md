@@ -578,3 +578,11 @@ more depth, including why a relay you hand keys out for needs TLS.
 When something breaks, start at [troubleshooting.md](./troubleshooting.md). When you are done with
 it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login auto-start entry,
 `~/.cadre` and what stays on the relay.
+
+### Optional Game Preview
+
+Game Preview is disabled initially. Enable it in the Plugin Store on the local
+Mac desktop, then open it from a project or chat. It needs an existing static
+HTML export; no extra engine, build tool or development server is installed.
+Browser, relay, Windows and Linux connections show an unavailable state. See
+[the player guide](user-guide.md#game-preview) for controls and limits.

@@ -13,11 +13,16 @@ publish = false
 [features]
 # Opt-in AppKit input fixtures for isolated developer probes.
 godot-embed-probe = []
+game-preview-probe = []
 ipc-isolation-probe = ["tauri/unstable"]
 
 [[example]]
 name = "godot_embed_probe"
 required-features = ["godot-embed-probe"]
+
+[[example]]
+name = "game_preview_probe"
+required-features = ["game-preview-probe"]
 
 [[example]]
 name = "ipc_isolation_probe"
@@ -33,6 +38,7 @@ cc = "1"
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = "0.22"
 # Studio export sessions use random identifiers on every desktop platform.
 uuid = { version = "1", features = ["v4"] }
 # The supported way to reach the user's default browser (#47). Used as a **library**, not registered
@@ -56,18 +62,20 @@ tauri-plugin-updater = "2"
 tokio = { version = "1", features = ["sync", "macros"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["unstable"] }
 cadre-transport = { path = "../../../crates/cadre-transport" }
 cadre-protocol = { path = "../../../crates/cadre-protocol" }
 tokio = { version = "1", features = ["full"] }
 # `menu.rs` sends Close Window to AppKit's key window (`performClose:`), as the predefined item it
 # replaces did. Both are already in the tree through tauri's window layer.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 # System notifications whose click routes back to the page (`notify.rs`). `UNUserNotificationCenter`
 # rather than `notify-rust`'s macOS backend, which is the deprecated `NSUserNotificationCenter` and
 # holds a thread per notification until it leaves Notification Center. All three are already in the
 # tree through tauri's window layer.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSGeometry", "NSString", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSGeometry", "NSString", "NSUserDefaults", "NSData", "NSDictionary", "NSValue"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 block2 = "0.6"
 
@@ -85,6 +93,8 @@ notify-rust = "4"
 gtk = "0.18"
 
 [dev-dependencies]
+# Decode actual WebKit snapshots in the isolated game-player fixture.
+png = "0.17"
 # `menu.rs`'s tests parse accelerators with the same `FromStr` tauri uses, and compare them as values.
 # Already in the tree as tauri's menu backend; no features of its own.
 muda = { version = "0.19", default-features = false }
