@@ -41,7 +41,7 @@ The machine owner can select future-chat accounts and view measured quota in Mac
 
 **Game Build** prepares a reviewed chat draft from editable flows, genre focuses, enabled skills and preserved lessons. [Its library](./docs/user-guide.md#game-build-flows-skills-and-recipes) freezes each prepared prompt and retrieves craft recipes only for reported failures.
 
-**Game Design** edits project-backed notes, names, art direction, values, leaderboard plans and reference images. [Open a game design](./docs/user-guide.md#game-design-in-project-files) to save files that people and agents share.
+**Game Design** edits project-backed notes, names, art direction, values, leaderboard plans and reference images. Its **Game Assets** catalogue groups things/needs requirements, file descriptions, explicit Final declarations and static usage evidence; reviewed make requests stay unsent. [Open a game design](./docs/user-guide.md#game-design-in-project-files) to save files that people and agents share.
 
 **Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 
