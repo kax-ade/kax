@@ -378,7 +378,7 @@ impl Router {
         original: &Record,
         ctx: &dyn ReplyContext,
         generation: u64,
-        _complete: bool,
+        explicit_nested: bool,
     ) -> Result<()> {
         self.guard(original, ctx, generation).await?;
         let started = continuous()?;
@@ -519,6 +519,7 @@ impl Router {
                     .id,
                 true,
                 Some(admission),
+                explicit_nested,
             )
             .await?;
         if git::head(&original.root.canonical).await? != source {

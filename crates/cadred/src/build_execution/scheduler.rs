@@ -573,9 +573,16 @@ impl Router {
                 if cancel.load(Ordering::SeqCst) || ready.control == Control::Stop {
                     continue;
                 }
-                if record.request.automatic_landing {
+                // Preparing a nested snapshot permits isolated work only. Its first original
+                // conversion always waits for an explicit owner-confirmed run.land call.
+                if record.request.automatic_landing
+                    && !services
+                        .coordinator
+                        .nested()
+                        .pending(&record.root.canonical)?
+                {
                     if let Err(error) = self
-                        .land(services, &ready, ctx.as_ref(), generation, complete)
+                        .land(services, &ready, ctx.as_ref(), generation, false)
                         .await
                     {
                         let current = services.store.read(id)?;
@@ -587,6 +594,13 @@ impl Router {
                         return Err(error);
                     }
                 } else {
+                    if services
+                        .coordinator
+                        .nested()
+                        .pending(&record.root.canonical)?
+                    {
+                        self.mutate(services, id, |record| record.event("Owner approval is required for the first nested landing. Original files and .git metadata remain intact; explicit landing will preserve .git.cadre-backup and track the nested files in the parent.")).await?;
+                    }
                     self.charge(services, id, &budget, &mut baseline, false, None)
                         .await?;
                     // All attributed writers are settled. Persist a clean pause before the

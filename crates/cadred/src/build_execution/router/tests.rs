@@ -228,6 +228,7 @@ impl Harness {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
         git(&root, &["init", "-b", "main"]);
         git(&root, &["config", "user.name", "Build Test"]);
         git(&root, &["config", "user.email", "build@example.test"]);
@@ -311,8 +312,16 @@ impl Harness {
         serde_json::from_value(self.answer("run.start",json!({"operationId":Uuid::new_v4(),"title":"Build two required features","prompt":"Implement both required features","vendor":"codex","model":null,"totalMs":60_000,"wrapMs":10_000,"parallelWorkers":2,"mode":"goal","automaticLanding":automatic,"checks":[{"id":"smoke","title":"Explicit owner check","program":program,"args":[],"timeoutMs":1000}]})).await.unwrap()).unwrap()
     }
     async fn wait(&self, id: Uuid, predicate: impl Fn(&Record) -> bool) -> Record {
+        self.wait_within(id, predicate, 20).await
+    }
+    async fn wait_within(
+        &self,
+        id: Uuid,
+        predicate: impl Fn(&Record) -> bool,
+        seconds: u64,
+    ) -> Record {
         let services = self.router.services().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::time::timeout(std::time::Duration::from_secs(seconds), async {
             loop {
                 let record = services.store.read(id).unwrap();
                 if predicate(&record) {
@@ -1699,4 +1708,137 @@ async fn deadline_before_first_dispatch_charges_reserved_preparation_before_clos
     assert!(closed.worked_ms >= closed.request.total_ms);
     assert_eq!(closed.worked_ms, run.clock.worked_ms);
     assert!(run.sessions.is_empty() && h.script.starts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn consented_nested_build_copies_files_and_holds_first_automatic_landing_for_owner() {
+    let mut h = Harness::new();
+    h.root = h.root.canonicalize().unwrap();
+    let game = h.root.join("game");
+    std::fs::create_dir(&game).unwrap();
+    git(&game, &["init", "-b", "nested-main"]);
+    git(&game, &["config", "user.name", "Nested Test"]);
+    git(&game, &["config", "user.email", "nested@example.test"]);
+    std::fs::write(game.join("index.html"), "committed nested game\n").unwrap();
+    git(&game, &["add", "index.html"]);
+    git(
+        &game,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-m",
+            "game",
+        ],
+    );
+    let nested_head = git(&game, &["rev-parse", "HEAD"]);
+    git(&h.root, &["add", "game"]);
+    git(
+        &h.root,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-m",
+            "nested gitlink",
+        ],
+    );
+    let original = git(&h.root, &["rev-parse", "HEAD"]);
+    let g10 = coordinator::Coordinator::new(
+        coordinator::Store::open(
+            &h.router.0.authority.join("project-coordinator"),
+            Uuid::new_v4(),
+        )
+        .unwrap(),
+    );
+    let snapshot = g10
+        .nested()
+        .review(&h.root, "owner", &|| Ok(()))
+        .await
+        .unwrap();
+    g10.nested()
+        .accept(&h.root, "owner", snapshot.id, &|| Ok(()))
+        .await
+        .unwrap();
+    let record: Record = serde_json::from_value(h.answer("run.start", json!({"operationId":Uuid::new_v4(),"title":"Nested build","prompt":"Implement both required features","vendor":"codex","model":null,"totalMs":600_000,"wrapMs":60_000,"parallelWorkers":2,"mode":"goal","automaticLanding":true,"checks":[{"id":"nested-files","title":"Nested committed files present","program":"/bin/test","args":["-f","game/index.html"],"timeoutMs":1000}]})).await.unwrap()).unwrap();
+    h.approve(record.id).await;
+    let ready = h
+        .wait_within(record.id, |r| r.phase == Phase::ReadyToLand, 120)
+        .await;
+    let services = h.retired(record.id).await;
+    let ready = services.store.read(ready.id).unwrap();
+    assert!(ready.request.automatic_landing);
+    assert!(ready.exact_checks_passed(&git(
+        &ready.integration.as_ref().unwrap().worktree,
+        &["rev-parse", "HEAD"]
+    )));
+    assert_eq!(git(&h.root, &["rev-parse", "HEAD"]), original);
+    assert_eq!(git(&game, &["rev-parse", "HEAD"]), nested_head);
+    assert!(game.join(".git").exists());
+    assert!(ready.landed.is_none());
+    for task in &ready.tasks {
+        assert_eq!(
+            std::fs::read_to_string(
+                task.thread
+                    .as_ref()
+                    .unwrap()
+                    .worktree
+                    .join("game/index.html")
+            )
+            .unwrap(),
+            "committed nested game\n"
+        );
+        assert!(!task
+            .thread
+            .as_ref()
+            .unwrap()
+            .worktree
+            .join("game/.git")
+            .exists());
+    }
+    let landed: Record = serde_json::from_value(
+        h.answer("run.land", json!({"id":ready.id,"revision":ready.revision}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(landed.landed.is_some());
+    assert!(!game.join(".git").exists());
+    assert!(game.join(".git.cadre-backup").exists());
+    assert_eq!(
+        g10.nested().inspect(&h.root).await.unwrap().classification,
+        "candidate-installed"
+    );
+}
+
+#[tokio::test]
+async fn owner_stop_is_admitted_while_nested_conversion_authority_is_exclusive() {
+    let h = Harness::new();
+    let (record, services, _) = h.seed().await;
+    let authority = services.coordinator.nested();
+    let held = authority.hold_for_test(&h.root).unwrap();
+    assert!(h
+        .router
+        .guard(&record, h.wire.as_ref(), h.router.generation())
+        .await
+        .unwrap_err()
+        .contains("nested-repository operation"));
+    let stopped: Record = serde_json::from_value(
+        h.answer(
+            "run.stop",
+            json!({"id":record.id,"revision":record.revision}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stopped.control, Control::Stop);
+    assert_eq!(stopped.phase, Phase::Stopping);
+    drop(held);
+    h.wait(record.id, |record| record.phase == Phase::Paused)
+        .await;
 }

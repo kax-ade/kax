@@ -175,4 +175,4 @@ OpenAI.
 
 Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).
 
-Project Coordinator adds explicit working threads with independent Git worktrees, ordinary Cadre workers, retained progress/decisions and reviewed fast-forward landing. See [the user guide](docs/user-guide.md#project-coordinator).
+Project Coordinator adds explicit working threads with independent Git worktrees, ordinary Cadre workers, retained progress/decisions and reviewed fast-forward landing. Owners can consent to a frozen file-bearing copy of clean nested repositories; originals stay intact until explicit first landing preserves their Git metadata as backups. The same consent supports coordinated Game Build. See [the user guide](docs/user-guide.md#project-coordinator).

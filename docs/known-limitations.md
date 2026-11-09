@@ -26,8 +26,8 @@ switches affect only prompts prepared in this plugin. Packaged skill switches af
 chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
 prepared instructions and do not imply that checks ran. The separate project-scoped
 [Run Game Build](./user-guide.md#coordinated-build-execution) editor executes native coordinated
-builds on macOS/Linux for the local owner; it requires clean named Git branches and rejects nested
-repositories. Managed shutdown receipts and owned check process groups do not isolate programs
+builds on macOS/Linux for the local owner; it requires clean named Git branches. Nested repositories require an exact snapshot review and
+owner consent in Project Coordinator; first conversion always pauses for explicit owner landing. Managed shutdown receipts and owned check process groups do not isolate programs
 from your OS account or guarantee deliberately escaped descendants stopped. Ownership is checked
 when integrating committed changes; it is not filesystem confinement. Ownership uses ASCII paths
 only. Unknown provider errors/reset times require explicit reconciliation; no reset is inferred
@@ -710,4 +710,4 @@ uncertain coordinator operation. These in-memory fences cover one daemon's manag
 external editors, other daemons and arbitrary tool/background descendants remain outside this
 coordination boundary. Protected workspace isolation (G09) remains deferred.
 
-- Project Coordinator currently requires a local owner on macOS/Linux. Nested repositories and gitlinks are refused and retained; explicit adoption/landing of nested repositories remains pending for G10. No timed scheduler or automatic process recovery is provided. Deleted threads preserve their worktrees and Git refs and consume disk until explicitly cleaned up outside the coordinator.
+- Project Coordinator currently requires a local owner on macOS/Linux. Nested repositories and initialized gitlinks require explicit review and consent before Project Coordinator or Game Build work. Only clean committed bytes, direct-child standalone repositories and recursively initialized gitlinks are supported; repositories outside that graph, staged parent index entries, checkout transformations/filters, split indexes, any preexisting nested Git worktrees namespace (including stale or interrupted registrations), different Git object formats and existing backup collisions are refused. Ignored child data must remain ignored under candidate parent rules. Snapshots are bounded to 16 repositories, 4,096 files, 4 MiB per file and 64 MiB overall, with a 100,000-entry filesystem inspection bound. This is one-time conversion to parent-tracked files, not independent multi-repository merging. First landing retains each original .git as .git.cadre-backup and cannot happen automatically. Interrupted conversion holds both coordinators until the owner manually establishes, then natively verifies, an exact recorded terminal state; no restore/reset/clean/replay API is provided. No timed scheduler or automatic process recovery is provided. Deleted threads preserve their worktrees and Git refs and consume disk until explicitly cleaned up outside the coordinator.
