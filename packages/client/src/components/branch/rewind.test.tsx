@@ -35,6 +35,111 @@ function harness() {
 beforeEach(async () => { await flushConfigWritesForTests(); localStorage.clear(); vi.clearAllMocks(); resetConfigLocationForTests(); });
 afterEach(async () => { await flushConfigWritesForTests(); resetConfigLocationForTests(); vi.restoreAllMocks(); });
 describe("rewind recovery UI", () => {
+  it.each(["workspace", "unmount", "replacement"])("does not apply a late discard to a changed %s", async change => {
+    const { store, controller } = harness(), real = vi.mocked(controller.rewindSession).getMockImplementation()!;
+    let release!: () => void;
+    const finished = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(controller.rewindSession).mockImplementation(async request => { const result = await real(request); await finished; return result; });
+    const original = { contextId: store.getState().active.contextId, source, vendor: "claude" as const, seed: recovery.seed,
+      text: "draft", events: [], rewind: { requestId: "original", at, inputIndex: 0, recovery } };
+    store.getState().setForkDraft("fork:discard", original);
+    const view = render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:discard" /></AppProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Discard recovered draft" }));
+    if (change === "unmount") view.unmount();
+    else act(() => {
+      if (change === "workspace") store.setState({ active: { ...store.getState().active, contextId: "other" } });
+      else store.getState().setForkDraft("fork:discard", { ...original, rewind: { ...original.rewind, requestId: "replacement" } });
+    });
+    await act(async () => release());
+    expect(store.getState().forkDrafts["fork:discard"]?.rewind?.requestId).toBe(change === "replacement" ? "replacement" : "original");
+    expect(controller.openSession).not.toHaveBeenCalled();
+  });
+  it("reconciles a lost apply after the source reports its rewind suspension", async () => {
+    const { store, controller } = harness(), real = vi.mocked(controller.rewindSession).getMockImplementation()!;
+    vi.mocked(controller.rewindSession).mockImplementation(request => request.action === "apply" ? Promise.reject(new Error("reply lost")) : real(request));
+    const closed = vi.fn();
+    const view = render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={closed} /></AppProvider>);
+    await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await screen.findByRole("alert");
+    view.rerender(<AppProvider value={{ store, controller }}><RewindDialog source={{ ...source, suspension: {
+      reason: "rewound", requestId: "saved-operation", targetVendor: "claude", at: source.startedAt,
+    } }} at={at} onClose={closed} /></AppProvider>);
+    vi.mocked(controller.rewindSession).mockImplementation(real);
+    await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(vi.mocked(controller.rewindSession).mock.calls.filter(([request]) => request.action === "apply")).toHaveLength(2);
+  });
+  it("preserves a late recovery without closing a replacement confirmation", async () => {
+    const { store, controller } = harness(), real = vi.mocked(controller.rewindSession).getMockImplementation()!;
+    let release!: (result: SessionRewindResultMsg) => void;
+    let applied!: SessionRewindResultMsg;
+    vi.mocked(controller.rewindSession).mockImplementation(async request => {
+      const result = await real(request);
+      if (request.action !== "apply") return result;
+      applied = result;
+      return new Promise<SessionRewindResultMsg>(resolve => { release = resolve; });
+    });
+    const closed = vi.fn();
+    const view = render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={closed} /></AppProvider>);
+    await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await waitFor(() => expect(release).toBeDefined());
+    view.rerender(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={{ ...at, seq: 43 }} onClose={closed} /></AppProvider>);
+    await act(async () => release(applied));
+    expect(Object.values(store.getState().forkDrafts)[0]?.rewind?.recovery).toBeDefined();
+    expect(closed).not.toHaveBeenCalled();
+  });
+  it("cannot apply an earlier preview after a failed reconnect refresh", async () => {
+    const { store, controller } = harness();
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    await screen.findByText("original prompt");
+    vi.mocked(controller.rewindSession).mockRejectedValueOnce(new Error("refresh failed"));
+    await act(async () => store.getState().setConnection("disconnected"));
+    await act(async () => store.getState().setConnection("connected"));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("button", { name: "Stop and recover draft" })).toHaveProperty("disabled", true);
+    expect(vi.mocked(controller.rewindSession).mock.calls.every(([request]) => request.action === "preview")).toBe(true);
+  });
+  it("keeps a lost apply selection frozen across dialog retries", async () => {
+    const { store, controller } = harness(), real = vi.mocked(controller.rewindSession).getMockImplementation()!;
+    vi.mocked(controller.rewindSession).mockImplementation(async request => {
+      if (request.action === "apply") throw new Error("reply lost");
+      return { ...await real(request), recovery: { ...recovery, filePreview: { state: "available", omitted: 0,
+        files: [{ path: "first.txt", change: "restore", bytes: 3 }, { path: "second.txt", change: "restore", bytes: 3 }] } } };
+    });
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    await userEvent.click(await screen.findByRole("checkbox", { name: /first.txt/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await screen.findByRole("alert");
+    await userEvent.click(screen.getByRole("checkbox", { name: /first.txt/ }));
+    await userEvent.click(screen.getByRole("checkbox", { name: /second.txt/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await waitFor(() => expect(vi.mocked(controller.rewindSession).mock.calls.filter(([request]) => request.action === "apply")).toHaveLength(2));
+    expect(vi.mocked(controller.rewindSession).mock.calls.filter(([request]) => request.action === "apply").map(([request]) => request.fileSelection))
+      .toEqual([["first.txt"], ["first.txt"]]);
+  });
+  it("requires a new confirmation when the same panel displays another cancelled preflight", async () => {
+    const { store, controller } = harness();
+    for (const id of ["one", "two"]) store.getState().setForkDraft(`fork:${id}`, {
+      contextId: store.getState().active.contextId, source, vendor: "claude", text: "draft", events: [],
+      rewind: { requestId: id, at, inputIndex: 0, applyPending: false, version: "v1" },
+    });
+    const view = render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:one" /></AppProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await waitFor(() => expect(store.getState().forkDrafts["fork:one"]?.rewind?.recovery).toBeDefined());
+    view.rerender(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:two" /></AppProvider>);
+    await act(async () => {});
+    expect(controller.rewindSession).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Stop and recover draft" })).toBeTruthy();
+  });
+  it("does not claim files were kept while a selected restore outcome is unknown", async () => {
+    const { store, controller } = harness();
+    vi.mocked(controller.rewindSession).mockRejectedValue(new Error("reply lost"));
+    store.getState().setForkDraft("fork:pending", { contextId: store.getState().active.contextId, source, vendor: "claude", text: "draft", events: [],
+      rewind: { requestId: "pending", at, inputIndex: 0, applyPending: true, version: "v1", fileSelection: ["first.txt"] } });
+    render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:pending" /></AppProvider>);
+    await screen.findByRole("alert");
+    expect(screen.queryByText("Project files were kept. No file restoration was selected.")).toBeNull();
+  });
   it.each([undefined, "other-input"])("keeps a pending recovered input locked for another same-text failure (%s)", async (clientMsgId) => {
     const { store, controller } = harness();
     store.getState().setForkDraft("fork:rewind", { contextId: store.getState().active.contextId, source, vendor: "claude", seed: recovery.seed,
@@ -227,6 +332,60 @@ describe("rewind recovery UI", () => {
     expect(store.getState().forkDrafts["fork:rewind"]?.rewind?.inputIndex).toBe(1);
     expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false);
   });
+  it("offers explicit unchecked file selection and keeps conflicts disabled", async () => {
+    const { store, controller } = harness();
+    const real = vi.mocked(controller.rewindSession).getMockImplementation()!;
+    vi.mocked(controller.rewindSession).mockImplementation(async (request) => ({ ...await real(request), recovery: { ...recovery,
+      filePreview: { state: "available", files: [
+        { path: "src/changed.ts", change: "restore", bytes: 20 },
+        { path: "added.txt", change: "remove", bytes: 0 },
+        { path: "person.txt", change: "restore", bytes: 10, conflict: "Changed outside a recorded answer" },
+      ], omitted: 2 }, restoredFiles: request.action === "apply" ? request.fileSelection : undefined } }));
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    const selected = await screen.findByRole("checkbox", { name: /src\/changed.ts/ });
+    const added = screen.getByRole("checkbox", { name: /added.txt/ });
+    expect(selected).toHaveProperty("checked", false); expect(added).toHaveProperty("checked", false);
+    expect(screen.getByRole("checkbox", { name: /person.txt/ })).toHaveProperty("disabled", true);
+    await userEvent.click(selected);
+    await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await waitFor(() => expect(controller.rewindSession).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(controller.rewindSession).mock.calls[1]?.[0].fileSelection).toEqual(["src/changed.ts"]);
+    await waitFor(() => expect(Object.values(store.getState().forkDrafts)[0]?.rewind?.recovery?.restoredFiles).toEqual(["src/changed.ts"]));
+    expect(controller.writeFile).not.toHaveBeenCalled(); expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+  it("clears selection when reconnecting fetches a new checkpoint preview", async () => {
+    const { store, controller } = harness(); const real = vi.mocked(controller.rewindSession).getMockImplementation()!;
+    vi.mocked(controller.rewindSession).mockImplementation(async (request) => ({ ...await real(request), recovery: { ...recovery,
+      filePreview: { state: "available", files: [{ path: "selected.txt", change: "restore", bytes: 20 }], omitted: 0 } } }));
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    const file = await screen.findByRole("checkbox", { name: /selected.txt/ }); await userEvent.click(file);
+    expect(file).toHaveProperty("checked", true);
+    await act(async () => store.getState().setConnection("disconnected"));
+    await act(async () => store.getState().setConnection("connected"));
+    await waitFor(() => expect(controller.rewindSession).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: /selected.txt/ })).toHaveProperty("checked", false));
+  });
+  it("retains the exact selected paths in a durable pending reference after a lost apply reply", async () => {
+    const { store, controller } = harness(); const real = vi.mocked(controller.rewindSession).getMockImplementation()!;
+    vi.mocked(controller.rewindSession).mockImplementation(async (request) => {
+      if (request.action === "apply") throw new Error("connection lost");
+      return { ...await real(request), recovery: { ...recovery, filePreview: { state: "available", files: [{ path: "src/changed.ts", change: "restore", bytes: 20 }], omitted: 0 } } };
+    });
+    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+    await userEvent.click(await screen.findByRole("checkbox", { name: /src\/changed.ts/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+    await screen.findByRole("alert");
+    expect(Object.values(store.getState().forkDrafts)[0]?.rewind).toMatchObject({ applyPending: true, fileSelection: ["src/changed.ts"] });
+  });
+  it("retries a reloaded pending operation with its frozen file selection", async () => {
+    const { store, controller } = harness();
+    store.getState().setForkDraft("fork:rewind", { contextId: store.getState().active.contextId, source, vendor: "claude", text: "my edit", events: [],
+      rewind: { requestId: "operation", at, inputIndex: 0, applyPending: true, version: "v1", fileSelection: ["selected.txt"] } });
+    render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:rewind" /></AppProvider>);
+    await waitFor(() => expect(controller.rewindSession).toHaveBeenCalledWith(expect.objectContaining({ action: "apply", fileSelection: ["selected.txt"] })));
+    expect(controller.writeFile).not.toHaveBeenCalled(); expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
   it("previews without stopping, then saves an unsent recovery after explicit confirmation", async () => {
     const { store, controller } = harness(); const closed = vi.fn();
     render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={closed} /></AppProvider>);
@@ -247,7 +406,7 @@ describe("rewind recovery UI", () => {
       text: "edited prompt", events: [], rewind: { requestId: "operation", at, inputIndex: 0, recovery } });
     render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:rewind" /></AppProvider>);
     expect(screen.getByText("diagram.png")).toBeTruthy(); expect(controller.writeFile).not.toHaveBeenCalled();
-    expect(screen.getByText("File restore is unavailable. Rewind leaves project files as they are.")).toBeTruthy();
+    expect(screen.getByText("Project files were kept. No file restoration was selected.")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(controller.sendInput).toHaveBeenCalled());
     expect(controller.branchSession).toHaveBeenCalledWith(expect.objectContaining({ rewindRequestId: "operation", deferInput: true }));
@@ -318,7 +477,7 @@ describe("rewind recovery UI", () => {
     expect(write).toHaveBeenCalled();
     expect(controller.rewindSession).toHaveBeenCalledTimes(1);
   });
-  it.each(["disconnect", "workspace change", "discard"])("does not stop after %s while the recovery reference is being saved", async (change) => {
+  it.each(["disconnect", "workspace change", "access change", "discard"])("does not stop after %s while the recovery reference is being saved", async (change) => {
     const { store, controller } = harness(); let release!: () => void;
     const saved = new Promise<void>((resolve) => { release = resolve; });
     adoptConfig({ settings: settingsFromDocument(undefined), external: true, migrated: false }, { ...createLocalConfigStore(), external: true, write: async () => saved });
@@ -327,6 +486,7 @@ describe("rewind recovery UI", () => {
     await act(async () => {
       if (change === "disconnect") store.getState().setConnection("disconnected");
       else if (change === "workspace change") store.setState({ active: { ...store.getState().active, contextId: "another-workspace" } });
+      else if (change === "access change") store.setState({ machineAccess: new Map([["m", "read"]]) });
       else store.getState().setForkDraft(Object.keys(store.getState().forkDrafts)[0]!, undefined);
       release();
     });
