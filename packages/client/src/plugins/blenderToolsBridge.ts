@@ -8,13 +8,13 @@ function value<T>(answer: unknown): T {
   return reply.value as T;
 }
 export function registerBlenderToolsBridge(): () => void {
-  const disposers = ['blender.probe', 'blender.run', 'blender.page', 'blender.discard', 'blender.cancel'].map(method =>
+  const disposers = ['blender.probe', 'blender.inspect', 'blender.run', 'blender.page', 'blender.discard', 'blender.cancel'].map(method =>
     registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', method, {
       requiresWrite: true,
-      effect: ['blender.probe', 'blender.run'].includes(method) ? 'confirm' : 'read',
+      effect: ['blender.probe', 'blender.inspect', 'blender.run'].includes(method) ? 'confirm' : 'read',
       async handler(params, identity, context) {
         const runtime = requirePluginHostRuntime();
-        const off = method === 'blender.run' ? context.registerCleanup(() => { void runtime.call(identity, 'blender.cancel', {}).catch(() => undefined); }) : undefined;
+        const off = ['blender.inspect', 'blender.run'].includes(method) ? context.registerCleanup(() => { void runtime.call(identity, 'blender.cancel', {}).catch(() => undefined); }) : undefined;
         try { return await runtime.call(identity, method, params ?? {}); } finally { off?.(); }
       },
     }));
