@@ -199,7 +199,7 @@ impl Router {
             .find(|repair| repair.operation_id == operation)
         {
             let _ = repair; // Existing identities never execute Git preparation again.
-            return Ok(services.store.read(original.id)?);
+            return services.store.read(original.id);
         }
         self.settled_landing(services, original, false)?;
         if original.pending_landing_repair()
