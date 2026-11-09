@@ -2290,12 +2290,12 @@ fn requested_profile(params: &Value) -> Option<&Value> {
 fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String), AdapterError> {
     let deps = PathSearchDeps::host();
     let resolved = resolve_codex_app_server_command(&deps).map_err(AdapterError::Unavailable)?;
-    let env = codex_app_server_env(
-        &resolved.path_dirs,
-        &std::env::vars().collect(),
-        Platform::host(),
-        &opts.env,
-    );
+    let inherited = if opts.isolated_provider_account {
+        crate::provider_auth::without_auth(Vendor::Codex, std::env::vars().collect())
+    } else {
+        std::env::vars().collect()
+    };
+    let env = codex_app_server_env(&resolved.path_dirs, &inherited, Platform::host(), &opts.env);
 
     let cwd = (!opts.cwd.is_empty()).then(|| std::path::Path::new(&opts.cwd));
     let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
@@ -2307,6 +2307,9 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
         // CREATE_NO_WINDOW: a GUI-launched daemon flashes a console per spawn without it, and this
         // one starts a long-lived child. See `cadre-vcs`'s git runner.
         command.creation_flags(0x0800_0000);
+    }
+    if opts.isolated_provider_account {
+        command.arg("-c").arg("cli_auth_credentials_store=\"file\"");
     }
     command
         .arg("app-server")

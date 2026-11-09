@@ -1020,6 +1020,7 @@ impl SessionManager {
                 rows: split.binding.rows,
                 session_id: Some(session_id.to_owned()),
                 owner_local: p.owner_local,
+                native_account_authorized: false,
             })
             .await;
         let started = match started {

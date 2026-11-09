@@ -17,6 +17,7 @@ plain JSONL, readable by anything running as your user account.
 | `user.json` | the older single-identity file, kept for migration | **yes** (`secretKey`) |
 | `bindings/<id>.json` | one per relay this machine is enrolled with: that machine binding's `secretKey` | **yes** |
 | `providers.json` | provider API tokens you entered in the app | **yes** |
+| `provider-accounts/` | isolated Claude/Codex login homes, account labels and immutable session pins; vendor-owned credential files may live here (Claude on macOS may instead use a directory-scoped Keychain entry) | **yes** |
 | `<plugin>.secrets.json` | a plugin's secret settings, such as an API key | **yes** |
 | `daemon.lock` | the running daemon's pid, port and loopback token | **yes, while it runs** |
 | `cadre.db` | SQLite: session bindings, conversation rows, session titles and metadata | private |

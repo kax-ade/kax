@@ -736,6 +736,59 @@ the picker says **Not usable on this machine**. **Configure providers…** takes
 finds each CLI, and the setup tutorial tells you whether it is installed, configured,
 and answering a test message.
 
+### Separate provider login accounts
+
+The local CLI keeps several Claude or Codex logins in separate private homes. These are coding
+provider accounts, separate from the relay accounts managed by `cadre accounts`. Create one,
+complete the vendor's own login, then select it explicitly:
+
+```sh
+cadre provider-accounts create claude Work
+cadre provider-accounts login claude <the-printed-account-id>
+cadre provider-accounts select claude <the-printed-account-id>
+cadre provider-accounts list
+```
+
+Use `codex` instead of `claude` for a Codex login. Login opens the vendor's interactive flow on
+this machine; CADRE does not copy an existing login or receive its tokens. Your usual CLI home
+and configuration are left alone. The commands use `CADRE_CONFIG_DIR`, or an explicit
+`provider-accounts --state-dir <path>`, to choose the same CADRE state directory as the engine.
+
+Managed-account chats and provider tests currently require the standalone CLI engine without the
+process sandbox. Desktop launches enable that sandbox by default and refuse managed accounts
+before pinning or sealing them; scoped private-home refresh access is not supported yet. Select
+`ambient` or an endpoint profile for sandboxed sessions. An ambient override cannot point inside
+any reserved `provider-accounts` directory, including one in a different state directory.
+
+Selection affects **future new local chats in CLI-login auth mode**. Endpoint/API-token profiles
+and settings-file auth modes keep their existing meaning. A running chat, a resumed chat and a
+native fork keep their original account even when you change the default or restart the engine.
+Legacy chats with no account pin keep the ambient CLI home. Select `ambient` to use your usual
+CLI home for future new chats. Managed accounts currently require the trusted local owner
+connection; starting or resuming one over a relay is refused. The owner-only provider **Test**
+action tests the selected login. Prompt enhancement currently refuses a managed selection;
+choose `ambient` or an endpoint profile to use enhancement until its owner routing is available.
+
+After a managed account has been used, CADRE refuses another manual login into that home; create
+a new account for another identity. If CADRE is interrupted during login, that account stays
+reserved because the vendor login may still be running: retire it and create another account.
+Other accounts and running chats remain available while the vendor login is open.
+The vendor continues refreshing its own tokens. You can run
+`cadre provider-accounts retire claude <id>` to remove an account from future selection.
+**Retirement retains its credentials and history so existing chats can resume. It is not logout
+or credential erasure.** As with ordinary CLI logins, the OS account owner can modify its own
+files outside CADRE, and anyone you allow to control an agent can direct its tools.
+
+Managed accounts cannot be combined with binding-specific credential, endpoint, home or CLI
+argument overrides. Claude uses its own config directory; Codex uses its own `CODEX_HOME` and
+file credential storage. If policy prevents that storage or a pinned home is missing, CADRE
+reports the failure rather than switching accounts. Keep `provider-accounts/` with your CADRE
+state backups; on macOS Claude may additionally keep its directory-scoped login in Keychain.
+
+Account controls in the desktop Providers page and per-account cached quota readings are a
+follow-up. The current session's [context and provider limits](#reply-language-and-long-conversations)
+remain available where its vendor supports them.
+
 ### Enhancing a prompt before you send it
 
 When a machine has **Prompt enhancement** switched on, the composer shows a sparkle button beside
