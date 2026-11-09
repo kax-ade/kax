@@ -55,6 +55,7 @@ const IDENTITY = {
  * equals itself. This is the copy that has to be checked against the daemon when either moves.
  */
 const DAEMON_WRITE_METHODS = [
+  "sprite.import",
   "transfer.assemble", "providerModels", "resource.save", "document.save",
   "createProject",
   "renameProject",
@@ -173,7 +174,7 @@ describe("registerAssetStudioBridge allowlist", () => {
   it("registers every wire method but download, plus upload and the host actions", async () => {
     fakeRuntime();
     const session = studioSession();
-    expect(ASSET_STUDIO_METHODS).toHaveLength(29);
+    expect(ASSET_STUDIO_METHODS).toHaveLength(31);
     // `download` is reached only through `host.preview`; a frame calling it directly gets no handler.
     expect(messageOf(await session.handle(request("download", { token: TOKEN })))).toContain("no handler registered");
     for (const method of [...ASSET_STUDIO_METHODS.filter((m) => m !== "download"), "upload", HOST_SEND_AGENT]) {
