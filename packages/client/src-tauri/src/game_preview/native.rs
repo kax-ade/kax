@@ -1,6 +1,6 @@
 use super::policy::{
     controls_script, frozen_entry, input_script, may_navigate, next_control_sequence,
-    ControlCommand, InputAction, Viewport,
+    recording_replay_script, ControlCommand, InputAction, InputRecording, Viewport,
 };
 use crate::native_daemon::{Identity, Local, NativeService};
 use serde_json::{json, Value};
@@ -418,6 +418,49 @@ pub async fn game_preview_input(
     actions: Vec<InputAction>,
 ) -> Result<Value, String> {
     let script = input_script(&actions)?;
+    evaluate(&app, get(&run_id)?, script).await
+}
+
+#[tauri::command]
+pub async fn game_preview_record_start(
+    app: tauri::AppHandle,
+    run_id: String,
+) -> Result<Value, String> {
+    evaluate(
+        &app,
+        get(&run_id)?,
+        include_str!("recording-start.js").into(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn game_preview_record_stop(
+    app: tauri::AppHandle,
+    run_id: String,
+) -> Result<Value, String> {
+    let value = evaluate(
+        &app,
+        get(&run_id)?,
+        include_str!("recording-stop.js").into(),
+    )
+    .await?;
+    if value["status"] == "recorded" {
+        let recording: InputRecording = serde_json::from_value(value["recording"].clone())
+            .map_err(|_| "Native game returned an invalid input recording".to_string())?;
+        let checked = recording.checked_json()?;
+        return Ok(json!({"status":"recorded","recording":checked}));
+    }
+    Ok(value)
+}
+
+#[tauri::command]
+pub async fn game_preview_record_replay(
+    app: tauri::AppHandle,
+    run_id: String,
+    recording: InputRecording,
+) -> Result<Value, String> {
+    let script = recording_replay_script(&recording)?;
     evaluate(&app, get(&run_id)?, script).await
 }
 

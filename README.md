@@ -182,6 +182,11 @@ values binding can explicitly preview and save tuning to source, then rebuild
 and reload.
 Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).
 
+The player also supports an explicit bounded input tape: trusted keyboard and
+pointer events can be recorded for one run and replayed as synthetic events.
+Tapes are capped, local to the run and labelled untrusted; they make no timing,
+determinism or score claim.
+
 Game Preview also offers explicit **Godot pacing** measurements: read authored
 moment targets, then confirm running the project's own bot for busy, normal and
 casual profiles. Results carry a captured revision and are labelled game/bot
