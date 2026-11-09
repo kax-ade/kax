@@ -1949,3 +1949,44 @@ A native build coordinator can reserve a folder while it changes Git state and p
 result. Starting or awakening a Cadre agent in that folder, its parents or its children refuses
 until custody is released. A session whose shutdown cannot be confirmed keeps the folder
 fenced even after its chat stream ends. See [native writer custody limitations](./known-limitations.md#native-writer-custody) before retrying an uncertain operation.
+
+### Godot pacing measurements
+
+In **Game Preview → Godot pacing**, choose a Godot project folder relative to the
+registered workspace (`.` means its root). **Read pace targets** reads
+`data/pace.json`, falling back to `public/data/pace.json`. It captures the project
+as data without executing it. Targets contain up to 24 named moments, with
+`seconds` or `minutes` and `from: "start"` or `from: "round"`.
+
+**Measure three profiles** opens a host confirmation naming the folder and exact
+captured revision. Measuring runs the project's own `res://pace_bot.gd` and
+`Pace` autoload with local owner access. A private copy keeps ordinary Godot
+imports and bot saves out of the source project; this is not an OS sandbox and
+project scripts can access other files or the network. Run only projects you
+intend to execute. A changed capture requires another inspection and confirmation.
+
+The bot is a Node with `player` (`busy`, `normal`, `casual`) and `seed` properties,
+and an optional no-argument `finished` signal. `Pace.reset()` clears `marks`;
+`Pace.step` is set to `1 / 60`. Report moments as
+`marks[id] = {"at": secondsSinceStart, "round": secondsSinceRoundStart}`. Each
+profile starts from a fresh captured copy and uses seed 123, fixed 60 fps and a
+600 simulated second limit. An official stable Godot 4.7 editor is required;
+installation is separate. There are no provider calls or automatic value edits.
+
+The table compares each game/bot-reported time with its authored target: within
+20% is **met**, otherwise **early** or **late**. A complete outcome without that
+moment is **unreached**; missing/invalid timing or target is **unknown**. A valid
+`minutes` value can supply a target when `seconds` is missing or invalid;
+targets beyond six hours are treated as unknown.
+A failed or incomplete run supplies no invented result. These reports do not
+establish human play quality or device performance. The result identifies the
+captured project revision, engine version, seed and simulation cap.
+
+**Cancel measurement** stops the managed process group. Disabling the plugin,
+disconnecting or losing owner access also cancels it; an abandoned tab loses its
+10 second polling lease. A measurement has a 90 second total wall limit, a 30
+second CPU limit per managed Godot process, a 16 MiB per-file output limit, a
+256 descriptor limit and a 1 MiB limit for each stdout/stderr stream. These are
+execution limits, not containment against malicious project code. The initial
+capture permits up to 4,096 files and 256 MiB, rejects links, special files and dependency trees, and
+excludes hidden entries.

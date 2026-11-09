@@ -65,6 +65,44 @@ pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     tokio::process::Command::from(command(program))
 }
 
+/// Resource caps applied only in the forked child on macOS, before execution.
+/// These are execution limits, not an operating-system sandbox.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub struct ChildResourceLimits {
+    pub cpu_seconds: u64,
+    pub file_bytes: u64,
+    pub open_files: u64,
+}
+
+/// Add child resource caps while retaining [`command`]'s descriptor custody.
+/// A refused limit makes spawning fail; the parent's limits are never changed.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // pre_exec is confined to this process-construction crate.
+pub fn set_child_resource_limits(command: &mut std::process::Command, limits: ChildResourceLimits) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: the hook captures integers, allocates nothing, takes no locks and
+    // calls only the async-signal-safe setrlimit syscall in the forked child.
+    unsafe {
+        command.pre_exec(move || {
+            for (resource, limit) in [
+                (libc::RLIMIT_CPU, limits.cpu_seconds),
+                (libc::RLIMIT_FSIZE, limits.file_bytes),
+                (libc::RLIMIT_NOFILE, limits.open_files),
+            ] {
+                let value = libc::rlimit {
+                    rlim_cur: limit,
+                    rlim_max: limit,
+                };
+                if libc::setrlimit(resource, &value) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 fn close_inherited_descriptors_on_spawn(command: &mut std::process::Command) {
