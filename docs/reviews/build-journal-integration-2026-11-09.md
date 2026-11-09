@@ -72,3 +72,13 @@ but the selected journal suite has no plugin-dependent cases or skipped proofs.
 A final independent correction/report pass found no concrete defects. The
 later-ancestor failure test now requires successful authority synchronization
 before its injected parent error, and passed in the real Linux run.
+
+After signed initial integration 44e79325, main 216fb584 (reviewed Windows
+reply commands) merged cleanly. The journal source did not change. A fresh
+inline integration review found no concrete collision in the actual merge
+patch; it does not re-establish proofs outside its pasted material. The complete
+merged native workspace passed 5,316 cases, zero failures and 60 ignored, and
+both Rust lint trees passed again. Final workspace
+typecheck, own CLI and desktop development builds also passed. Other Go failure
+audit confirmed the loadgen zero-median assertion alongside the registry socket
+failure whose isolated rerun passed. The doc-link aggregate reported 157 anchors.
