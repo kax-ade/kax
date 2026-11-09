@@ -170,7 +170,7 @@ export class GameLibraryActions {
         if (review.kind === "open") {
           if (!this.support.draftAvailable(identity.machineId)) throw new Error("An unsent chat already exists. Finish it before opening a game chat.");
           await this.support.openReviewedDraft(identity, review.path, review.inspection.registrationRoot, `Work on the ${review.engine} game “${review.title}” in ${review.path}. Read its game notes before making changes.`, controller.signal); assert();
-          this.reviews.delete(review.token); return original.library;
+          this.reviews.delete(review.token); const library = await this.present(identity, original); assert(); return library;
         }
         if (!original.library.games.some(game => game.path === review.path) && original.library.games.length >= MAX_GAMES) throw new Error("The game library is full. Your folder was retained.");
         if (review.writes.length && original.library.operation && original.library.operation.path !== review.path) throw new Error(`Inspect the retained folder at ${original.library.operation.path} before starting another creation or adoption. Its recovery record was kept.`);

@@ -244,6 +244,16 @@ describe("game library host actions", () => {
 });
 
 describe('game design metadata in library cards',()=>{
+ it('keeps effective project metadata after preparing a reviewed game chat',async()=>{
+  const f=await fixture(),created=await f.preview();await f.confirm(created);
+  const path=join(created.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));
+  await writeFile(path,JSON.stringify({...manifest,title:'Current project name',cover:{id:'project-cover',path:'references/cover.png',mime:'image/png'}}));
+  const review=await f.preview({kind:'open',path:created.path});
+  const result=await f.confirm(review);
+  expect(f.support.openReviewedDraft).toHaveBeenCalledOnce();
+  expect(result.games[0]).toMatchObject({title:'Current project name',cover:true});
+  expect(f.repository.documents.get('local:machine:owner')!.library.games[0]).toMatchObject({title:'Rain garden'});
+ });
  it('moves search results by effective project titles and retains stored local metadata',async()=>{
   const f=await fixture();const first=await f.preview({title:'Old first'});await f.confirm(first);const second=await f.preview({title:'Old second'});await f.confirm(second);
   for(const [review,title] of [[first,'Match first'],[second,'Match second']] as const){const path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await writeFile(path,JSON.stringify({...manifest,title}));}

@@ -328,7 +328,7 @@ to stderr. The surface:
 | `cadre bindings` | List this machine's relay enrolments. |
 | `cadre machine add` | Enrol this machine into a workspace you already belong to. |
 | `cadre accounts list\|upsert` | The accounts signed in on this machine. |
-| `cadre provider-accounts [--state-dir p] create\|list\|login\|select\|retire` | Isolated local Claude/Codex logins. Separate from relay accounts. See [provider accounts](./user-guide.md#separate-provider-login-accounts). |
+| `cadre provider-accounts [--state-dir p] create\|list\|login\|select\|retire` | Isolated Claude/Codex logins; login runs locally. Owner controls and quota are also in Providers. Separate from relay accounts. See [provider accounts](./user-guide.md#separate-provider-login-accounts). |
 | `cadre workspaces [create <name>]` | List or create workspaces. |
 | `cadre invite [list\|revoke <keyId>]` | Mint, list or revoke workspace auth keys (see [§13](#13-adding-people-and-machines)). |
 | `cadre ps [--url <relay-url>] [--account <id>]` | Every machine you can reach and the sessions on it. |
