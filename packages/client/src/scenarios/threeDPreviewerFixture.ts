@@ -1,3 +1,4 @@
+import { registerBlenderProgramPicker } from "../plugins/blenderProgramPicker.js";
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
 /**
  * A deterministic workspace of models for the cadre.3d-previewer scenarios.
@@ -281,6 +282,17 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
     let programRevision:string|null=null;
     const programDiscovery=()=>({selected:programChoice,revision:programRevision,candidates:[{executable:"/Applications/Blender 4.5.app/Contents/MacOS/Blender",source:"system"}]});
     const savedEditor={id:"66666666-6666-4666-8666-666666666666",gameId:"fixture-game",thing:"hero",sourcePath:THREE_D_PREVIEWER_FIXTURE_GLB,sourceVersion:"fixture-model",savedVersion:"c".repeat(64),savedAt:1794192000,watchUntil:1794235200,revision:1,available:true};
+    // Deliberate dialog double. Exercises the real host custody handler without a physical dialog.
+    let pickerCount = 0;
+    sceneDisposers.push(registerBlenderProgramPicker({ isLocal: () => true, subscribe: () => () => {}, native: {
+      supported: () => true,
+      async pick() {
+        pickerCount++;
+        if (pickerCount === 2) return null;
+        if (pickerCount > 2) throw new Error("Scenario native dialog unavailable");
+        return "/Applications/Blender Picked.app/Contents/MacOS/Blender";
+      },
+    } }));
     // Deliberate frontend double: real native Blender output and save custody are checked separately.
     for (const method of ["blender.program.discover","blender.program.select","blender.program.reset","blender.editor.open","blender.editor.history","blender.editor.export","blender.editor.forget","blender.editor.storage","blender.editor.forgetStored","blender.putBack","blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel", "blender.history", "blender.restore", "blender.forget", "blender.storage", "blender.forgetStored"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
       requiresWrite:true, effect:["blender.program.select","blender.program.reset","blender.editor.open","blender.editor.export","blender.editor.forget","blender.editor.forgetStored","blender.putBack","blender.probe","blender.run","blender.import","blender.restore","blender.forget","blender.forgetStored"].includes(method)?"confirm":"read",

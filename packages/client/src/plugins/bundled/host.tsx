@@ -1,3 +1,4 @@
+import { registerBlenderProgramPicker } from "../blenderProgramPicker.js";
 import { registerBlenderToolsBridge } from "../blenderToolsBridge.js";
 import { registerGameModelBridge } from "../gameModelBridge.js";
 /**
@@ -36,6 +37,14 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterModels = registerGameModelBridge();
   const unregisterBlender = registerBlenderToolsBridge();
+  const unregisterBlenderPicker = registerBlenderProgramPicker({
+    subscribe: listener => store.subscribe?.(listener) ?? (() => {}),
+    isLocal(identity) {
+      const state = store.getState();
+      return typeof store.subscribe === "function" && state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
+        && pluginWorkspace(state, identity) !== undefined && pluginTargetWritable(state, identity);
+    },
+  });
   const unregisterUiStudio = registerUiStudioBridge();
   const unregisterPbr = registerThreeDPreviewerBridge({
     workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
@@ -58,6 +67,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterStudio();
     unregisterModels();
     unregisterBlender();
+    unregisterBlenderPicker();
     unregisterUiStudio();
     unregisterPbr();
     unregisterGodotPlay();
