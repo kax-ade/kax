@@ -19,7 +19,7 @@ The composer's lightbulb can [review a plan for one message](./docs/user-guide.m
 Approve starts the work; Make changes generates a revision for fresh approval. This uses Claude
 configured in the target machine's Prompt enhancement settings, including when the working chat uses Codex.
 
-**Game Build** prepares a reviewed chat draft from editable flows, genre focuses, enabled skills and preserved lessons. Its project-scoped **Run Game Build** editor also executes [owner-reviewed coordinated builds](./docs/user-guide.md#coordinated-build-execution) with real Claude/Codex sessions, retained worktrees and explicit command checks. [Its library](./docs/user-guide.md#game-build-flows-skills-and-recipes) freezes each prepared prompt and retrieves craft recipes only for reported failures.
+**Game Build** prepares a reviewed chat draft from editable flows, genre focuses, enabled skills and preserved lessons. Its project-scoped **Run Game Build** editor also executes [owner-reviewed coordinated builds](./docs/user-guide.md#coordinated-build-execution) with real Claude/Codex sessions, retained worktrees and explicit command checks. A finished build can be merged with newer project changes in an owner-reviewed repair worktree, then freshly checked before explicit landing. [Its library](./docs/user-guide.md#game-build-flows-skills-and-recipes) freezes each prepared prompt and retrieves craft recipes only for reported failures.
 
 **Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 

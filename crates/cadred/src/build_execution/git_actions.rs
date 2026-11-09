@@ -402,8 +402,15 @@ impl Router {
         {
             return Err("Landing requires settled native writers and a complete configured-check bundle on the current exact commit.".into());
         }
-        if git::head(&original.root.canonical).await? != original.origin_head
-            || git::branch(&original.root.canonical).await? != original.origin_branch
+        if original.pending_landing_repair() {
+            return Err(
+                "The landing repair is not accepted; old checks cannot authorize this result."
+                    .into(),
+            );
+        }
+        let (destination, destination_branch) = original.landing_destination();
+        if git::head(&original.root.canonical).await? != destination
+            || git::branch(&original.root.canonical).await? != destination_branch
         {
             return Err("The original project branch or revision changed. Checked work is retained; automatic landing cannot replace or rebase owner work.".into());
         }
@@ -425,9 +432,9 @@ impl Router {
         let intent = Intent {
             id: Uuid::new_v4(),
             kind: IntentKind::Land,
-            before: original.origin_head.clone(),
+            before: destination.into(),
             source: source.clone(),
-            branch: original.origin_branch.clone(),
+            branch: destination_branch.into(),
             task_id: None,
             check_id: None,
         };
@@ -441,8 +448,8 @@ impl Router {
             )
             .await?;
         let ticket = preview.landing.as_ref().ok_or("Missing landing ticket.")?;
-        if ticket.destination != original.origin_head
-            || ticket.destination_branch != original.origin_branch
+        if ticket.destination != destination
+            || ticket.destination_branch != destination_branch
             || ticket.source != source
         {
             return Err("The original accepted landing branch/revision changed during preview; no landing was attempted.".into());
@@ -577,7 +584,7 @@ impl Router {
         Ok(())
     }
 }
-async fn check_thread(thread: &Thread) -> Result<()> {
+pub(super) async fn check_thread(thread: &Thread) -> Result<()> {
     thread
         .worktree_identity
         .as_ref()

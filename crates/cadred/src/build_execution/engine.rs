@@ -98,6 +98,8 @@ impl Router {
             first_passing: None,
             latest_passing: None,
             landed: None,
+            observed_delivery: None,
+            landing_repairs: vec![],
             reviewed_commit: None,
             review: None,
             worked_ms: 0,
@@ -236,6 +238,58 @@ impl Router {
         };
         if !matches!(method, "run.stop" | "run.wrap") && original.revision != revision {
             return Err("This run changed. Refresh before acting.".into());
+        }
+        if matches!(
+            method,
+            "run.repair" | "run.acceptRepair" | "run.observeLanding"
+        ) {
+            let cancel = Arc::new(AtomicBool::new(false));
+            {
+                let mut actors = self.0.actors.lock().unwrap();
+                if actors.contains_key(&original.id) {
+                    return Err(
+                        "Wait for the existing scheduler or landing decision to settle.".into(),
+                    );
+                }
+                actors.insert(original.id, cancel);
+            }
+            let result = match method {
+                "run.repair" => match params["operationId"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                {
+                    Some(operation) => {
+                        self.prepare_landing_repair(
+                            services,
+                            &original,
+                            operation,
+                            ctx.as_ref(),
+                            generation,
+                        )
+                        .await
+                    }
+                    None => Err("A landing handoff needs an operation identity.".into()),
+                },
+                "run.acceptRepair" => {
+                    self.accept_landing_repair(services, &original, ctx.as_ref(), generation)
+                        .await
+                }
+                _ => {
+                    self.observe_landing(services, &original, ctx.as_ref(), generation)
+                        .await
+                }
+            };
+            let _retirement = self.0.admissions.write().await;
+            self.0.actors.lock().unwrap().remove(&original.id);
+            if services.store.read(original.id).is_ok_and(|record| {
+                record.phase == Phase::Stopping && record.control == Control::Stop
+            }) {
+                self.spawn_actor(services.clone(), original.id, ctx, generation)?;
+            }
+            return result;
+        }
+        if method == "run.resume" && original.pending_landing_repair() {
+            return Err("Inspect and explicitly accept the retained landing repair before Resume; preparation is never replayed.".into());
         }
         if method == "run.resolve" {
             return self

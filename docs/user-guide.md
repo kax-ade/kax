@@ -1937,6 +1937,38 @@ result. Starting or awakening a Cadre agent in that folder, its parents or its c
 until custody is released. A session whose shutdown cannot be confirmed keeps the folder
 fenced even after its chat stream ends. See [native writer custody limitations](./known-limitations.md#native-writer-custody) before retrying an uncertain operation.
 
+### Landing a build after the project advances
+
+A checked build can finish after another thread or the owner changes the same
+project branch. Its work stays retained. In **Run Game Build**, choose
+**Prepare merge with newer project changes** and confirm the decision in Cadre.
+The build must have settled into clean paused custody; the original named branch
+must still be selected and clean. This prepares a real merge in a separate
+retained worktree and shows its exact checked-build and newer-project parents.
+It leaves the original project unchanged.
+
+Inspect the displayed worktree, resolve any conflicts and commit the exact
+two-parent merge there. Stop external writers before choosing **Accept exact
+committed landing repair**. After Stop fully settles, this explicit acceptance
+still leaves the build stopped until a separate Resume. After a daemon restart,
+first reconcile the clean pause and personally stop all recorded processes.
+The new revision is unchecked: **Resume with a fresh
+lead** uses the original remaining budget for new review and every configured
+check on that exact commit. Earlier evidence stays attached to its earlier
+commit. Once ready, choose **Land exact checked integration** separately; the
+original automatic-landing choice never authorizes a repaired landing. If the
+project advances again, another reviewed handoff is needed. A run retains at
+most eight handoffs and never discards their worktrees or history.
+
+If someone already merged the exact checked integration into the current
+project branch, **Verify build already delivered** records its ancestry and the
+containing project commit without changing Git. The containing commit does not
+inherit the build's check results. This receipt requires complete settled lead
+review and checks and cannot bypass an unaccepted handoff. Interrupted
+preparation is retained for manual inspection and is never automatically
+replayed. Configured Git filters/external merge drivers and replacement, grafted
+or shallow histories are unsupported by this handoff.
+
 ## Project Coordinator
 
 Enable Project Coordinator in the plugin store and open it for a project or project chat. It currently requires the local machine owner on macOS/Linux and a clean named Git branch. Create a working thread, choose Claude or Codex and write the request, then press **Start worker**. Each thread uses its own branch and worktree. Ordinary chat approvals still apply; workspaces use the owner's process access.

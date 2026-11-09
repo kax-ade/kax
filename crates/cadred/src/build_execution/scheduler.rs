@@ -576,6 +576,7 @@ impl Router {
                 // Preparing a nested snapshot permits isolated work only. Its first original
                 // conversion always waits for an explicit owner-confirmed run.land call.
                 if record.request.automatic_landing
+                    && record.landing_repairs.is_empty()
                     && !services
                         .coordinator
                         .nested()
