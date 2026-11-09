@@ -79,9 +79,11 @@ Editing exports the active scene's static meshes and applies saved mesh modifier
 curves/text to meshes, apply geometry nodes and make instances real first. Evaluated geometry
 is checked before export; arbitrary Blender evaluation has no promised peak-memory bound.
 Save cards retain metadata for at most 256 observations per editor, with eight open review slots
-per editor and the existing shared result quotas. Historical `.blend` bytes are not archived;
-a selected save card exports the current retained document after digest checks. Waiting cards
-are superseded by later saves. Project-only/older editors require explicit exact-chat binding.
+per editor and the existing shared result quotas. New cards also retain owner-only `.blend` bytes,
+bounded to 32 snapshots and 256 MiB per editor, with exact size/hash checks and cleanup of orphaned
+files. Cards from before snapshot custody remain readable; an older card without bytes can only be
+reviewed when its digest still matches the current document. Waiting cards are superseded by later
+saves. Project-only/older editors require explicit exact-chat binding.
 Local evidence is separate from vendor transcripts and disappears when its private editor is
 explicitly forgotten. Watch expiration alone does not delete it. A closed inspected review
 records the observed result state without claiming that game binding succeeded.

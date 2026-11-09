@@ -68,7 +68,7 @@ export function BlenderSaveCards({ machineId, sessionId, workspacePath, contextI
   };
   const buttonClass = 'rounded border px-2 py-1 text-xs disabled:opacity-50';
   return <section aria-label="Blender save evidence" className="mx-auto w-full max-w-3xl space-y-3 px-4 py-3">
-    <p className="text-xs text-muted-foreground">Local Blender save evidence · {rows.length} retained{older ? ` · ${older} older observations no longer retained` : ''}. Exports use the current retained document. Historical save bytes are not archived.</p>
+    <p className="text-xs text-muted-foreground">Local Blender save evidence · {rows.length} retained{older ? ` · ${older} older observations no longer retained` : ''}. Each new card keeps an owner-only byte snapshot for explicit review; older cards may have no snapshot.</p>
     {rows.slice(-visible).map(row => {
       const { editor, save } = row;
       const receipt = receipts.find(item => item.id === save.resultId && item.gameId === editor.gameId && (!item.report?.saveEventId || item.report.saveEventId === save.id));
@@ -81,12 +81,13 @@ export function BlenderSaveCards({ machineId, sessionId, workspacePath, contextI
         <p className="break-all text-xs">{editor.sourcePath} · {save.status === 'completed' ? `review closed (${save.closedResultStatus})` : save.status}</p>
         <details><summary className="cursor-pointer text-xs">Save and current document digests</summary><p className="break-all text-xs">Observed save {save.revision}: {save.version}<br />Current retained revision {editor.revision}: {editor.savedVersion}{save.reviewedVersion ? <><br />Document captured for this review: {save.reviewedVersion}</> : null}</p></details>
         {!row.available && <p>Retained document unavailable. Inspect editor recovery in 3D Asset Studio.</p>}
+        {row.snapshotAvailable === false && <p>This older save has no retained Blender snapshot. It remains dismissible; review is available only when its bytes still match the current document.</p>}
         {save.status === 'waiting' && <div className="flex flex-wrap gap-2">
           <button type="button" className={buttonClass} disabled={busy || !authorized || !row.available} onClick={() => action(async () => {
             await inspectModel(row);
             const discovery = blenderValue<{ selected: { executable: string; available: boolean; changed: boolean } | null }>(await runtime!.call(identity, 'blender.program.discover', {})); current();
             if (!discovery.selected?.available || discovery.selected.changed) throw new Error('Choose and check a Blender program in 3D Asset Studio first.');
-            const result = await call('blender.editor.export', { ...params, path: editor.sourcePath, expectedVersion: editor.sourceVersion, expectedSavedVersion: editor.savedVersion, thing: editor.thing, executable: discovery.selected.executable }) as { id: string };
+            const result = await call('blender.editor.export', { ...params, path: editor.sourcePath, expectedVersion: editor.sourceVersion, expectedSavedVersion: save.version, thing: editor.thing, executable: discovery.selected.executable }) as { id: string };
             setRestored(old => new Set([...old, result.id])); await refresh();
           })}>Review current retained document</button>
           <button type="button" className={buttonClass} disabled={busy || !authorized} onClick={() => action(async () => { await call('blender.editor.dismissSave', params); await refresh(); })}>Not now</button>

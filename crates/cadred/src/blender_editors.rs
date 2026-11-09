@@ -15,6 +15,12 @@ const WATCH_SECONDS: u64 = 12 * 60 * 60;
 const MAX_EDITORS: usize = 16;
 const MAX_SAVE_EVENTS: usize = 256;
 const MAX_SAVE_REVIEWS: usize = 8;
+// Historical save cards are useful after the live document has moved on, but they must not turn
+// the owner-only editor directory into an unbounded archive. A single editor may retain at most
+// this many byte snapshots and this much snapshot data; old terminal observations are evicted
+// before a new card is admitted.
+const MAX_SNAPSHOTS: usize = 32;
+const SNAPSHOT_BYTES_LIMIT: usize = 256 * 1024 * 1024;
 #[cfg(unix)]
 const HELPER: &str = include_str!(concat!(env!("OUT_DIR"), "/blender-edit.py"));
 fn now() -> u64 {
@@ -72,6 +78,12 @@ struct SaveEvent {
     reviewed_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     closed_result_status: Option<String>,
+    /// Exact bytes captured when this card was observed. Both fields are optional so cards from
+    /// before historical custody was introduced remain readable and dismissible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot_size: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot_sha256: Option<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -141,6 +153,41 @@ impl Editors {
             ));
         }
         receipts::private_directory(&path)
+    }
+    /// The historical byte store is a fixed child of an owner-only editor folder. It is created
+    /// lazily so legacy editor records continue to work without a migration.
+    fn snapshots_folder(&self, id: &str) -> StudioResult<PathBuf> {
+        let folder = self.folder(id)?;
+        let path = folder.join("snapshots");
+        if !path.try_exists().map_err(io)? {
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(&path).map_err(io)?;
+        }
+        receipts::private_directory(&path)
+    }
+    fn snapshot_path(&self, id: &str, save_id: &str) -> StudioResult<PathBuf> {
+        uuid(save_id)?;
+        Ok(self.snapshots_folder(id)?.join(format!("{save_id}.blend")))
+    }
+    fn existing_snapshot_path(&self, id: &str, save_id: &str) -> StudioResult<Option<PathBuf>> {
+        uuid(save_id)?;
+        let folder = self.folder(id)?.join("snapshots");
+        let meta = match std::fs::symlink_metadata(&folder) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io(e)),
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(error(
+                "The historical Blender snapshot directory was substituted.",
+            ));
+        }
+        Ok(Some(folder.join(format!("{save_id}.blend"))))
     }
     fn ids(&self) -> StudioResult<Vec<String>> {
         let mut ids = Vec::new();
@@ -223,6 +270,13 @@ impl Editors {
                         .is_some_and(|status| status.len() > 64 || status.is_empty())
                     || (event.status == SaveStatus::Completed)
                         != event.closed_result_status.is_some()
+                    || event.snapshot_size.is_some() != event.snapshot_sha256.is_some()
+                    || event
+                        .snapshot_size
+                        .is_some_and(|size| size == 0 || size > BLEND_LIMIT)
+                    || event.snapshot_sha256.as_ref().is_some_and(|sha| {
+                        sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
             })
         {
             return Err(error(
@@ -248,6 +302,125 @@ impl Editors {
             ));
         }
         Ok(bytes)
+    }
+    fn snapshot_bytes(&self, r: &Record, event: &SaveEvent) -> StudioResult<Vec<u8>> {
+        let size = event
+            .snapshot_size
+            .ok_or_else(|| error("This legacy save card has no retained Blender snapshot."))?;
+        let sha = event
+            .snapshot_sha256
+            .as_deref()
+            .ok_or_else(|| error("This legacy save card has no retained Blender snapshot."))?;
+        let path = self
+            .existing_snapshot_path(&r.id, &event.id)?
+            .ok_or_else(|| error("The retained Blender save snapshot is missing."))?;
+        let bytes = receipts::read(&path, BLEND_LIMIT)?;
+        if bytes.len() != size || hash(&bytes) != sha || !bytes.starts_with(b"BLENDER") {
+            return Err(error(
+                "The retained Blender save snapshot was modified; export refused.",
+            ));
+        }
+        Ok(bytes)
+    }
+    fn snapshot_available(&self, r: &Record, event: &SaveEvent) -> bool {
+        self.snapshot_bytes(r, event).is_ok()
+    }
+    fn remove_snapshot(&self, id: &str, save_id: &str) -> StudioResult<()> {
+        let Some(path) = self.existing_snapshot_path(id, save_id)? else {
+            return Ok(());
+        };
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io(e)),
+        }
+    }
+    fn snapshot_usage(&self, id: &str) -> StudioResult<(usize, usize)> {
+        let Some(path) = self.existing_snapshot_path(id, "00000000-0000-4000-8000-000000000000")?
+        else {
+            return Ok((0, 0));
+        };
+        let folder = path.parent().unwrap();
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        for entry in std::fs::read_dir(folder).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let id = name
+                .strip_suffix(".blend")
+                .ok_or_else(|| error("Unknown historical Blender snapshot file."))?;
+            uuid(id)?;
+            let meta = entry.metadata().map_err(io)?;
+            if !meta.is_file() || entry.file_type().map_err(io)?.is_symlink() {
+                return Err(error(
+                    "Historical Blender snapshots must be regular owner files.",
+                ));
+            }
+            count = count.saturating_add(1);
+            bytes = bytes.saturating_add(
+                usize::try_from(meta.len())
+                    .map_err(|_| error("Historical Blender snapshot is too large."))?,
+            );
+        }
+        Ok((count, bytes))
+    }
+    /// Remove only files named by retained save events. Unknown files or substituted entries are
+    /// refused, so cleanup cannot follow a workspace-controlled path.
+    fn prune_snapshots(&self, r: &Record) -> StudioResult<()> {
+        let folder = self.folder(&r.id)?.join("snapshots");
+        let metadata = match std::fs::symlink_metadata(&folder) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io(e)),
+        };
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(error(
+                "The historical Blender snapshot directory was substituted.",
+            ));
+        }
+        let retained: std::collections::HashSet<_> =
+            r.saves.iter().map(|s| s.id.as_str()).collect();
+        let mut entries = Vec::new();
+        for (index, entry) in std::fs::read_dir(&folder).map_err(io)?.enumerate() {
+            if index >= MAX_SNAPSHOTS + MAX_SAVE_EVENTS {
+                return Err(error(
+                    "Historical Blender snapshot storage exceeds its entry limit.",
+                ));
+            }
+            let entry = entry.map_err(io)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let id = name
+                .strip_suffix(".blend")
+                .ok_or_else(|| error("Unknown historical Blender snapshot file."))?;
+            uuid(id)?;
+            let meta = entry.metadata().map_err(io)?;
+            if !meta.is_file() || entry.file_type().map_err(io)?.is_symlink() {
+                return Err(error(
+                    "Historical Blender snapshots must be regular owner files.",
+                ));
+            }
+            let size = usize::try_from(meta.len())
+                .map_err(|_| error("Historical Blender snapshot is too large."))?;
+            entries.push((id.to_owned(), entry.path(), size));
+        }
+        // An event can be evicted only after its card has become terminal. This keeps a historical
+        // card useful through an explicit review while still cleaning orphaned files after a crash.
+        let mut retained_count = 0usize;
+        let mut retained_bytes = 0usize;
+        for (id, path, size) in entries {
+            if !retained.contains(id.as_str()) {
+                std::fs::remove_file(path).map_err(io)?;
+            } else {
+                retained_count = retained_count.saturating_add(1);
+                retained_bytes = retained_bytes.saturating_add(size);
+            }
+        }
+        if retained_count > MAX_SNAPSHOTS || retained_bytes > SNAPSHOT_BYTES_LIMIT {
+            return Err(error(
+                "Historical Blender snapshots exceed their private storage limit; close or forget old save cards.",
+            ));
+        }
+        Ok(())
     }
     fn view(r: &Record) -> Value {
         json!({"id":r.id,"gameId":r.game_id,"thing":r.thing,"sourcePath":r.source_path,"sourceVersion":r.source_version,"createdAt":r.created_at,"touchedAt":r.touched_at,"watchUntil":r.touched_at.saturating_add(WATCH_SECONDS),"savedAt":r.saved_at,"savedVersion":r.saved_version,"revision":r.revision,"chatId":r.session_id,"saveEvents":r.saves.len(),"olderSaveEvents":r.older_saves})
@@ -372,26 +545,67 @@ impl Editors {
         let _guard = self.0.serial.lock().unwrap();
         let r = self.record(string(p, "id", 36)?)?;
         if r.session_id.is_some() && r.session_id.as_deref() != session {
-            return Err(error("This retained document belongs to its original chat. Open that exact chat before exporting."));
+            return Err(error(
+                "This retained document belongs to its original chat. Open that exact chat before exporting.",
+            ));
         }
         if r.root != root
             || string(p, "expectedGameId", 160)? != r.game_id
             || string(p, "thing", 80)? != r.thing
-            || p["expectedSavedVersion"].as_str() != Some(r.saved_version.as_str())
             || p["path"].as_str() != Some(r.source_path.as_str())
             || p["expectedVersion"].as_str() != Some(r.source_version.as_str())
+            || (p.get("saveId").is_none()
+                && p["expectedSavedVersion"].as_str() != Some(r.saved_version.as_str()))
         {
             return Err(error(
                 "The original Blender editor, saved revision or model selection changed. Refresh before exporting.",
             ));
         }
-        let bytes = self.document(&r.id)?;
-        if hash(&bytes) != r.saved_version {
-            return Err(error(
-                "Blender is saving or has a newer revision. Wait for the saved card and review it.",
-            ));
-        }
-        Ok((bytes, Self::view(&r)))
+        let (bytes, editor) = if let Some(save_id) = p["saveId"].as_str() {
+            let event = r
+                .saves
+                .iter()
+                .find(|event| event.id == save_id)
+                .ok_or_else(|| {
+                    error("This save event is no longer retained. Refresh the cards.")
+                })?;
+            if p["expectedSavedVersion"].as_str() != Some(event.version.as_str()) {
+                return Err(error(
+                    "The selected historical save changed. Refresh its card.",
+                ));
+            }
+            // New cards export their exact retained bytes. Only a legacy event with no snapshot
+            // metadata may use today's live document, and only while its digest still matches;
+            // damaged or missing retained bytes must never silently fall back to newer content.
+            let bytes = if event.snapshot_size.is_none() {
+                if event.version != r.saved_version {
+                    return Err(error(
+                        "This legacy save card has no retained snapshot for its older document.",
+                    ));
+                }
+                self.document(&r.id)?
+            } else {
+                self.snapshot_bytes(&r, event)?
+            };
+            if hash(&bytes) != event.version {
+                return Err(error(
+                    "The retained Blender save snapshot changed; export refused.",
+                ));
+            }
+            let mut editor = Self::view(&r);
+            editor["savedVersion"] = json!(event.version);
+            editor["revision"] = json!(event.revision);
+            (bytes, editor)
+        } else {
+            let bytes = self.document(&r.id)?;
+            if hash(&bytes) != r.saved_version {
+                return Err(error(
+                    "Blender is saving or has a newer revision. Wait for the saved card and review it.",
+                ));
+            }
+            (bytes, Self::view(&r))
+        };
+        Ok((bytes, editor))
     }
     /// A full bounded snapshot, paged by a fingerprint so mutations cannot mix pages.
     /// The caller supplies the authenticated chat; params never choose another session.
@@ -427,7 +641,7 @@ impl Editors {
                 older = older.saturating_add(r.older_saves);
                 let available = self.available(&id);
                 for save in &r.saves {
-                    rows.push(json!({"editor":Self::view(&r),"save":save,"available":available}));
+                    rows.push(json!({"editor":Self::view(&r),"save":save,"available":available,"snapshotAvailable":self.snapshot_available(&r, save)}));
                 }
             }
             rows.sort_by(|a, b| {
@@ -492,7 +706,9 @@ impl Editors {
                 .iter()
                 .any(|event| matches!(event.status, SaveStatus::Reviewing | SaveStatus::Reviewed))
             {
-                return Err(error("Inspect and close project-only save reviews before binding their cards to a chat. Their immutable exports retain their original scope."));
+                return Err(error(
+                    "Inspect and close project-only save reviews before binding their cards to a chat. Their immutable exports retain their original scope.",
+                ));
             }
             r.session_id = Some(session.to_owned());
             self.save(&r)?;
@@ -554,15 +770,17 @@ impl Editors {
             .count()
             >= MAX_SAVE_REVIEWS
         {
-            return Err(error("Eight Blender save reviews are retained. Inspect their export/import recovery before starting another."));
-        }
-        let current = r.saved_version.clone();
-        if p["expectedSavedVersion"].as_str() != Some(current.as_str()) {
             return Err(error(
-                "The current retained document changed. Review its latest saved digest.",
+                "Eight Blender save reviews are retained. Inspect their export/import recovery before starting another.",
             ));
         }
         let event = Self::event(&mut r, p)?;
+        let current = event.version.clone();
+        if p["expectedSavedVersion"].as_str() != Some(current.as_str()) {
+            return Err(error(
+                "The selected retained save changed. Review its exact saved digest.",
+            ));
+        }
         if event.status != SaveStatus::Waiting {
             return Err(error(
                 "This save is no longer waiting. Refresh before reviewing it.",
@@ -651,6 +869,45 @@ impl Editors {
             let entry = entry.map_err(io)?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
+            if name == "snapshots" {
+                let metadata = entry.metadata().map_err(io)?;
+                if !metadata.is_dir() || entry.file_type().map_err(io)?.is_symlink() {
+                    return Err(error(
+                        "The historical Blender snapshot directory was substituted.",
+                    ));
+                }
+                let mut snapshots = Vec::new();
+                for (snapshot_index, snapshot) in
+                    std::fs::read_dir(entry.path()).map_err(io)?.enumerate()
+                {
+                    if snapshot_index >= MAX_SNAPSHOTS + MAX_SAVE_EVENTS {
+                        return Err(error(
+                            "Inspect unexpected historical Blender snapshots before cleanup.",
+                        ));
+                    }
+                    let snapshot = snapshot.map_err(io)?;
+                    let snapshot_name = snapshot.file_name().to_string_lossy().into_owned();
+                    let snapshot_id = snapshot_name
+                        .strip_suffix(".blend")
+                        .ok_or_else(|| error("Unknown historical Blender snapshot file."))?;
+                    uuid(snapshot_id)?;
+                    let snapshot_meta = snapshot.metadata().map_err(io)?;
+                    if !snapshot_meta.is_file()
+                        || snapshot.file_type().map_err(io)?.is_symlink()
+                        || snapshot_meta.len() > BLEND_LIMIT as u64
+                    {
+                        return Err(error(
+                            "Historical Blender snapshots must be bounded regular files.",
+                        ));
+                    }
+                    snapshots.push(snapshot.path());
+                }
+                for snapshot in snapshots {
+                    std::fs::remove_file(snapshot).map_err(io)?;
+                }
+                std::fs::remove_dir(entry.path()).map_err(io)?;
+                continue;
+            }
             let pending = name
                 .strip_prefix(".pending-")
                 .and_then(|s| s.strip_suffix(".tmp"))
@@ -709,7 +966,7 @@ impl Editors {
                 settling.insert(id, digest);
                 continue;
             }
-            r.saved_version = digest;
+            r.saved_version = digest.clone();
             r.revision = r.revision.saturating_add(1);
             r.saved_at = Some(now());
             r.touched_at = now();
@@ -718,10 +975,36 @@ impl Editors {
                     event.status = SaveStatus::Superseded;
                 }
             }
+            let mut evicted_snapshot = None;
             if r.saves.len() >= MAX_SAVE_EVENTS {
                 let old=r.saves.iter().position(|s|matches!(s.status,SaveStatus::Superseded|SaveStatus::Dismissed|SaveStatus::Completed)).ok_or_else(||error("Blender save evidence is full. Resolve retained reviews before observing more saves."))?;
+                evicted_snapshot = Some(r.saves[old].id.clone());
                 r.saves.remove(old);
                 r.older_saves = r.older_saves.saturating_add(1);
+            }
+            // Keep the evicted event's file until the replacement record is durable. Otherwise a
+            // failed snapshot write could leave the persisted old card pointing at nothing.
+            if evicted_snapshot.is_none() {
+                self.prune_snapshots(&r)?;
+            }
+            let (snapshot_count, snapshot_bytes) = self.snapshot_usage(&r.id)?;
+            let evicted_size = evicted_snapshot.as_deref().and_then(|id| {
+                self.existing_snapshot_path(&r.id, id)
+                    .ok()
+                    .flatten()
+                    .and_then(|path| std::fs::metadata(path).ok())
+                    .and_then(|meta| usize::try_from(meta.len()).ok())
+            });
+            if snapshot_count.saturating_sub(if evicted_size.is_some() { 1 } else { 0 })
+                >= MAX_SNAPSHOTS
+                || snapshot_bytes
+                    .saturating_sub(evicted_size.unwrap_or_default())
+                    .saturating_add(bytes.len())
+                    > SNAPSHOT_BYTES_LIMIT
+            {
+                return Err(error(
+                    "Historical Blender snapshots are full; close or forget old save cards before observing another save.",
+                ));
             }
             r.saves.push(SaveEvent {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -732,8 +1015,23 @@ impl Editors {
                 result_id: None,
                 reviewed_version: None,
                 closed_result_status: None,
+                snapshot_size: None,
+                snapshot_sha256: None,
             });
+            // Copy the exact bytes Blender settled on before publishing the card. A failed copy
+            // leaves the card as legacy metadata and never causes a put-back or other action.
+            let save = r.saves.last_mut().unwrap();
+            let snapshot = self.snapshot_path(&r.id, &save.id)?;
+            let snapshot_dir = snapshot.parent().unwrap();
+            let _ = receipts::private_directory(snapshot_dir)?;
+            receipts::write(snapshot_dir, &snapshot, &bytes)?;
+            save.snapshot_size = Some(bytes.len());
+            save.snapshot_sha256 = Some(digest);
             self.save(&r)?;
+            if let Some(old_id) = evicted_snapshot {
+                self.remove_snapshot(&r.id, &old_id)?;
+            }
+            self.prune_snapshots(&r)?;
             settling.remove(&id);
         }
         Ok(())
@@ -866,6 +1164,100 @@ mod tests {
         e.poll().unwrap();
         e.poll().unwrap();
         e.saves("root-one", Some("chat-one"), &json!({})).unwrap()
+    }
+    #[test]
+    fn save_card_snapshot_is_exact_after_the_live_document_moves_and_survives_restart() {
+        let state = tempfile::tempdir().unwrap();
+        let e = Editors::new(state.path().into());
+        e.set_enabled(true);
+        let row = e
+            .create_bound("root-one", &input(), &bytes(0), Some("chat-one"))
+            .unwrap();
+        let feed = settled(&e, &row, 1);
+        let save = feed["rows"][0]["save"].clone();
+        assert_eq!(save["snapshotSize"], bytes(1).len());
+        assert_eq!(save["snapshotSha256"], hash(&bytes(1)));
+        assert_eq!(feed["rows"][0]["snapshotAvailable"], true);
+        std::fs::write(e.path(row["id"].as_str().unwrap()).unwrap(), bytes(2)).unwrap();
+        let mut params = export(&feed["rows"][0]["editor"]);
+        params["saveId"] = save["id"].clone();
+        params["expectedSavedVersion"] = save["version"].clone();
+        let (historical, view) = e
+            .export_snapshot_bound("root-one", &params, Some("chat-one"))
+            .unwrap();
+        assert_eq!(historical, bytes(1));
+        assert_eq!(view["savedVersion"], save["version"]);
+        drop(e);
+        let restarted = Editors::new(state.path().into());
+        let (historical, _) = restarted
+            .export_snapshot_bound("root-one", &params, Some("chat-one"))
+            .unwrap();
+        assert_eq!(historical, bytes(1));
+    }
+    #[test]
+    fn damaged_snapshot_is_visible_and_refused_without_touching_the_live_document() {
+        let state = tempfile::tempdir().unwrap();
+        let e = Editors::new(state.path().into());
+        e.set_enabled(true);
+        let row = e
+            .create_bound("root-one", &input(), &bytes(0), Some("chat-one"))
+            .unwrap();
+        let feed = settled(&e, &row, 1);
+        let save = feed["rows"][0]["save"].clone();
+        let path = e
+            .snapshot_path(row["id"].as_str().unwrap(), save["id"].as_str().unwrap())
+            .unwrap();
+        std::fs::write(&path, bytes(9)).unwrap();
+        let refreshed = e.saves("root-one", Some("chat-one"), &json!({})).unwrap();
+        assert_eq!(refreshed["rows"][0]["snapshotAvailable"], false);
+        let mut params = export(&feed["rows"][0]["editor"]);
+        params["saveId"] = save["id"].clone();
+        params["expectedSavedVersion"] = save["version"].clone();
+        assert!(e.export_snapshot_bound("root-one", &params, None).is_err());
+        assert_eq!(e.document(row["id"].as_str().unwrap()).unwrap(), bytes(1));
+    }
+    #[test]
+    fn legacy_cards_without_snapshots_remain_readable_but_cannot_export_an_older_document() {
+        let state = tempfile::tempdir().unwrap();
+        let e = Editors::new(state.path().into());
+        e.set_enabled(true);
+        let row = e
+            .create_bound("root-one", &input(), &bytes(0), Some("chat-one"))
+            .unwrap();
+        let feed = settled(&e, &row, 1);
+        let id = row["id"].as_str().unwrap();
+        let mut record = e.record(id).unwrap();
+        let old = record.saves[0].clone();
+        record.saves[0].snapshot_size = None;
+        record.saves[0].snapshot_sha256 = None;
+        record.saved_version = hash(&bytes(2));
+        record.revision = 2;
+        e.save(&record).unwrap();
+        std::fs::write(e.path(id).unwrap(), bytes(2)).unwrap();
+        let rows = e.saves("root-one", Some("chat-one"), &json!({})).unwrap();
+        assert_eq!(rows["rows"][0]["snapshotAvailable"], false);
+        let mut params = export(&feed["rows"][0]["editor"]);
+        params["saveId"] = old.id.clone().into();
+        params["expectedSavedVersion"] = old.version.clone().into();
+        assert!(e.export_snapshot_bound("root-one", &params, None).is_err());
+    }
+    #[test]
+    fn forgetting_an_editor_removes_its_historical_snapshot_directory() {
+        let state = tempfile::tempdir().unwrap();
+        let e = Editors::new(state.path().into());
+        e.set_enabled(true);
+        let row = e
+            .create_bound("root-one", &input(), &bytes(0), Some("chat-one"))
+            .unwrap();
+        let feed = settled(&e, &row, 1);
+        let id = row["id"].as_str().unwrap();
+        assert!(e
+            .snapshot_path(id, feed["rows"][0]["save"]["id"].as_str().unwrap())
+            .unwrap()
+            .exists());
+        e.forget("root-one", &json!({"id":id,"expectedGameId":"game"}))
+            .unwrap();
+        assert!(!state.path().join("blender-editors").join(id).exists());
     }
     #[test]
     fn save_evidence_survives_restart_without_duplicate_events_and_original_chat_cannot_be_retargeted(
@@ -1018,6 +1410,8 @@ mod tests {
                 result_id: None,
                 reviewed_version: None,
                 closed_result_status: None,
+                snapshot_size: None,
+                snapshot_sha256: None,
             });
         }
         r.revision = MAX_SAVE_REVIEWS as u64 + 1;
@@ -1113,6 +1507,8 @@ mod tests {
                 result_id: None,
                 reviewed_version: None,
                 closed_result_status: None,
+                snapshot_size: None,
+                snapshot_sha256: None,
             });
         }
         r.revision = MAX_SAVE_EVENTS as u64;
