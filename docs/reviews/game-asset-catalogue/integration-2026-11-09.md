@@ -37,4 +37,47 @@ an in-flight opening; parent execution and final integration remain pending.
 
 Portable Node path check/use races and filesystem-specific crash durability
 remain explicit limits. No paid chats, publication, credentials or gameplay
-were used. Final parent verification is recorded below when complete.
+were used.
+
+## Parent verification
+
+Merged preview main dc28793f, preserving both frame registrations. Fresh
+frozen install, prerequisites, plugin packages, typecheck, all three lint
+floors, production, own CLI and Windows desktop development build passed.
+Native workspace: 5,267 passed, zero failed, 59 ignored, using the real relay.
+Focused host/preview/roster/frame cases: 47 passed. Both new host regressions
+failed after removing the frame-lifetime and nested-chat-anchor guards;
+restoring them passed all eight catalogue host cases. The actual packaged
+service passed through the worktree's real daemon, covering CAS, Final
+exclusion, scoped reads, import/trash/restore and disable refusal.
+
+All eight Assets/Design browser cases passed. Desktop dark and narrow light
+captures were inspected; the conflict capture was improved to scroll the
+retained description into view. The complete Chromium run reported 1,218
+passed, three failed and one intentional CSP skip, no unrun cases. All three
+failures were a strict locator collision: Game Design's name also labels one
+of its two editor buttons. Both All and Installed assertions now scope the
+name to its details button without weakening their text/paint checks. The
+independent browser correction review confirmed the second Installed-loop
+occurrence, which was fixed. Focused final browser/timing results follow.
+
+Full client: 8,421 passed, one GIF failure, 32 skipped, plus the Windows
+macOS-helper parser failure. The explicit GIF rerun passed all 41 cases.
+Other package commands: 24 passed, seven failed (five platform plugin suites,
+the catalogue's Windows symlink-privilege case, and Go). Go ran against real
+isolated Postgres: loadgen zero median and server enrolment failed; the exact
+enrolment case passed an isolated rerun. Docs157 unresolved anchors remain
+red; notices passed. The full client/browser runs used the freshly built
+readiness-worktree CLI after proving identical Rust sources and no newer
+crate source/manifests/locks. The later real-daemon rerun used this worktree's
+own fresh CLI. Original failed aggregates remain red.
+
+Final Assets/Design/Store browser rerun: all 14 passed. The improved conflict
+capture visibly retains the description and was inspected. The separate
+one-worker roster timing case passed at 24.4 ms per title frame (30 ms
+ceiling). Plugin #39 merged first as e3f25eb6 with a valid GitHub signature;
+the parent pins that reachable commit. Its tree differs from tested33303771
+only in the plugin review record. The shared development pair now runs
+review/game-asset-catalogue; old and new daemons reported zero active sessions
+at restart. API8788/8790 remain unavailable. Latest readiness-main integration
+and the final report review follow.
