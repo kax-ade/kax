@@ -33,6 +33,18 @@ const ALLOWED: &[(&str, &str)] = &[
         "the Unix-only test fixture creates a FIFO with mkfifo; it is never compiled on Windows",
     ),
     (
+        "cadred/src/web_preview/hidden_playtest/runner.rs",
+        "web_preview is #[cfg(target_os = \"macos\")]; its owned browser helper never compiles on Windows",
+    ),
+    (
+        "cadred/src/web_preview/hidden_playtest/store.rs",
+        "web_preview is #[cfg(target_os = \"macos\")]; its kernel-custody child tests never compile on Windows",
+    ),
+    (
+        "cadred/src/build_execution/checks.rs",
+        "The build_execution module is #[cfg(unix)]; its owned process groups and ps inspection never compile for Windows",
+    ),
+    (
         "cadred/src/gear_zero_assets.rs",
         "Assets rejects non-local and non-macOS callers before revealing a project file in Finder",
     ),

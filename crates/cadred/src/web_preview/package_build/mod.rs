@@ -1,5 +1,6 @@
 //! Explicit owner-approved package builds. The router owns authority; this
 //! registry retains lifecycle evidence and bounded, immutable output captures.
+pub(crate) mod exact_source;
 mod plan;
 mod process;
 
@@ -29,6 +30,7 @@ const TERMINAL_TTL: Duration = Duration::from_secs(60);
 pub(super) struct Quote {
     pub id: String,
     pub plan: Plan,
+    pub exact_commit: Option<String>,
     pub root: Arc<File>,
     pub workspace: String,
     pub context: PluginContextRef,
@@ -40,7 +42,11 @@ pub(super) struct Quote {
 }
 impl Quote {
     pub fn review(&self) -> Value {
-        json!({"token":self.id,"project":self.workspace,"plan":self.plan.review(),"expiresInSeconds":QUOTE_TTL.as_secs()})
+        let mut quote = json!({"token":self.id,"project":self.workspace,"plan":self.plan.review(),"expiresInSeconds":QUOTE_TTL.as_secs()});
+        if let Some(commit) = &self.exact_commit {
+            quote["exactSource"] = json!(commit);
+        }
+        quote
     }
     pub fn matches(&self, context: &PluginContextRef, instance: &str, generation: u64) -> bool {
         self.context == *context && self.instance == instance && self.generation == generation

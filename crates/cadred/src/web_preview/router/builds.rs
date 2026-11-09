@@ -13,7 +13,17 @@ impl Router {
     ) -> StudioResult<Value> {
         let instance = call.instance_id.as_deref().ok_or_else(bad_params)?;
         if call.method == "build.prepare" {
-            exact_keys(params, &["directory", "entry"])?;
+            let exact_source = params
+                .get("exactSource")
+                .map(|value| value.as_bool().ok_or_else(bad_params))
+                .transpose()?
+                .unwrap_or(false);
+            let mut check = params.clone();
+            check
+                .as_object_mut()
+                .ok_or_else(bad_params)?
+                .remove("exactSource");
+            exact_keys(&check, &["directory", "entry"])?;
             if call.contribution_id != "cadre.game-preview.editor" {
                 return Err(owner_required());
             }
@@ -63,6 +73,11 @@ impl Router {
                 .map_err(|_| unavailable())??;
             self.authorize(&call.context, requester_of(ctx), Some(root.clone()))
                 .await?;
+            let exact_commit = if exact_source {
+                Some(build::exact_source::inspect(&root).await?)
+            } else {
+                None
+            };
             let mut registry = self.0.builds.lock().unwrap();
             registry.prune();
             admission.check()?;
@@ -73,6 +88,7 @@ impl Router {
             let quote = build::Quote {
                 id: uuid::Uuid::new_v4().to_string(),
                 plan,
+                exact_commit,
                 root,
                 workspace: workspace.root,
                 context: call.context.clone(),
@@ -244,6 +260,11 @@ impl Router {
             let blocking = tokio::task::spawn_blocking(move || {
                 let job = worker_job;
                 job.quote.plan.recheck(&job.quote.root)?;
+                let exact_checkout=if let Some(commit)=&job.quote.exact_commit {
+                    Some(runtime.block_on(build::exact_source::Checkout::create(&job.quote.root,commit))?)
+                }else{None};
+                let build_root=exact_checkout.as_ref().map(|checkout|&checkout.root).unwrap_or(&job.quote.root);
+                job.quote.plan.recheck(build_root)?;
                 runtime.block_on(router.build_lifecycle(&job))?;
                 job.progress.lock().unwrap().state = "running";
                 let monitor_router = router.clone();
@@ -259,7 +280,7 @@ impl Router {
                         }
                     }
                 });
-                let exit = runtime.block_on(build::run(&job.quote.root, &job.quote.plan, job.quote.cancelled.clone(), job.output.clone(), job.exit_observed.clone(), build::BUILD_TIMEOUT));
+                let exit = runtime.block_on(build::run(build_root, &job.quote.plan, job.quote.cancelled.clone(), job.output.clone(), job.exit_observed.clone(), build::BUILD_TIMEOUT));
                 monitor.abort();
                 let exit = exit.map_err(|_| StudioError::recoverable("BUILD_PROCESS_FAILED", "The build process could not complete. Inspect the diagnostics before retrying."))?;
                 job.progress.lock().unwrap().exit_code = exit.status.code();
@@ -270,9 +291,20 @@ impl Router {
                 job.progress.lock().unwrap().state = "capturing";
                 #[cfg(test)]
                 runtime.block_on(tests::pause(&router.0.before_build_capture));
-                let capture = Capture::create(&job.quote.root, &job.quote.plan.directory, &job.quote.plan.entry, &job.quote.cancelled).map_err(|_| StudioError::recoverable("BUILD_OUTPUT_REFUSED", "The build succeeded, but its selected output could not be captured. Choose a bounded public HTML export without links or special files. The current preview was kept."))?;
+                let capture = Capture::create(build_root, &job.quote.plan.directory, &job.quote.plan.entry, &job.quote.cancelled).map_err(|_| StudioError::recoverable("BUILD_OUTPUT_REFUSED", "The build succeeded, but its selected output could not be captured. Choose a bounded public HTML export without links or special files. The current preview was kept."))?;
                 runtime.block_on(router.build_lifecycle(&job))?;
-                Ok::<_,StudioError>(capture)
+                if let (Some(checkout),Some(commit))=(&exact_checkout,&job.quote.exact_commit){runtime.block_on(checkout.verify(commit))?;}
+                let requested_root=rustix::fs::getpath(&job.quote.root).map_err(|_|unavailable())?.to_string_lossy().into_owned();
+                let exact_proof=exact_checkout.as_ref().and_then(|checkout|job.quote.exact_commit.as_ref().map(|commit|crate::web_preview::hidden_playtest::HiddenExactBuild{requested_root:requested_root.clone(),checkout_head:commit.clone(),input_tree:checkout.input_tree.clone(),output_revision:capture.info().revision.clone()}));
+                let mut warning=None;
+                if let Some(hidden)=&router.0.hidden {
+                    if hidden.postbuild_enabled(&job.quote.workspace) {
+                        if let Err(error)=runtime.block_on(hidden.after_build(job.quote.context.clone(),job.quote.requester.clone(),job.quote.root.clone(),&capture,exact_proof)) {
+                            warning=Some(format!("Build succeeded; automatic playtest could not start: {}",error.message));
+                        }
+                    }
+                }
+                Ok::<_,StudioError>((capture,warning))
             });
             // No timeout/drop of this join: the bounded worker keeps its fence
             // through a stalled filesystem operation and observed process exit.
@@ -280,7 +312,7 @@ impl Router {
         }.await;
         let exit_code = job.progress.lock().unwrap().exit_code;
         match result {
-            Ok(capture) => job.finish("ready", None, exit_code, Some(capture)),
+            Ok((capture, warning)) => job.finish("ready", warning, exit_code, Some(capture)),
             Err(error) => {
                 if job.exit_observed.load(Ordering::SeqCst) {
                     job.finish(
@@ -376,6 +408,7 @@ impl Router {
         }
         let run = Arc::new(Run {
             id: uuid::Uuid::new_v4().to_string(),
+            receipt_id: None,
             context: call.context.clone(),
             instance: job.quote.instance.clone(),
             owner: ctx.connection_id().into(),

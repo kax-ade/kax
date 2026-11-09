@@ -11,7 +11,7 @@ export type GamePreviewBuildOptions = {
   start?(identity: GodotNativeIdentity, current: () => boolean): Promise<unknown>;
   confirm?: typeof confirmPluginAction;
 };
-type Quote = { token: string; project: string; expiresInSeconds: number; plan: {
+type Quote = { exactSource?: string; token: string; project: string; expiresInSeconds: number; plan: {
   command: string; script: string; executable: string; directory: string; entry: string; fingerprint: string;
 }};
 type Owner = {
@@ -32,8 +32,9 @@ function unwrap(raw: unknown): Record<string, unknown> {
   return raw.value;
 }
 function quoteFor(raw: unknown, source: Record<string, unknown>): Quote {
-  if (!exact(raw, ["token", "project", "plan", "expiresInSeconds"]) || !uuid(raw.token) || !text(raw.project)
+  if (!(exact(raw, ["token", "project", "plan", "expiresInSeconds"]) || exact(raw,["token","project","plan","expiresInSeconds","exactSource"])) || !uuid(raw.token) || !text(raw.project)
     || raw.expiresInSeconds !== 60 || !exact(raw.plan, ["command", "script", "executable", "directory", "entry", "fingerprint"])) throw new Error("Invalid build quote");
+  if (source.exactSource === true ? typeof raw.exactSource !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(raw.exactSource) : raw.exactSource !== undefined) throw new Error("Exact-source quote does not match this build request");
   const plan = raw.plan;
   if (!["npm run build", "pnpm run build", "yarn build", "bun run build"].includes(plan.command as string)
     || !text(plan.script) || !text(plan.executable) || !plan.executable.startsWith("/") || !hash(plan.fingerprint)
@@ -46,6 +47,7 @@ export function buildQuoteText(quote: Quote): string {
     `Executable: ${JSON.stringify(quote.plan.executable)}`, `Build script (untrusted project text): ${JSON.stringify(quote.plan.script)}`,
     `Output folder: ${JSON.stringify(quote.plan.directory)}`, `HTML entry: ${JSON.stringify(quote.plan.entry)}`,
     `Request fingerprint: ${quote.plan.fingerprint}`, "Approval applies once to this exact request and expires after 60 seconds."];
+  if (quote.exactSource) lines.push(`Exact source commit: ${quote.exactSource}`,"Build runs in a private detached checkout of this commit. Cadre does not copy/link node_modules or install dependencies. Use a self-contained build or already installed global tools. Tracked source changes during the build invalidate its provenance.");
   const answer = lines.join("\n");
   if (answer.length > BUILD_QUOTE_LIMIT) throw new Error("This build quote is too long to review safely.");
   return answer;
@@ -105,7 +107,7 @@ export function registerGamePreviewBuildBridge(options: GamePreviewBuildOptions)
   const disposers = methods.map(method => registerMachinePluginBridgeMethod(GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, method, {
     requiresWrite: true,
     handler: async (params, identity, context) => {
-      if (!exact(params, method === "host.build" ? ["directory", "entry"] : [])
+      if (!(exact(params, method === "host.build" ? ["directory", "entry"] : []) || method === "host.build" && exact(params,["directory","entry","exactSource"]) && typeof params.exactSource === "boolean")
         || method === "host.build" && (!text(params.directory) || !text(params.entry))) throw new Error("Invalid build parameters");
       const frame = gamePreviewFrame(identity);
       if (!frame) throw changed();

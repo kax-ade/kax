@@ -42,6 +42,14 @@ impl SourceWatch {
         })))
     }
 
+    pub(crate) fn captured_directory(&self) -> io::Result<std::path::PathBuf> {
+        let root = rustix::fs::getpath(&self.0.workspace)?;
+        let root = root
+            .to_str()
+            .map_err(|_| invalid("Invalid capture directory"))?;
+        Ok(std::path::Path::new(root).join(&self.0.directory))
+    }
+
     /// Compare file identity, length, modification/change timestamps and names
     /// against observations made while capturing. No-follow traversal and the
     /// same entry/file/depth limits also apply to a source that grew afterward.

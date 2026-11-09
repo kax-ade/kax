@@ -166,9 +166,15 @@ importers:
       '@cadre/perforce-plugin':
         specifier: workspace:*
         version: link:../../plugins/perforce
+      '@cadre/phone-check-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/phone-check
       '@cadre/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../../plugins/frame-runtime
+      '@cadre/project-coordinator-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/project-coordinator
       '@cadre/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -679,6 +685,16 @@ importers:
         specifier: ^24.0.0
         version: 24.1.3
 
+  plugins/project-coordinator:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+    devDependencies:
+      jsdom:
+        specifier: ^24.0.0
+        version: 24.1.3
+
   plugins/game-ideas:
     dependencies:
       '@cadre/plugin-frame-runtime':
@@ -793,6 +809,19 @@ importers:
       '@cadre/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+
+  plugins/phone-check:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+      playwright-core:
+        specifier: 1.63.0
+        version: 1.63.0
+    devDependencies:
+      jsdom:
+        specifier: ^24.0.0
+        version: 24.1.3
 
   plugins/ui-studio:
     dependencies:

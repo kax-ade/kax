@@ -24,6 +24,7 @@ pub const PLUGIN_ID: &str = "cadre.game-preview";
 const METHODS: &[&str] = &[
     "inspect",
     "run.start",
+    "run.receipt",
     "run.poll",
     "run.stop",
     "run.attach",
@@ -51,6 +52,7 @@ struct Inner {
     pending: Mutex<HashMap<uuid::Uuid, (String, Arc<AtomicBool>)>>,
     jobs: Arc<Semaphore>,
     builds: Mutex<super::package_build::Registry>,
+    hidden: Option<super::hidden_playtest::Router>,
     build_jobs: Arc<Semaphore>,
     #[cfg(test)]
     build_path: Mutex<Option<std::ffi::OsString>>,
@@ -119,6 +121,7 @@ impl Drop for Admission {
 
 struct Run {
     id: String,
+    receipt_id: Option<uuid::Uuid>,
     context: PluginContextRef,
     instance: String,
     owner: String,
@@ -161,8 +164,12 @@ impl Run {
         }
     }
     fn snapshot(&self) -> Value {
-        json!({"id":self.id,"state":if self.active() {"running"} else {"stopped"},
-            "capture":self.info,"stale":self.stale.load(Ordering::SeqCst)})
+        let mut value = json!({"id":self.id,"state":if self.active() {"running"} else {"stopped"},
+            "capture":self.info,"stale":self.stale.load(Ordering::SeqCst)});
+        if let Some(id) = self.receipt_id {
+            value["receiptId"] = json!(id);
+        }
+        value
     }
 }
 
@@ -177,6 +184,7 @@ impl Router {
             pending: Mutex::new(HashMap::new()),
             jobs: Arc::new(Semaphore::new(2)),
             builds: Mutex::new(super::package_build::Registry::default()),
+            hidden: None,
             build_jobs: Arc::new(Semaphore::new(1)),
             #[cfg(test)]
             build_path: Mutex::new(None),
@@ -195,6 +203,12 @@ impl Router {
             #[cfg(test)]
             after_values_authorization: Mutex::new(None),
         }))
+    }
+    pub(crate) fn with_hidden_playtests(mut self, hidden: super::hidden_playtest::Router) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("configure preview before sharing")
+            .hidden = Some(hidden);
+        self
     }
     /// Use the daemon's shared fence; an unconfigured router never writes source.
     pub fn with_writer_manager(mut self, manager: cadre_daemon::SessionManager) -> Self {
@@ -302,7 +316,10 @@ impl Router {
                 .await;
         }
 
-        if matches!(call.method.as_str(), "inspect" | "run.start") {
+        if matches!(
+            call.method.as_str(),
+            "inspect" | "run.start" | "run.receipt"
+        ) {
             let workspace = self
                 .authorize(&call.context, requester_of(ctx), None)
                 .await?;
@@ -350,22 +367,40 @@ impl Router {
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| busy())?;
-            let directory = text(&params, "directory")?.to_owned();
-            let entry = text(&params, "entry")?.to_owned();
-            let capture_root = root.clone();
-            let cancelled = admission.cancelled.clone();
-            let capture_job = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                Capture::create(&capture_root, &directory, &entry, &cancelled)
-            });
-            // Timing out releases the request, not a kernel syscall stuck on
-            // network/FUSE storage. That job keeps its permit until it exits;
-            // at most two such jobs can exist, and no result is published late.
-            let capture = tokio::time::timeout(IO_DEADLINE, capture_job)
-                .await
-                .map_err(|_| unavailable())?
-                .map_err(|_| unavailable())?
-                .map_err(|_| unavailable())?;
+            let receipt_id = if call.method == "run.receipt" {
+                exact_receipt_params(&params)?;
+                Some(uuid::Uuid::parse_str(text(&params, "receiptId")?).map_err(|_| bad_params())?)
+            } else {
+                None
+            };
+            let capture = if let Some(id) = receipt_id {
+                let hidden = self.0.hidden.as_ref().ok_or_else(unavailable)?.clone();
+                hidden
+                    .authorize_receipt(id, &call.context, &requester_of(ctx), &root)
+                    .await?;
+                let job = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    hidden.receipt_capture(id)
+                });
+                tokio::time::timeout(IO_DEADLINE, job)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())??
+            } else {
+                let directory = text(&params, "directory")?.to_owned();
+                let entry = text(&params, "entry")?.to_owned();
+                let capture_root = root.clone();
+                let cancelled = admission.cancelled.clone();
+                let capture_job = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    Capture::create(&capture_root, &directory, &entry, &cancelled)
+                });
+                tokio::time::timeout(IO_DEADLINE, capture_job)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?
+            };
             // Capture may have awaited a long copy. Recheck the handle, grant,
             // context, owner, plugin generation and live connection before publish.
             self.authorize(&call.context, requester_of(ctx), Some(root.clone()))
@@ -407,6 +442,7 @@ impl Router {
             }
             let run = Arc::new(Run {
                 id: uuid::Uuid::new_v4().to_string(),
+                receipt_id,
                 context: call.context.clone(),
                 instance: instance.into(),
                 owner: ctx.connection_id().into(),
@@ -942,3 +978,13 @@ fn unavailable() -> StudioError {
 
 #[cfg(test)]
 mod tests;
+
+fn exact_receipt_params(params: &Value) -> StudioResult<()> {
+    if params
+        .as_object()
+        .is_none_or(|object| object.len() != 1 || !object.contains_key("receiptId"))
+    {
+        return Err(bad_params());
+    }
+    Ok(())
+}

@@ -53,6 +53,9 @@ export interface PluginAnchorState {
  * store, the live controller, the one `PluginClient` and the one `AssetStudioTransfers`.
  */
 export interface PluginHostRuntime {
+  /** Opaque local viewer/project/session identity for fixed native build proof actions. */
+  buildProofScope?(identity: PluginIdentity, registeredProjectRoot?: string): string | undefined;
+  openBuildProofPlayer?(identity: PluginIdentity, target: { workspacePath: string; sessionId: string | null; nonce: string }): Promise<void>;
   chooseGodotDirectory?(identity: PluginIdentity, signal: AbortSignal): Promise<void>;
   chooseSyncFolder?(identity: PluginIdentity, flow: "upload" | "download", environment: string | undefined, signal: AbortSignal): Promise<void>;
   helpProjectRoots?(identity: PluginIdentity): string[];

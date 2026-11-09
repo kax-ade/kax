@@ -24,8 +24,34 @@ unchanged.
 IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
 switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
 chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
-prepared instructions, not an execution engine or a promise that checks have run. Recipes need an
+prepared instructions and do not imply that checks ran. The separate project-scoped
+[Run Game Build](./user-guide.md#coordinated-build-execution) editor executes native coordinated
+builds on macOS/Linux for the local owner; it requires clean named Git branches and rejects nested
+repositories. Managed shutdown receipts and owned check process groups do not isolate programs
+from your OS account or guarantee deliberately escaped descendants stopped. Ownership is checked
+when integrating committed changes; it is not filesystem confinement. Ownership uses ASCII paths
+only. Unknown provider errors/reset times require explicit reconciliation; no reset is inferred
+from prose. Active restart uncertainty cannot restore spending or automatically replay input,
+merge, check or landing. Checks run in separate fresh worktrees on the same commit, use mutable
+local tools/environment, and establish only their own configured command results. Separate Claude
+image appraisals are opinions of retained captures; they do not certify gameplay or performance. Retained worktrees, check copies and Git refs consume
+disk until you explicitly clean them outside this editor. Recipes need an
 explicit reported failure. Automatic learning and outcome statistics are disabled.
+Builds reads actual project sessions/children, held turns and selected-chat repository commits.
+Explicitly selected native runs expose joined execution/custody facts, frozen-command evidence,
+retained passing commits and text morning exports for registered local-owner projects. Reads fail
+closed when scope or journal identities change. The reported spendable sample is not new spending
+authority. Native capture evidence and exact retained playable handoff currently require macOS;
+coordinated execution itself also supports Linux. Live worker images require matching running native
+task/session/capture custody and disappear when unavailable. A clean observed HEAD does not prove a
+build came from that commit; exact provenance requires the native private-checkout build path.
+Vision judging supports Claude only, requires an explicit model and fresh confirmation for each
+paid turn, and may leave the actual served model unknown. Missing criterion scores keep the total
+unknown. Cancel requests shutdown; an unconfirmed exit quarantines its isolated slot until daemon
+shutdown. Restarted running judgments become uncertain and are never replayed. Captures/appraisals
+do not certify full gameplay, frame pacing or physical phones. Supplemental imported
+score/result/merge/capture claims remain unverified and grant no native authority. See the
+[Builds guide](./user-guide.md#builds-board-and-external-reports).
 Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
 project registration already sent while authorized may still finish; it is not rolled back.
 
@@ -770,3 +796,7 @@ restarting the daemon is not proof that a writer stopped and does not authorize 
 uncertain coordinator operation. These in-memory fences cover one daemon's managed writers;
 external editors, other daemons and arbitrary tool/background descendants remain outside this
 coordination boundary. Protected workspace isolation (G09) remains deferred.
+
+- Project Coordinator currently requires a local owner on macOS/Linux. Nested repositories and gitlinks are refused and retained; explicit adoption/landing of nested repositories remains pending for G10. No timed scheduler or automatic process recovery is provided. Deleted threads preserve their worktrees and Git refs and consume disk until explicitly cleaned up outside the coordinator.
+
+Phone Check is a local Mac owner desktop Chrome simulation, not physical-phone certification. Exports must work inside the frozen synthetic origin without external requests, WebSockets or child frames; self/blob workers are allowed. Cooperative starts, reset and seed readback are game-reported and may be unsupported. JS heap/main-thread workload are Chrome metrics; WASM/audio/canvas estimates are partial and GPU/process memory is unavailable. Heap growth is not a leak diagnosis. Checks are bounded across same-user daemons and native receipts/sources expire under retention budgets. Exact-source builds require a clean repository root, reject tracked symlinks/submodules, and do not install or reuse workspace dependencies; they check tracked inputs after execution but do not sandbox build scripts. Ordinary captures/builds cannot prove source-commit ancestry. No model inference or paid remediation runs automatically.
