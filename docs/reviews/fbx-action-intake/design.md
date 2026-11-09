@@ -1,6 +1,6 @@
-# FBX intake for offline humanoid actions — proposed follow-up
+# FBX intake for offline humanoid actions
 
-Status: design only; no converter or new intake endpoint is implemented.
+Status: implementation and validation in progress; not published.
 This follows the independently written action-thumbnail implementation, not a
 copy of Gear Zero source. The behavioral source checkpoint is39ae325a. Its
 current user documentation describes converting a rigged person's FBX into a
@@ -8,8 +8,7 @@ GLB, preserving texture appearance, retaining the source and refusing unrelated
 destination collisions before opening the offline action library. Generic rig
 creation, arbitrary animation authoring and 2D rigs are separate features.
 
-Cadre already lists and displays FBX through the 3D previewer. The missing
-connection is producing a supported GLB that the existing offline action
+Cadre lists FBX through the 3D previewer. Selection now opens the intake panel without parsing raw FBX on the main thread. The connection is producing a supported GLB that the existing offline action
 library can inspect, preview and apply to. The existing fixed Blender tools
 accept only static GLBs; changing that contract silently would be incorrect.
 
@@ -22,9 +21,9 @@ uses no provider account, and installs no native program. If conversion or
 humanoid inspection refuses the model, the source and existing game assets
 remain intact and the UI explains the relevant limitation.
 
-Successful conversion creates an immutable content-addressed asset under
-assets/imported/models. It does not automatically change a thing, update game
-code, spend funds or apply an animation. The user can open the converted model
+Explicit import of a successful conversion creates an immutable content-addressed
+asset under assets/imported/models. It does not automatically change a thing,
+update game code, spend funds or apply an animation. The user can open the converted model
 and use the existing action-library mapping, preview, apply and rollback flow.
 Using a separate content-addressed path matches Cadre's current import model;
 it avoids relying on a same-basename file having trusted provenance.
@@ -33,12 +32,12 @@ it avoids relying on a same-basename file having trusted provenance.
 
 The service reads only a bounded regular FBX under assets or public/assets,
 using the existing project identity, path-custody and symlink protections. A
-conversion receipt binds game identity, exact source path/hash, converter
-version and bounded output hash. Commit requires the write role and explicit
-owner action, revalidates the exact source and project identity, validates the
-returned self-contained GLB with the existing supported-model parser, and
-revalidates every texture snapshot actually used, and creates a new immutable
-file without overwriting a conflicting destination.
+receipt records game identity, exact source path/hash, converter version and
+bounded output hash as an unverified source association. Commit requires write
+authority and explicit user action. It revalidates the exact source, project
+identity and every texture snapshot, validates the returned self-contained GLB
+with the supported-model parser, then creates a new immutable file without
+overwriting a conflicting destination.
 An identical existing result may be reused only after checking all bytes.
 
 Converted browser bytes are untrusted service inputs. Client-provided success,
@@ -73,7 +72,8 @@ array count. A single whole-input push followed by a size check is insufficient.
 Reject text or unsupported binary versions with a
 specific explanation rather than silently producing partial models.
 
-Textures must preserve their rendered appearance. Every embedded or bridged
+Supported texture pixels must be retained. Phong/Lambert materials use a GLB PBR
+approximation, so the preview is the appearance check. Every embedded or bridged
 image needs byte and pixel limits before image decode; only supported raster
 formats are accepted. External resource requests must be confined to exact
 workspace sibling references through the existing byte bridge, with an
@@ -98,7 +98,7 @@ Missing resources are explicit refusals; filenames never become network URLs.
 Embedded images remain covered by the source hash. `model.fbx.import` takes
 `{path,expectedGameId,expectedSourceVersion,expectedResources:[{path,version}],
 converterVersion,base64,size,sha256}` and returns the
-verified created/reused asset `{path,version,sourcePath,sourceVersion}`.
+verified created/reused asset `{path,version,sourcePath,sourceVersion,receipt}`.
 Replies and requests use the existing segmented large-payload transport; they
 must not raise the64KiB ordinary JSON frame limit. Import verifies the exact permitted resource set and versions against current
 FBX references, not an arbitrary client-supplied list. Every sidecar is checked
@@ -110,7 +110,8 @@ semantically derived from the input.
 
 Start with binary FBX7.4/7.5 and a4MiB source/output ceiling, a4MiB aggregate
 source-plus-sidecar snapshot ceiling, a10s conversion
-deadline, depth64,20k records,100k properties and16k connections. Reject
+deadline, depth64,20k records,100k properties and16k raw C records; the
+executable Connections container is additionally limited to2,048 edges. Reject
 unsafe/nonintegral64-bit offsets. Cap individual inflated arrays at8MiB and
 all actual inflated arrays at32MiB, validating declared and measured lengths.
 Cap retained scalar/string/raw data at8MiB and1MiB per non-image property.
@@ -127,6 +128,23 @@ Document refusals and supported material/animation subsets; require a real
 rendered preview before import and do not claim perfect FBX appearance or
 constraint fidelity. Texture pixels must not be silently omitted when they
 cannot pass custody/decode checks.
+
+The pre-loader object graph additionally bounds 32 geometries, 256 models,
+100,000 input vertices/faces, 400,000 input corners and 300,000 expanded
+vertices; triangles/quads only. Acyclic single-parent model/skin graphs and
+unambiguous OO/OP edges bound fanout. At most four weights per vertex,
+eight source stacks/layers, 256 curve nodes, 768 curves, 1,024 keys per curve
+and 16,384 total keys are accepted. Rotation steps above 180° refuse before
+FBXLoader's interpolation subdivisions. All typed arrays together contain at
+most two million elements, bounding the public loader's JS-number copies.
+
+The service independently bounds output decoded accessor bytes and expanded
+primitive/clip references to 8 MiB each, at most 128 meshes/512 primitives.
+In-flight image decodes are shared by exact Blob and reserve the cumulative
+byte/pixel budget before the decoder. Receipt creation refuses a new entry
+when the directory already contains 128 entries; existing identical imports
+stay idempotent. Read-only history verifies content-addressed receipts/output
+and returns at most eight source associations.
 
 ## Verification required before publication
 
@@ -147,8 +165,10 @@ package/client/browser, real-Postgres Go, real-relay Rust, type/build/lint,
 notices, version and documentation checks, using the shared resource queue.
 
 The custody and budget promises above must not be weakened merely to
-accommodate a test fixture. Concrete implementation still needs source review
-and validation before any behavioral or compatibility claim.
+accommodate a test fixture. Completed design/code review is recorded in the
+[review record](./review.md); completed integration checks and their limits
+are recorded in [validation](./validation.md). Review alone does not establish
+compatibility.
 
 Author follow-up during independent review identified sidecar version custody,
 DOM-dependent default texture loading, bounded compressed pushes and service

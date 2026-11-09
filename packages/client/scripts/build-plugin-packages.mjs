@@ -88,7 +88,7 @@ export function sharedModules(dir) {
  * directory under `plugins/` whose files are copied to the same name at the package root.
  */
 const SERVICES = {
-  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "runtime-boards.mjs", "runtime-board-store.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "model-retarget.mjs", "model-motion-library.mjs", "motions/index.json", "motions/tracks.bin", "motions/LICENSE", "motions/README.md", "motions/provenance.json", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [] },
+  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "runtime-boards.mjs", "runtime-board-store.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "model-fbx.mjs", "model-fbx-budget.mjs", "model-retarget.mjs", "model-motion-library.mjs", "motions/index.json", "motions/tracks.bin", "motions/LICENSE", "motions/README.md", "motions/provenance.json", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [join("node_modules", "fflate", "package.json")] },
   "cadre.phone-check": { files: ["browser-dependencies.mjs"], required: () => [join("node_modules", "playwright-core", "package.json")] },
   "cadre.asset-studio": {
     files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
@@ -371,6 +371,7 @@ export function buildPackage({ id, dir, manifest }, triple) {
   const dist = join(dir, "dist");
   rmSync(dist, { recursive: true, force: true });
   mkdirSync(dist, { recursive: true });
+  if (existsSync(join(dir,"third-party"))) cpSync(join(dir,"third-party"),join(dist,"third-party"),{recursive:true});
   const icon = packageIconFile(dir);
   if (icon) cpSync(join(dir, icon), join(dist, icon));
   for (const frame of frameOutputs(manifest)) {

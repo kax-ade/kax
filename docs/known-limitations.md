@@ -109,8 +109,14 @@ incomplete hands leave all finger tracks unanimated. Unmapped or ambiguous bones
 Nonuniform/negative scales, animated scale/changing limb lengths and unsupported interpolation are
 refused. Local exact-rest copy remains available. Numeric thumbnail cards show the standard library
 person, not target-rig fit or engine compatibility. Per-action preview uses the current reviewed
-joint map. FBX intake, assembled 2D rigs/move tuning and engine/provider orchestration are separate;
-this workflow does not create rigs or edit poses.
+joint map. [FBX intake](./user-guide.md#convert-fbx-for-offline-actions) is an explicit, bounded local
+conversion for existing skinned humanoids. Selection no longer passes raw FBX to the main-thread
+renderer. Only binary 7.4/7.5 with supported triangle/quad geometry, transform clips and checked
+PNG/JPEG textures is accepted; unsupported features refuse instead of silently dropping them.
+Phong/Lambert materials use a PBR approximation. Inspect skin, textures and scale before import.
+An import receipt records an unverified source association with independently validated browser
+output; it does not attest derivation. Assembled 2D rigs/move tuning and engine/provider
+orchestration remain separate; this workflow does not create rigs or edit poses.
 The game root must be the viewer's workspace; nested-game redirection is unavailable here.
 Only one non-Final thing's file binding changes; code references and runtime integration remain
 for the author to update and verify. The original model and every retained output stay on disk.

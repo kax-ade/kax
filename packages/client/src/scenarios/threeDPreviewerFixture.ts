@@ -1,6 +1,7 @@
 import { BLENDER_RELEASE } from "../plugins/blenderInstaller.js";
 import { registerBlenderProgramPicker } from "../plugins/blenderProgramPicker.js";
 import type { StaticEvidenceHostDeps } from "../plugins/imageEvidenceHost.js";
+import { installFbxIntakeFixture } from "./fbxIntakeFixture.js";
 import {modelPreviewBytes} from "../plugins/gameModelBridge.js";
 import motionFixture from "./offlineMotionFixture.generated.json";
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
@@ -265,7 +266,7 @@ let installed: (() => void) | undefined;
  */
 export function installThreeDPreviewerFixture(
   store: { getState(): PluginWriteState },
-  { modelActions = false, evidence }: { modelActions?: boolean; evidence?: StaticEvidenceHostDeps } = {},
+  { modelActions = false, fbxIntake = false, evidence }: { modelActions?: boolean; fbxIntake?: boolean; evidence?: StaticEvidenceHostDeps } = {},
 ): () => void {
   if (installed !== undefined) return installed;
   const rendered: ViewerRendered[] = [];
@@ -407,6 +408,7 @@ export function installThreeDPreviewerFixture(
   sceneMethod("scene.capabilities",()=>({canWrite:true}));
   sceneMethod("scene.group.save",(raw)=>{const p=raw as {name:string; nodes:string[]; fingerprint:string; category?:string};sceneGroups.push({name:p.name,nodes:p.nodes,fingerprint:p.fingerprint,category:p.category});return {ok:true,value:{groups:sceneGroups}};});
   sceneMethod("scene.improve",()=>({sent:true}));
+  if (fbxIntake) sceneDisposers.push(installFbxIntakeFixture(modelCalls));
   window.__cadreThreeDPreviewerFixture = Object.freeze({
     get modelCalls() { return [...modelCalls]; },
     get rendered(): readonly ViewerRendered[] {

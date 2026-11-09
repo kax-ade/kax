@@ -694,9 +694,35 @@ Models and preview outputs are limited to 4 MiB, with up to 24 selected actions,
 and 64 retained receipts. Retargeting allows at most 120 seconds and 4,000 sampled frames per clip,
 200,000 bone samples per request, and 4,096 accessors/views. Sparse accessors, required decoder
 extensions, external resources, matrix nodes and nonfinite transforms are refused. Inspection replies
-are limited to 48 KiB. Automatic rig creation, editable pose tuning, per-motion thumbnail cards and
-FBX-to-GLB action conversion are separate features. Playback is evidence of viewer animation;
+are limited to 48 KiB. Automatic rig creation and editable pose tuning are separate features. Playback is evidence of viewer animation;
 verify the generated file in the game's engine before claiming runtime integration.
+
+### Convert FBX for offline actions
+
+Enable **Game Design 0.6.0** and **3D Asset Studio 0.4.0** with an updated client. Select a binary
+FBX 7.4/7.5 in the game workspace's `assets/` or `public/assets/`, then choose **Convert and preview
+FBX**. Selection opens the panel; the explicit action parses the file in a worker with a ten-second
+deadline. The browser needs worker ImageBitmap, OffscreenCanvas and FileReader support. Conversion
+runs locally without an account, native installation or network fallback.
+
+Inspect the humanoid's skin, texture appearance and scale. **Import separate GLB** asks for host
+confirmation and creates `assets/imported/models/<SHA-256>.glb`; it preserves the FBX and catalogue.
+Then choose **Open imported GLB for offline actions**. Returning to the source offers verified
+retained imports, including after restarting the app. Receipts in `.cadre/fbx-imports/` record checked
+source/output associations; browser-supplied output is independently validated, but this does not
+prove that its contents were derived from that source. A receipt failure can leave a separate asset
+for manual inspection. The service retains at most 128 receipt-directory entries and shows eight
+matching imports; it refuses altered/missing receipt or output bytes.
+
+This finite path supports ordinary triangle/quad skinned humanoids, embedded or exact sibling
+PNG/JPEG textures, and supported transform clips. Source plus sibling files and output each fit
+4 MiB; images fit 2048 × 2048, eight images and eight million aggregate pixels. Geometry is bounded
+before loading: 100,000 input vertices/faces and 300,000 expanded vertices, with at most four skin
+weights per vertex. Source animation has at most eight stacks/layers, 1,024 keys per curve and
+16,384 total keys; Euler steps above 180° are refused. Constraints, blend shapes, layered textures,
+unsupported maps/structures and general rig creation are refused. Phong/Lambert materials become
+an approximate GLB PBR material; the preview is the appearance check. Unsupported/large FBX files
+need preparation in another tool. Existing GLB/glTF viewing remains available.
 
 ### Fixed local Blender mesh tools
 

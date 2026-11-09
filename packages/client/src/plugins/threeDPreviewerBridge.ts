@@ -2,6 +2,14 @@ import { registerModelEvidenceBridge } from "./modelEvidenceBridge.js";
 import type { StaticEvidenceHostDeps } from "./imageEvidenceHost.js";
 import { SCENE_METHODS } from "@cadre/3d-previewer-plugin/scene-contract";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
+
+/** A retained asset can change after its receipt was inspected. Verify the bytes actually sent. */
+export async function verifyImportedModelBytes(relative: string, bytes: Uint8Array): Promise<void> {
+  const match = /^assets\/imported\/models\/([a-f0-9]{64})\.glb$/i.exec(normalize(relative));
+  if (!match) return;
+  const actual = [...new Uint8Array(await crypto.subtle.digest("SHA-256",new Uint8Array(bytes).buffer))].map(byte => byte.toString(16).padStart(2,"0")).join("");
+  if (actual !== match[1]!.toLowerCase()) throw new Error("The retained model bytes changed after import. Inspect the receipt and asset before opening.");
+}
 /**
  * The host side of cadre.3d-previewer: the `pbr.*` bridge methods, answered in this page from the
  * daemon's filesystem seam. Nothing here is a `plugin.call` -- the daemon knows this plugin only as
@@ -420,6 +428,8 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
       modelAccess.totalBytes = 0;
       const read = await readFenced(live, path);
       if (isViewerRefusal(read)) return read;
+      const canonicalRelative = path.slice(normalize(live.root).replace(/\/+$/, "").length + 1);
+      await verifyImportedModelBytes(canonicalRelative,read.bytes);
       modelAccess.hashes.set(relative as string, await resourceHash(read.bytes));
       modelAccess.references = referencesOf(read.bytes);
       modelAccess.totalBytes = read.accountedBytes;
