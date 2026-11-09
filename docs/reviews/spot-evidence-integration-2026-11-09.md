@@ -1,7 +1,7 @@
 # Spot Evidence Integration Review
 
-Parent #1609 author c9419031 is being integrated with plugin #41 and current
-main. The original dated review under spot-evidence/ records historical author
+Parent #1609 author c9419031 is integrated with plugin #41 at signed reachable
+6213c0c7 and main 31171185. The original dated review under spot-evidence/ records historical author
 evidence; the results here are from this integration review.
 
 Self-review preceded fresh inline Codex custody, delivery and plugin reviews
@@ -50,3 +50,16 @@ browser/codecs/model pixels, GUI captures, broad suites and delivery remain due.
 An initial full client typecheck failed because the temporary author plugin
 checkout lacks current Library/Design/Build/Ideas packages; it is not a pass.
 No actual macOS native pixels or gameplay are claimed.
+
+The main integration preserves both documentation sections and combines the
+preview fixture's evidence capture with Live controls. Full client TypeScript,
+plugin lint/version check (two raised packages), frozen install and prerequisite
+builds passed after updating the temporary pin. A typecheck that overlapped the
+protocol declaration rebuild failed on missing declarations; its subsequent
+sequenced rerun passed. The main-integration source review found no concrete
+defect. Its two unverified coordinator guarantees are now covered: Live reads
+wait behind the evidence slot, and Stop cancels a queued read. Removing the
+actual coordinator wrapper made both tests fail at the missing slot call;
+restoring it passed all 20 bridge tests. The mutation also produced one teardown
+rejection after failed assertions; it is not a passing run. Focused integrated
+core/bridge/delivery validation passed 105 cases. Browser and broad suites remain due.
