@@ -3,6 +3,8 @@ use super::*;
 use crate::gear_zero_operations as operations;
 use cadre_archive::{ArchiveError, HttpRequest, HttpResponse, HttpTransport};
 use cadre_protocol::generated::{DaemonEvent, PluginContextRef};
+#[path = "gear_zero_input_runtime_tests.rs"]
+mod input_runtime;
 const SERVER: &str = "http://127.0.0.1:8082";
 #[derive(Default)]
 struct Sessions(Mutex<HashMap<String, String>>);
@@ -324,6 +326,7 @@ async fn exact_price_once_receipt_restart_and_known_refund() {
     let journal = crate::gear_zero_allowance::Journal::new(&f.router.0.client.state_dir);
     let s = crate::gear_zero_allowance::Scope {
         build: None,
+        message: None,
         server: SERVER.into(),
         account: "account-one".into(),
         session: "chat-one".into(),

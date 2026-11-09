@@ -207,6 +207,7 @@ mod game_inspect;
 mod gear_zero_allowance;
 mod gear_zero_api;
 pub mod gear_zero_assets;
+mod gear_zero_input;
 mod gear_zero_operations;
 pub mod gear_zero_sync;
 mod gear_zero_wallet;
