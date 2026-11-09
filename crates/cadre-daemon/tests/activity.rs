@@ -582,6 +582,7 @@ async fn a_t0_rebind_that_interrupts_a_turn_reports_the_cancellation_and_not_the
                 r#type: SessionRebind::TYPE.to_string(),
                 session_id: "s-1".to_string(),
                 to: RebindTarget {
+                    profile_id: None,
                     permission_mode: None,
                     vendor: None,
                     mode: None,

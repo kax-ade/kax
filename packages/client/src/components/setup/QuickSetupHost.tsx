@@ -18,6 +18,7 @@ import { SessionImport } from "./SessionImport.js";
 import { useSetupMachine } from "./useSetupMachine.js";
 import { scopedSetupController } from "./scopedController.js";
 import { initialQuickSetupPage, quickSetupPages, type QuickSetupPage, type QuickSetupTarget } from "../../store/quickSetup.js";
+import { versionFor } from "../../store/controller.js";
 import { SETUP_VENDORS, agentStatus } from "../home/setupSteps.js";
 import { vendorSelectable } from "../draft/vendorSelectable.js";
 import { VENDOR_LABELS } from "../machine/sections.js";
@@ -88,6 +89,12 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
   const [sandboxError, setSandboxError] = useState<string>();
   const [probing, setProbing] = useState(false);
   const probed = useRef(new Set<Vendor>());
+  const defaultProfilesInitialized = useRef(false);
+  const setupMachineId = state.machineId;
+  const setupProviders = state.providers;
+  const refreshSetup = state.refresh;
+  const setupConnected = state.connected;
+  const writeMachineProviders = controller.writeMachineProviders;
   const agent = agentStatus(vendor, state.machine, state.providers);
   const launchable = state.machine?.capabilities?.includes(vendor) === true;
   const configured = ["configured", "verified", "broken"].includes(agent.state);
@@ -176,6 +183,37 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
     initialized.current = true;
     setSelectedPage(true);
   }, [ready, vendor, state.agents, state.machine, state.providers, state.connected, state.settled, target, done, progress.lastPage]);
+
+  useEffect(() => {
+    if (defaultProfilesInitialized.current || !setupMachineId || !setupConnected || setupProviders === undefined
+      || writeMachineProviders === undefined || (target !== "full" && target !== "agent")) return;
+    defaultProfilesInitialized.current = true;
+    void (async () => {
+      try {
+        const machineId = setupMachineId;
+        let snapshot = await controller.readMachineProviders(machineId);
+        for (const candidate of SETUP_VENDORS) {
+          const provider = snapshot.providers.find((entry) => entry.vendor === candidate);
+          if (provider?.profiles.length) continue;
+          const id = `default-${candidate}`;
+          snapshot = await writeMachineProviders.call(controller,
+            machineId,
+            candidate,
+            {
+              mode: provider?.mode ?? "cli",
+              activeProfileId: id,
+              profiles: [{ id, name: VENDOR_LABELS[candidate], models: [] }],
+            },
+            versionFor(snapshot.providerVersions, candidate),
+          );
+        }
+        refreshSetup();
+      } catch (cause) {
+        defaultProfilesInitialized.current = false;
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    })();
+  }, [controller, refreshSetup, setupConnected, setupMachineId, setupProviders, target, writeMachineProviders]);
 
   useEffect(() => { heading.current?.focus(); activeStep.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); }, [page]);
   useEffect(() => { if (page === "import") setImportVisited(true); }, [page]);

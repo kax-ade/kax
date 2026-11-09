@@ -30,7 +30,7 @@ export const machine = {
     nameHintUnknown: "ここでの変更は、このワークスペース内のマシン名にのみ適用します。",
     view: "表示",
     providers: "エージェント",
-    providerCrumb: "エージェント · {{vendor}}",
+    providerCrumb: "プロバイダー",
     permissions: "権限",
     node: "Nodeランタイム",
     promptEnhancement: "プロンプトの改善",
@@ -128,6 +128,11 @@ export const machine = {
     registeredRoot: "{{path}}を含むリポジトリ{{name}}（{{root}}）を登録しました。"
   },
   providers: {
+    listHeading: "プロバイダー",
+    listLead: "{{machine}}に保存されたプロバイダーのログインです。認証とモデルを設定するプロバイダーを選択してください。",
+    listConfigure: "このプロバイダーを設定",
+    listDefaultEndpoint: "ベンダーの既定エンドポイント",
+    listBack: "プロバイダーに戻る",
     pluginOff: "{{vendor}}プラグインは無効です。",
     enablePlugin: "有効にする",
     accounts: {
@@ -287,8 +292,8 @@ export const machine = {
       modeCli: "OAuth / CLIログイン",
       modeCliHint: "{{vendor}}のCLIにログインした認証情報を使います。CADREからは何も渡しません。",
       modeProfile: "CADREの設定",
-      modeProfileHint: "{{vendor}}ではなく、CADREに保存したエンドポイントとトークンを使います。",
-      modeProfileNeedsOne: "先に下でプロファイルを追加してください。",
+      modeProfileHint: "CADREに保存したエンドポイントとトークンを使います。",
+      modeProfileNeedsOne: "エンドポイントまたはトークンのあるプロファイルを先に追加してください。",
       modeUnknown: "新しいCADREで設定済み（{{mode}}）",
       profilesHeading: "CADREのプロファイル",
       profilesEmpty: "{{vendor}}のプロファイルはまだありません。",

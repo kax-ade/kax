@@ -16,6 +16,7 @@ fn spec(mode: SessionMode) -> BindingSpec {
         vendor: Vendor::Claude,
         mode,
         model: None,
+        profile_id: None,
         // Never persisted -- see the read in `store.rs` for why an awakened binding starts asking.
         permission_mode: None,
         endpoint: None,
@@ -126,13 +127,29 @@ async fn round_trips_a_pty_bindings_terminal_size() {
     let binding = BindingSpec {
         cols: Some(120),
         rows: Some(40),
+        profile_id: Some("work".into()),
         ..spec(SessionMode::Pty)
     };
     store
         .open_binding("c-1", binding.clone(), "T1")
         .await
         .unwrap();
-    assert_eq!(store.live_binding("c-1").await.unwrap(), Some(binding));
+    assert_eq!(
+        store.live_binding("c-1").await.unwrap(),
+        Some(binding.clone())
+    );
+    assert_eq!(
+        store
+            .binding_history("c-1")
+            .await
+            .unwrap()
+            .last()
+            .unwrap()
+            .spec
+            .profile_id
+            .as_deref(),
+        Some("work")
+    );
 }
 
 /// **new.** The same rule as the test below, for the column that was missed by it.

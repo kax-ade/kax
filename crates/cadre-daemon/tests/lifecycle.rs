@@ -335,6 +335,7 @@ async fn a_chat_is_not_rebound_while_its_cli_is_being_updated() {
                 r#type: cadre_protocol::generated::SessionRebind::TYPE.to_string(),
                 session_id: "s-1".to_string(),
                 to: cadre_protocol::generated::RebindTarget {
+                    profile_id: None,
                     mode: Some(SessionMode::Pty),
                     permission_mode: None,
                     vendor: None,

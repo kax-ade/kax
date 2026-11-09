@@ -177,6 +177,7 @@ pub(crate) struct Resolved {
     pub idle: bool,
     pub read: BranchRead,
     pub permission_mode: Option<cadre_protocol::generated::PermissionMode>,
+    pub profile_id: Option<String>,
 }
 
 fn side_of(side: BranchSide) -> Side {
@@ -428,6 +429,7 @@ impl SessionManager {
             model: summary.model.clone(),
             machine_id: summary.machine_id.clone(),
             permission_mode: summary.permission_mode,
+            profile_id: summary.profile_id.clone(),
             idle,
             read,
         })
@@ -490,8 +492,9 @@ impl SessionManager {
     /// `session.branch`.
     pub(crate) async fn branch(&self, cmd: SessionBranch, ctx: &ReplyContext) {
         let relay_role = self.relay_machine_role(ctx);
-        let args = SpawnArgs {
+        let mut args = SpawnArgs {
             adapter_id: None,
+            profile_id: None,
             cols: None,
             endpoint: None,
             env: None,
@@ -631,6 +634,12 @@ impl SessionManager {
                 }
             };
             let cwd = cmd.cwd.clone().unwrap_or_else(|| src.cwd.clone());
+            if cmd.provider_switch != Some(true)
+                && cmd.vendor == src.read.vendor
+                && src.machine_id == cmd.machine_id
+            {
+                args.profile_id = src.profile_id.clone();
+            }
             let (method, native) = Self::plan(cmd.vendor, &src, &cwd);
             let carried = method == BranchMethod::Seeded;
             let origin = SessionBranchOrigin {

@@ -372,6 +372,12 @@ impl dm::AgentAdapter for BridgedAdapter {
         let native_account_authorized = opts.native_account_authorized;
         let tool_free_planning = opts.tool_free_planning;
         let mut opts = to_adapter_options(opts);
+        // `profileId` is a CADRE binding key. It must never reach an adapter, including the
+        // provider-less fake and worker paths below.
+        let profile_id = opts
+            .args
+            .remove("profileId")
+            .and_then(|value| value.as_str().map(str::to_owned));
         let mut account_launch = None;
         if let Some(providers) = &self.providers {
             /*
@@ -406,8 +412,12 @@ impl dm::AgentAdapter for BridgedAdapter {
             }
             // Read per spawn rather than cached: a profile edited in the settings page has to
             // apply to the next session without a daemon restart, and this is one small JSON file.
-            let (route, mut env) = providers.session_configuration(self.inner.vendor());
-            if tool_session.is_none()
+            let route = providers.session_configuration(self.inner.vendor()).0;
+            let mut env = providers
+                .session_env_for(self.inner.vendor(), profile_id.as_deref())
+                .map_err(dm::AgentError::new)?;
+            if profile_id.is_none()
+                && tool_session.is_none()
                 && route == cadre_protocol::generated::ProviderAuthMode::Cli
                 && providers
                     .state_dir()
@@ -426,11 +436,13 @@ impl dm::AgentAdapter for BridgedAdapter {
                     "managed native accounts require a CADRE session identity",
                 ));
             }
-            if matches!(
-                self.inner.vendor(),
-                cadre_protocol::generated::Vendor::Claude
-                    | cadre_protocol::generated::Vendor::Codex
-            ) {
+            if profile_id.is_none()
+                && matches!(
+                    self.inner.vendor(),
+                    cadre_protocol::generated::Vendor::Claude
+                        | cadre_protocol::generated::Vendor::Codex
+                )
+            {
                 let store = crate::provider_accounts::ProviderAccounts::new(providers.state_dir());
                 let vendor = self.inner.vendor();
                 let home_key = if vendor == cadre_protocol::generated::Vendor::Claude {
@@ -2078,6 +2090,23 @@ mod tests {
             .expect("started");
         let seen = inner.starts.lock().unwrap().clone();
         assert_eq!(seen[0].model.as_deref(), Some("claude-sonnet-5"));
+    }
+
+    #[tokio::test]
+    async fn a_profile_id_never_reaches_an_adapter_without_a_provider_store() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false);
+        let mut opts = dm::SpawnOptions::default();
+        opts.args
+            .insert("profileId".into(), serde_json::json!("claude-work"));
+
+        dm::AgentAdapter::start(&bridged, opts)
+            .await
+            .expect("started");
+
+        assert!(!inner.starts.lock().unwrap()[0]
+            .args
+            .contains_key("profileId"));
     }
 
     /// #1034: the owner's progress-summaries switch reaches every Claude spawn, and a request
