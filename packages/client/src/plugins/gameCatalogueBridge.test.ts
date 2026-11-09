@@ -72,7 +72,6 @@ it('opens only fixed tools with the original trusted anchors and rejects arbitra
  expect(methods.has('cadre.asset-studio:cadre.asset-studio.editor:host.catalogue.open')).toBe(true);
  expect(methods.has('cadre.3d-previewer:cadre.3d-previewer.editor:host.catalogue.open')).toBe(true);
 });
-
 it('limits shelf support to the advertised local owner machine and a writable live scope', () => {
  const f=fixture(),shelves=f.support.shelves!;
  expect(shelves.current(identity)).toBe(true);
@@ -80,4 +79,20 @@ it('limits shelf support to the advertised local owner machine and a writable li
  expect(shelves.current({...identity,contextId:'relay'})).toBe(false);
  f.store.getState().setPluginInstalled(identity.pluginId,false);
  expect(shelves.current(identity)).toBe(false);
+});
+it('prepares only service-checked rig correction context in the anchored unsent composer', async () => {
+ const f = fixture(), method = methods.get('cadre.game-design:cadre.game-design.assets:host.rig.prepare')!;
+ const p = {game:'',expectedGameId:'garden',thing:'hero',expectedSnapshot:'a'.repeat(64),start:'x'.repeat(200),frame:15,mark:[0.2,0.8],note:'Arm clips head'};
+ call.mockResolvedValueOnce({ok:true,value:{gameId:'garden',text:'Checked rig frame context'}});
+ expect(await method.handler({...p,text:'Untrusted replacement',sessionId:'other'},identity,f.context)).toEqual({prepared:true});
+ expect(call).toHaveBeenLastCalledWith(identity,'rig.request',{...p,previewValues:{}});expect(f.store.getState().composerSeeds.get('s1')).toBe('Checked rig frame context');
+ expect(method).toMatchObject({requiresWrite:true,effect:'read'});
+});
+it('rig corrections refuse unbounded input, wrong response game and a context changed during the read', async () => {
+ const f=fixture(),method=methods.get('cadre.game-design:cadre.game-design.assets:host.rig.prepare')!;
+ const p={game:'',expectedGameId:'garden',thing:'hero',expectedSnapshot:'a'.repeat(64),start:'wave',frame:15,mark:null,note:'Fix this'};
+ for(const bad of [{frame:3601},{mark:[NaN,0]},{note:'x'.repeat(2001)}])await expect(method.handler({...p,...bad},identity,f.context)).rejects.toThrow('Invalid rig');
+ call.mockResolvedValueOnce({ok:true,value:{gameId:'other',text:'Wrong game'}});await expect(method.handler(p,identity,f.context)).rejects.toThrow('response');
+ call.mockImplementationOnce(async()=>{for(const cleanup of f.cleanups)cleanup();return {ok:true,value:{gameId:'garden',text:'Do not insert'}};});
+ await expect(method.handler(p,identity,f.context)).rejects.toThrow('bound chat changed');expect(f.store.getState().composerSeeds.size).toBe(0);
 });
