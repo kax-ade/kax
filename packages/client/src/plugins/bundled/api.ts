@@ -10,7 +10,7 @@
  * Both halves are typed against this file, so the two cannot drift apart without one of the two
  * typechecks failing. This file itself imports nothing from `plugins/`.
  */
-import type { PluginManifestMsg, PromptEnhanceResultMsg } from "@cadre/protocol";
+import type { PluginManifestMsg, PromptEnhanceResultMsg, ProjectInspectionMsg } from "@cadre/protocol";
 import type { JSX } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import type { Controller } from "../../store/controller.js";
@@ -37,6 +37,7 @@ export interface BundledBridgeDeps {
   fileSystemFor: PluginHostDeps["fileSystemFor"];
   pluginWorkspace: PluginWorkspaceOf;
   ideas?: GameIdeasSupport;
+  library?: GameLibrarySupport;
 }
 
 /** Host decisions for a projectless idea; the plugin never supplies a credential or destination. */
@@ -54,8 +55,15 @@ export interface GameIdeasSupport {
   openDraft(identity: PluginMachineBridgeIdentity, path: string, prompt: string, signal: AbortSignal): Promise<void>;
 }
 
+export interface GameLibrarySupport extends Pick<GameIdeasSupport, "scope" | "current" | "watch" | "createDirectory" | "draftAvailable"> {
+  chooseFolder(identity: PluginMachineBridgeIdentity, signal: AbortSignal, initialPath?: string): Promise<string | undefined>;
+  inspect(machineId: string, path: string): Promise<ProjectInspectionMsg>;
+  writeExclusive(machineId: string, path: string, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
+  openReviewedDraft(identity: PluginMachineBridgeIdentity, path: string, registrationRoot: string, prompt: string, signal: AbortSignal): Promise<void>;
+}
+
 /** The host callbacks only bundled plugins call, built from the boot path's store and controller. */
-export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas">;
+export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "library">;
 
 /** `#bundled-plugins/host`. */
 export interface BundledPluginHost {
