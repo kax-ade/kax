@@ -5,6 +5,7 @@ import { ContextControlsContent } from "../components/transcript/ContextControls
 import { replyCommandScenario } from "./replyCommands.js";
 import { installGameAssetsFixture } from "./gameAssetsFixture.js";
 import { installGameDesignFixture } from "./gameDesignFixture.js";
+import { installSpotEvidenceFixture } from "./spotEvidenceFixture.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { seedMemorySessions, SessionMemoryScenario } from "./sessionMemory.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
@@ -4133,6 +4134,7 @@ function workbenchScenario(
      * being seen (#1103).
      */
     corePluginEnabled?: boolean;
+    spotEvidenceEnabled?: boolean;
     gamePreviewEnabled?: boolean;
     gamePreviewUnsupported?: boolean;
     godotPlayEnabled?: boolean;
@@ -4268,8 +4270,9 @@ function workbenchScenario(
     if (options.corePluginEnabled === true) installPluginDataFixture(store);
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
-    if (options.pbrEnabled) installThreeDPreviewerFixture(store);
-    if (options.gamePreviewEnabled) installGamePreviewFixture(options.gamePreviewUnsupported);
+    const evidence = options.spotEvidenceEnabled ? installSpotEvidenceFixture(store) : undefined;
+    if (options.pbrEnabled) installThreeDPreviewerFixture(store, evidence);
+    if (options.gamePreviewEnabled) installGamePreviewFixture(options.gamePreviewUnsupported, evidence);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
@@ -17977,6 +17980,12 @@ export const SCENARIOS: Scenario[] = [
     title: "Gear Zero Sync - private staged version",
     description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-sync" }); },
+  },
+  {
+    id: "buddy-spot-evidence",
+    title: "Spot evidence — capture, annotate, save and prepare an unsent draft",
+    description: "Real host review, codecs and storage; explicit daemon/native/staging doubles.",
+    render() { return workbenchScenario({themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, spotEvidenceEnabled: true, gamePreviewEnabled: true, pbrEnabled: true, openPlugin: "cadre.game-preview"}); },
   },
   {
     id: "buddy-game-preview",

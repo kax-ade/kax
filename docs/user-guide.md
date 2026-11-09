@@ -1840,6 +1840,45 @@ axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
 The optional contract also accepts validated key, normalized pointer and reset
 actions through its fixed input method; it receives no arbitrary script API.
 
+**Comment on a spot** asks before capturing and stopping the game. Once both
+stop and native detach are confirmed, click a point or drag a rectangle on the
+retained still and add your own comment. A failed capture leaves the game alive;
+an unconfirmed stop offers Retry stop, Save still or Discard still. **Save a game
+frame** retains an unmarked still without stopping the game.
+
+**Keep recent frames** is opt-in: it retains actual thumbnails at most twice per
+second, for 12 seconds and 24 frames. It cannot recover earlier frames from before
+recording. **Saved evidence** holds stills, comments and explicit Before/After
+comparisons. Choose each retained side yourself; different views and revisions
+stay labelled. Saving completes only when the local transaction commits.
+
+The file-image viewer also supports comments on retained PNG/JPEG/WebP pixels.
+The model viewer's **Spot comments and saved evidence** panel captures its rendered
+view, with host-read resource hashes; the association between those resources,
+view settings and pixels is explicitly unverified.
+
+**Prepare comment** asks you to choose an existing writable chat in the exact
+same local workspace. Host dialogs show the complete text and pixels before
+staging files under `.cadre/attachments`, then show the final paths before placing
+an unsent draft in an empty composer. Ordinary **Send** is the only step that
+starts an agent turn. Preparation never starts a chat or sends automatically.
+
+**Pending drafts** retains operations and the latest composer text and ordinary
+attachments. Inspection never reinserts or sends; you can copy retained text and
+download retained original attachments. If an upload fails or you manually clear
+an evidence draft, clear its destination composer and explicitly discard the
+retained operation before preparing or sending a different draft. Review staged
+paths again before manually sending copied historical text. A profile or identity
+change fences the old draft; close and reopen its chat before starting a new one.
+
+Evidence custody is labelled **Local profile custody · not relay verified**. It
+is scoped to the local browser profile, authenticated local viewer, machine and
+exact workspace; losing or changing the profile identity makes its old records
+unavailable. Saved evidence has a 64 MiB logical budget, and pending operations
+have a separate 32 MiB / 16-operation limit. Delete or discard older entries when
+full. Browser storage can still refuse writes, in which case Saved/Send stays
+unavailable rather than reporting success.
+
 Only public static exports are supported. Keep credentials and private material
 out of the output folder. This player uses fresh temporary WebKit storage,
 restricted navigation, CSP and denied OS permissions; it has no OS network sandbox
